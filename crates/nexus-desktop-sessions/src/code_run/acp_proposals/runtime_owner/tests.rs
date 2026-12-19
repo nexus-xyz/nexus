@@ -29,11 +29,16 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn new_adapter(dir: &Path, composer: crate::code_run::mcp_setup::Slot) -> Adapter {
+        let mut adapter = Adapter::new(dir.join("local-acp"), composer);
+        adapter.runtime_owner.test_policy = Some(AtomicBool::new(true));
+        adapter
+    }
+
     async fn new() -> Self {
         let dir = tempfile::tempdir().expect("create a profile fixture directory");
         let mut host = crate::code_run::fixture_host(Arc::new(|| None));
-        let mut adapter = Adapter::new(dir.path().join("local-acp"), host.mcp_setup.clone());
-        adapter.runtime_owner.test_policy = Some(AtomicBool::new(true));
+        let adapter = Self::new_adapter(dir.path(), host.mcp_setup.clone());
         host.acp_proposals = Some(Arc::new(adapter));
         *host.scope.write().expect("set fixture scope") = SCOPE.into();
         let host = Arc::new(host);
@@ -59,6 +64,7 @@ impl Fixture {
             .await
             .expect("first account task")
             .expect("activate first account");
+        fixture.owner().draining.notified().await;
         let id = fixture.id;
         fixture
             .adapter()
@@ -113,18 +119,20 @@ impl Fixture {
         tokio::spawn(adapter.clone().transition(self.wb.clone(), epoch))
     }
 
+    fn admitted(&self) -> Admitted {
+        let adapter = self.adapter();
+        let installation = adapter.checked_installation().expect("installation is available");
+        adapter.admission(installation).expect("current account is admitted")
+    }
+
     fn profile_path(&self) -> std::path::PathBuf {
         local_acp::profile_database(&self.adapter().dir).expect("resolve fixture registry")
     }
 
     async fn wait_until_draining(&self) {
-        timeout(LIMIT, async {
-            while self.owner().drain.try_lock().is_ok() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("account transition must reach the drain gate");
+        timeout(LIMIT, self.owner().draining.notified())
+            .await
+            .expect("account transition must reach the drain gate");
         assert!(self.host.local_acp_owner(|_, _| ()).is_err());
     }
 
@@ -277,7 +285,6 @@ async fn panicking_callbacks_do_not_skip_the_next_account_drain() {
         )
         .await;
     assert!(result.is_err());
-    assert!(fixture.owner().profile_work.is_poisoned());
 
     let host = fixture.host.clone();
     let panic = tokio::task::spawn_blocking(move || {
@@ -286,7 +293,6 @@ async fn panicking_callbacks_do_not_skip_the_next_account_drain() {
     .await
     .expect_err("launch callback panicked");
     assert!(panic.is_panic());
-    assert!(fixture.owner().in_flight.is_poisoned());
 
     let transition = fixture.switch("account B");
     assert!(fixture.host.local_acp_owner(|_, _| ()).is_err());
@@ -303,9 +309,8 @@ async fn panicking_callbacks_do_not_skip_the_next_account_drain() {
 }
 
 #[tokio::test]
-async fn local_publication_keeps_the_validated_account_until_the_callback_returns() {
+async fn local_publication_refuses_during_account_withdrawal() {
     let fixture = Fixture::new().await;
-    let adapter = fixture.adapter();
     fixture
         .host
         .local_acp_publication(|scope, publishing_owner| {
@@ -314,10 +319,6 @@ async fn local_publication_keeps_the_validated_account_until_the_callback_return
                 publishing_owner.user,
                 crate::services::local_acp::person_id("account A")
             );
-            assert!(matches!(
-                adapter.control.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            ));
         })
         .expect("publish under account A");
 
@@ -347,7 +348,7 @@ async fn local_publication_keeps_the_validated_account_until_the_callback_return
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stale_rename_cannot_move_the_previous_accounts_registry() {
     let fixture = Fixture::new().await;
-    let old = fixture.adapter().admission().expect("first owner");
+    let old = fixture.admitted();
     let transition = fixture.owner().drain.lock().await;
     let delayed = fixture.bind(RENAMED, "account A");
     let next = fixture.switch("account B");
@@ -376,7 +377,7 @@ async fn stale_rename_cannot_move_the_previous_accounts_registry() {
 #[tokio::test]
 async fn verified_organization_keeps_its_approval_after_the_handle_changes() {
     let fixture = Fixture::new().await;
-    let previous = fixture.adapter().admission().expect("old handle");
+    let previous = fixture.admitted();
     let db = fixture.profile_path();
     let mut old = Profiles::open(&db, SCOPE, previous.owner, |_, _| BTreeMap::new()).expect("open old profile");
     let revision = old
@@ -388,7 +389,7 @@ async fn verified_organization_keeps_its_approval_after_the_handle_changes() {
         .await
         .expect("finish the rename task")
         .expect("activate the verified rename");
-    let current = fixture.adapter().admission().expect("new handle");
+    let current = fixture.admitted();
     assert_eq!(current.owner.user, previous.owner.user);
     assert_eq!(current.owner.installation, previous.owner.installation);
     let mut new = Profiles::open(&db, RENAMED, current.owner, |_, _| BTreeMap::new()).expect("open new profile");
@@ -437,7 +438,7 @@ async fn a_refreshed_binding_keeps_the_proposal_and_runtime_owner() {
     let adapter = fixture.adapter();
     let (_surface, _receiver) = adapter.mount().expect("mount the review surface");
     let review = adapter.authority().expect("review uses the prepared installation");
-    let runtime = adapter.admission().expect("runtime uses the prepared installation");
+    let runtime = fixture.admitted();
     assert_eq!(review.epoch, runtime.epoch);
     assert!(
         review.local_scope == runtime.owner,
@@ -454,6 +455,25 @@ async fn a_refreshed_binding_keeps_the_proposal_and_runtime_owner() {
     };
     let scheduled = adapter.set_account(Some(refreshed), || panic!("refreshed sign-in withdrew the owner"));
     assert!(scheduled.is_none());
-    assert_eq!(adapter.admission().expect("runtime stays ready").epoch, runtime.epoch);
+    assert_eq!(fixture.admitted().epoch, runtime.epoch);
     assert_eq!(adapter.authority().expect("review stays ready").epoch, review.epoch);
+}
+
+#[tokio::test]
+async fn poisoned_publication_does_not_skip_the_stop_request_on_withdrawal() {
+    let fixture = Fixture::new().await;
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture
+            .host
+            .local_acp_publication(|_, _| panic!("publication callback failed"))
+    }));
+    assert!(failure.is_err());
+
+    let mut stopped = false;
+    let epoch = fixture.adapter().set_account(None, || {
+        fixture.wb.request_stop_local_acp();
+        stopped = true;
+    });
+    assert!(epoch.is_some() && stopped);
+    assert!(fixture.host.local_acp_owner(|_, _| ()).is_err());
 }

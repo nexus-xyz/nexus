@@ -1409,7 +1409,9 @@ impl CodeRunner {
 
     fn apply_scope(&self, scope: &str) {
         self.host.mcp_setup.leave_other_scope(scope);
-        let hidden_drafts = self.host.swap_draft_scope(scope, || self.clear_acp_proposal_account());
+        let Some(hidden_drafts) = self.host.swap_draft_scope(scope, || self.clear_acp_proposal_account()) else {
+            return;
+        };
         self.api.workbench().set_scope(scope);
         if hidden_drafts {
             self.host.stream_changed();
@@ -2140,13 +2142,12 @@ impl CodeRunner {
             upkeep.abort();
         }
         self.sweeps.abort();
-        self.drain_local_acp_at_shutdown();
         if let Some(remote) = self.api.remote() {
             self.hand_over(remote);
             return;
         }
         let workbench = self.api.workbench().clone();
-        let _ = self.runtime.block_on(async move {
+        self.runtime.block_on(async {
             let stop = async {
                 if update {
                     workbench.shutdown_for_update().await;
@@ -2154,7 +2155,12 @@ impl CodeRunner {
                     workbench.shutdown().await;
                 }
             };
-            tokio::time::timeout(Duration::from_secs(15), stop).await
+            let shutdown = async {
+                tokio::join!(self.drain_local_acp_at_shutdown(&workbench), stop);
+            };
+            if tokio::time::timeout(Duration::from_secs(15), shutdown).await.is_err() {
+                workbench.force_stop_local_acp();
+            }
         });
     }
 

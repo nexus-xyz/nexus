@@ -111,7 +111,7 @@ fn a_scope_round_trip_fences_an_in_flight_lookup() {
     host.finish_draft_scope(old, Some(SessionScope::from(SCOPE)));
     assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
     host.finish_draft_scope(current, Some(SessionScope::from(SCOPE)));
-    assert!(!host.swap_draft_scope(SCOPE, || {}));
+    assert_eq!(host.swap_draft_scope(SCOPE, || {}), None);
     assert_eq!(
         crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
         Some("Current")
@@ -131,7 +131,7 @@ fn scope_switch_hides_drafts_and_keeps_their_prefixes_for_return() {
     let lookup = host.next_draft_scope().expect("first lookup");
     host.finish_draft_scope(lookup, Some(scope.clone()));
 
-    assert!(host.swap_draft_scope("gateway|other", || {}));
+    assert_eq!(host.swap_draft_scope("gateway|other", || {}), Some(true));
     assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
     let lookup = host.next_draft_scope().expect("scope recheck while away");
     host.finish_draft_scope(lookup, Some(scope.clone()));

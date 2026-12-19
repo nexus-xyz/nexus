@@ -187,7 +187,7 @@ async fn service_reconnect_recovers_active_and_background_drafts_without_reading
     assert!(!remote.holds(ACTIVE) && !remote.holds(BACKGROUND));
 
     let old_scope = crate::code_run::source_guard(&sink.host);
-    assert!(sink.host.swap_draft_scope(SECOND_SCOPE, || {}));
+    assert_eq!(sink.host.swap_draft_scope(SECOND_SCOPE, || {}), Some(true));
     assert!(
         remote
             .refresh_reply_if_current(ACTIVE, old_scope.as_ref())

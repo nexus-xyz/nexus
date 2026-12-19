@@ -1,11 +1,12 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
-};
+#[cfg(all(test, target_os = "linux"))]
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
 
+#[cfg(all(test, target_os = "linux"))]
+use nexus_workbench::acp_profile::{Profile, ProfileId, Profiles};
 use nexus_workbench::{
     Workbench,
-    acp_profile::{LocalScope, Profile, ProfileId, Profiles},
+    acp_profile::LocalScope,
     local_acp::{LOCAL_ONLY, UNAVAILABLE},
 };
 use uuid::Uuid;
@@ -22,22 +23,20 @@ pub(super) enum Admission {
 
 #[derive(Default)]
 pub(super) struct Owner {
-    in_flight: Mutex<()>,
-    profile_work: Mutex<()>,
+    in_flight: RwLock<()>,
+    profile_work: RwLock<()>,
+    #[cfg(all(test, target_os = "linux"))]
+    draining: tokio::sync::Notify,
     drain: tokio::sync::Mutex<()>,
     #[cfg(test)]
     test_policy: Option<std::sync::atomic::AtomicBool>,
 }
 
-struct Ready {
+struct Admitted {
+    #[cfg(all(test, target_os = "linux"))]
     epoch: Uuid,
     scope: String,
     owner: LocalScope,
-}
-
-fn unit_gate(gate: &Mutex<()>) -> MutexGuard<'_, ()> {
-    // The gate carries no state that a panicking callback could leave inconsistent.
-    gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Owner {
@@ -51,8 +50,11 @@ impl Owner {
 
     fn wait_for_admissions(&self) {
         // Profile callbacks can enter Workbench launch and history.
-        let _profiles = unit_gate(&self.profile_work);
-        let _launch = unit_gate(&self.in_flight);
+        let _profiles = self
+            .profile_work
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _launch = self.in_flight.write().unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 }
 
@@ -75,6 +77,8 @@ impl Control {
 
 impl Adapter {
     async fn drain_runs(self: &Arc<Self>, wb: &Workbench) -> Result<(), String> {
+        #[cfg(all(test, target_os = "linux"))]
+        self.runtime_owner.draining.notify_one();
         let adapter = self.clone();
         tokio::task::spawn_blocking(move || adapter.runtime_owner.wait_for_admissions())
             .await
@@ -101,9 +105,20 @@ impl Adapter {
             .is_ok_and(|control| control.account_at(epoch).is_ok())
         {
             let adapter = self.clone();
-            tokio::task::spawn_blocking(move || adapter.activate(&wb, epoch))
-                .await
-                .map_err(|_| UNAVAILABLE)??;
+            tokio::task::spawn_blocking(move || {
+                let result = adapter.activate(&wb, epoch);
+                if let Err(error) = &result
+                    && adapter
+                        .control
+                        .lock()
+                        .is_ok_and(|control| control.account_at(epoch).is_ok())
+                {
+                    log::warn!("local ACP activation: {error}");
+                }
+                result
+            })
+            .await
+            .map_err(|_| UNAVAILABLE)??;
         }
         Ok(())
     }
@@ -119,70 +134,93 @@ impl Adapter {
         if needs_installation {
             self.prepare_installation(epoch)?;
         }
+        let (scope, organization, owner) = {
+            let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+            let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
+            let account = control.account_at(epoch)?;
+            (
+                account.scope.clone(),
+                account.organization.clone(),
+                account.local_scope().ok_or(LOCAL_ONLY)?,
+            )
+        };
+        if self.checked_installation()? != owner.installation {
+            return Err(LOCAL_ONLY.into());
+        }
+        let path = local_acp::profile_database(&self.dir)?;
+        wb.restore_local_acp_scope(&path, &scope, owner, &organization)?;
+        let installation = self.checked_installation()?;
         let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
         let mut control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
         let account = control.account_at(epoch)?;
-        let owner = account.local_scope().ok_or(LOCAL_ONLY)?;
-        self.check_runtime_access(owner)?;
-        let path = local_acp::profile_database(&self.dir)?;
-        wb.restore_local_acp_scope(&path, &account.scope, owner, &account.organization)?;
+        if account.local_scope() != Some(owner) || installation != owner.installation {
+            return Err(LOCAL_ONLY.into());
+        }
         control.runtime = Admission::Ready;
         Ok(())
     }
 
-    fn check_runtime_access(&self, owner: LocalScope) -> Result<(), String> {
-        if !self.runtime_owner.allowed_policy() || local_acp::current_installation(&self.dir)? != owner.installation {
+    pub(super) fn checked_installation(&self) -> Result<Uuid, String> {
+        if !self.runtime_owner.allowed_policy() {
             return Err(LOCAL_ONLY.into());
         }
-        Ok(())
+        local_acp::current_installation(&self.dir)
     }
 
-    fn admission(&self) -> Result<Ready, String> {
+    fn admission(&self, installation: Uuid) -> Result<Admitted, String> {
         let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
         let (scope, owner) = control.ready()?;
-        Ok(Ready {
+        if owner.installation != installation {
+            return Err(LOCAL_ONLY.into());
+        }
+        Ok(Admitted {
+            #[cfg(all(test, target_os = "linux"))]
             epoch: control.epoch,
             scope: scope.to_owned(),
             owner,
         })
     }
 
-    fn require_epoch(&self, epoch: Uuid) -> Result<Ready, String> {
-        let ready = self.admission()?;
-        (ready.epoch == epoch).then_some(ready).ok_or_else(|| LOCAL_ONLY.into())
+    #[cfg(all(test, target_os = "linux"))]
+    fn require_epoch(&self, epoch: Uuid, installation: Uuid) -> Result<Admitted, String> {
+        let admitted = self.admission(installation)?;
+        (admitted.epoch == epoch)
+            .then_some(admitted)
+            .ok_or_else(|| LOCAL_ONLY.into())
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     async fn use_profiles<T: Send + 'static>(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
         values: impl FnMut(ProfileId, &Profile) -> BTreeMap<String, String> + Send + 'static,
         operation: impl FnOnce(LocalScope, &mut Profiles) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
-        let epoch = self.admission()?.epoch;
+        let installation = self.checked_installation()?;
+        let epoch = self.admission(installation)?.epoch;
         let adapter = self.clone();
         let result = runtime
             .spawn_blocking(move || {
-                let _profiles = unit_gate(&adapter.runtime_owner.profile_work);
-                let ready = adapter.require_epoch(epoch)?;
-                adapter.check_runtime_access(ready.owner)?;
+                let installation = adapter.checked_installation()?;
+                let _profiles = adapter.runtime_owner.profile_work.read().map_err(|_| LOCAL_ONLY)?;
+                let ready = adapter.require_epoch(epoch, installation)?;
                 let path = local_acp::profile_database(&adapter.dir)?;
                 let mut profiles = Profiles::open(&path, &ready.scope, ready.owner, values)?;
-                adapter.require_epoch(epoch)?;
+                adapter.require_epoch(epoch, installation)?;
                 operation(ready.owner, &mut profiles)
             })
             .await
             .map_err(|_| "Could not open local ACP profiles.")?;
-        self.require_epoch(epoch)?;
+        self.require_epoch(epoch, self.checked_installation()?)?;
         result
     }
 
     fn with_owner<T>(&self, action: impl FnOnce(&str, LocalScope) -> T) -> Result<T, String> {
-        let _in_flight = unit_gate(&self.runtime_owner.in_flight);
+        let installation = self.checked_installation()?;
+        let _in_flight = self.runtime_owner.in_flight.read().map_err(|_| LOCAL_ONLY)?;
         let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
-        let ready = self.admission()?;
-        self.check_runtime_access(ready.owner)?;
-        self.require_epoch(ready.epoch)?;
-        Ok(action(&ready.scope, ready.owner))
+        let admitted = self.admission(installation)?;
+        Ok(action(&admitted.scope, admitted.owner))
     }
 
     fn with_publication(&self, publish: impl FnOnce(&str, LocalScope)) -> Result<(), String> {
@@ -218,32 +256,14 @@ impl CodeRunner {
         });
     }
 
-    pub(in crate::code_run) fn drain_local_acp_at_shutdown(&self) {
+    pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench) {
         if let Some(adapter) = &self.host.acp_proposals {
-            let wb = self.api.workbench();
             adapter.close(wb);
-            self.runtime.block_on(async {
-                let _transition = adapter.runtime_owner.drain.lock().await;
-                if let Err(error) = adapter.drain_runs(wb).await {
-                    log::warn!("local ACP shutdown: {error}");
-                }
-            });
+            let _transition = adapter.runtime_owner.drain.lock().await;
+            if let Err(error) = adapter.drain_runs(wb).await {
+                log::warn!("local ACP shutdown: {error}");
+            }
         }
-    }
-
-    /// Use the current account's profile registry on the blocking executor.
-    pub async fn with_local_acp_profiles<T: Send + 'static>(
-        &self,
-        values: impl FnMut(ProfileId, &Profile) -> BTreeMap<String, String> + Send + 'static,
-        operation: impl FnOnce(&Workbench, LocalScope, &mut Profiles) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
-        let adapter = self.host.acp_proposals.as_ref().ok_or(UNAVAILABLE)?;
-        let wb = self.api.workbench().clone();
-        adapter
-            .use_profiles(&self.runtime, values, move |owner, profiles| {
-                operation(&wb, owner, profiles)
-            })
-            .await
     }
 }
 
@@ -267,5 +287,4 @@ impl GpuiHost {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-#[path = "local_acp/tests.rs"]
 mod tests;

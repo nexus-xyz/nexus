@@ -23,7 +23,6 @@ use crate::services::{config, local_acp};
 mod decline;
 mod origin;
 mod queue;
-#[path = "local_acp.rs"]
 mod runtime_owner;
 mod save;
 use crate::backend::SESSION_AUTH_TRANSITION;
@@ -143,7 +142,7 @@ impl Adapter {
     }
 
     fn set_account(&self, account: Option<AccountBinding>, withdraw: impl FnOnce()) -> Option<Uuid> {
-        let mut control = self.control.lock().ok()?;
+        let mut control = self.control.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if control.runtime == runtime_owner::Admission::Closed {
             return None;
         }
@@ -195,9 +194,7 @@ impl Adapter {
 
     fn checked_authority(&self) -> Result<Authority, &'static str> {
         let authority = self.authority().ok_or(UNAVAILABLE)?;
-        if !local_acp::allowed_policy()
-            || local_acp::current_installation(&self.dir).ok() != Some(authority.local_scope.installation)
-        {
+        if self.checked_installation().ok() != Some(authority.local_scope.installation) {
             return Err(UNAVAILABLE);
         }
         Ok(authority)

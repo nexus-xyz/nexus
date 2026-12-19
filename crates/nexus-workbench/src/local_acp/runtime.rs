@@ -12,6 +12,8 @@ use crate::{Result, Workbench, acp_profile::Profiles, event::WbEvent};
 
 mod approvals;
 use approvals::Approvals;
+#[cfg(target_os = "linux")]
+mod group;
 
 #[cfg(target_os = "linux")]
 mod session;
@@ -97,6 +99,8 @@ struct Control {
     approvals: Arc<Approvals>,
     #[cfg(target_os = "linux")]
     memory: Option<Arc<super::memory_tools::Access>>,
+    #[cfg(target_os = "linux")]
+    group: group::Group,
     stop: watch::Sender<bool>,
     interrupt: watch::Sender<()>,
     done: watch::Receiver<Option<Result<()>>>,
@@ -193,6 +197,8 @@ pub(crate) struct Processes(Mutex<ProcessState>);
 #[derive(Default)]
 struct ProcessState {
     epoch: u64,
+    #[cfg(target_os = "linux")]
+    force_stopped: bool,
     running: HashMap<Uuid, Control>,
 }
 
@@ -251,6 +257,18 @@ impl Workbench {
     /// Request shutdown without waiting for the processes to drain.
     pub fn request_stop_local_acp(&self) {
         self.inner.custom_processes.stop_all();
+    }
+
+    /// Kill any local ACP processes left at the shutdown deadline.
+    pub fn force_stop_local_acp(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            let mut state = self.inner.custom_processes.state();
+            state.force_stopped = true;
+            for control in state.running.values() {
+                control.group.kill();
+            }
+        }
     }
 
     /// Close admission in the Desktop owner callback before draining its processes.

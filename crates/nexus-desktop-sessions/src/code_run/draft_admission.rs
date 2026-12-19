@@ -207,12 +207,13 @@ impl GpuiHost {
         }
     }
 
-    pub(super) fn swap_draft_scope(&self, scope: &str, clear_acp_account: impl FnOnce()) -> bool {
-        let Ok(mut active) = self.scope.write() else {
-            return false;
-        };
+    pub(super) fn swap_draft_scope(&self, scope: &str, clear_acp_account: impl FnOnce()) -> Option<bool> {
+        let mut active = self.scope.write().unwrap_or_else(|poisoned| {
+            self.scope.clear_poison();
+            poisoned.into_inner()
+        });
         if active.as_str() == scope {
-            return false;
+            return None;
         }
         self.source_generation.fetch_add(1, Ordering::SeqCst);
         clear_acp_account();
@@ -228,7 +229,7 @@ impl GpuiHost {
             crate::stream::clear_store(&DraftStore::Local)
         };
         *active = SessionScope::from(scope);
-        hidden
+        Some(hidden)
     }
 
     pub(super) fn stop_draft_admission(&self) {
