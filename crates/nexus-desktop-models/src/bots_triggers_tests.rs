@@ -112,15 +112,24 @@ fn a_github_event_saves_one_trigger_per_repository_and_says_where() {
 }
 
 #[test]
-fn slack_needs_a_channel_and_every_kind_needs_a_prompt() {
-    let slack = TriggerDraft::Slack {
-        channel: "#ci".into(),
+fn slack_saves_the_channel_id_in_both_modes_and_every_kind_needs_a_prompt() {
+    let slack = |mentions| TriggerDraft::Slack {
+        channel: "C024BE91L".into(),
+        name: "ci".into(),
+        mentions,
         prompt: "Answer".into(),
     };
-    assert_eq!(wire(&slack)["filter"], json!({ "channel": "ci" }));
-    assert_eq!(slack.title(), "A message in #ci");
+    assert_eq!(wire(&slack(false))["filter"], json!({ "channel": "C024BE91L" }));
+    assert_eq!(slack(false).title(), "A message in #ci");
+    assert_eq!(
+        wire(&slack(true))["filter"],
+        json!({ "channel": "C024BE91L", "kind": "mention" })
+    );
+    assert_eq!(slack(true).title(), "An @-mention in #ci");
     let no_channel = TriggerDraft::Slack {
-        channel: " # ".into(),
+        channel: " ".into(),
+        name: String::new(),
+        mentions: false,
         prompt: "Answer".into(),
     };
     assert_eq!(request(&no_channel), Err(TriggerError::NoChannel));
@@ -129,6 +138,31 @@ fn slack_needs_a_channel_and_every_kind_needs_a_prompt() {
         assert_eq!(request(&TriggerDraft::empty(kind)), Err(TriggerError::NoPrompt));
         assert_eq!(TriggerDraft::empty(kind).kind(), kind);
     }
+}
+
+#[test]
+fn linear_saves_its_event_and_team_and_names_the_team_in_its_row() {
+    let linear = |event, team: &str, team_name: &str| TriggerDraft::Linear {
+        event,
+        team: team.into(),
+        team_name: team_name.into(),
+        prompt: "Triage".into(),
+    };
+    let created = linear(LinearEvent::IssueCreated, "team_1", "Engineering");
+    assert_eq!(
+        wire(&created),
+        json!({ "kind": "linear", "prompt": "Triage",
+                "filter": { "kind": "issue", "action": "create", "teamId": "team_1" } })
+    );
+    assert_eq!(created.title(), "A new issue in Engineering");
+    assert_eq!(created.detail(), "Linear · Triage");
+    let comment = linear(LinearEvent::Comment, "team_1", "Engineering");
+    assert_eq!(
+        wire(&comment)["filter"],
+        json!({ "kind": "comment", "action": "create" }),
+        "a comment carries no team"
+    );
+    assert_eq!(comment.title(), "A Linear comment");
 }
 
 #[test]

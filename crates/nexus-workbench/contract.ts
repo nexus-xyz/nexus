@@ -313,6 +313,8 @@ export interface Worktree {
   pullRequest: string | null;
   /** Every pull request the session opened, oldest first; absent when it has none, or from an older core. */
   pullRequests?: string[];
+  /** Those of `pullRequests` its agent's `gh pr create` opened: the session owns them. Absent when none. */
+  createdPullRequests?: string[];
   /** Someone else's pull request, checked out to review: never pushed, no pull request opened from it. */
   review?: { number: number; url: string } | null;
   /** A subsession's: what its branch changed against `base` when its last turn ended. Absent until measured. */
@@ -1307,7 +1309,11 @@ export interface SearchHit {
   snippet: string;
 }
 
-/** Streamed text of the assistant message `id` so far (`wb:delta`). Never stored: the `text` event with that id replaces it. */
+/**
+ * Streamed text of the assistant message `id` so far (`wb:delta`). The durable `text` event with that ID replaces it.
+ * A draft may end without a `text` event. An empty whole completion or a confirmed Send Now can withdraw it.
+ * A turn or task boundary can also retire it. A later durable `text` event with the same ID is authoritative.
+ */
 export interface Delta {
   threadId: string;
   id: string;
@@ -1317,7 +1323,7 @@ export interface Delta {
   /**
    * Absent: `text` is the whole text so far. A number: `text` follows that many UTF-16 units (a string's length) of
    * the text before. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
-   * The core sends whole text first and after a log read (`wb_thread_events`). A later durable text event still appears.
+   * The core sends whole text first and after a log read (`wb_thread_events`).
    */
   offset?: number;
 }

@@ -3,8 +3,11 @@
 //! under the list; a click on a row opens that form in the row, filled from the saved trigger, and Save replaces it.
 //! A GitHub row is one trigger per repository: its Save adds, replaces and deletes them in one batch
 //! ([`bot_trigger_edit::writes`]). A row that can never run (a webhook, a manual or mention trigger, an old GitHub
-//! shape) says why in red under it ([`bot_trigger_edit::never_line`]) and does not open. Under the list, what happens
-//! to missed runs. The times come from Gateway's `nextRunAt` when it sends one ([`bot_trigger_rows::when`]).
+//! shape) says why in red under it ([`bot_trigger_edit::never_line`]) and does not open, but for a Slack trigger saved
+//! with a channel's name: it opens to pick the channel again. A Slack row names its channel, and a Linear row its team,
+//! from what the connectors see, read when the bot has such a trigger. A Linear filter in a shape the form never writes
+//! shows its kind and does not open. Under the list, what happens to missed runs. The times come from Gateway's
+//! `nextRunAt` when it sends one ([`bot_trigger_rows::when`]).
 //!
 //! [`bot_trigger_edit::writes`]: nexus_desktop_models::bot_trigger_edit::writes
 //! [`bot_trigger_edit::never_line`]: nexus_desktop_models::bot_trigger_edit::never_line
@@ -17,7 +20,8 @@ use gpui_kit::*;
 use nexus_client::bot_triggers::{BotTrigger, TriggerKind};
 use nexus_client::bots::Bot;
 use nexus_desktop_models::bot_github::{groups, repos_line, repos_of};
-use nexus_desktop_models::bot_trigger_edit::{TriggerWrite, draft_of, never_line, writes};
+use nexus_desktop_models::bot_slack;
+use nexus_desktop_models::bot_trigger_edit::{Known, TriggerWrite, draft_of, never_line, writes};
 use nexus_desktop_models::bot_trigger_rows::{MISSED_RUNS, title, when};
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
 use nexus_desktop_models::bots_triggers::{AddKind, TriggerDraft};
@@ -63,7 +67,7 @@ impl BotSchedules {
         cx: &mut Context<Self>,
     ) -> Self {
         let local = local_timezone();
-        let sheet = cx.new(|cx| TriggerSheet::new("bot", &local, window, cx));
+        let sheet = cx.new(|cx| TriggerSheet::new("bot", &local, bots.clone(), window, cx));
         let watch = cx.subscribe(&bots, |this: &mut Self, bots, event: &BotsEvent, cx| match event {
             BotsEvent::Triggers(id) if *id == this.id => {
                 let write = bots.read(cx).trigger_write(id).clone();
@@ -74,9 +78,11 @@ impl BotSchedules {
                     this.saving = false;
                     this.sheet.update(cx, |sheet, cx| sheet.set_busy(false, cx));
                 }
+                let id = id.clone();
+                bots.update(cx, |bots, cx| read_names(bots, &id, cx));
                 cx.notify();
             }
-            BotsEvent::Reset => cx.notify(),
+            BotsEvent::Connectors | BotsEvent::Reset => cx.notify(),
             _ => {}
         });
         let answers = cx.subscribe(
@@ -89,7 +95,10 @@ impl BotSchedules {
                 }
             },
         );
-        bots.update(cx, |bots, cx| bots.load_triggers(&id, cx));
+        bots.update(cx, |bots, cx| {
+            bots.load_triggers(&id, cx);
+            read_names(bots, &id, cx);
+        });
         Self {
             bots,
             id,
@@ -188,7 +197,7 @@ impl BotSchedules {
         &self,
         at: usize,
         group: Vec<BotTrigger>,
-        every: &[String],
+        known: Known,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -202,7 +211,9 @@ impl BotSchedules {
             .collect::<Vec<_>>()
             .join(" · ");
         let never = never_line(&trigger);
-        let draft = never.is_none().then(|| draft_of(&group, every)).flatten();
+        // A Slack trigger saved with a channel's name opens to pick the channel again; other rows that never run don't.
+        let opens = matches!(never, None | Some(bot_slack::NAME_NEVER));
+        let draft = opens.then(|| draft_of(&group, known)).flatten();
         let enabled = group.iter().all(|trigger| trigger.enabled);
         let switch = ui::switch(("bot-trigger-switch", at), enabled, false, palette).on_click(cx.listener({
             let group = group.clone();
@@ -241,7 +252,11 @@ impl BotSchedules {
             .px(px(10.))
             .gap(px(10.))
             .child(ui::icon(kind_icon(trigger.kind), palette.icon))
-            .child(ui::two_lines(title(&trigger), detail, palette).flex_1().min_w(px(0.)))
+            .child(
+                ui::two_lines(title(&trigger, known), detail, palette)
+                    .flex_1()
+                    .min_w(px(0.)),
+            )
             .when(asked, |row| {
                 row.child(ui::footnote("Press again to delete it.", palette))
             })
@@ -288,6 +303,22 @@ impl AddsTriggers for BotSchedules {
     }
 }
 
+/// Read the Slack channels when bot `id` has a Slack trigger, and the Linear teams when it has a Linear one, so its
+/// rows name them.
+fn read_names(bots: &mut Bots, id: &str, cx: &mut Context<Bots>) {
+    let has = |bots: &Bots, kind: TriggerKind| {
+        bots.triggers(id)
+            .ready()
+            .is_some_and(|triggers| triggers.iter().any(|trigger| trigger.kind == kind))
+    };
+    if has(bots, TriggerKind::Slack) {
+        bots.load_slack_channels(cx);
+    }
+    if has(bots, TriggerKind::Linear) {
+        bots.load_linear_teams(cx);
+    }
+}
+
 /// The icon a kind of trigger shows.
 fn kind_icon(kind: TriggerKind) -> Lucide {
     match kind {
@@ -306,6 +337,13 @@ impl Render for BotSchedules {
         let bots = self.bots.read(cx);
         let list = bots.triggers(&self.id).clone();
         let write = bots.trigger_write(&self.id).clone();
+        let channels = bots.slack_channels().ready().cloned().unwrap_or_default();
+        let teams = bots.linear_teams().ready().cloned().unwrap_or_default();
+        let known = Known {
+            every: &every,
+            channels: &channels,
+            teams: &teams,
+        };
         let head = h_flex()
             .child(div().flex_1().child(ui::label("When it runs", palette)))
             .when(self.form.is_none(), |head| head.child(add_button(self, palette, cx)));
@@ -322,7 +360,7 @@ impl Render for BotSchedules {
                     if self.form == Some(Form::Edit(group[0].id.clone())) {
                         rows.push(self.sheet.clone().into_any_element());
                     } else {
-                        rows.push(self.render_row(at, group, &every, palette, cx));
+                        rows.push(self.render_row(at, group, known, palette, cx));
                     }
                 }
                 if self.form == Some(Form::New) {

@@ -220,6 +220,7 @@ use nexus_desktop_composer::message_actions;
 use nexus_desktop_composer::message_editor;
 use nexus_desktop_composer::message_versions;
 use nexus_desktop_new_session::menu_side;
+use nexus_desktop_new_session::panel_state::PanelEvent;
 mod mic;
 mod mic_actions;
 use crate::voice::mic_view;
@@ -320,6 +321,7 @@ mod first_connection;
 mod handoff_card;
 mod held_send;
 mod pull_rollup;
+mod refused_enter;
 mod run_place;
 mod runs;
 mod search;
@@ -340,6 +342,7 @@ mod offline_strip;
 mod onboarding;
 mod queue_drag;
 use nexus_desktop_sessions::queue_hold;
+pub(crate) mod acp_review;
 mod action_card;
 mod card_input;
 mod chat_voice;
@@ -952,8 +955,10 @@ impl Workspace {
                 let changed = this.composer.edit(cx, |composer, _| {
                     let changed = picker_navigation::query_changed(&mut composer.picker.query, &query);
                     if changed {
+                        // The pane stays on the model in use when the search lists it, else the first match
+                        // (`panel_state.rs`, Searched): the next row sync puts the cursor there.
                         composer.picker.cursor = 0;
-                        composer.picker.cursor_on_open = false;
+                        composer.picker.cursor_on_open = true;
                         composer.picker.visible_rows.clear();
                         composer.picker.to_top();
                     }
@@ -1591,6 +1596,9 @@ impl Workspace {
             }
             Event::SignedIn => {
                 self.gateway.accept_sign_in();
+                if matches!(self.auth, Auth::Waiting { .. }) {
+                    self.return_from_browser(window, cx);
+                }
                 let came_from_local = self.is_local() || self.local_mode.signing_in;
                 self.discard_private_terminals(cx);
                 // Another sign-in or organization: the pages kept loaded are the last one's.
@@ -2864,30 +2872,14 @@ impl Workspace {
                 return; // Enter activates the focused local provider or model.
             }
             self.sync_model_rows(cx);
-            let panel = self.launch_panel(cx);
-            let rows = panel.rows;
-            // The agents that can't run here follow the models: the fold, then each agent while it is open. A calm
-            // panel ends with "More models" instead.
-            let missing = self.missing_panel_rows(cx);
-            let count = rows.len() + missing.len() + usize::from(panel.calm);
+            let calm = self.launch_panel(cx).calm;
+            // The panel's state machine (`panel_state.rs`): the arrows move what the pane shows and use nothing, Enter
+            // uses it and closes, and Esc goes back to the model in use before it closes.
             match key {
-                "up" | "down" => {
-                    let next = picker_navigation::step(self.composer.state(cx).picker.cursor, count, key == "down");
-                    self.composer.edit(cx, |composer, _| composer.picker.cursor = next);
-                    self.reveal_model_cursor(cx);
-                }
-                "right" if panel.calm && self.cursor_on_all_models(cx) => self.browse_all_models(cx),
-                "enter" if panel.calm && self.cursor_on_all_models(cx) => self.browse_all_models(cx),
-                "enter" => {
-                    if let Some(row) = rows.get(self.composer.state(cx).picker.cursor).cloned() {
-                        self.pick_model_row(row, window, cx);
-                    } else if let Some(row) = self.missing_at_cursor(rows.len(), &missing, cx) {
-                        self.pick_missing_row(row, window, cx);
-                    }
-                }
-                "escape" => {
-                    self.dismiss_code_model_menu(window, cx);
-                }
+                "up" | "down" => self.run_panel_event(PanelEvent::Step { down: key == "down" }, window, cx),
+                "right" if calm && self.cursor_on_all_models(cx) => self.browse_all_models(cx),
+                "enter" => self.run_panel_event(PanelEvent::Enter, window, cx),
+                "escape" => self.run_panel_event(PanelEvent::Escape, window, cx),
                 _ => return,
             }
             cx.stop_propagation();
@@ -3028,7 +3020,7 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }
-            "escape" if self.esc_stops_turn() => {
+            "escape" if self.esc_stops_turn() && !acp_review::protects_turn(self, cx) => {
                 self.stop(window, cx);
                 cx.stop_propagation();
             }
@@ -3475,6 +3467,7 @@ impl Render for Workspace {
             .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
+            .children(acp_review::window_card(self, cx).map(|card| self.dock_column().child(card)))
             .when(
                 self.overlay.person_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
                 |root| {

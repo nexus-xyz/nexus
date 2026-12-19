@@ -182,13 +182,19 @@ impl Workspace {
             runner.set_mcp_setup_target(scope, None);
             return;
         };
-        let mcp_target = (!account.org_name.is_empty()).then(|| (gateway.clone(), account.org_name.clone()));
+        let accepted = self.gateway_account_authority.as_ref().and_then(|execution| {
+            crate::windows::acp_review::canonical_account(gateway.url(), execution, cx)
+                .map(|canonical| (execution, canonical))
+        });
+        // The composer and ACP review share the same app backend.
+        let mcp_account = accepted.as_ref().map_or(&gateway, |(_, canonical)| canonical);
+        let mcp_target = (!account.org_name.is_empty()).then(|| (mcp_account.clone(), account.org_name.clone()));
         runner.set_mcp_setup_target(scope, mcp_target);
         if !self.panel
-            && let Some(execution) = &self.gateway_account_authority
+            && let Some((execution, canonical)) = accepted
         {
             let account = account.clone();
-            crate::windows::acp_review::account_read(runner, gateway.url(), scope, &account, execution, cx);
+            crate::windows::acp_review::account_read(runner, scope, &account, execution, canonical, cx);
         }
     }
 
@@ -345,6 +351,10 @@ impl Workspace {
         self.held_send_check(cx);
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
+        // The open side chat reads its own store too, rather than waiting for its two-second read.
+        if let Some(chat) = self.open_side_chat() {
+            chat.read(cx).store_changed();
+        }
         super::session_result_body::discard_revoked(self, cx);
         if self.stream_changed(cx) {
             cx.notify();

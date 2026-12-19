@@ -1156,6 +1156,7 @@ impl Workbench {
                 pinned: false,
                 worktree: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,

@@ -2997,14 +2997,21 @@ impl Workbench {
 
     /// Saves `url`, a pull request the session's agent opened from its shell (created_pulls.rs), as the session's
     /// latest: on its worktree, or on the session when it works in its project's folder. The command printed it, so
-    /// no branch is guessed. None when nothing changed: a review, or a pull request it has already. Not activity.
+    /// no branch is guessed. It is marked as one the session created (`created_pull_requests`), even when the watch
+    /// found it first. None when nothing changed: a review, or a pull request it has and created already. Not activity.
     pub fn link_created_pull_request(&self, thread_id: &str, url: &str) -> Result<Option<ThreadSummary>> {
+        self.link_shell_pull(thread_id, url, true)
+    }
+
+    /// Saves `url` as [`Workbench::link_created_pull_request`] does; marked as created only when `created`.
+    fn link_shell_pull(&self, thread_id: &str, url: &str, created: bool) -> Result<Option<ThreadSummary>> {
         let unlinked = |summary: &ThreadSummary| {
             summary
                 .worktree
                 .as_ref()
                 .is_none_or(|worktree| worktree.review.is_none())
-                && !summary.pulls().contains(&url)
+                && (!summary.pulls().contains(&url)
+                    || created && !summary.created_pulls().iter().any(|known| known == url))
         };
         if !unlinked(&self.record(thread_id)?.summary) {
             return Ok(None);
@@ -3012,9 +3019,14 @@ impl Workbench {
         let mut linked = false;
         let summary = self.change_at(thread_id, false, |record| {
             if unlinked(&record.summary) {
-                record.summary.add_pull(url);
-                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
-                record.summary.aside.settled_at = None;
+                if !record.summary.pulls().contains(&url) {
+                    record.summary.add_pull(url);
+                    // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                    record.summary.aside.settled_at = None;
+                }
+                if created {
+                    record.summary.mark_created(url);
+                }
                 linked = true;
             }
         })?;
@@ -3022,8 +3034,8 @@ impl Workbench {
     }
 
     /// Saves a pull request the session's agent merged, checked out, readied or reviewed (created_pulls_worked.rs),
-    /// as [`Workbench::link_created_pull_request`] does. A bare number is resolved with `gh pr view` in the folder the
-    /// command ran in, under a deadline. None when nothing changed.
+    /// as [`Workbench::link_created_pull_request`] does, but not as one it created. A bare number is resolved with
+    /// `gh pr view` in the folder the command ran in, under a deadline. None when nothing changed.
     pub fn link_worked_pull_request(
         &self,
         thread_id: &str,
@@ -3049,7 +3061,7 @@ impl Workbench {
                 }
             }
         };
-        self.link_created_pull_request(thread_id, &url)
+        self.link_shell_pull(thread_id, &url, false)
     }
 
     /// Saves the branches the session's agent pushed (pushed_branches.rs): the pull request watch looks up the pull
@@ -3945,6 +3957,7 @@ impl Workbench {
                 pinned: false,
                 worktree,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -4080,6 +4093,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: None,
                 changes: None,
             })
@@ -4119,6 +4133,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: Some(crate::event::Review {
                     number: review.number,
                     url: review.url,
@@ -4298,6 +4313,10 @@ impl Workbench {
         // Drain uploads only after the filesystem checks succeed. The tombstone then follows every upload.
         let sync = self.session_sync_lock(thread_id);
         let _sync = sync.lock().await;
+        // Under its message gate no new message lands: each waiting one bounces, then its rows go with the session.
+        let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
+        let _gate = gate.lock().await;
+        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
@@ -4431,6 +4450,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review,
                 changes: None,
             })
@@ -4481,6 +4501,7 @@ impl Workbench {
                 pinned: false,
                 worktree: Some(worktree),
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -6678,6 +6699,13 @@ impl Workbench {
                 return Err(linked::inbox::BUSY.into());
             }
             self.settle(&thread_id).await?;
+        }
+        // The session keeps the account this run speaks for, so other sessions of that account still reach it once the
+        // run ends (`linked::messages`). A failed write keeps the account saved before, or none.
+        if let Some(identity) = &live.identity
+            && let Err(error) = self.store().set_owner_identity(&thread_id, identity)
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         let prompt_counts = match &first {
             Say::User { text, images } | Say::Steer { text, images, .. } => {
@@ -9449,7 +9477,8 @@ impl Workbench {
 
     fn on_archived(&self, summary: &ThreadSummary) {
         // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
-        self.expire_inbox_of(&summary.id);
+        self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived);
+        self.forget_held_end(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::archived(summary));
