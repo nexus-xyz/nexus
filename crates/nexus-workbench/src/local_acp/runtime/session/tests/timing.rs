@@ -152,8 +152,22 @@ async fn force_stop_kills_a_peer_that_registers_after_the_deadline() {
         .expect("finish the late launch")
         .expect("launch task completes")
         .expect("register the late peer");
+    // The late peer can be killed before Python writes its startup trace.
+    let pid = fixture
+        .trace()
+        .iter()
+        .find_map(|row| row["pid"].as_u64())
+        .unwrap_or_else(|| u64::from(process.control.spawned_pid));
+    let pid = PathBuf::from("/proc").join(pid.to_string());
     timeout(Duration::from_secs(5), process.wait())
         .await
         .expect("reap the late peer")
         .expect_err("the late peer is killed");
+    timeout(Duration::from_secs(5), async {
+        while pid.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the late peer's process ID disappears");
 }

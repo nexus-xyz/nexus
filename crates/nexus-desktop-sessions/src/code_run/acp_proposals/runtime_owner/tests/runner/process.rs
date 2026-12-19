@@ -7,9 +7,40 @@ use super::*;
 struct Peer {
     process: LocalProcess,
     pid: PathBuf,
+    trace: PathBuf,
 }
 
 impl Peer {
+    async fn start_descendant(&mut self) -> PathBuf {
+        self.process
+            .prompt("descendant".into())
+            .expect("start the peer's descendant");
+        timeout(LIMIT, async {
+            while !matches!(
+                self.process
+                    .events()
+                    .recv()
+                    .await
+                    .expect("receive the descendant turn's output"),
+                LocalEvent::Delta { .. }
+            ) {}
+        })
+        .await
+        .expect("the descendant turn starts");
+
+        let trace = std::fs::read_to_string(&self.trace).expect("read the descendant trace");
+        let pid = trace
+            .lines()
+            .find_map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("read a peer trace record")["descendant"]
+                    .as_u64()
+            })
+            .expect("traced descendant PID");
+        let path = PathBuf::from("/proc").join(pid.to_string());
+        assert!(path.exists(), "the descendant must be running before shutdown");
+        path
+    }
+
     async fn stopped(&self, deadline: Duration) {
         timeout(deadline, self.process.wait())
             .await
@@ -95,12 +126,12 @@ impl RunnerFixture {
         .await
         .expect("peer becomes ready");
 
-        let trace = std::fs::read_to_string(trace).expect("read the peer trace");
-        let first: serde_json::Value = serde_json::from_str(trace.lines().next().expect("first peer trace record"))
+        let contents = std::fs::read_to_string(&trace).expect("read the peer trace");
+        let first: serde_json::Value = serde_json::from_str(contents.lines().next().expect("first peer trace record"))
             .expect("parse the peer's startup record");
         let pid = PathBuf::from("/proc").join(first["pid"].as_u64().expect("peer PID").to_string());
         assert!(pid.exists(), "the peer must be running before withdrawal");
-        Peer { process, pid }
+        Peer { process, pid, trace }
     }
 }
 
@@ -133,12 +164,20 @@ async fn changing_scope_stops_the_peer() {
 async fn shutting_down_drains_the_peer() {
     let fixture = RunnerFixture::new();
     fixture.bind().await;
-    let peer = fixture.launch_peer(false).await;
+    let mut peer = fixture.launch_peer(false).await;
+    let descendant = peer.start_descendant().await;
 
     tokio::task::block_in_place(|| fixture.runner.shutdown());
     assert!(!peer.pid.exists(), "shutdown returned before reaping the peer");
     fixture.assert_unbound();
     peer.stopped(LIMIT).await;
+    timeout(LIMIT, async {
+        while descendant.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("shutdown stops the descendant with its peer");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
