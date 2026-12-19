@@ -2,7 +2,7 @@
 //! a person's plan, its name, the person's own budget as the usage popover says it, and this computer's Claude logins
 //! as New session's gauge lists them, each with its state on Cloud (`cloud_ready.rs`) and its usage. It also reads one
 //! login's limits as the usage popover shows them, reads plans and the cloud setup again, asks for a login's cloud
-//! approval (`cloud_start_account::hold`), and opens Settings.
+//! approval (`cloud_start_account::hold`), opens Settings, and opens a run's session (History).
 //! Its message box and strip read the window's dictation, model catalog and stash too ([`composer_links`]).
 //! The page reads these when it draws, so the workspace does not push them.
 
@@ -62,6 +62,7 @@ pub(super) fn links(workspace: WeakEntity<Workspace>) -> PayLinks {
     let read = workspace.clone();
     let refresh = workspace.clone();
     let set_up = workspace.clone();
+    let session = workspace.clone();
     PayLinks {
         facts: Rc::new(move |cx: &App| {
             read.upgrade()
@@ -93,6 +94,9 @@ pub(super) fn links(workspace: WeakEntity<Workspace>) -> PayLinks {
             if let Err(error) = held {
                 eprintln!("nexus-desktop-gpui: bot gauge: {error}");
             }
+        }),
+        open_session: Rc::new(move |id, window, cx| {
+            let _ = session.update(cx, |this, cx| this.open_cloud_session(&id, window, cx));
         }),
     }
 }
