@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [thin, nolto, cgu256]
+        variant: [thin, nolto, nolto-unpacked]
     runs-on: macos-26
     timeout-minutes: 150
     env:
@@ -33,7 +33,7 @@ jobs:
         run: |
           case "$VARIANT" in
             nolto) export CARGO_PROFILE_DIST_LTO=false ;;
-            cgu256) export CARGO_PROFILE_DIST_CODEGEN_UNITS=256 ;;
+            nolto-unpacked) export CARGO_PROFILE_DIST_LTO=false CARGO_PROFILE_DIST_SPLIT_DEBUGINFO=unpacked ;;
           esac
           # -Z time-passes on the app's own crate only, so the dependency builds are unchanged.
           wrapper="$RUNNER_TEMP/rustc-wrapper"
@@ -46,6 +46,13 @@ jobs:
           start=$(date +%s)
           cargo build --profile dist --locked --bins --timings 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -v '^time:' 
           echo "TOTAL $(( ($(date +%s) - start) / 60 )) min"
+          if [[ "$VARIANT" == nolto-unpacked ]]; then
+            s=$(date +%s); dsymutil target/dist/nexus-desktop-gpui -o "$RUNNER_TEMP/app.dSYM"; echo "DSYMUTIL $(( $(date +%s) - s )) s"
+          fi
+          for b in nexus-desktop-gpui nexus-desktop-gpui-helper; do
+            echo "SIZE $b $(stat -f %z target/dist/$b) xz=$(xz -6 -T0 -c target/dist/$b | wc -c)"
+            echo "STRIPPED $b $(strip -S -o - target/dist/$b | xz -6 -T0 -c | wc -c)"
+          done 2>&1 | tee -a "$RUNNER_TEMP/build.log"
       - name: Report
         if: always()
         run: |
@@ -53,7 +60,7 @@ jobs:
             echo "## ${{ matrix.variant }}"
             echo '```'
             grep -E '^time:' "$RUNNER_TEMP/build.log" | sort -k2 -n | awk '$2+0 >= 5' || true
-            grep -E 'Finished|TOTAL' "$RUNNER_TEMP/build.log" || true
+            grep -E 'Finished|TOTAL|SIZE|STRIPPED|DSYMUTIL' "$RUNNER_TEMP/build.log" || true
             tail -n 200 "$RUNNER_TEMP/mem.log" | awk 'NR % 5 == 0'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
