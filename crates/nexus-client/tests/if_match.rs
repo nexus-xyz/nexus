@@ -61,16 +61,20 @@ async fn serve() -> String {
         .route("/v1/chat/sessions/s1/messages", axum::routing::post(message))
         .with_state(Arc::new(AtomicU64::new(1)));
     let app = Router::new()
-        .route("/v1/orgs/settings", get(read).put(edit))
+        .route(PATH, get(read).put(edit))
         .with_state(Arc::new(AtomicU64::new(1)))
         .merge(session);
+    listen(app).await
+}
+
+async fn listen(app: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
     tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
     url
 }
 
-const PATH: &str = "/v1/orgs/settings";
+const PATH: &str = nexus_client::team::ORG_SETTINGS;
 const SESSION: &str = "/v1/chat/sessions/s1";
 
 #[tokio::test]
@@ -124,4 +128,253 @@ fn the_blocking_client_carries_it_too() {
     let refused = call(mine.clone()).join().expect("join").expect_err("stale");
     assert!(refused.is_version_mismatch(), "{refused:?}");
     assert_eq!(call(mine).join().expect("join").expect("after a reload")["version"], 4);
+}
+
+#[tokio::test]
+async fn reloading_settings_after_a_412_reads_the_new_version() {
+    let url = serve().await;
+    // Clients without a key have separate caches. The other edit cannot clear mine.
+    let mine = Client::new(ClientOptions::new(&url));
+    let theirs = Client::new(ClientOptions::new(&url));
+    assert_eq!(mine.get(PATH).await.expect("settings")["version"], 1);
+    assert_eq!(theirs.put(PATH, json!({})).await.expect("other edit")["version"], 2);
+    let error = mine.put(PATH, json!({})).await.expect_err("stale edit");
+    assert!(error.is_version_mismatch(), "{error:?}");
+    assert_eq!(mine.get(PATH).await.expect("reload")["version"], 2);
+    assert_eq!(
+        mine.put(PATH, json!({})).await.expect("edit after reload")["version"],
+        3
+    );
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_reload_after_a_412_reads_the_new_version() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let url = runtime.block_on(serve());
+    let mine = nexus_client::blocking::Client::new(ClientOptions::new(&url));
+    let theirs = nexus_client::blocking::Client::new(ClientOptions::new(&url));
+    assert_eq!(mine.get(PATH).expect("settings")["version"], 1);
+    assert_eq!(theirs.put(PATH, json!({})).expect("other edit")["version"], 2);
+    assert!(mine.put(PATH, json!({})).expect_err("stale").is_version_mismatch());
+    assert_eq!(mine.get(PATH).expect("reload")["version"], 2);
+}
+
+type SeenRequests = Arc<std::sync::Mutex<Vec<(&'static str, Option<String>, u16)>>>;
+
+fn if_match_of(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+/// Return a client whose GET captured version 1 and arrived after a 412, plus the recorded requests.
+async fn read_across_conflict() -> (Client, SeenRequests) {
+    use tokio::sync::Notify;
+
+    let version = Arc::new(AtomicU64::new(1));
+    let seen: SeenRequests = Arc::default();
+    let captured = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (ready, resume, seen_get, seen_put) = (captured.clone(), release.clone(), seen.clone(), seen.clone());
+    let get_handler = move |state: State<Arc<AtomicU64>>, headers: HeaderMap| {
+        let (ready, resume, seen) = (ready.clone(), resume.clone(), seen_get.clone());
+        async move {
+            let snapshot = read(state).await;
+            seen.lock()
+                .expect("seen requests")
+                .push(("GET", if_match_of(&headers), snapshot.status().as_u16()));
+            if snapshot.headers()[header::ETAG] == etag(1) {
+                ready.notify_one();
+                resume.notified().await;
+            }
+            snapshot
+        }
+    };
+    let put_handler = move |state: State<Arc<AtomicU64>>, headers: HeaderMap| {
+        let seen = seen_put.clone();
+        async move {
+            let header = if_match_of(&headers);
+            let answer = edit(state, headers).await;
+            seen.lock()
+                .expect("seen requests")
+                .push(("PUT", header, answer.status().as_u16()));
+            answer
+        }
+    };
+    let app = Router::new()
+        .route(PATH, get(get_handler).put(put_handler))
+        .with_state(version.clone());
+    let client = Client::new(ClientOptions::new(&listen(app).await));
+    let edit = async {
+        captured.notified().await;
+        version.store(2, Ordering::SeqCst);
+        // Supply If-Match so the edit needs no preliminary GET.
+        let stale = [("if-match".to_string(), etag(1))];
+        let conflict = client
+            .exchange(nexus_client::Method::PUT, PATH, &stale, None)
+            .await
+            .expect("edit");
+        assert_eq!(conflict.status, 412);
+        release.notify_one();
+    };
+    let (old, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(client.get(PATH), edit)
+    })
+    .await
+    .expect("the edit can finish while the GET waits");
+    assert_eq!(old.expect("delayed GET")["version"], 1);
+    assert_eq!(
+        *seen.lock().expect("seen requests"),
+        vec![("GET", None, 200), ("PUT", Some(etag(1)), 412)]
+    );
+    (client, seen)
+}
+
+#[tokio::test]
+async fn a_delayed_settings_response_cannot_poison_a_reload_after_conflict() {
+    let (client, seen) = read_across_conflict().await;
+    assert_eq!(client.get(PATH).await.expect("reload after delayed GET")["version"], 2);
+    assert_eq!(
+        client.put(PATH, json!({})).await.expect("edit after reload")["version"],
+        3
+    );
+    assert_eq!(
+        *seen.lock().expect("seen requests"),
+        vec![
+            ("GET", None, 200),
+            ("PUT", Some(etag(1)), 412),
+            ("GET", None, 200),
+            ("PUT", Some(etag(2)), 200),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_edit_without_reloading_uses_the_delayed_reads_version() {
+    let (client, seen) = read_across_conflict().await;
+    let error = client.put(PATH, json!({})).await.expect_err("still editing version 1");
+    assert!(error.is_version_mismatch(), "{error:?}");
+    assert_eq!(
+        *seen.lock().expect("seen requests"),
+        vec![
+            ("GET", None, 200),
+            ("PUT", Some(etag(1)), 412),
+            ("PUT", Some(etag(1)), 412),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_delayed_shared_read_keeps_its_etag_across_another_clients_412() {
+    use tokio::sync::Notify;
+
+    let state = Arc::new(std::sync::Mutex::new((
+        1_u64,
+        json!({ "artifacts.external.domains": { "allow": ["acme.com"], "deny": [] } }),
+    )));
+    let seen: SeenRequests = Arc::default();
+    let captured = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (get_state, put_state) = (state.clone(), state.clone());
+    let (ready, resume, seen_get, seen_put) = (captured.clone(), release.clone(), seen.clone(), seen.clone());
+    let get_handler = move |headers: HeaderMap| {
+        let (state, ready, resume, seen) = (get_state.clone(), ready.clone(), resume.clone(), seen_get.clone());
+        async move {
+            let (version, body) = state.lock().expect("state").clone();
+            seen.lock()
+                .expect("seen requests")
+                .push(("GET", if_match_of(&headers), 200));
+            if version == 1 {
+                ready.notify_one();
+                resume.notified().await;
+            }
+            ([(header::ETAG, etag(version))], axum::Json(body)).into_response()
+        }
+    };
+    let put_handler = move |headers: HeaderMap, axum::Json(patch): axum::Json<serde_json::Value>| {
+        let (state, seen) = (put_state.clone(), seen_put.clone());
+        async move {
+            let sent = if_match_of(&headers);
+            let mut guard = state.lock().expect("state");
+            if sent.as_deref() != Some(etag(guard.0).as_str()) {
+                seen.lock().expect("seen requests").push(("PUT", sent, 412));
+                let error = json!({ "error": { "message": "it changed", "code": "version_mismatch" } });
+                return (
+                    StatusCode::PRECONDITION_FAILED,
+                    [(header::ETAG, etag(guard.0))],
+                    axum::Json(error),
+                )
+                    .into_response();
+            }
+            if let (Some(current), Some(extra)) = (guard.1.as_object_mut(), patch.as_object()) {
+                for (key, value) in extra {
+                    current.insert(key.clone(), value.clone());
+                }
+            }
+            guard.0 += 1;
+            seen.lock().expect("seen requests").push(("PUT", sent, 200));
+            ([(header::ETAG, etag(guard.0))], axum::Json(guard.1.clone())).into_response()
+        }
+    };
+    let url = listen(Router::new().route(PATH, get(get_handler).put(put_handler))).await;
+    let mut options = ClientOptions::new(&url);
+    options.api_key = Some("nx_shared_conflict_test".to_string());
+    // Two clients with the same credential share `SharedReads` and keep separate `Etags`.
+    let reader = Client::new(options.clone());
+    let peer = Client::new(options);
+    let peer_conflict = async {
+        captured.notified().await;
+        *state.lock().expect("state") = (
+            2,
+            json!({ "artifacts.external.domains": { "allow": ["acme.com"], "deny": ["blocked.example"] } }),
+        );
+        let stale = [("if-match".to_string(), etag(1))];
+        let conflict = peer
+            .exchange(
+                nexus_client::Method::PUT,
+                PATH,
+                &stale,
+                Some(bytes::Bytes::from_static(b"{}")),
+            )
+            .await
+            .expect("peer edit");
+        assert_eq!(conflict.status, 412);
+        release.notify_one();
+    };
+    let (old, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(reader.get(PATH), peer_conflict)
+    })
+    .await
+    .expect("peer 412 finishes while reader waits");
+    let old = old.expect("delayed shared GET");
+    assert_eq!(old["artifacts.external.domains"]["deny"], json!([]));
+
+    // Editing `allow` from the delayed v1 snapshot keeps `deny: []`, matching `general.rs`.
+    let stale_body = json!({
+        "artifacts.external.domains": {
+            "allow": ["acme.com", "example.org"],
+            "deny": old["artifacts.external.domains"]["deny"],
+        }
+    });
+    let error = reader
+        .put(PATH, stale_body)
+        .await
+        .expect_err("stale edit based on delayed v1 must not silently overwrite deny");
+    assert!(error.is_version_mismatch(), "{error:?}");
+    let (version, current) = state.lock().expect("state").clone();
+    assert_eq!(version, 2);
+    assert_eq!(
+        current["artifacts.external.domains"]["deny"],
+        json!(["blocked.example"])
+    );
+    assert_eq!(
+        *seen.lock().expect("seen requests"),
+        vec![
+            ("GET", None, 200),
+            ("PUT", Some(etag(1)), 412),
+            ("PUT", Some(etag(1)), 412),
+        ]
+    );
 }

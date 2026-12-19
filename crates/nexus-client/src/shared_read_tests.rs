@@ -51,9 +51,11 @@ async fn a_failed_read_is_not_kept_and_a_write_drops_the_answer() {
     shared.read(SETTINGS, || counted(&sent, 503)).await;
     shared.read(SETTINGS, || counted(&sent, 200)).await;
     assert_eq!(sent.load(Ordering::SeqCst), 2, "a 503 is read again");
-    shared.wrote(SETTINGS, 409);
-    shared.read(SETTINGS, || counted(&sent, 200)).await;
-    assert_eq!(sent.load(Ordering::SeqCst), 2, "a refused write changes nothing");
+    for status in [403, 409, 503] {
+        shared.wrote(SETTINGS, status);
+        shared.read(SETTINGS, || counted(&sent, 200)).await;
+        assert_eq!(sent.load(Ordering::SeqCst), 2, "a {status} keeps the cached answer");
+    }
     shared.wrote(SETTINGS, 200);
     shared.read(SETTINGS, || counted(&sent, 200)).await;
     assert_eq!(sent.load(Ordering::SeqCst), 3, "a saved change is read fresh");
@@ -101,4 +103,42 @@ async fn clients_that_send_other_headers_do_not_share() {
 #[test]
 fn the_shared_settings_stand_at_most_half_a_minute() {
     assert!(stands(SETTINGS).is_some_and(|time| time <= Duration::from_secs(30)));
+}
+
+#[tokio::test]
+async fn a_settings_read_started_before_a_412_cannot_supply_the_next_reload() {
+    let shared = SharedReads::default();
+    let writer = shared.clone();
+    let old = shared
+        .read(SETTINGS, || async {
+            let snapshot = answer(200, "old");
+            writer.wrote(SETTINGS, 412);
+            Ok::<_, ()>(snapshot)
+        })
+        .await;
+    assert_eq!(old.expect("shared").expect("first read").body, "old");
+    let reload = shared
+        .read(SETTINGS, || async { Ok::<_, ()>(answer(200, "new")) })
+        .await;
+    assert_eq!(reload.expect("shared").expect("reload").body, "new");
+}
+
+#[tokio::test]
+async fn a_412_triggers_one_reload_for_the_same_credential_and_path() {
+    let sent = AtomicUsize::new(0);
+    let base = "http://shared.test:6";
+    let reader = SharedReads::of(base, Some("nx_one"), &[]);
+    let writer = SharedReads::of(base, Some("nx_one"), &[]);
+    let other = SharedReads::of(base, Some("nx_two"), &[]);
+    reader.read(SETTINGS, || counted(&sent, 200)).await;
+
+    other.wrote(SETTINGS, 412);
+    writer.wrote(crate::devices::DEVICES, 412);
+    reader.read(SETTINGS, || counted(&sent, 200)).await;
+    assert_eq!(sent.load(Ordering::SeqCst), 1, "unrelated conflicts keep the answer");
+
+    writer.wrote(SETTINGS, 412);
+    let reloads = (0..8).map(|_| reader.read(SETTINGS, || counted(&sent, 200)));
+    futures::future::join_all(reloads).await;
+    assert_eq!(sent.load(Ordering::SeqCst), 2, "all callers share one new GET");
 }

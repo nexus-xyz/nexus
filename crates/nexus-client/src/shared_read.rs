@@ -4,8 +4,8 @@
 //!
 //! A path listed in [`SHARED`] is read once for every client of the same credential on the same Gateway in this process.
 //! The answer stands for the path's time. Callers that ask while a read is out wait for it, instead of sending their
-//! own. A successful write to the path through any of those clients drops the answer, so the next read is fresh.
-//! A failed read is not kept: the next caller reads again.
+//! own. A successful write or a write that returns 412 drops the shared answer for that path.
+//! A read already in flight still returns its answer to its caller. The cache skips that answer and failed reads.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -25,23 +25,29 @@ fn stands(path: &str) -> Option<Duration> {
     SHARED.iter().find(|(shared, _)| *shared == path).map(|(_, time)| *time)
 }
 
+/// Whether a write answering `status` drops the shared answer: a success changed the resource, and a 412 means the
+/// caller's version is stale.
+fn invalidates(status: u16) -> bool {
+    (200..300).contains(&status) || status == 412
+}
+
 /// One shared path of one credential: the answer kept, and the one read out at a time.
 #[derive(Debug, Default)]
 struct Slot {
     /// Held while a read is out: a second caller waits for it.
     reading: tokio::sync::Mutex<()>,
-    /// The last answer, when it was read, and the writes counted before the read began.
-    kept: Mutex<Option<(Instant, u64, Exchange)>>,
-    /// Successful writes to the path. An answer read across one is not kept.
-    writes: AtomicU64,
+    /// The time of the last read and its answer.
+    kept: Mutex<Option<(Instant, Exchange)>>,
+    /// Each successful write or 412 invalidates reads in flight.
+    generation: AtomicU64,
 }
 
 impl Slot {
     fn fresh(&self, time: Duration) -> Option<Exchange> {
         let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
         kept.as_ref()
-            .filter(|(at, writes, _)| at.elapsed() < time && *writes == self.writes.load(Ordering::SeqCst))
-            .map(|(_, _, answer)| answer.clone())
+            .filter(|(at, _)| at.elapsed() < time)
+            .map(|(_, answer)| answer.clone())
     }
 }
 
@@ -95,24 +101,29 @@ impl SharedReads {
         if let Some(answer) = slot.fresh(time) {
             return Some(Ok(answer));
         }
-        let writes = slot.writes.load(Ordering::SeqCst);
+        let generation = slot.generation.load(Ordering::SeqCst);
         let answer = read().await;
         if let Ok(exchange) = &answer
             && (200..300).contains(&exchange.status)
         {
-            *slot.kept.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), writes, exchange.clone()));
+            // Check under the same lock that invalidates the answer in `wrote`.
+            let mut kept = slot.kept.lock().unwrap_or_else(|p| p.into_inner());
+            if generation == slot.generation.load(Ordering::SeqCst) {
+                *kept = Some((Instant::now(), exchange.clone()));
+            }
         }
         Some(answer)
     }
 
-    /// A write to `path` answered `status`: a success drops the shared answer, so the next read is fresh.
+    /// A successful write changes the resource. A 412 means the caller's version is stale.
     pub(crate) fn wrote(&self, path: &str, status: u16) {
-        if stands(path).is_none() || !(200..300).contains(&status) {
+        if stands(path).is_none() || !invalidates(status) {
             return;
         }
         let slot = self.slot(path);
-        slot.writes.fetch_add(1, Ordering::SeqCst);
-        *slot.kept.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let mut kept = slot.kept.lock().unwrap_or_else(|p| p.into_inner());
+        slot.generation.fetch_add(1, Ordering::SeqCst);
+        *kept = None;
     }
 }
 
