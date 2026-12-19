@@ -223,6 +223,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_code_control_set",
     "wb_same_network_set",
     "wb_remote_control_answer",
+    "wb_controller_answer",
     "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
@@ -776,6 +777,16 @@ struct SendArgs {
     message_id: Option<String>,
 }
 
+/// `wb_session_reach`: whether `nexus sessions send` from session `from`'s agent, with its run's send token, would
+/// reach each of `thread_ids` ([`Workbench::reach_as_session`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReachArgs {
+    pub from: String,
+    pub token: String,
+    pub thread_ids: Vec<String>,
+}
+
 /// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's send token
 /// ([`Workbench::send_as_session`]).
 #[derive(Deserialize)]
@@ -1039,6 +1050,16 @@ impl Api {
                 }
                 let answer: Answer = args_of(name, args)?;
                 json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
+            }
+            "wb_controller_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    device_id: String,
+                    answer: crate::session_sync::control_ask::ControllerAnswer,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.answer_controller(a.device_id, a.answer).await)
             }
             "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
@@ -1393,6 +1414,7 @@ impl Api {
             }
             "wb_send" | "wb_send_files" => json(self.send_once(args_of(name, args)?).await),
             "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
+            "wb_session_reach" => json(Ok(self.session_reach(args_of(name, args)?))),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
             "wb_attachment_cancel" => {
                 #[derive(Deserialize)]
@@ -2832,6 +2854,15 @@ impl Api {
         Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
     }
 
+    /// `wb_session_reach`: each of `thread_ids` with `ok` or the refusal a send from session `from` would give.
+    pub fn session_reach(&self, args: SessionReachArgs) -> serde_json::Map<String, serde_json::Value> {
+        let reach = self.wb.reach_as_session(&args.from, &args.token, &args.thread_ids);
+        args.thread_ids
+            .into_iter()
+            .zip(reach.into_iter().map(Into::into))
+            .collect()
+    }
+
     /// [`Api::send_files`], `queued`: the message waits for the running turn to end, editable and cancellable, rather
     /// than joining it ([`Workbench::send_message_as`]).
     pub async fn send_files_as(
@@ -2930,6 +2961,17 @@ impl Api {
     ) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
+    }
+
+    /// The person's answer about a device that controls, or asks to control, this computer
+    /// ([`crate::session_sync::control_ask`]).
+    pub async fn answer_controller(
+        &self,
+        device_id: String,
+        answer: crate::session_sync::control_ask::ControllerAnswer,
+    ) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.answer_controller(&device_id, answer)).await
     }
 
     /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes
