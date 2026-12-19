@@ -1409,10 +1409,12 @@ impl CodeRunner {
 
     fn apply_scope(&self, scope: &str) {
         self.host.mcp_setup.leave_other_scope(scope);
+        let workbench = self.api.workbench();
         let Some(hidden_drafts) = self.host.swap_draft_scope(scope, || self.clear_acp_proposal_account()) else {
+            workbench.refresh_scope_context();
             return;
         };
-        self.api.workbench().set_scope(scope);
+        workbench.set_scope(scope);
         if hidden_drafts {
             self.host.stream_changed();
         }

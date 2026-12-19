@@ -2593,14 +2593,33 @@ impl Workbench {
     }
 
     pub fn set_scope(&self, scope: &str) {
+        self.apply_scope_context(Some(scope));
+    }
+
+    /// Refresh credentials and saved-provider admission within the current scope.
+    pub fn refresh_scope_context(&self) {
+        self.apply_scope_context(None);
+    }
+
+    fn apply_scope_context(&self, updated_scope: Option<&str>) {
+        let current;
+        let scope = match updated_scope {
+            Some(scope) => scope,
+            None => {
+                current = self.config().scope;
+                &current
+            }
+        };
         self.inner
             .terminals
             .context(scope, self.inner.host.session_choice_identity());
-        self.inner
-            .config
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .scope = scope.to_string();
+        if let Some(scope) = updated_scope {
+            self.inner
+                .config
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .scope = scope.to_string();
+        }
         if !SessionScope::decode(scope).is_local() {
             for (_, live) in self.all_live().into_iter().filter(|(_, live)| live.saved_provider) {
                 self.stop_live(&live, StopReason::Stop, None);
