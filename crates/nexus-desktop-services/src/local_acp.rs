@@ -1,6 +1,6 @@
 //! Desktop-owned identity and process protection for local ACP.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub fn person_id(id: &str) -> Uuid {
@@ -16,25 +16,19 @@ pub fn person_id(id: &str) -> Uuid {
 
 const IDENTITY_ERROR: &str = "The local ACP installation identity is unavailable.";
 
-pub fn installation(dir: &Path) -> Result<Uuid, String> {
+pub fn installation(data: &Path) -> Result<Uuid, String> {
+    installation_in(&installation_dir(data, true)?)
+}
+
+fn installation_in(dir: &Path) -> Result<Uuid, String> {
     use std::io::Write as _;
-    #[cfg(target_os = "linux")]
-    {
-        if let Err(error) = std::fs::symlink_metadata(dir)
-            && error.kind() == std::io::ErrorKind::NotFound
-        {
-            nexus_client::config::create_private_dir(dir).map_err(|_| IDENTITY_ERROR)?;
-        }
-        check_installation_dir(dir)?;
-    }
+    check_private_dir(dir, true)?;
     let path = dir.join("installation");
     match read_id(dir) {
         Ok(id) => return Ok(id),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(IDENTITY_ERROR.into()),
     }
-    #[cfg(not(target_os = "linux"))]
-    nexus_client::config::create_private_dir(dir).map_err(|_| IDENTITY_ERROR)?;
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| IDENTITY_ERROR)?;
     let id = Uuid::new_v4();
     write!(file, "{id}").map_err(|_| IDENTITY_ERROR)?;
@@ -49,10 +43,22 @@ pub fn installation(dir: &Path) -> Result<Uuid, String> {
 }
 
 /// Verify the current identity without recreating missing installation data.
-pub fn current_installation(dir: &Path) -> Result<Uuid, String> {
-    #[cfg(target_os = "linux")]
-    check_installation_dir(dir)?;
-    read_id(dir).map_err(|_| IDENTITY_ERROR.into())
+pub fn current_installation(data: &Path) -> Result<Uuid, String> {
+    let dir = installation_dir(data, false)?;
+    check_private_dir(&dir, false)?;
+    read_id(&dir).map_err(|_| IDENTITY_ERROR.into())
+}
+
+fn installation_dir(data: &Path, create: bool) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+
+    let data = data.canonicalize().map_err(|_| IDENTITY_ERROR)?;
+    let registry = crate::paths::local_acp_dir().ok_or(IDENTITY_ERROR)?;
+    check_registry_dir(&registry, create)?;
+    // Hash the path bytes so distinct non-UTF-8 names keep distinct identities.
+    let hash = Sha256::digest(data.as_os_str().as_encoded_bytes());
+    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(registry.join(hex))
 }
 
 fn read_id(dir: &Path) -> std::io::Result<Uuid> {
@@ -77,10 +83,59 @@ fn read_id(dir: &Path) -> std::io::Result<Uuid> {
         .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
 }
 
-#[cfg(target_os = "linux")]
-fn check_installation_dir(dir: &Path) -> Result<(), String> {
-    let metadata = std::fs::symlink_metadata(dir).map_err(|_| IDENTITY_ERROR)?;
-    if !metadata.is_dir() || !owner_only(&metadata) {
+fn check_registry_dir(dir: &Path, create: bool) -> Result<(), String> {
+    let nexus = dir.parent().ok_or(IDENTITY_ERROR)?;
+    let home = nexus.parent().ok_or(IDENTITY_ERROR)?;
+    if !std::fs::symlink_metadata(home).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(IDENTITY_ERROR.into());
+    }
+
+    let metadata = directory(nexus, create).map_err(|_| IDENTITY_ERROR)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid reads the process identity and does not use any pointers.
+        let user = unsafe { libc::geteuid() };
+        if metadata.uid() != user || metadata.mode() & 0o022 != 0 {
+            return Err(IDENTITY_ERROR.into());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = metadata;
+
+    check_private_dir(dir, create)
+}
+
+fn directory(dir: &Path, create: bool) -> std::io::Result<std::fs::Metadata> {
+    use std::io::ErrorKind;
+
+    let metadata = match std::fs::symlink_metadata(dir) {
+        Err(error) if create && error.kind() == ErrorKind::NotFound => {
+            #[cfg(unix)]
+            let result = {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(dir)
+            };
+            #[cfg(not(unix))]
+            let result = std::fs::create_dir(dir);
+            match result {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            std::fs::symlink_metadata(dir)?
+        }
+        result => result?,
+    };
+    if !metadata.is_dir() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(metadata)
+}
+
+fn check_private_dir(dir: &Path, create: bool) -> Result<(), String> {
+    let metadata = directory(dir, create).map_err(|_| IDENTITY_ERROR)?;
+    if !owner_only(&metadata) {
         return Err(format!(
             "Use a directory owned by your account with no group or other access at {}.",
             dir.display()
@@ -104,22 +159,23 @@ fn owner_only(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
-/// Refuse a registry path redirected outside the private installation directory.
-pub fn profile_database(dir: &Path) -> Result<std::path::PathBuf, &'static str> {
-    profile_database_path(dir, true)
+const DATABASE_ERROR: &str = "The local ACP profile database is unavailable.";
+
+pub fn profile_database() -> Result<PathBuf, &'static str> {
+    profile_database_path(&crate::paths::local_acp_dir().ok_or(DATABASE_ERROR)?, true)
 }
 
-pub fn existing_profile_database(dir: &Path) -> Result<std::path::PathBuf, &'static str> {
-    profile_database_path(dir, false)
+pub fn existing_profile_database() -> Result<PathBuf, &'static str> {
+    profile_database_path(&crate::paths::local_acp_dir().ok_or(DATABASE_ERROR)?, false)
 }
 
-fn profile_database_path(dir: &Path, create: bool) -> Result<std::path::PathBuf, &'static str> {
-    const ERROR: &str = "The local ACP profile database is unavailable.";
+/// Refuse a registry path redirected outside the sandbox's closed folder.
+fn profile_database_path(dir: &Path, create: bool) -> Result<PathBuf, &'static str> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-        check_installation_dir(dir).map_err(|_| ERROR)?;
+        check_registry_dir(dir, create).map_err(|_| DATABASE_ERROR)?;
         let path = dir.join("profiles.sqlite3");
         if create {
             match std::fs::OpenOptions::new()
@@ -130,7 +186,7 @@ fn profile_database_path(dir: &Path, create: bool) -> Result<std::path::PathBuf,
             {
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err(ERROR),
+                Err(_) => return Err(DATABASE_ERROR),
             }
         }
         // SAFETY: geteuid reads the process identity and does not use any pointers.
@@ -148,7 +204,7 @@ fn profile_database_path(dir: &Path, create: bool) -> Result<std::path::PathBuf,
                         && metadata.nlink() == 1
                         && metadata.mode() & 0o022 == 0 => {}
                 Err(error) if name != "profiles.sqlite3" && error.kind() == std::io::ErrorKind::NotFound => {}
-                Ok(_) | Err(_) => return Err(ERROR),
+                Ok(_) | Err(_) => return Err(DATABASE_ERROR),
             }
         }
         Ok(path)
@@ -156,7 +212,7 @@ fn profile_database_path(dir: &Path, create: bool) -> Result<std::path::PathBuf,
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (dir, create);
-        Err(ERROR)
+        Err(DATABASE_ERROR)
     }
 }
 
@@ -198,106 +254,6 @@ pub(super) fn prepare_cli_config() -> Option<nexus_desktop_core::agent_cli_confi
         .and_then(agent_cli_config::EmptyConfig::prepare)
 }
 
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn installation_checks_directory_privacy_before_reading_the_saved_id() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
-    let root = tempfile::tempdir().expect("local ACP parent");
-    let dir = root.path().join("local-acp");
-    let id = installation(&dir).expect("create the installation in a private directory");
-    assert_eq!(
-        std::fs::metadata(&dir)
-            .expect("read directory mode")
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
-    assert_eq!(
-        installation(&dir).expect("read the existing ID in the private directory"),
-        id
-    );
-
-    let link = root.path().join("link");
-    symlink(&dir, &link).expect("link to the private directory");
-    assert!(installation(&link).is_err());
-
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
-        .expect("make the existing directory permissive");
-    let error = installation(&dir).expect_err("refuse the existing ID in a permissive directory");
-    assert!(error.contains("no group or other access"), "{error}");
-    assert_eq!(
-        std::fs::metadata(&dir)
-            .expect("read directory mode")
-            .permissions()
-            .mode()
-            & 0o777,
-        0o755
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("installation")).expect("read the untouched file"),
-        id.to_string()
-    );
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn installation_refuses_links_and_non_regular_identity_files() {
-    use std::os::unix::fs::symlink;
-
-    let root = tempfile::tempdir().expect("private parent");
-    let dir = root.path().join("local-acp");
-    nexus_client::config::create_private_dir(&dir).expect("private directory");
-    let path = dir.join("installation");
-    let target = root.path().join("external");
-    symlink(&target, &path).expect("dangling link");
-    assert!(installation(&dir).is_err());
-    assert!(!target.exists());
-    std::fs::write(&target, Uuid::new_v4().to_string()).expect("external ID");
-    assert!(installation(&dir).is_err());
-    std::fs::remove_file(&path).expect("remove fixture link");
-    std::fs::create_dir(&path).expect("non-regular ID");
-    assert!(installation(&dir).is_err());
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn concurrent_installations_share_the_persisted_identity() {
-    let root = tempfile::tempdir().expect("private parent");
-    let dir = root.path().join("local-acp");
-    nexus_client::config::create_private_dir(&dir).expect("private directory");
-    let barrier = std::sync::Barrier::new(2);
-    let open = || {
-        barrier.wait();
-        installation(&dir).expect("open installation")
-    };
-    let (first, second) = std::thread::scope(|scope| {
-        let other = scope.spawn(open);
-        (open(), other.join().expect("join installer"))
-    });
-    assert_eq!(first, second);
-    assert_eq!(installation(&dir).expect("reopen"), first);
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn a_profile_registry_must_stay_in_the_private_installation() {
-    use std::os::unix::fs::symlink;
-
-    let root = tempfile::tempdir().expect("private parent");
-    let dir = root.path().join("local-acp");
-    installation(&dir).expect("private installation");
-    let path = dir.join("profiles.sqlite3");
-    let outside = root.path().join("outside");
-    assert!(existing_profile_database(&dir).is_err());
-    assert!(!path.exists());
-    symlink(&outside, &path).expect("redirect registry");
-    assert!(profile_database(&dir).is_err());
-    assert!(!outside.exists());
-    std::fs::remove_file(path).expect("remove fixture link");
-    let path = profile_database(&dir).expect("create private registry");
-    assert_eq!(existing_profile_database(&dir).expect("registry"), path);
-    symlink(&outside, dir.join("profiles.sqlite3-journal")).expect("redirect rollback journal");
-    assert!(existing_profile_database(&dir).is_err());
-}
+#[cfg(test)]
+#[path = "local_acp_tests.rs"]
+mod tests;

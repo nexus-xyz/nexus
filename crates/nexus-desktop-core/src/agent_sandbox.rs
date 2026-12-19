@@ -36,8 +36,14 @@
 //! mount point that the agent cannot rename, and its parent is the home folder, which the agent cannot rename either.
 //! On Windows, requested-secret folders stay open because all sandboxed agents share the RESTRICTED SID.
 //!
-//! Nexus's own agent is left as it is for now, as with the empty CLI config ([`crate::agent_cli_config`]). So is Codex
-//! on macOS ([`left_out`]): its own Seatbelt sandbox cannot start inside this one.
+//! The custom ACP profile registry lives in the closed path `~/.nexus/local-acp`.
+//! The sandbox protects its approval rows from agent writes.
+//! On Linux, bubblewrap covers the `.nexus` entry with a mount the agent cannot rename.
+//! On macOS, the Seatbelt deny rule covers the entry itself.
+//!
+//! The sandbox is off by default. Without working bubblewrap, Linux agents run unsandboxed.
+//! Bubblewrap can fall back to the host's `/proc` and shares the abstract D-Bus socket namespace.
+//! On macOS, Codex keeps its own sandbox ([`left_out`]). Nexus's own agent runs unsandboxed.
 //!
 //! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]): permission rules for its
 //! file tools, and the same folders in its own sandbox's `sandbox.filesystem.denyRead`, with the open ones in

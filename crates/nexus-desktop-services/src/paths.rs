@@ -65,6 +65,13 @@ pub fn data_dir() -> Option<PathBuf> {
     })
 }
 
+/// The custom ACP registry, inside the home folder that the agent sandbox closes.
+pub fn local_acp_dir() -> Option<PathBuf> {
+    person_dir("home", home)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".nexus").join("local-acp"))
+}
+
 /// This build's own data folder, apart from the shared one: its crash file (`crash.rs`), so neither app takes the
 /// other's crash.
 pub fn own_data_dir() -> Option<PathBuf> {
