@@ -550,7 +550,10 @@ impl Workbench {
                 {
                     return refuse(OrchCode::BadInput, super::inbox::frame::handed_off(&next));
                 }
-                return refuse(OrchCode::BadInput, UNAVAILABLE);
+                if confined.is_some() {
+                    return refuse(OrchCode::BadInput, UNAVAILABLE);
+                }
+                // Archived with no successor: the dormant refusal below says how to bring it back.
             }
             if let Some(limit) = confined {
                 return refuse(OrchCode::ProjectUntrusted, limit);
