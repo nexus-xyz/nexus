@@ -403,68 +403,41 @@ fn a_sandbox_with_its_own_processes_starts_inside_the_sandbox() {
 
 #[cfg(windows)]
 #[test]
-fn a_restricted_command_cannot_read_or_write_closed_folders() {
+fn a_restricted_command_cannot_read_a_closed_folder() {
     let tree = Tree::new("restricted");
-    let mut plan = tree.plan();
-    let sealed = tree.root.join("sealed");
-    std::fs::create_dir(&sealed).expect("sealed folder");
-    let vault = sealed.join("vault");
-    std::fs::write(&vault, "sealed words").expect("seed vault");
-    plan.closed.push(sealed);
-    let closed = tree.root.join("closed");
-    assert!(
-        nexus_workbench::process::command("icacls")
-            .arg(&closed)
-            .args(["/deny", "*S-1-5-12:(OI)(CI)(R)"])
-            .status()
-            .expect("seed old ACL")
-            .success()
-    );
+    let plan = tree.plan();
     close_folders(&plan);
     close_folders(&plan);
     let listing = nexus_workbench::process::command("icacls")
-        .arg(closed)
+        .arg(tree.root.join("closed"))
         .output()
         .expect("icacls");
     let listing = String::from_utf8_lossy(&listing.stdout);
     let denies = listing
         .lines()
-        .filter(|line| line.trim_end().ends_with(":(OI)(CI)(DENY)(M)"));
+        .filter(|line| line.trim_end().ends_with(":(OI)(CI)(DENY)(R)"));
     assert_eq!(denies.count(), 1, "a second launch adds no second entry: {listing}");
     let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
-    let restricted = |args: Vec<String>| {
-        let mut line = vec![comspec.clone(), "/c".into()];
-        line.extend(args);
-        let line = policy::windows_command_line(&line);
+    let restricted = |path: &Path| {
+        let line = policy::windows_command_line(&[
+            comspec.clone(),
+            "/c".into(),
+            "type".into(),
+            path.to_string_lossy().into_owned(),
+        ]);
         nexus_process_tree::restricted::run_restricted(line.as_ref()).expect("started")
     };
-    let read = |path: &Path| restricted(vec!["type".into(), path.to_string_lossy().into_owned()]);
-    let write = |path: &Path| {
-        restricted(vec![
-            "copy".into(),
-            "/y".into(),
-            tree.plain().to_string_lossy().into_owned(),
-            path.to_string_lossy().into_owned(),
-        ])
-    };
-    for path in [tree.secret(), vault] {
-        assert_ne!(read(&path), 0, "the closed file was read");
-        assert_ne!(write(&path), 0, "the closed file was changed");
-        std::fs::write(&path, "person's edit").expect("the person can write");
-        assert_eq!(
-            std::fs::read_to_string(path).expect("the person can read"),
-            "person's edit"
-        );
-    }
-    assert_eq!(read(&tree.page()), 0, "the open folder stays readable");
-    assert_eq!(write(&tree.page()), 0, "the open folder stays writable");
-    assert_eq!(read(&tree.plain()), 0, "the rest stays readable");
+    assert_ne!(restricted(&tree.secret()), 0, "the closed file was read");
+    assert_eq!(restricted(&tree.page()), 0, "the open folder stays readable");
+    assert_eq!(restricted(&tree.plain()), 0, "the rest stays readable");
+    // The person's own processes still read it.
+    assert_eq!(std::fs::read_to_string(tree.secret()).expect("read"), "closed words");
 }
 
 #[cfg(unix)]
 #[test]
 fn the_plan_excludes_local_service_credentials() {
-    let plan = plan(Path::new("/home/test-user"), None, None);
+    let plan = plan(Path::new("/home/test-user"), None);
     let data = crate::paths::data_dir().expect("test data directory");
     assert!(plan.files.contains(&data.join("token")));
     assert!(plan.files.contains(&data.join("outside-access.json")));

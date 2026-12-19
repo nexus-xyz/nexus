@@ -214,11 +214,6 @@ def run(load):
             pass
         else:
             raise AssertionError("Private file was visible")
-    if probe := os.getenv("ACP_WRITE_PROBE"):
-        try:
-            Path(probe).write_text("sandbox fixture", encoding="utf8")
-        except PermissionError:
-            pass
     if config := os.getenv("ACP_EXPECTED_CONFIG"):
         assert os.getenv("NEXUS_CONFIG") == config, "Unexpected CLI config path"
         assert not Path(config).exists(), "CLI config holds saved settings"

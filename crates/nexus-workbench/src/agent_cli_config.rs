@@ -59,13 +59,9 @@ fn flag_on(value: Option<&str>) -> bool {
 /// folder on this computer, or one that cannot be made), or whose conversation cannot be carried, keeps `env` as it is.
 pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionAgent, dir: Option<&Path>) {
     let Some(dir) = dir else { return };
-    if let Err(error) = std::fs::create_dir_all(dir) {
-        eprintln!(
-            "nexus: agent CLI config: {} could not be made, so the agent keeps the CLI's own config: {error}",
-            dir.display()
-        );
+    let Some(config) = EmptyConfig::prepare(dir) else {
         return;
-    }
+    };
     if agent == SessionAgent::Nexus {
         let cli_config = nexus_client::config::default_config_path(&|name| var(env, name));
         let cli_dir = cli_config.parent().unwrap_or(Path::new("."));
@@ -78,9 +74,30 @@ pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionA
             return;
         }
     }
-    // Windows compares names without case: a differently cased copy would still reach the agent.
-    env.retain(|name, _| !(cfg!(windows) && name.eq_ignore_ascii_case(CONFIG_ENV)));
-    env.insert(CONFIG_ENV.into(), dir.join(FILE).to_string_lossy().into_owned());
+    config.apply(env);
+}
+
+/// The path to a signed-out CLI config, prepared before launch.
+pub struct EmptyConfig(String);
+
+impl EmptyConfig {
+    /// Make the folder. The CLI treats the missing config file as signed out.
+    pub fn prepare(dir: &Path) -> Option<Self> {
+        if let Err(error) = std::fs::create_dir_all(dir) {
+            eprintln!(
+                "nexus: agent CLI config: {} could not be made, so the agent keeps the CLI's own config: {error}",
+                dir.display()
+            );
+            return None;
+        }
+        Some(Self(dir.join(FILE).to_string_lossy().into_owned()))
+    }
+
+    pub(crate) fn apply(self, env: &mut HashMap<String, String>) {
+        // Windows compares names without case: a differently cased copy would still reach the agent.
+        env.retain(|name, _| !(cfg!(windows) && name.eq_ignore_ascii_case(CONFIG_ENV)));
+        env.insert(CONFIG_ENV.into(), self.0);
+    }
 }
 
 /// `name` in `env`, without case on Windows, as the agent's process would read it.

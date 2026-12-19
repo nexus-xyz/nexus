@@ -1,12 +1,7 @@
-//! Desktop-owned registry location and identity for local ACP.
+//! Desktop-owned identity and process protection for local ACP.
 
 use std::path::Path;
 use uuid::Uuid;
-
-/// The folder holding approved profiles and the installation identity.
-pub fn registry_dir(data: &Path) -> std::path::PathBuf {
-    data.join("local-acp")
-}
 
 pub fn person_id(id: &str) -> Uuid {
     use sha2::{Digest, Sha256};
@@ -175,6 +170,21 @@ pub fn allowed_policy() -> bool {
         && policy.organization.is_none()
         && path == default
         && std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn prepare_launch() -> Result<Option<nexus_desktop_core::agent_cli_config::EmptyConfig>, String> {
+    use nexus_desktop_core::agent_cli_config;
+
+    if !allowed_policy() {
+        return Err(nexus_workbench::local_acp::UNAVAILABLE.into());
+    }
+    if !agent_cli_config::enabled() {
+        return Ok(None);
+    }
+    Ok(crate::paths::agent_cli_config_dir()
+        .as_deref()
+        .and_then(agent_cli_config::EmptyConfig::prepare))
 }
 
 #[cfg(all(test, target_os = "linux"))]

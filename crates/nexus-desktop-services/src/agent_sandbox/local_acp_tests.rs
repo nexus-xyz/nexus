@@ -10,7 +10,7 @@ use futures::future::BoxFuture;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench,
     acp_profile::{LocalProfile, LocalScope, Profile, ProfileId, Profiles},
-    local_acp::{LocalEvent, SessionIdentity, StartLocal},
+    local_acp::{LocalEvent, SessionIdentity, StartLocal, UNAVAILABLE},
     process,
 };
 use serde_json::{Value, json};
@@ -55,6 +55,7 @@ fn production_acp_sandbox_lifecycle() {
     if let Ok(scenario) = std::env::var(SCENARIO) {
         let home = create_fixture_home();
         if scenario == "drain" && super::bwrap().is_none() {
+            assert!(std::env::var_os("CI").is_none(), "CI requires a working bubblewrap");
             eprintln!("no working bwrap here: skipping the sandboxed launch");
             return;
         }
@@ -72,6 +73,11 @@ fn production_acp_sandbox_lifecycle() {
 #[test]
 fn inherited_local_acp_scenario_refuses_an_existing_home() {
     assert_existing_home_untouched(TEST, "off");
+}
+
+#[test]
+fn managed_policy_refuses_an_approved_profile() {
+    run_isolated(TEST, "managed");
 }
 
 fn assert_existing_home_untouched(test: &str, scenario: &str) {
@@ -120,17 +126,21 @@ fn fixture_child(test: &str, scenario: &str, home: &Path) -> std::process::Comma
     command
         .args(["--exact", test, "--nocapture"])
         .env_clear()
+        .envs(std::env::var_os("CI").map(|value| ("CI", value)))
         .env(SCENARIO, scenario)
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
         .env("NEXUS_CONFIG", home.join("cli.json"))
         .env("NEXUS_API_KEY", "synthetic-parent-key")
-        .env(super::agent_cli_config::FLAG, "1");
+        .env(nexus_desktop_core::agent_cli_config::FLAG, "1");
     if matches!(scenario, "drain" | "fallback") {
         command.env(super::policy::FLAG, "1");
     }
     if scenario == "fallback" {
         command.env("PATH", home.join("no-tools"));
+    }
+    if scenario == "managed" {
+        command.env("NEXUS_MANAGED_CONFIG", home.join("managed.json"));
     }
     command
 }
@@ -156,13 +166,9 @@ async fn exercise(scenario: &str, root: PathBuf) {
     let trace = root.join("trace.jsonl");
     std::fs::write(&cli, "synthetic CLI credential").expect("seed fixture CLI config");
     std::fs::write(&public, "project fixture").expect("seed readable project");
-    let expected_config = crate::paths::own_data_dir()
-        .expect("fixture agent data")
-        .join(super::agent_cli_config::DIR)
-        .join(super::agent_cli_config::FILE);
-    let registry = crate::local_acp::registry_dir(&crate::paths::data_dir().expect("fixture Desktop data"));
-    let private = registry.join("private");
-    let probe = registry.join("probe");
+    let expected_config = crate::paths::agent_cli_config_dir()
+        .expect("fixture CLI config directory")
+        .join(nexus_desktop_core::agent_cli_config::FILE);
     let mut env: BTreeMap<String, String> = [
         ("ACP_EXPECTED_CONFIG", &expected_config),
         ("ACP_PUBLIC_FILE", &public),
@@ -172,11 +178,13 @@ async fn exercise(scenario: &str, root: PathBuf) {
     .map(|(key, path)| (key.into(), path.to_str().expect("UTF-8 fixture path").into()))
     .collect();
     if scenario == "drain" {
-        std::fs::create_dir_all(&registry).expect("fixture registry directory");
-        std::fs::write(&private, "approval fixture").expect("seed unreadable approval fixture");
-        for (key, path) in [("ACP_PRIVATE_FILE", &private), ("ACP_WRITE_PROBE", &probe)] {
-            env.insert(key.into(), path.to_str().expect("UTF-8 fixture path").into());
-        }
+        let private = root.join(".nexus/vault.json");
+        std::fs::create_dir(root.join(".nexus")).expect("fixture CLI directory");
+        std::fs::write(&private, "synthetic vault").expect("seed private fixture");
+        env.insert(
+            "ACP_PRIVATE_FILE".into(),
+            private.to_str().expect("UTF-8 fixture path").into(),
+        );
     }
     if scenario == "startup-exit" {
         env.insert("ACP_REFUSE_OPEN".into(), "1".into());
@@ -219,7 +227,11 @@ async fn exercise(scenario: &str, root: PathBuf) {
     let selection = history
         .select(SessionIdentity::Acp(id), &mut profiles)
         .expect("select approval");
-    let mut peer = wb
+    if scenario == "managed" {
+        std::fs::write(root.join("managed.json"), r#"{"org":"managed-fixture"}"#)
+            .expect("install policy after selecting the approved profile");
+    }
+    let started = wb
         .start_local_acp(
             StartLocal::Fresh {
                 selection,
@@ -229,7 +241,14 @@ async fn exercise(scenario: &str, root: PathBuf) {
             &mut profiles,
             &root,
         )
-        .expect("start the real local launcher");
+        .await;
+    if scenario == "managed" {
+        assert_eq!(started.err().as_deref(), Some(UNAVAILABLE));
+        assert!(history.threads().expect("fixture history").is_empty());
+        assert!(!trace.exists(), "managed policy must block the peer before it starts");
+        return;
+    }
+    let mut peer = started.expect("start the real local launcher");
     if scenario == "startup-exit" {
         let error = tokio::time::timeout(Duration::from_secs(5), peer.wait())
             .await
@@ -250,7 +269,13 @@ async fn exercise(scenario: &str, root: PathBuf) {
             .expect_err("peer exits mid-turn");
         return;
     }
-    assert!(!probe.exists(), "the agent's writes must not reach the registry");
+    let secrets = super::owned_secrets_dir();
+    assert!(secrets.is_dir(), "the shared sandbox can close the secrets base");
+    let run_secrets = nexus_workbench::secret_files::session_dir(&secrets, peer.id());
+    assert!(
+        !run_secrets.exists(),
+        "custom ACP must not open a per-run secrets folder"
+    );
     peer.prompt("descendant".into()).expect("start the descendant fixture");
     receive(&mut peer, |event| matches!(event, LocalEvent::Delta { .. })).await;
     let child = read_trace(&trace)

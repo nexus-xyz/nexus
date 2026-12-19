@@ -37,7 +37,7 @@ enum Input {
     Prompt(String),
 }
 
-pub(super) fn launch(
+pub(super) async fn launch(
     wb: &Workbench,
     request: StartLocal<'_>,
     profiles: &mut Profiles,
@@ -45,9 +45,13 @@ pub(super) fn launch(
 ) -> Result<LocalProcess> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Local ACP requires the Desktop runtime.")?;
     let epoch = wb.inner.custom_processes.state().epoch;
+    let config = super::prepare_launch().await?;
     wb.custom_acp_history()
         .launch(request, profiles, |start, run, history| {
-            let (spec, toolsets) = spawn::spawn_spec(start, cwd)?;
+            let (mut spec, toolsets) = spawn::spawn_spec(start, cwd)?;
+            if let Some(config) = config {
+                config.apply(&mut spec.env);
+            }
             let run = Arc::new(run);
             let (stop, stopping) = watch::channel(false);
             let memory = crate::local_acp::memory_tools::Access::for_run(

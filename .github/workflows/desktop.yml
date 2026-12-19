@@ -86,8 +86,7 @@ jobs:
         run: |
           rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
           rustup default 1.97
-      # bubblewrap: the agent sandbox's Linux test runs commands under bwrap; it skips when the runner cannot make a user
-      # namespace.
+      # The local ACP launch test needs bubblewrap and working user namespaces on Linux.
       - name: Linux packages GPUI needs
         if: runner.os == 'Linux'
         run: |

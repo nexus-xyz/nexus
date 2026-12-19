@@ -17,10 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use nexus_desktop_core::{
-    agent_cli_config,
-    agent_sandbox::{self as policy, Os, Plan},
-};
+use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
 use nexus_desktop_mcp::secret_request::FOLDER;
 use nexus_workbench::event::{SessionAgent, SessionKind};
 use nexus_workbench::process::Spawn;
@@ -109,7 +106,7 @@ fn remove_unless_linked(root: &Path, dir: &Path) {
 
 /// This computer's plan, with `session` the launching session's secrets folder. An open folder whose link leads out
 /// of its closed folder is left out, and logged once.
-fn plan(home: &Path, session: Option<&Path>, registry: Option<&Path>) -> Plan {
+fn plan(home: &Path, session: Option<&Path>) -> Plan {
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let mut plan = policy::plan(
         Os::this(),
@@ -119,7 +116,6 @@ fn plan(home: &Path, session: Option<&Path>, registry: Option<&Path>) -> Plan {
         cfg!(target_os = "linux") && nexus_desktop_core::secrets::linux_keyring_on(),
         session,
     );
-    plan.closed.extend(registry.map(Path::to_path_buf));
     if cfg!(unix)
         && let Some(data) = crate::paths::data_dir()
     {
@@ -164,39 +160,26 @@ fn ensure_folders(home: &Path) {
     }
 }
 
-/// The workbench's hook: prepare an agent's local launch, or return `None` to start it as it is.
+/// The workbench's hook: the sandboxed command for a local agent's `spawn`, or `None` to start it as it is.
 pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
-    let configured = match agent.kind() {
-        SessionKind::Nexus => return Ok(None),
-        SessionKind::Coding(_) => None,
-        // Custom ACP launches directly through the workbench and skips built-in Desktop launch setup.
-        SessionKind::Acp => {
-            let dir = agent_cli_config::enabled()
-                .then(crate::paths::own_data_dir)
-                .flatten()
-                .map(|dir| dir.join(agent_cli_config::DIR));
-            dir.map(|dir| {
-                let mut spawn = spawn.clone();
-                agent_cli_config::apply(&mut spawn.env, &spawn.args, agent, Some(&dir));
-                spawn
-            })
-        }
-    };
     if !policy::enabled() {
-        return Ok(configured);
+        return Ok(None);
+    }
+    match agent.kind() {
+        SessionKind::Nexus => return Ok(None),
+        SessionKind::Coding(_) | SessionKind::Acp => {}
     }
     if policy::left_out(Os::this(), agent) {
         static LEFT_OUT: OnceLock<()> = OnceLock::new();
         log_once(&LEFT_OUT, || {
             format!("agent sandbox: {agent:?} keeps its own sandbox here, which cannot start inside this one")
         });
-        return Ok(configured);
+        return Ok(None);
     }
     let Some(home) = home() else {
-        return Ok(configured);
+        return Ok(None);
     };
-    let wrapped = wrap_with(configured.as_ref().unwrap_or(spawn), agent, thread, &home)?;
-    Ok(wrapped.or(configured))
+    wrap_with(spawn, agent, thread, &home)
 }
 
 fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> std::io::Result<Option<Spawn>> {
@@ -211,20 +194,25 @@ fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> s
     }
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
     ensure_folders(home);
-    let registry = prepare_registry_dir()?;
     let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
-        let session =
-            nexus_workbench::secret_files::prepare_session_dir(&store_secrets(&policy::secrets_base(home)), thread)
-                .map_err(|cause| {
-                    std::io::Error::other(format!(
-                        "Nexus could not prepare the agent sandbox's secrets folder: {cause}"
-                    ))
-                })?;
-        Some(session)
+        use nexus_workbench::secret_files;
+
+        let base = store_secrets(&policy::secrets_base(home));
+        let session = match agent.kind() {
+            SessionKind::Coding(_) => secret_files::prepare_session_dir(&base, thread).map(Some),
+            // Custom ACP has no requested-secrets tool. Make the base so the sandbox can cover it.
+            SessionKind::Acp => secret_files::prepare_base_dir(&base).map(|()| None),
+            SessionKind::Nexus => Ok(None),
+        };
+        session.map_err(|cause| {
+            std::io::Error::other(format!(
+                "Nexus could not prepare the agent sandbox's secrets folder: {cause}"
+            ))
+        })?
     } else {
         None
     };
-    let plan = plan(home, session.as_deref(), registry.as_deref());
+    let plan = plan(home, session.as_deref());
     if session.as_ref().is_some_and(|path| !plan.open.contains(path)) {
         return Err(std::io::Error::other(
             "The sandbox cannot open this session's secrets folder.",
@@ -243,10 +231,7 @@ fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> s
         };
         #[cfg(not(target_os = "macos"))]
         let shell_only: Vec<PathBuf> = Vec::new();
-        let registry: Vec<_> = registry.into_iter().collect();
-        #[cfg(target_os = "macos")]
-        let registry = with_resolved_spellings(registry);
-        policy::with_claude_denies(&mut spawn.args, &plan, home, own_sandbox, &shell_only, &registry);
+        policy::with_claude_denies(&mut spawn.args, &plan, home, own_sandbox, &shell_only);
         if own_sandbox {
             static OWN: OnceLock<()> = OnceLock::new();
             log_once(&OWN, || {
@@ -256,14 +241,6 @@ fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> s
         }
     }
     Ok(tool.flatten().map(|tool| sandboxed_with(spawn, &plan, tool)))
-}
-
-fn prepare_registry_dir() -> std::io::Result<Option<PathBuf>> {
-    let registry = crate::paths::data_dir().map(|data| crate::local_acp::registry_dir(&data));
-    if let Some(dir) = &registry {
-        nexus_client::config::create_private_dir(dir)?;
-    }
-    Ok(registry)
 }
 
 /// Claude Code's settings layers for `spawn`, from lowest to highest precedence: user (`CLAUDE_CONFIG_DIR` or
@@ -521,10 +498,11 @@ fn harden() {
     }
 }
 
-/// Installs the launch hook. When sandboxing is on, hardens this process and returns the exit code of a Windows
-/// launcher invocation.
+/// Install local launch setup. With sandboxing on, install the shared wrapper and harden this process.
+/// Return the Windows sandbox launcher's exit code when invoked as a launcher.
 pub fn serve() -> Option<i32> {
-    nexus_workbench::agent_sandbox::install(wrap);
+    #[cfg(target_os = "linux")]
+    nexus_workbench::local_acp::install_launch_setup(crate::local_acp::prepare_launch);
     if !policy::enabled() {
         return None;
     }
@@ -539,6 +517,7 @@ pub fn serve() -> Option<i32> {
             }
         }
     }
+    nexus_workbench::agent_sandbox::install(wrap);
     harden();
     None
 }
@@ -549,8 +528,7 @@ pub fn serve() -> Option<i32> {
 fn outer(command: Vec<String>) -> i32 {
     if let Some(home) = home() {
         ensure_folders(&home);
-        let registry = crate::paths::data_dir().map(|data| crate::local_acp::registry_dir(&data));
-        close_folders(&plan(&home, None, registry.as_deref()));
+        close_folders(&plan(&home, None));
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {

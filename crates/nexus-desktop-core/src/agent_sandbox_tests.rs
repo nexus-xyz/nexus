@@ -223,13 +223,13 @@ fn own_processes_win_and_shared_is_the_fallback() {
 #[test]
 fn icacls_denies_restricted_and_reopens_with_an_explicit_grant() {
     let dir = Path::new("dir");
-    assert_eq!(icacls_args(dir, false), ["dir", "/deny", "*S-1-5-12:(OI)(CI)(M)"]);
+    assert_eq!(icacls_args(dir, false), ["dir", "/deny", "*S-1-5-12:(OI)(CI)(R)"]);
     assert_eq!(icacls_args(dir, true), ["dir", "/grant", "*S-1-5-12:(OI)(CI)(M)"]);
 }
 
 #[test]
 fn an_entry_already_there_is_not_added_again() {
-    let closed = "C:\\Users\\a\\.nexus NT AUTHORITY\\RESTRICTED:(OI)(CI)(DENY)(M)\r\n               \
+    let closed = "C:\\Users\\a\\.nexus NT AUTHORITY\\RESTRICTED:(OI)(CI)(DENY)(R)\r\n               \
                   NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\r\n";
     assert!(icacls_has_entry(closed, false));
     assert!(!icacls_has_entry(closed, true));
@@ -251,7 +251,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         ..Plan::default()
     };
     let mut args = vec!["-p".to_string()];
-    with_claude_denies(&mut args, &plan, home, false, &[], &[]);
+    with_claude_denies(&mut args, &plan, home, false, &[]);
     assert_eq!(args[1], "--settings");
     let settings: serde_json::Value = serde_json::from_str(&args[2]).expect("JSON");
     assert_eq!(
@@ -263,7 +263,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         "--settings".to_string(),
         r#"{"fastMode":true,"permissions":{"deny":["Bash(rm:*)"]}}"#.to_string(),
     ];
-    with_claude_denies(&mut fast, &plan, home, false, &[], &[]);
+    with_claude_denies(&mut fast, &plan, home, false, &[]);
     assert_eq!(fast.len(), 2, "one --settings, not two");
     let settings: serde_json::Value = serde_json::from_str(&fast[1]).expect("JSON");
     assert_eq!(settings["fastMode"], true);
@@ -272,7 +272,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         serde_json::json!(["Bash(rm:*)", "Read(~/.nexus/**)", "Read(//opt/sealed/**)"])
     );
     // Again: nothing doubles.
-    with_claude_denies(&mut fast, &plan, home, false, &[], &[]);
+    with_claude_denies(&mut fast, &plan, home, false, &[]);
     let again: serde_json::Value = serde_json::from_str(&fast[1]).expect("JSON");
     assert_eq!(again, settings);
 }
@@ -282,41 +282,30 @@ fn claude_gets_read_denies_merged_into_its_settings() {
 #[test]
 fn claude_code_s_own_sandbox_gets_the_closed_folders() {
     let home = Path::new("/home/a");
-    let registry = PathBuf::from("/data/local-acp");
     let plan = Plan {
-        closed: vec![home.join(".nexus"), registry.clone()],
+        closed: vec![home.join(".nexus"), PathBuf::from("/opt/sealed")],
         open: vec![home.join(".nexus").join("pages")],
         files: vec![PathBuf::from("/run/user/1/bus")],
     };
     let mut args = vec![
         "--settings".to_string(),
-        r#"{"sandbox":{"filesystem":{"denyRead":["~/.aws"],"denyWrite":["~/.ssh"]}}}"#.to_string(),
+        r#"{"sandbox":{"filesystem":{"denyRead":["~/.aws"]}}}"#.to_string(),
     ];
-    with_claude_denies(&mut args, &plan, home, false, &[], std::slice::from_ref(&registry));
+    with_claude_denies(&mut args, &plan, home, false, &[]);
     let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
     assert_eq!(
         settings["sandbox"]["filesystem"]["denyRead"],
-        serde_json::json!(["~/.aws", "~/.nexus", "/data/local-acp", "/run/user/1/bus"])
+        serde_json::json!(["~/.aws", "~/.nexus", "/opt/sealed", "/run/user/1/bus"])
     );
     assert_eq!(
         settings["sandbox"]["filesystem"]["allowRead"],
         serde_json::json!(["~/.nexus/pages"])
     );
-    assert_eq!(
-        settings["sandbox"]["filesystem"]["denyWrite"],
-        serde_json::json!(["~/.ssh", "/data/local-acp"])
-    );
-    assert!(
-        settings["permissions"]["deny"]
-            .as_array()
-            .expect("deny rules")
-            .contains(&serde_json::json!("Edit(//data/local-acp/**)"))
-    );
     assert!(settings["sandbox"].get("allowUnsandboxedCommands").is_none());
     assert!(settings["sandbox"].get("enabled").is_none(), "never turned on by Nexus");
 
     let mut own = vec!["-p".to_string()];
-    with_claude_denies(&mut own, &plan, home, true, &[], &[]);
+    with_claude_denies(&mut own, &plan, home, true, &[]);
     let settings: serde_json::Value = serde_json::from_str(&own[2]).expect("JSON");
     assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
 }
@@ -329,7 +318,7 @@ fn claude_closes_the_secrets_base_only_in_its_shell_sandbox() {
         let plan = plan(os, home, &env(&[]), None, false, Some(&session));
         for own_sandbox in [false, true] {
             let mut args = Vec::new();
-            with_claude_denies(&mut args, &plan, home, own_sandbox, &[], &[]);
+            with_claude_denies(&mut args, &plan, home, own_sandbox, &[]);
             let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
             let deny = settings["permissions"]["deny"].as_array().expect("deny rules");
             assert!(deny.contains(&serde_json::json!("Read(~/.nexus/**)")), "{os:?}");
