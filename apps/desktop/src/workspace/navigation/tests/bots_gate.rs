@@ -124,7 +124,7 @@ fn a_bot_row_opens_its_page_and_rows_read_their_state(cx: &mut TestAppContext) {
     });
     let mut reads = bot_reads(&backend);
     reads.sort();
-    let runs = |id| nexus_client::bots::runs(id, None);
+    let runs = |id| nexus_client::bots::runs(id, None, None);
     assert_eq!(
         reads,
         [nexus_client::bots::BOTS.to_string(), runs("bot_c"), runs("bot_p")]
@@ -223,6 +223,43 @@ fn a_click_on_the_bots_head_folds_the_group_and_another_opens_it(cx: &mut TestAp
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.overlay.new_bot().is_some(), "+ opens New bot");
     });
+}
+
+/// The New bot dialog sits in the middle of the window, on both axes.
+#[gpui_kit::test]
+fn new_bot_dialog_is_centered_in_the_window(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    backend.answers.lock().expect("fixture answers").push((
+        crate::gateway::Verb::Get,
+        nexus_client::bots::BOTS.into(),
+        json!({"bots": []}),
+    ));
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+        workspace.org_scope.put_account(Some(account_with_bots(true)), cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_sidebar_event(&SidebarEvent::NewBot, window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let dialog = cx.debug_bounds("new-bot-dialog").expect("the dialog is drawn");
+    let center = dialog.center();
+    let (x, y) = (f32::from(center.x), f32::from(center.y));
+    let (want_x, want_y) = (f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.);
+    assert!(
+        (x - want_x).abs() <= 1.,
+        "centered across: {x} vs {want_x} ({dialog:?})"
+    );
+    assert!((y - want_y).abs() <= 1., "centered down: {y} vs {want_y} ({dialog:?})");
+    assert!(
+        dialog.size.height <= viewport.height * 0.9 + px(1.),
+        "it keeps within the column: {dialog:?}"
+    );
 }
 
 /// The New bot dialog draws on a deferred layer of its own; its menus open over it, and their rows take the click.

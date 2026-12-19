@@ -704,6 +704,10 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
+    /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
+    /// and by default.
+    pub desktop_link: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -741,6 +745,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            desktop_link: None,
         }
     }
 }
@@ -2997,14 +3002,21 @@ impl Workbench {
 
     /// Saves `url`, a pull request the session's agent opened from its shell (created_pulls.rs), as the session's
     /// latest: on its worktree, or on the session when it works in its project's folder. The command printed it, so
-    /// no branch is guessed. None when nothing changed: a review, or a pull request it has already. Not activity.
+    /// no branch is guessed. It is marked as one the session created (`created_pull_requests`), even when the watch
+    /// found it first. None when nothing changed: a review, or a pull request it has and created already. Not activity.
     pub fn link_created_pull_request(&self, thread_id: &str, url: &str) -> Result<Option<ThreadSummary>> {
+        self.link_shell_pull(thread_id, url, true)
+    }
+
+    /// Saves `url` as [`Workbench::link_created_pull_request`] does; marked as created only when `created`.
+    fn link_shell_pull(&self, thread_id: &str, url: &str, created: bool) -> Result<Option<ThreadSummary>> {
         let unlinked = |summary: &ThreadSummary| {
             summary
                 .worktree
                 .as_ref()
                 .is_none_or(|worktree| worktree.review.is_none())
-                && !summary.pulls().contains(&url)
+                && (!summary.pulls().contains(&url)
+                    || created && !summary.created_pulls().iter().any(|known| known == url))
         };
         if !unlinked(&self.record(thread_id)?.summary) {
             return Ok(None);
@@ -3012,9 +3024,14 @@ impl Workbench {
         let mut linked = false;
         let summary = self.change_at(thread_id, false, |record| {
             if unlinked(&record.summary) {
-                record.summary.add_pull(url);
-                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
-                record.summary.aside.settled_at = None;
+                if !record.summary.pulls().contains(&url) {
+                    record.summary.add_pull(url);
+                    // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                    record.summary.aside.settled_at = None;
+                }
+                if created {
+                    record.summary.mark_created(url);
+                }
                 linked = true;
             }
         })?;
@@ -3022,8 +3039,8 @@ impl Workbench {
     }
 
     /// Saves a pull request the session's agent merged, checked out, readied or reviewed (created_pulls_worked.rs),
-    /// as [`Workbench::link_created_pull_request`] does. A bare number is resolved with `gh pr view` in the folder the
-    /// command ran in, under a deadline. None when nothing changed.
+    /// as [`Workbench::link_created_pull_request`] does, but not as one it created. A bare number is resolved with
+    /// `gh pr view` in the folder the command ran in, under a deadline. None when nothing changed.
     pub fn link_worked_pull_request(
         &self,
         thread_id: &str,
@@ -3049,7 +3066,7 @@ impl Workbench {
                 }
             }
         };
-        self.link_created_pull_request(thread_id, &url)
+        self.link_shell_pull(thread_id, &url, false)
     }
 
     /// Saves the branches the session's agent pushed (pushed_branches.rs): the pull request watch looks up the pull
@@ -3526,7 +3543,8 @@ impl Workbench {
     fn continue_elsewhere(&self, thread_id: &str) {
         let (this, id) = (self.clone(), thread_id.to_string());
         tokio::spawn(async move {
-            if this.shutting_down() {
+            // Archived or settled meanwhile: it never continues by itself (`snooze.rs`).
+            if this.shutting_down() || this.is_dormant(&id) {
                 return;
             }
             if let Err(error) = this.resume(&id).await {
@@ -3561,7 +3579,8 @@ impl Workbench {
             let cleared = self.change_at(&thread_id, false, |record| {
                 if record.summary.limited.is_some_and(|stop| stop.scheduled) {
                     record.summary.limited = None;
-                    taken = true;
+                    // A dormant session never continues by itself (`snooze.rs`): its stop just goes.
+                    taken = !record.summary.dormant();
                 }
             });
             if cleared.is_err() || !taken {
@@ -3943,6 +3962,7 @@ impl Workbench {
                 pinned: false,
                 worktree,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -4078,6 +4098,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: None,
                 changes: None,
             })
@@ -4117,6 +4138,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: Some(crate::event::Review {
                     number: review.number,
                     url: review.url,
@@ -4433,6 +4455,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review,
                 changes: None,
             })
@@ -4483,6 +4506,7 @@ impl Workbench {
                 pinned: false,
                 worktree: Some(worktree),
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -5306,6 +5330,13 @@ impl Workbench {
         }
         self.settle(thread_id).await?;
         let record = self.record(thread_id)?;
+        // A dormant session (archived or settled) takes only the person's own message, which brings it back below.
+        // Anything else is refused before it is logged: an agent brings the session back first (`session.restore`).
+        if !(person && from.is_none())
+            && let Some(refusal) = snooze::dormant_refusal(&record.summary)
+        {
+            return Err(refusal.into());
+        }
         if self
             .worktree_of(&record)
             .as_ref()
@@ -5406,8 +5437,12 @@ impl Workbench {
         if typed_by_person || from_parent {
             self.inner.terminals.reset_watch_budget(thread_id);
         }
-        if record.summary.archived {
-            self.change(thread_id, |record| record.summary.archived = false)?;
+        // The person's own message brings a dormant session back to the active list (`snooze.rs`).
+        if owed && record.summary.dormant() {
+            self.change(thread_id, |record| {
+                record.summary.archived = false;
+                record.summary.aside.settled_at = None;
+            })?;
         }
         if person && let Some(live) = self.live(thread_id) {
             self.arm_live_result_resume(thread_id, &live);
@@ -6310,6 +6345,11 @@ impl Workbench {
         let thread_id = record.summary.id.clone();
         if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
             return Err(linked::inbox::QUIT.into());
+        }
+        // Read now, not from `record`: the person's message brought the session back after its caller read it, and an
+        // archive or a settle may have come since. A dormant session starts nothing (`snooze.rs`); a result waits.
+        if let Some(refusal) = snooze::dormant_refusal(&self.record(&thread_id)?.summary) {
+            return if idle_result { Ok(false) } else { Err(refusal.into()) };
         }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
@@ -9537,6 +9577,12 @@ impl Workbench {
                 self.stop_live(&live, StopReason::Idle, None);
             }
         }
+    }
+
+    /// Whether the session is archived or settled ([`ThreadSummary::dormant`]). Nexus sends a dormant session nothing on
+    /// the person's behalf (Continue at reset, a pull request's news); a session it can't read counts as dormant.
+    pub fn is_dormant(&self, thread_id: &str) -> bool {
+        self.record(thread_id).map_or(true, |record| record.summary.dormant())
     }
 
     /// Whether an agent process is running for the session.
