@@ -372,7 +372,6 @@ async fn cloud_offers_priced_models_through_gateway() {
     assert!(cloud.offers(SessionAgent::Nexus, &cx).await.expect("offers").is_empty());
 }
 
-#[cfg(unix)]
 mod launch {
     use super::*;
     use crate::agent_launch::tests::{auto_request, fake_gateway};

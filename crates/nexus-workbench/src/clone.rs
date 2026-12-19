@@ -821,7 +821,7 @@ pub fn project_setup(
 }
 
 /// The setup script run as the host's own user: tests of what does not depend on the user.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn run_project_setup(
     dest: &Path,
     others: &[PathBuf],
@@ -839,7 +839,7 @@ pub(crate) fn run_project_setup(
 }
 
 /// [`run_project_setup`] with the project's `secrets`; it also answers the failure report Gateway would get.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn run_project_setup_with(
     dest: &Path,
     home: &Path,
@@ -2597,7 +2597,11 @@ mod tests {
         let error = clone(&missing, &root.join("gone"), &path, &|_| {})
             .err()
             .unwrap_or_default();
-        assert!(error.contains("does not exist"), "{error}");
+        // git's own words: git for Windows says a missing folder is not a repository.
+        assert!(
+            error.contains("does not exist") || error.contains("does not appear to be a git repository"),
+            "{error}"
+        );
         assert!(!root.join("gone").exists());
 
         // A folder another clone filled since it was checked is left as it is.

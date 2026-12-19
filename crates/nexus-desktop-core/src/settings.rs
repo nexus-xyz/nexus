@@ -1718,10 +1718,12 @@ mod tests {
                 .set_worktree_root(WorktreeRoot::Worktrees, Some("relative/dir".into()))
                 .is_err()
         );
+        // A full path on this system: Windows needs a drive.
+        let full = if cfg!(windows) { r"C:\r" } else { "/r" };
         settings
-            .set_worktree_root(WorktreeRoot::Reviews, Some("/r".into()))
+            .set_worktree_root(WorktreeRoot::Reviews, Some(full.into()))
             .expect("a full path");
-        assert_eq!(settings.reviews_dir.as_deref(), Some("/r"));
+        assert_eq!(settings.reviews_dir.as_deref(), Some(full));
         settings
             .set_worktree_root(WorktreeRoot::Reviews, Some("  ".into()))
             .expect("blank resets");

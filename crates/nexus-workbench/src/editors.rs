@@ -266,7 +266,7 @@ fn in_terminal(
         #[allow(clippy::disallowed_methods)]
         let mut command = std::process::Command::new(program);
         command.args(args).current_dir(cwd).creation_flags(CREATE_NEW_CONSOLE);
-        return Ok(command);
+        Ok(command)
     }
     #[cfg(not(windows))]
     {

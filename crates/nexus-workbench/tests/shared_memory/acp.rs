@@ -325,5 +325,9 @@ fn assert_absent(prompt: &str) {
 
 async fn cleanup(s: Setup) {
     s.workbench.shutdown().await;
-    std::fs::remove_dir_all(s.root).expect("remove fixture");
+    let removed = std::fs::remove_dir_all(&s.root);
+    // On Windows an agent that just ended can still hold its folder for a moment.
+    if cfg!(unix) {
+        removed.expect("remove fixture");
+    }
 }

@@ -1,4 +1,6 @@
 //! Actual PTYs and the public terminal API, driven with isolated fake agent runtimes.
+// The tests that wait for a command are Unix only, so elsewhere their helpers go unused.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use crate::support;
 use nexus_workbench::Config;
 use nexus_workbench::event::PermissionMode;

@@ -966,9 +966,11 @@ mod tests {
     }
 
     /// agy 1.5.11's `/usage` signed in through Google Cloud: every model at 100%, reset in 1970.
+    #[cfg(unix)]
     const AGY_CLOUD_USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.11-usage-google-cloud.json");
 
     /// agy 1.5.8's `/usage` on a personal Google AI plan.
+    #[cfg(unix)]
     const AGY_PERSONAL_USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.8-usage.json");
 
     /// A home whose `agy` answers `/usage` with `usage`, and whose agy settings are `settings`.
@@ -1009,6 +1011,7 @@ mod tests {
     }
 
     /// agy's settings after a Google Cloud sign-in: they keep the project after a personal sign-in.
+    #[cfg(unix)]
     const PROJECT: &str = r#"{"gcp": {"project": "ai-tools-example", "location": "us"}}"#;
 
     #[cfg(unix)]

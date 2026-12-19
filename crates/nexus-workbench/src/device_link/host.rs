@@ -195,7 +195,7 @@ impl Host {
     }
 
     /// Sets who the computer is, for a test of the link state.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn set_state(&self, state: Result<State, Absent>) {
         *self.state.lock().unwrap_or_else(|p| p.into_inner()) = state;
     }
@@ -536,7 +536,7 @@ impl Host {
     }
 
     /// Sets what the direct listener would serve, for a test of the `hello`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn serving(&self, urls: Vec<String>, pin: Option<String>) {
         self.urls_sender.send_replace(urls);
         *self.tls_pin.lock().unwrap_or_else(|p| p.into_inner()) = pin;

@@ -434,7 +434,9 @@ async fn limits_spend_interrupts() {
 }
 
 /// A child whose worktree is ready after its tree tripped ends as stopped,
-/// with no agent, instead of starting in the paused tree.
+/// with no agent, instead of starting in the paused tree. Unix only: the held setup is a POSIX script, and Windows
+/// runs setup scripts in `cmd`.
+#[cfg(unix)]
 #[tokio::test]
 async fn u5_paused_tree_starts_no_child() {
     let limits = Limits {

@@ -492,10 +492,13 @@ mod tests {
         assert_eq!(worktree_script(None, true), None);
     }
 
+    /// `script` as a setup runs it. The scripts here are POSIX shell, and Windows runs setup scripts in `cmd`, so a
+    /// test whose script means something else to `cmd` runs only on Unix.
     fn sh(script: &str) -> Spawn {
         shell(script, &std::env::temp_dir(), &std::env::temp_dir(), &Shell::sh())
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn streams_both_outputs_and_reports_the_exit() {
         let mut flushed = Vec::new();
@@ -514,6 +517,7 @@ mod tests {
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Done, Some(0)));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_process_left_printing_does_not_hold_the_end_back() {
         // The shell exits at once; its background child prints every 50 ms for 6 s.
@@ -527,13 +531,16 @@ mod tests {
 
     /// How long a script that waits on [`Gate`] may take before the test fails: far past one flush tick even on a
     /// loaded host, and a timeout is a failure, never a pass.
+    #[cfg(unix)]
     const GATE_DEADLINE: Duration = Duration::from_secs(30);
 
     /// A file the test creates once `flush` has handed it what it waits for. The script polls for it (`wait`) before
     /// it goes on, so the order is set by the hand-over itself, not by how long the script sleeps. If the hand-over
     /// never comes, the script runs into [`GATE_DEADLINE`] and the test fails.
+    #[cfg(unix)]
     struct Gate(PathBuf);
 
+    #[cfg(unix)]
     impl Gate {
         fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!("nexus-setup-gate-{name}-{}", std::process::id()));
@@ -551,12 +558,14 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Gate {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn hands_output_over_while_it_runs() {
         let gate = Gate::new("hands-over");
@@ -583,6 +592,7 @@ mod tests {
         assert_eq!(flushed.concat() + &outcome.rest, "early\nlate\n");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn keeps_handing_output_over_after_the_first_tick() {
         // 'late' prints after the first tick and well before the exit, so a later tick hands it over, not the exit.
@@ -598,6 +608,7 @@ mod tests {
         assert_eq!(outcome.rest, "");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn stops_a_script_that_runs_too_long() {
         let script = sh("echo begun; sleep 30");
@@ -613,6 +624,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_script_that_keeps_printing_runs_past_the_silence_limit() {
         // 3 s of output, a line each 0.1 s, against a 1 s silence limit.
@@ -627,6 +639,7 @@ mod tests {
         assert!((flushed.concat() + &outcome.rest).ends_with("finished\n"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_silent_script_is_stopped_after_the_silence_limit() {
         let script = sh("echo begun; sleep 30");
@@ -636,6 +649,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn stop_ends_the_script_and_what_it_started() {
         let marker = std::env::temp_dir().join(format!("nexus-setup-stop-{}", std::process::id()));
@@ -689,6 +703,7 @@ mod tests {
         assert_eq!(got[0], "x".repeat(9), "the é is not cut in two");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_long_progress_bar_neither_hangs_nor_fills_the_log() {
         let outcome = run(
@@ -704,6 +719,7 @@ mod tests {
     }
 
     /// The bar shows while the script still runs: a piece is flushed before the script ends, not only at its newline.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_bar_with_no_newline_shows_before_the_script_ends() {
         let gate = Gate::new("bar");

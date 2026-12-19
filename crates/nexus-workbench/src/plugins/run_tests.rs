@@ -85,7 +85,8 @@ fn assert_runs_clean(launchable: &Launchable, policy: InheritedEnv) {
     assert_eq!(launchable.inherited, policy);
     assert!(!launchable.env.contains_key(LAUNCH_TOKEN_VAR));
     assert_eq!(launchable.cwd.as_deref(), Some(FOLDER));
-    assert_eq!(launchable.command, format!("{FOLDER}/bin/acme-notes"));
+    // Compared as paths: the program is joined to the folder with the system's separator.
+    assert_eq!(Path::new(&launchable.command), Path::new(FOLDER).join("bin/acme-notes"));
     let command = started(launchable);
     assert_eq!(command.get_current_dir(), Some(Path::new(FOLDER)));
     let envs: BTreeMap<_, _> = command

@@ -159,14 +159,14 @@ mod tests {
 
     #[test]
     fn a_home_relative_path_resolves_and_a_relative_one_is_refused() {
-        let home = Path::new("/home/ada");
-        assert_eq!(resolve("~", home).expect("~"), PathBuf::from("/home/ada"));
-        assert_eq!(resolve("", home).expect("empty"), PathBuf::from("/home/ada"));
-        assert_eq!(
-            resolve("~/code/", home).expect("~/code/"),
-            PathBuf::from("/home/ada/code/")
-        );
-        assert_eq!(resolve("/srv", home).expect("/srv"), PathBuf::from("/srv"));
+        // A full path on this system: Windows needs a drive.
+        let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+        let home = &root.join("home").join("ada");
+        assert_eq!(&resolve("~", home).expect("~"), home);
+        assert_eq!(&resolve("", home).expect("empty"), home);
+        assert_eq!(resolve("~/code/", home).expect("~/code/"), home.join("code"));
+        let srv = root.join("srv");
+        assert_eq!(resolve(&srv.to_string_lossy(), home).expect("srv"), srv);
         assert!(resolve("code", home).is_err());
     }
 

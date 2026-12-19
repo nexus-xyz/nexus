@@ -1,5 +1,7 @@
 //! A project's setup script (`nexus_workbench::setup`): it runs in a new session's worktree before the agent's first
 //! turn, its output lands in the session's log, and a failure is shown there without keeping the agent from starting.
+// The tests that run a POSIX script are Unix only, so elsewhere their helpers go unused.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -184,6 +186,8 @@ fn setup_end(events: &[StoredEvent]) -> Option<(SetupStatus, Option<i32>)> {
     })
 }
 
+// The scripts in these tests are POSIX shell; Windows runs setup scripts in `cmd`.
+#[cfg(unix)]
 #[tokio::test]
 async fn runs_the_setup_script_in_the_new_worktree_before_the_first_turn() {
     let b = bench("ok");
@@ -320,6 +324,7 @@ fn a_folder_keeps_its_last_setup_run_until_its_project_goes() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_setup_is_shown_and_the_agent_starts_anyway() {
     let b = bench("fail");
@@ -409,6 +414,7 @@ async fn a_failed_setup_is_shown_and_the_agent_starts_anyway() {
     let _ = std::fs::remove_dir_all(&b.root);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_stopped_setup_lets_the_waiting_messages_through() {
     let b = bench("stop");

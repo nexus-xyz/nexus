@@ -241,6 +241,7 @@ mod tests {
     }
 
     /// A `gsettings` that prints `value`, without writing a script: `sh -c` ignores the arguments after its name.
+    #[cfg(target_os = "linux")]
     fn fake_gsettings(value: &str) -> [String; 4] {
         [
             "sh".into(),
@@ -284,6 +285,8 @@ mod tests {
         assert_eq!(linux_with(&unset, &no_gsettings), DoubleClick::Fill);
     }
 
+    /// Linux only: GNOME's setting, read through a stand-in `gsettings` that runs in `sh`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn other_desktops_read_gnomes_key_through_gsettings() {
         let gnome = env(&[("XDG_CURRENT_DESKTOP", "GNOME".into())]);

@@ -534,6 +534,7 @@ mod tests {
 
     /// The agents a [`slow_home`] test looks for: its fake `claude` alone. The probe still adds the folders a real host
     /// needs (`/usr/local/bin`), so looking for `codex` too would find the runner's own.
+    #[cfg(unix)]
     const FAKE: &[&str] = &["claude"];
 
     /// A throwaway home with a fake `claude` on `PATH` that runs `body`. Written by a child `sh`, so this process never
@@ -660,6 +661,8 @@ mod tests {
         assert!(!ran, "agent.env must be read, never run");
     }
 
+    /// Unix only: the probe of this computer runs its script in `sh`, with a Unix `PATH`.
+    #[cfg(unix)]
     #[tokio::test]
     async fn probes_a_machine() {
         let home = std::env::temp_dir().join(format!("nexus-remote-probe-{}", std::process::id()));

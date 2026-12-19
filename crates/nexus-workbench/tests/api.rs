@@ -1642,8 +1642,10 @@ async fn the_machines_own_setup_answers_as_the_contract_reads_it() {
 }
 
 /// Gives no token: Gateway withdrew the grant (it ran out). Counts the asks.
+#[cfg(unix)]
 struct Withdrawn(Arc<std::sync::atomic::AtomicUsize>);
 
+#[cfg(unix)]
 impl nexus_workbench::cloud_setup::TokenSource for Withdrawn {
     fn token(&self) -> BoxFuture<'static, Result<String, nexus_workbench::cloud_setup::TokenError>> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1657,6 +1659,8 @@ impl nexus_workbench::cloud_setup::TokenSource for Withdrawn {
 
 /// Try again after the setup script failed, with its clone kept, runs on that clone without asking Gateway for a token:
 /// after the grant's hour Gateway refuses one, and the setup must not go `withdrawn` and leave the app a taken folder.
+/// Unix only: a machine's setup script is written and run with `sh`, as on a cloud machine.
+#[cfg(unix)]
 #[tokio::test]
 async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let s = setup("cloud-setup-retry");
@@ -2035,10 +2039,12 @@ async fn a_cloned_repository_opens_as_a_project() {
     };
     git(&["init", "--quiet", "--initial-branch", "main"]);
     git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
-    let source = format!("file://{}", s.repo.display());
+    // A file URL names its path with `/`, and a Windows path after a third `/`: `file:///C:/x`.
+    let path = s.repo.to_string_lossy().replace('\\', "/");
+    let source = format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" });
     let args = json!({ "source": source, "parent": "~/code", "requestId": "c1" });
     let project = call(&s.api, "wb_project_clone", args.clone()).await;
-    let dest = s.root.join("home/code/repo");
+    let dest = s.root.join("home").join("code").join("repo");
     assert_eq!(project["path"], dest.to_string_lossy().as_ref());
     assert_eq!(project["branch"], "main");
     assert!(dest.join(".git").is_dir());

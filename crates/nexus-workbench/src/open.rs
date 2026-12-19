@@ -199,7 +199,8 @@ mod tests {
     fn only_files_inside_the_folder_open() {
         let dir = folder("inside");
         let root = dir.join("root");
-        let real = root.canonicalize().unwrap_or_else(|e| panic!("{e}")).join("src/a.rs");
+        // Without the `\\?\` that canonicalizing adds on Windows.
+        let real = plain(root.canonicalize().unwrap_or_else(|e| panic!("{e}")).join("src/a.rs"));
         assert_eq!(file_inside(&root, "src/a.rs"), Ok(real.clone()));
         assert_eq!(file_inside(&root, &root.join("src/a.rs").to_string_lossy()), Ok(real));
         assert!(file_inside(&root, "../secret").is_err(), "`..` is refused");
