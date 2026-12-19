@@ -43,23 +43,31 @@ fn every_plan_closes_the_cli_folder_and_keeps_pages_open() {
 }
 
 #[test]
-fn linux_closes_the_config_folder_and_the_bus_only_with_the_keyring() {
+fn linux_always_closes_the_runtime_bus_and_systemd() {
     let home = Path::new("/home/a");
+    let runtime = Path::new("/run/user/1000");
     let vars = env(&[("XDG_RUNTIME_DIR", "/run/user/1000")]);
-    let plan_file = plan(Os::Linux, home, &vars, None, false, None);
+    for keyring in [false, true] {
+        let plan = plan(Os::Linux, home, &vars, None, keyring, None);
+        assert_eq!(plan.files, [runtime.join("bus")]);
+        assert!(plan.closed.contains(&runtime.join("systemd")));
+        assert_eq!(plan.closed.contains(&runtime.join("keyring")), keyring);
+        assert!(!plan.closed.iter().any(|dir| dir == runtime));
+    }
+}
+
+#[test]
+fn linux_closes_the_config_folder() {
+    let home = Path::new("/home/a");
+    let default = plan(Os::Linux, home, &env(&[]), None, false, None);
     assert_eq!(
-        plan_file.closed,
+        default.closed,
         [
             home.join(".nexus"),
             home.join(".config").join("xyz.nexus.desktop"),
             home.join(".nexus-secrets")
         ]
     );
-    assert!(plan_file.files.is_empty());
-
-    let with_keyring = plan(Os::Linux, home, &vars, None, true, None);
-    assert_eq!(with_keyring.files, [PathBuf::from("/run/user/1000/bus")]);
-    assert!(with_keyring.closed.contains(&PathBuf::from("/run/user/1000/keyring")));
 
     let moved = plan(Os::Linux, home, &env(&[("XDG_CONFIG_HOME", "/cfg")]), None, false, None);
     assert!(moved.closed.contains(&PathBuf::from("/cfg/xyz.nexus.desktop")));
@@ -195,6 +203,7 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         "--dev-bind",
         "/",
         "/",
+        "--unshare-ipc",
         "--unshare-pid",
         "--proc",
         "/proc",
@@ -205,7 +214,7 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         [&own[..], &folders[..]].concat()
     );
     // Without a process namespace the closed folders still hold.
-    let shared = ["--dev-bind", "/", "/", "--die-with-parent"];
+    let shared = ["--dev-bind", "/", "/", "--unshare-ipc", "--die-with-parent"];
     assert_eq!(
         bwrap_args(&plan, Processes::Shared, &exists),
         [&shared[..], &folders[..]].concat()

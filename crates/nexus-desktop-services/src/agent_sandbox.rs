@@ -6,8 +6,10 @@
 //!   this binary (the app and its background service), keeps this process's memory from agents ([`harden`]), and
 //!   runs the Windows launcher when this process is one.
 //! - macOS: the agent starts under `/usr/bin/sandbox-exec -p <profile>`.
-//! - Linux: under `bwrap`, when it is installed and works here: with its own process namespace and `/proc` when bwrap
-//!   can make them, else sharing the host's, logged once. Otherwise the agent runs unsandboxed, logged once.
+//! - Linux: `bwrap` masks the session bus socket and the systemd runtime folder and gives the agent its own
+//!   IPC namespace. The launch removes `DBUS_SESSION_BUS_ADDRESS`. When bwrap can create a process namespace
+//!   and `/proc`, the agent gets its own. Otherwise it shares the host's, and the app logs this once.
+//!   Without working bwrap, the agent runs unsandboxed, and the app logs this once.
 //! - Windows: under this binary as a launcher ([`OUTER`]): it closes the folders to restricted processes, waits until
 //!   the workbench put it in the run's Job Object, and starts itself again on a restricted token ([`INNER`]), which
 //!   starts the agent. So the agent and everything it starts are in the job, and on the restricted token.
@@ -330,11 +332,6 @@ fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spa
     }
 }
 
-#[cfg(target_os = "linux")]
-fn hides_session_bus(plan: &Plan, runtime: Option<&Path>) -> bool {
-    runtime.is_some_and(|dir| plan.files.contains(&dir.join("bus")))
-}
-
 /// `bwrap` on `PATH`, when it can make a sandbox here (some systems turn user namespaces off), and which processes
 /// its sandbox sees: its own, or the host's where bwrap could not make its own process namespace and `/proc`.
 /// [`policy::Processes::Own`] is cached once it works. Any other result is probed again at the next launch, so a
@@ -396,11 +393,7 @@ fn sandboxed_with(mut spawn: Spawn, plan: &Plan, (bwrap, processes): (&'static P
         });
     }
     let mut args = policy::bwrap_args(plan, processes, &|path| path.exists());
-    // The bus socket is covered: an address in the environment would still name an abstract one.
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
-    if hides_session_bus(plan, runtime.as_deref().map(Path::new)) {
-        spawn.env.remove("DBUS_SESSION_BUS_ADDRESS");
-    }
+    spawn.env.remove("DBUS_SESSION_BUS_ADDRESS");
     args.push("--".into());
     args.push(spawn.program.to_string_lossy().into_owned());
     args.extend(spawn.args);

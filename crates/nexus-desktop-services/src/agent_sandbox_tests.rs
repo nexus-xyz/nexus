@@ -452,12 +452,77 @@ fn the_plan_excludes_local_service_credentials() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn only_the_bus_rule_hides_its_address() {
-    let runtime = Path::new("/run/user/1000");
-    let mut plan = Plan::default();
-    plan.files.push(runtime.join("token"));
-    assert!(!hides_session_bus(&plan, Some(runtime)));
-    plan.files.push(runtime.join("bus"));
-    assert!(hides_session_bus(&plan, Some(runtime)));
-    assert!(!hides_session_bus(&plan, None));
+fn a_linux_sandbox_drops_the_session_bus_address_without_a_runtime_dir() {
+    let spawn = Spawn {
+        program: "/bin/true".into(),
+        args: Vec::new(),
+        env: [("DBUS_SESSION_BUS_ADDRESS".into(), "unix:path=/fixture/bus".into())].into(),
+        cwd: std::env::temp_dir(),
+    };
+    let wrapped = sandboxed_with(
+        spawn,
+        &Plan::default(),
+        (Path::new("/usr/bin/bwrap"), policy::Processes::Own),
+    );
+    assert!(!wrapped.env.contains_key("DBUS_SESSION_BUS_ADDRESS"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    // Run this test again inside the sandbox to connect without any extra test tools.
+    const RUNTIME: &str = "NEXUS_TEST_SANDBOX_RUNTIME";
+    const NAME: &str = "agent_sandbox::tests::a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets";
+    const CHECKED: &str = "checked runtime sockets";
+    let closed = ["bus", "systemd/private"];
+    let open = "other.sock";
+    if let Some(runtime) = std::env::var_os(RUNTIME) {
+        let runtime = PathBuf::from(runtime);
+        for socket in closed {
+            assert!(
+                UnixStream::connect(runtime.join(socket)).is_err(),
+                "{socket} was reachable"
+            );
+        }
+        UnixStream::connect(runtime.join(open)).expect("other runtime sockets stay reachable");
+        println!("{CHECKED}");
+        return;
+    }
+
+    if !can_sandbox() {
+        return;
+    }
+
+    let temp = tempfile::tempdir().expect("test runtime parent");
+    let runtime = temp.path().join("runtime");
+    std::fs::create_dir_all(runtime.join("systemd")).expect("systemd folder");
+    let _listeners = [closed[0], closed[1], open].map(|socket| {
+        let path = runtime.join(socket);
+        let listener = UnixListener::bind(&path).expect("test listener");
+        UnixStream::connect(&path).expect("socket is reachable before sandboxing");
+        listener
+    });
+    let vars = |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.display().to_string());
+    let plan = policy::plan(Os::Linux, temp.path(), &vars, None, false, None);
+    let spawn = Spawn {
+        program: std::env::current_exe().expect("test binary"),
+        args: ["--exact", NAME, "--nocapture"].map(String::from).to_vec(),
+        env: [(RUNTIME.into(), runtime.display().to_string())].into(),
+        cwd: temp.path().to_path_buf(),
+    };
+    let wrapped = sandboxed(spawn, &plan);
+    let output = command(&wrapped)
+        .env_clear()
+        .envs(&wrapped.env)
+        .current_dir(&wrapped.cwd)
+        .output()
+        .expect("run the socket test inside bubblewrap");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains(CHECKED),
+        "{stdout}\n{stderr}"
+    );
 }

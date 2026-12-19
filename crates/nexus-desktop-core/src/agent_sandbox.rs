@@ -4,9 +4,9 @@
 //! - `~/.nexus`, where `nexus auth login` saves its key and a Nexus host keeps its machine key. `~/.nexus/pages`
 //!   stays open, since the built-in `nexus` MCP server keeps the pages an agent edits there, and so do `bin` and
 //!   `lib`, where the installer puts the `nexus` CLI.
-//! - Linux: the app's config folder (`~/.config/xyz.nexus.desktop`), where `vault.json` keeps the sign-in. With the
-//!   sign-in in the Secret Service (`NEXUS_DESKTOP_LINUX_KEYRING`), also the session bus socket and the keyring's
-//!   own folder, so the agent cannot ask the Secret Service for it.
+//! - Linux: the app's config folder (`~/.config/xyz.nexus.desktop`), where `vault.json` keeps the sign-in. The
+//!   session bus socket and the systemd folder under `$XDG_RUNTIME_DIR` are closed. With the sign-in in the
+//!   Secret Service (`NEXUS_DESKTOP_LINUX_KEYRING`), the keyring folder is also closed.
 //! - Windows: the folder of the sealed vault, where the app keeps the sign-in in place of Credential Manager while the
 //!   switch is on. Any process of the person's can read Credential Manager, a restricted one too.
 //!
@@ -20,7 +20,9 @@
 //! - macOS: `sandbox-exec` with a Seatbelt profile ([`seatbelt_profile`]): everything allowed, then the closed folders
 //!   denied, then the open ones allowed again.
 //! - Linux: bubblewrap ([`bwrap_args`]): the whole file system bound as it is, an empty tmpfs over each closed folder,
-//!   the open ones bound back. The agent gets its own process namespace, so it cannot reach other processes' files
+//!   `/dev/null` over each closed file, and the open folders bound back. The agent gets its own IPC namespace.
+//!   The network namespace stays shared, so the abstract D-Bus socket stays reachable.
+//!   The agent gets its own process namespace, so it cannot reach other processes' files
 //!   through `/proc`. Where bwrap cannot make its own process namespace and `/proc`, the agent shares the host's
 //!   ([`Processes::Shared`]): it can then still reach closed folders through other processes, and the app logs it
 //!   once. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
@@ -137,9 +139,12 @@ pub fn plan(
         Os::Linux => {
             let config = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
             plan.closed.push(config.join(APP_FOLDER));
-            if keyring && let Some(runtime) = absolute("XDG_RUNTIME_DIR") {
+            if let Some(runtime) = absolute("XDG_RUNTIME_DIR") {
                 plan.files.push(runtime.join("bus"));
-                plan.closed.push(runtime.join("keyring"));
+                plan.closed.push(runtime.join("systemd"));
+                if keyring {
+                    plan.closed.push(runtime.join("keyring"));
+                }
             }
         }
         Os::Windows => plan.closed.extend(sealed.map(Path::to_path_buf)),
@@ -256,13 +261,13 @@ pub fn choose(own_works: bool, shared_works: impl FnOnce() -> bool) -> Option<Pr
     }
 }
 
-/// bubblewrap's arguments for `plan`, before `--` and the command: the whole file system as it is, the sandbox's own
-/// processes when `processes` is [`Processes::Own`], an empty tmpfs over each closed folder, `/dev/null` over each
-/// closed file, and each open folder bound back. Only paths that exist are listed: bubblewrap would make a missing one
-/// on the real file system.
+/// bubblewrap's arguments before `--` and the command. The sandbox gets its own IPC namespace and, with
+/// [`Processes::Own`], its own process namespace. Bubblewrap binds the file system as it is, covers each closed
+/// folder with an empty tmpfs and each closed file with `/dev/null`, and binds each open folder back.
+/// List only paths that exist so bubblewrap does not create them on the host.
 pub fn bwrap_args(plan: &Plan, processes: Processes, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let mut args: Vec<String> = ["--dev-bind", "/", "/"].map(String::from).to_vec();
+    let mut args: Vec<String> = ["--dev-bind", "/", "/", "--unshare-ipc"].map(String::from).to_vec();
     if processes == Processes::Own {
         // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
         args.extend(["--unshare-pid", "--proc", "/proc"].map(String::from));
