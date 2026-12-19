@@ -342,7 +342,7 @@ impl Session<'_> {
                                     Say::Deny { request_id: driver_id.clone(), message: None }
                                 };
                                 self.driver.say(say);
-                                self.turns.decide(&driver_id, dispatched)?;
+                                self.turns.decide(&driver_id, dispatched).await?;
                             } else if reply.started() {
                                 // A partial JSON frame cannot be followed by another message.
                                 return Ok(());
