@@ -31,6 +31,8 @@ pub mod found_mark;
 pub mod frost;
 pub mod gauge_popover;
 pub mod glass;
+#[cfg(test)]
+mod gpui_view_reuse_tests;
 pub mod i18n;
 pub mod logo;
 pub mod machine_view;

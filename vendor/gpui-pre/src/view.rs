@@ -4,9 +4,9 @@ use crate::{
     LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, Size, Style,
     StyleRefinement, TextStyle, WeakEntity,
 };
-use crate::{Empty, Window};
+use crate::{ElementStateBox, Empty, Window};
 use anyhow::Result;
-use collections::FxHashSet;
+use collections::{FxHashMap, FxHashSet};
 use refineable::Refineable;
 use std::mem;
 use std::{
@@ -337,6 +337,81 @@ struct ViewElementState {
     paint_range: Range<PaintIndex>,
     cache_key: ViewElementCacheKey,
     accessed_entities: FxHashSet<EntityId>,
+    /// Nexus: the frames (`Window::frame_serial`) whose lists `prepaint_range` and `paint_range` point into. A view
+    /// reuses them only in the frame after. A parent that reuses its own frame moves them along
+    /// (`move_reused_prepaints`); without that, a view inside it that reuses its frame next (`reuse_in_parent_draw`)
+    /// would copy other elements' output, or past the end of the lists.
+    prepaint_frame: u64,
+    paint_frame: u64,
+}
+
+impl ViewElementState {
+    fn is_from_last_frame(&self, window: &Window) -> bool {
+        self.prepaint_frame + 1 == window.frame_serial
+            && self.paint_frame + 1 == window.frame_serial
+    }
+}
+
+/// Nexus: the views of a parent that reuses its frame keep their states, so their places must move with the
+/// parent's output. `keys` are the element states inside `from`; a view whose places point into the last frame gets
+/// them moved to where `from` now starts, `to`.
+pub(crate) fn move_reused_prepaints(
+    states: &mut FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
+    keys: &[(GlobalElementId, TypeId)],
+    from: &Range<PrepaintStateIndex>,
+    to: &PrepaintStateIndex,
+    frame: u64,
+) {
+    for_each_view_state(states, keys, |state| {
+        // A view already moved this frame, or not drawn last frame, keeps its places: it draws again.
+        if state.prepaint_frame + 1 != frame {
+            return;
+        }
+        let start = state.prepaint_range.start.moved(from, to);
+        let end = state.prepaint_range.end.moved(from, to);
+        if let (Some(start), Some(end)) = (start, end) {
+            state.prepaint_range = start..end;
+            state.prepaint_frame = frame;
+        }
+    });
+}
+
+/// Nexus: [`move_reused_prepaints`] for the paint lists.
+pub(crate) fn move_reused_paints(
+    states: &mut FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
+    keys: &[(GlobalElementId, TypeId)],
+    from: &Range<PaintIndex>,
+    to: &PaintIndex,
+    frame: u64,
+) {
+    for_each_view_state(states, keys, |state| {
+        if state.paint_frame + 1 != frame {
+            return;
+        }
+        let start = state.paint_range.start.moved(from, to);
+        let end = state.paint_range.end.moved(from, to);
+        if let (Some(start), Some(end)) = (start, end) {
+            state.paint_range = start..end;
+            state.paint_frame = frame;
+        }
+    });
+}
+
+fn for_each_view_state(
+    states: &mut FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
+    keys: &[(GlobalElementId, TypeId)],
+    mut f: impl FnMut(&mut ViewElementState),
+) {
+    let view_state = TypeId::of::<ViewElementState>();
+    for key in keys.iter().filter(|(_, type_id)| *type_id == view_state) {
+        let state = states
+            .get_mut(key)
+            .and_then(|state| state.inner.downcast_mut::<Option<ViewElementState>>())
+            .and_then(Option::as_mut);
+        if let Some(state) = state {
+            f(state);
+        }
+    }
 }
 
 struct ViewElementCacheKey {
@@ -569,6 +644,8 @@ fn prepaint_view(
                     && !window.dirty_views.contains(&entity_id)
                     // Nexus: a view that opts in reuses its frame inside a redrawn parent (`reuse_in_parent_draw`).
                     && (!window.refreshing || (reuse_in_parent_draw && !window.refreshing_frame))
+                    // Nexus: only the last frame's places are valid (`ViewElementState::prepaint_frame`).
+                    && element_state.is_from_last_frame(window)
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -576,6 +653,7 @@ fn prepaint_view(
                         .extend_accessed(&element_state.accessed_entities);
                     let prepaint_end = window.prepaint_index();
                     element_state.prepaint_range = prepaint_start..prepaint_end;
+                    element_state.prepaint_frame = window.frame_serial;
 
                     return (None, element_state);
                 }
@@ -598,6 +676,8 @@ fn prepaint_view(
                         accessed_entities,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
+                        prepaint_frame: window.frame_serial,
+                        paint_frame: 0,
                         cache_key: ViewElementCacheKey {
                             bounds,
                             content_mask,
@@ -673,6 +753,7 @@ fn paint_view(
 
                     let paint_end = window.paint_index();
                     element_state.paint_range = paint_start..paint_end;
+                    element_state.paint_frame = window.frame_serial;
 
                     ((), element_state)
                 },
