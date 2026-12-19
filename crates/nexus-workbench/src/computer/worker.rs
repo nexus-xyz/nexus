@@ -282,6 +282,14 @@ impl Api {
             .request_sender_allowed(&identity, backend.device_trust(), &target.sender, desktop)
             .unwrap_or(false)
         {
+            // The desktop app's computer is the desktop's to allow: its request would be in this store, which the
+            // desktop app never reads.
+            if desktop.is_some() {
+                return Outcome::Refused {
+                    code: "not_allowed".into(),
+                    message: "Allow this device in the Nexus desktop app on this computer first.".into(),
+                };
+            }
             wb.control_asked(backend.as_ref(), &target.sender, None);
             Outcome::Refused {
                 code: "not_allowed".into(),

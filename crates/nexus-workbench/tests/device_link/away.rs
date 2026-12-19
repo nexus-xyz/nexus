@@ -185,12 +185,16 @@ async fn away(name: &str, gateway: &str) -> Away {
 }
 
 impl Away {
-    /// The desktop app's consent, as its link host writes it: Remote control `enabled`, scoped to the phones in
-    /// `granted` when there are any, and the project in `desk`, whose Claude settings the person trusts.
+    /// The desktop app's consent, as its link host writes it: Remote control `enabled`, the phones the person allowed
+    /// in `granted`, and the project in `desk`, whose Claude settings the person trusts.
     fn consent(&self, enabled: bool, granted: &[&str]) {
+        let granted: Vec<_> = granted
+            .iter()
+            .map(|device| json!({"device": device, "lapsesAt": null}))
+            .collect();
         let consent = json!({
-            "version": 1, "scope": "gw|org", "owner": "person-a", "computerId": "c_desk", "generation": 1,
-            "enabled": enabled, "scoped": !granted.is_empty(), "granted": granted, "revoked": [],
+            "version": 2, "scope": "gw|org", "owner": "person-a", "computerId": "c_desk", "generation": 1,
+            "enabled": enabled, "granted": granted,
             "projects": [{"id": "p_desk", "name": "desk", "path": self.desk.to_string_lossy(), "defaults": null,
                 "claudeTrust": true}],
         });
@@ -259,9 +263,9 @@ fn refused(result: &Value, code: &str) {
 #[tokio::test]
 async fn the_desktops_switch_off_refuses_a_start() {
     let a = away("dl-away-off", GATEWAY).await;
-    a.consent(true, &[]);
+    a.consent(true, &[PHONE]);
     let revision = a.revision().await;
-    a.consent(false, &[]);
+    a.consent(false, &[PHONE]);
     refused(&a.start(&revision).await, "unavailable");
     assert_eq!(a.launches(), 0, "no session started");
     a.end().await;
@@ -277,28 +281,42 @@ async fn no_consent_refuses_every_request() {
         result["message"].as_str().is_some_and(|m| m.contains("desktop app")),
         "{result}"
     );
-    a.consent(true, &[]);
+    a.consent(true, &[PHONE]);
     let revision = a.revision().await;
     std::fs::remove_file(a.desktop.join("consent.json")).expect("removed");
     refused(&a.start(&revision).await, "unavailable");
+    let granted = json!([{"device": PHONE, "lapsesAt": null}]);
     let stale = json!({
-        "version": 1, "scope": "gw|org", "owner": "person-a", "computerId": "c_desk", "generation": 2,
-        "enabled": true, "scoped": false, "granted": [], "revoked": [], "projects": [],
+        "version": 2, "scope": "gw|org", "owner": "person-a", "computerId": "c_desk", "generation": 2,
+        "enabled": true, "granted": granted, "projects": [],
     });
     std::fs::write(a.desktop.join("consent.json"), stale.to_string()).expect("written");
+    refused(&a.request(json!({"kind": "describeProjects"})).await, "unavailable");
+    // The looser version 1, which let in any phone not removed, is no consent.
+    let old = json!({
+        "version": 1, "scope": "gw|org", "owner": "person-a", "computerId": "c_desk", "generation": 1,
+        "enabled": true, "scoped": false, "granted": [], "revoked": [], "projects": [],
+    });
+    std::fs::write(a.desktop.join("consent.json"), old.to_string()).expect("written");
     refused(&a.request(json!({"kind": "describeProjects"})).await, "unavailable");
     assert_eq!(a.launches(), 0, "no session started");
     a.end().await;
 }
 
-/// The desktop scoped control to other phones: this phone may not start a session there.
+/// The desktop allowed only another phone: this phone may not start a session there, and is told to allow it in the
+/// desktop app, which keeps the request; the service asks nothing of its own.
 #[tokio::test]
 async fn a_phone_the_desktop_did_not_grant_is_refused() {
     let a = away("dl-away-grant", GATEWAY).await;
-    a.consent(true, &[]);
+    a.consent(true, &[PHONE]);
     let revision = a.revision().await;
     a.consent(true, &["dev_other"]);
-    refused(&a.start(&revision).await, "device_not_connected");
+    let result = a.start(&revision).await;
+    refused(&result, "not_allowed");
+    assert!(
+        result["message"].as_str().is_some_and(|m| m.contains("desktop app")),
+        "{result}"
+    );
     assert_eq!(a.launches(), 0, "no session started");
     a.end().await;
 }

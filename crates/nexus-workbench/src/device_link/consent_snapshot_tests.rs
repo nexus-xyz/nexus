@@ -1,4 +1,4 @@
-//! The desktop's consent snapshot: a reader takes only its own account's and computer's version 1, the writer leaves
+//! The desktop's consent snapshot: a reader takes only its own account's and computer's version, the writer leaves
 //! an owner-only file, and the snapshot admits exactly the phones the desktop's store admits.
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -26,22 +26,19 @@ fn snapshot() -> Snapshot {
         computer_id: "c_desk".into(),
         generation: 3,
         enabled: true,
-        scoped: false,
         granted: Vec::new(),
-        revoked: Vec::new(),
         projects: Vec::new(),
     }
 }
 
 #[test]
-fn a_reader_takes_only_version_1_of_its_account_and_computer() {
+fn a_reader_takes_only_its_version_of_its_account_and_computer() {
     let read = |snapshot: &Snapshot| parse(&serde_json::to_string(snapshot).expect("json"), &identity(), "c_desk");
     assert_eq!(read(&snapshot()), Some(snapshot()));
-    let unknown = Snapshot {
-        version: 2,
-        ..snapshot()
-    };
-    assert_eq!(read(&unknown), None, "an unknown version");
+    for version in [1, VERSION + 1] {
+        let other = Snapshot { version, ..snapshot() };
+        assert_eq!(read(&other), None, "version {version}");
+    }
     let other = Snapshot {
         computer_id: "c_other".into(),
         ..snapshot()
@@ -146,7 +143,7 @@ fn the_snapshot_admits_the_phones_the_desktop_admits() {
                     .store()
                     .control_allows_in(&identity(), trust, device)
                     .expect("allows");
-                assert_eq!(snapshot.allows(device), stored, "{what}: {device}");
+                assert_eq!(snapshot.allows(device, crate::now_ms()), stored, "{what}: {device}");
                 stored
             })
             .collect()
@@ -154,20 +151,53 @@ fn the_snapshot_admits_the_phones_the_desktop_admits() {
 
     assert_eq!(check(DeviceTrust::Approvals, "off"), [false, false, false]);
     wb.store().set_control_enabled(&identity(), true).expect("on");
-    assert_eq!(check(DeviceTrust::Approvals, "on"), [true, true, true]);
+    assert_eq!(
+        check(DeviceTrust::Approvals, "on without a grant"),
+        [false, false, false]
+    );
+    for device in ["dev_granted", "dev_revoked"] {
+        wb.store().control_regrant(&identity(), device).expect("granted");
+    }
+    assert_eq!(check(DeviceTrust::Approvals, "granted"), [true, true, false]);
     wb.store().control_revoke(&identity(), "dev_revoked").expect("revoked");
-    assert_eq!(check(DeviceTrust::Approvals, "revoked"), [true, false, true]);
-    wb.store()
-        .set_granted_control(&identity(), DeviceTrust::Approvals, true)
-        .expect("scoped");
-    wb.store().control_regrant(&identity(), "dev_granted").expect("granted");
-    assert_eq!(check(DeviceTrust::Approvals, "scoped"), [true, false, false]);
+    assert_eq!(check(DeviceTrust::Approvals, "revoked"), [true, false, false]);
     wb.store()
         .set_granted_control(&identity(), DeviceTrust::Gateway, true)
-        .expect("unscoped");
-    assert_eq!(check(DeviceTrust::Gateway, "gateway"), [true, false, true]);
+        .expect("gateway on");
+    assert_eq!(check(DeviceTrust::Gateway, "gateway"), [true, false, false]);
     wb.store()
         .set_granted_control(&identity(), DeviceTrust::Gateway, false)
         .expect("off");
     assert_eq!(check(DeviceTrust::Gateway, "gateway off"), [false, false, false]);
+}
+
+/// A browser's grant carries its lapse, so the service refuses it on time while the desktop app is closed; a phone's
+/// does not lapse.
+#[test]
+fn a_browser_grant_admits_until_it_lapses() {
+    use crate::store::control_asks::{BROWSER, BROWSER_IDLE_MS};
+    let wb = workbench();
+    let now = crate::now_ms();
+    wb.store().set_control_enabled(&identity(), true).expect("on");
+    wb.store()
+        .control_ask(&identity(), "dev_web", Some(BROWSER), now)
+        .expect("asked");
+    wb.store().control_allow(&identity(), "dev_web", now).expect("allowed");
+    wb.store()
+        .control_allow(&identity(), "dev_phone", now)
+        .expect("allowed");
+
+    let snapshot = wb
+        .consent_snapshot(&identity(), DeviceTrust::Approvals, &info())
+        .expect("snapshot");
+    let lapses_at = snapshot
+        .granted
+        .iter()
+        .find(|grant| grant.device == "dev_web")
+        .and_then(|grant| grant.lapses_at)
+        .expect("a browser's grant lapses");
+    assert!(lapses_at >= now + BROWSER_IDLE_MS, "a month after the yes");
+    assert!(snapshot.allows("dev_web", lapses_at - 1));
+    assert!(!snapshot.allows("dev_web", lapses_at), "lapsed");
+    assert!(snapshot.allows("dev_phone", lapses_at), "a phone's does not lapse");
 }

@@ -3810,7 +3810,9 @@ impl Workbench {
         desktop: Option<&device_link::consent_snapshot::Desktop>,
     ) -> Result<bool> {
         match desktop {
-            Some(desktop) => Ok(desktop.consent(identity).is_some_and(|consent| consent.allows(sender))),
+            Some(desktop) => Ok(desktop
+                .consent(identity)
+                .is_some_and(|consent| consent.allows(sender, now_ms()))),
             None => self.store().control_allows_in(identity, trust, sender),
         }
     }

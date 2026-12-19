@@ -18,7 +18,7 @@ use crate::{Result, Workbench};
 
 /// The file in the desktop app's link folder.
 pub(crate) const FILE: &str = "consent.json";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /// What a phone reads when the desktop app's consent cannot be read: it is the desktop's to give.
 pub(crate) const UNREAD: &str = "Open the Nexus desktop app to start sessions on this computer from your phone.";
 
@@ -33,12 +33,18 @@ pub(crate) struct Snapshot {
     pub generation: i64,
     /// The desktop's Remote control switch (`Store::control_enabled_in`).
     pub enabled: bool,
-    /// Control is scoped to the granted phones.
-    pub scoped: bool,
-    pub granted: Vec<String>,
-    pub revoked: Vec<String>,
+    /// The devices the person allowed on the desktop's computer whose grant still holds: not revoked, not lapsed.
+    pub granted: Vec<Grant>,
     /// The projects a phone may start in.
     pub projects: Vec<Project>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Grant {
+    pub device: String,
+    /// When the grant lapses (a browser's, `Store::control_grant_lapses_at`), in ms. None: it does not lapse.
+    pub lapses_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,10 +61,14 @@ pub(crate) struct Project {
 }
 
 impl Snapshot {
-    /// Whether `device` may control the desktop's computer: what `Store::control_allows_in` answers there.
-    pub(crate) fn allows(&self, device: &str) -> bool {
-        let device = device.to_string();
-        self.enabled && !self.revoked.contains(&device) && (!self.scoped || self.granted.contains(&device))
+    /// Whether `device` may control the desktop's computer at `now`: what `Store::control_allows_in` answers there. Only
+    /// the person's explicit grant admits a device; a browser's grant read after it lapsed admits nothing.
+    pub(crate) fn allows(&self, device: &str, now: i64) -> bool {
+        self.enabled
+            && self
+                .granted
+                .iter()
+                .any(|grant| grant.device == device && grant.lapses_at.is_none_or(|lapses_at| now < lapses_at))
     }
 
     pub(crate) fn project(&self, id: &str) -> Option<&Project> {
@@ -80,7 +90,7 @@ impl Desktop {
     }
 }
 
-/// The snapshot in `text`, when it is version 1 and for `identity`'s account and `computer_id`.
+/// The snapshot in `text`, when it is this version and for `identity`'s account and `computer_id`.
 pub(crate) fn parse(text: &str, identity: &Identity, computer_id: &str) -> Option<Snapshot> {
     let snapshot = serde_json::from_str::<Snapshot>(text).ok()?;
     (snapshot.version == VERSION
@@ -155,6 +165,16 @@ impl Workbench {
                 defaults,
             });
         }
+        let revoked = store.control_revoked(identity)?;
+        let now = crate::now_ms();
+        let mut granted = Vec::new();
+        for device in store.control_grants(identity)? {
+            let lapses_at = store.control_grant_lapses_at(identity, &device)?;
+            if revoked.contains(&device) || lapses_at.is_some_and(|lapses_at| now >= lapses_at) {
+                continue;
+            }
+            granted.push(Grant { device, lapses_at });
+        }
         Ok(Snapshot {
             version: VERSION,
             scope: identity.scope.clone(),
@@ -162,9 +182,7 @@ impl Workbench {
             computer_id: info.computer_id.clone(),
             generation: info.generation,
             enabled: store.control_enabled_in(identity, trust)?,
-            scoped: store.control_scoped(identity)?,
-            granted: store.control_grants(identity)?,
-            revoked: store.control_revoked(identity)?,
+            granted,
             projects,
         })
     }

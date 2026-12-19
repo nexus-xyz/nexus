@@ -306,17 +306,6 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
-    /// Whether control is scoped to the granted devices ([`Self::control_allows_in`]).
-    pub(crate) fn control_scoped(&self, identity: &Identity) -> Result<bool> {
-        self.db
-            .query_row(
-                "select exists (select 1 from code_control_pairing_mode where scope=?1 and owner=?2 and scoped=1)",
-                params![identity.scope, identity.user],
-                |row| row.get(0),
-            )
-            .map_err(sql)
-    }
-
     /// Calls `changed` after each write to a table the desktop's consent snapshot reads (`consent_snapshot.rs`), made
     /// through this connection. SQLite tells a connection only of its own writes: a write through another connection
     /// reaches the snapshot at its next timed refresh. None stops it.
@@ -327,6 +316,11 @@ impl Store {
             "code_control_pairing_mode",
             "code_control_device_grants",
             "code_control_revoked_devices",
+            // A browser's grant lapses by these (`Store::control_grant_lapses_at`).
+            "code_control_grant_info",
+            "code_control_asks",
+            "code_control_devices",
+            "link_phones",
             "computer_generations",
             "computer_identity",
             "projects",
