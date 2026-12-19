@@ -44,6 +44,8 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   answers its questions to use a tool. One app owns the sessions at a time. While another app holds them (an older
   Nexus install still running), this build only reads them and says so. Take over, then quit the other app: this
   build runs them once it closes.
+- On Linux, choose **Floating chat** from a Code session's title menu to follow recent activity and reply in a
+  compact window. Use the expand button to return to the full session. The window stays above other apps on X11.
 - Lets local Code sessions and their subsessions propose a personal MCP server from a message typed in Desktop.
   Review the proposal in the session that made it. **Save disabled** stores the server.
   Enter any credentials and enable the server in **Settings**.

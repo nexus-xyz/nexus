@@ -1039,6 +1039,18 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
+                #[cfg(target_os = "linux")]
+                if in_title {
+                    open.push(
+                        item("floating-chat", None, tr("Floating chat"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.overlay.close_session_menu();
+                                super::floating_chat::open(window, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
                 open.extend(title_terminal);
                 open.extend(title_git);
                 if let Some(branch) = session.branch.clone() {

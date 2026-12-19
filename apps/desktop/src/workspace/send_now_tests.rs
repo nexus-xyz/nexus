@@ -171,3 +171,24 @@ fn send_now_with_nothing_typed_sends_the_first_queued_message(cx: &mut TestAppCo
     let asked = press(&workspace, cx, &calls, "", force, "wb_queue_steer");
     assert_eq!(asked, json!({ "threadId": "keys", "seq": 7 }));
 }
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn floating_chat_enter_sends_to_the_open_session(cx: &mut TestAppContext) {
+    let (workspace, cx, calls) = workspace(cx);
+    let main = cx.update(|window, _| window.window_handle());
+    // The native app minimizes the source. Draw only the panel, as the platform would.
+    cx.defer_draws_to_platform();
+    cx.cx
+        .simulate_window_visibility_change(main, gpui_kit::WindowVisibility::Hidden);
+    let panel = cx
+        .cx
+        .update(|cx| super::super::floating_chat::show(main, &workspace, cx))
+        .unwrap();
+    let mut floating = VisualTestContext::from_window(panel, &cx.cx);
+    let sent = press(&workspace, &mut floating, &calls, "from the panel", "enter", "wb_send");
+    assert_eq!(
+        sent,
+        json!({ "threadId": "keys", "text": "from the panel", "images": [], "files": [], "queued": true })
+    );
+}
