@@ -51,7 +51,7 @@ jobs:
           fi
           for b in nexus-desktop-gpui nexus-desktop-gpui-helper; do
             echo "SIZE $b $(stat -f %z target/dist/$b) xz=$(xz -6 -T0 -c target/dist/$b | wc -c)"
-            echo "STRIPPED $b $(strip -S -o - target/dist/$b | xz -6 -T0 -c | wc -c)"
+            strip -S -o "$RUNNER_TEMP/s" target/dist/$b; echo "STRIPPED $b $(stat -f %z "$RUNNER_TEMP/s") xz=$(xz -6 -T0 -c "$RUNNER_TEMP/s" | wc -c)"
           done 2>&1 | tee -a "$RUNNER_TEMP/build.log"
       - name: Report
         if: always()
