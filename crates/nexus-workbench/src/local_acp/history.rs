@@ -284,12 +284,14 @@ impl History<'_> {
     ) -> Result<(i64, WbEvent)> {
         run.check_workbench(self.0)?;
         let event = dispatched.event();
-        let store = self.0.store();
+        let wb = self.0.clone();
         let (scope, id, token) = (run.scope.clone(), run.id.clone(), run.token);
         // The reply reached the peer. Commit it against that claim even if the owner withdrew.
         // SQLite can wait for another writer. Keep that wait off the actor's async worker.
         tokio::task::spawn_blocking(move || {
-            let seq = store.append_custom(&scope, &id, token, crate::now_ms(), &event, status)?;
+            let seq = wb
+                .store()
+                .append_custom(&scope, &id, token, crate::now_ms(), &event, status)?;
             Ok((seq, event))
         })
         .await
