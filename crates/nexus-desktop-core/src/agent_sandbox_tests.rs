@@ -227,12 +227,18 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
             PathBuf::from("/home/a/.config/xyz.nexus.desktop"),
         ],
         open: vec![PathBuf::from("/home/a/.nexus/pages")],
-        files: ["bus", "missing"]
-            .map(|name| Path::new("/home/a/.nexus/pages/runtime").join(name))
-            .to_vec(),
-        runtime_dirs: ["systemd", "missing"]
-            .map(|name| Path::new("/home/a/.nexus/pages/runtime").join(name))
-            .to_vec(),
+        files: [
+            "/home/a/.nexus/pages/runtime/bus",
+            "/home/a/.nexus/pages/runtime/missing",
+        ]
+        .map(PathBuf::from)
+        .to_vec(),
+        runtime_dirs: [
+            "/home/a/.nexus/pages/runtime/systemd",
+            "/home/a/.nexus/pages/runtime/missing",
+        ]
+        .map(PathBuf::from)
+        .to_vec(),
     };
     let exists = |path: &Path| !path.ends_with("missing") && !path.ends_with("xyz.nexus.desktop");
     let folders = [
