@@ -1423,9 +1423,11 @@ mod tests {
     fn picking_an_account_queues_the_save_on_the_background_executor(cx: &mut gpui_kit::TestAppContext) {
         use futures::FutureExt as _;
 
-        let pick = super::pick(SessionAgent::Claude, Some("missing-account".into()), &cx.executor());
+        // This test does not own the settings store, so the save must report that it is read-only.
+        let pick = super::pick(SessionAgent::Claude, None, &cx.executor());
         assert!(cx.dispatcher.tick(true), "the save must be queued on the test executor");
-        assert!(pick.now_or_never().expect("the save finished").is_err());
+        let result = pick.now_or_never().expect("the save finished");
+        assert_eq!(result.err().as_deref(), Some(crate::desktop_settings::READ_ONLY));
     }
 
     #[cfg(feature = "grok")]

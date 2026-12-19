@@ -133,7 +133,7 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
         let active: Vec<_> = plans.iter().map(|plan| plan.active).collect();
         assert_eq!(active, [false, true], "the check moves before the save lands");
     });
-    // The save refuses the missing account, reports the error, and clears the old reading.
+    // The failed save reports the error and clears the old reading.
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| {
         assert!(workspace.composer.state(cx).note.is_some());
