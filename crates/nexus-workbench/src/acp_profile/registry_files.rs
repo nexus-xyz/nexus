@@ -44,8 +44,8 @@ pub fn check_profile_database(path: &Path, allow_missing: bool) -> io::Result<()
         return Err(ErrorKind::PermissionDenied.into());
     }
 
-    // The checks and SQLite's open are separate operations. The sandbox closes
-    // this directory to agent processes, so they cannot replace the checked paths.
+    // The checks and SQLite's open are separate operations. This directory is
+    // closed to sandboxed agent processes, so they cannot replace the checked paths.
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut file = name.to_os_string();
         file.push(suffix);

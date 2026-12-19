@@ -144,9 +144,8 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
     }
 }
 
-/// Makes `~/.nexus` and `~/.nexus/pages` when missing, so the sandbox has something to cover (bubblewrap's tmpfs,
-/// the Windows deny entry), a later `nexus auth login` saves into a folder already closed, and the agent's pages
-/// folder is open from its first page on.
+/// Create `~/.nexus` and `~/.nexus/pages` when missing so the sandbox can mount them or set their access.
+/// Refuse links and non-folders at `.nexus` and at its `pages`, `bin` and `lib` entries.
 fn ensure_folders(home: &Path) -> io::Result<()> {
     let nexus = home.join(".nexus");
     ensure_directory(&nexus, true)?;
@@ -168,6 +167,9 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound && !create => Ok(()),
         result => Err(io::Error::other(match result {
+            Ok(metadata) if metadata.is_symlink() => {
+                format!("Replace the link at {} with a folder for the sandbox.", path.display())
+            }
             Ok(_) => format!("The sandbox needs a directory at {}.", path.display()),
             Err(error) => format!("The sandbox cannot prepare {}. {error}", path.display()),
         })),
@@ -606,6 +608,16 @@ mod folder_tests {
             assert!(ensure_folders(home.path()).is_err());
             std::fs::remove_file(link).expect("remove fixture link");
         }
+    }
+
+    #[test]
+    fn the_sandbox_explains_how_to_replace_a_linked_nexus_directory() {
+        let home = tempfile::tempdir().expect("home");
+        let nexus = home.path().join(".nexus");
+        symlink("elsewhere", &nexus).expect("link .nexus");
+        let error = ensure_folders(home.path()).expect_err("refuse a linked .nexus");
+        let error = error.to_string();
+        assert!(error.contains("Replace the link") && error.contains(&nexus.display().to_string()));
     }
 
     #[test]

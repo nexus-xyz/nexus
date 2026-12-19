@@ -85,6 +85,19 @@ mod linux {
     }
 
     #[test]
+    fn installation_refuses_a_hard_linked_identity_file() {
+        let store = Store::new();
+        let dir = store.open_installation(true);
+        let id = installation_in(&dir).expect("save identity");
+        let link = store.home().join("external");
+        fs::hard_link(dir.join("installation"), &link).expect("link identity outside the registry");
+        assert!(installation_in(&dir).is_err());
+
+        fs::remove_file(link).expect("remove the fixture link");
+        assert_eq!(installation_in(&dir).expect("read the original identity"), id);
+    }
+
+    #[test]
     fn concurrent_installations_share_the_persisted_identity() {
         let store = Store::new();
         let barrier = std::sync::Barrier::new(2);

@@ -136,7 +136,7 @@ fn read_id(dir: &Path) -> io::Result<Uuid> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join("installation"))?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || !owner_only(&metadata) {
+    if !metadata.is_file() || !owner_only(&metadata) || metadata.nlink() != 1 {
         return Err(ErrorKind::InvalidData.into());
     }
     let mut value = String::new();
