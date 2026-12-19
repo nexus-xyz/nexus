@@ -151,6 +151,7 @@ fn paid(
         }),
         refresh: Rc::new(|_, _| {}),
         set_up: Rc::new(move |plan, _, _| setting_up.borrow_mut().push(plan.account)),
+        open_session: Rc::new(|_, _, _| {}),
     };
     page.update(cx, |page, cx| page.set_pay_links(links, cx));
     draw(cx);
