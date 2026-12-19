@@ -216,7 +216,7 @@ Without the three variables, a build compiles every crate and says so in a notic
 publishing run stops before it builds. A cache that fails during a build makes that build slower, never failed.
 
 Each build's summary shows sccache's statistics: hits, misses, and what it could not cache. It cannot cache the app's
-binaries, proc macros, or the thin LTO at the final link. Those compile in every run.
+binaries, proc macros, or the final link. Those compile in every run.
 
 The cache adds the bucket's storage, a few GB, and no runner minutes.
 

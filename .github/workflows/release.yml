@@ -53,7 +53,7 @@
 # The notice mentions the person who asked, by Slack id, from the optional secret RELEASE_SLACK_PEOPLE of `release`
 # (a JSON object of GitHub login to Slack user id). Without it, the notice names their login.
 #
-# Cost: four desktop builds with thin LTO (Linux, Windows, and macOS for Apple silicon and for Intel) and two host
+# Cost: four desktop builds (Linux, Windows, and macOS for Apple silicon and for Intel) and two host
 # builds. The `release` job signs and notarizes two Mac disk images.
 #
 # The build cache: sccache keeps each compiled crate in the GCS bucket BUILD_CACHE_BUCKET, under `release/`. Only the
@@ -62,7 +62,7 @@
 # `release-build`. No pull request run, and no GitHub Actions cache (which pull_request_target
 # workflows share with main), can put a crate in it. sccache keys each crate by its sources, flags, environment and
 # compiler, so a cached crate is the one this build would compile. It cannot cache the app's binaries, proc macros, or
-# the thin LTO at the final link: those compile in every run. Without the variables, or when the bucket fails, a build
+# the final link: those compile in every run. Without the variables, or when the bucket fails, a build
 # compiles every crate, as before. apps/desktop/packaging/RELEASE.md says how to set the bucket up.
 # Configuration: apps/desktop/packaging/RELEASE.md lists the environment's secrets and variables.
 name: release

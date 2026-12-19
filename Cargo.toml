@@ -82,8 +82,8 @@ gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # GPUI's Windows platform: its D3D11 renderer draws a D3D11 texture made outside it as a surface (vendor/README.md).
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
-# The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
-# for a shipped build.
+# The default release profile, without LTO across crates: the fastest optimized build. `dist` below is the same code
+# with the settings a shipped build needs.
 [profile.release]
 debug = "line-tables-only"
 
@@ -97,15 +97,17 @@ incremental = true
 opt-level = 1
 codegen-units = 256
 
-# Shipped builds (`packaging/`): thin LTO across every crate, 16 codegen units, line tables and symbols kept. The
+# Shipped builds (`packaging/`): no LTO across crates, 16 codegen units, line tables and symbols kept. The
 # packaging scripts split them into a debug file per platform (Linux `.debug`, macOS `.dSYM`, Windows `.pdb`) keyed by
 # the binary's build id, publish it beside the packages, and strip the binary they ship. Debug info does not change
 # the generated code. Fat LTO with one codegen unit compiled the app crate on one core: 19.7 minutes of the 8-core Windows release
-# build, against 5.2 with these settings, for packages 1 to 2.5% larger. Panics still unwind: `abort`
-# would end the app on a panic in any background thread.
+# build, against 5.2 with thin LTO, for packages 1 to 2.5% larger. Thin LTO itself then cost 15 of the 23 minutes the
+# app crate took on the 3-core macOS release runner (the build lab, 2026-12-19), and its binary came out 1% larger than
+# without it, so shipped builds go without. Panics still unwind: `abort` would end the app on a panic in any background
+# thread.
 [profile.dist]
 inherits = "release"
-lto = "thin"
+lto = false
 codegen-units = 16
 debug = "line-tables-only"
 strip = "none"
