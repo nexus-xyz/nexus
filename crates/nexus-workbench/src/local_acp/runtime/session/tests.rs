@@ -70,12 +70,6 @@ impl Host for FakeDesktop {
         self.with_owner_after(&self.2, publish)
     }
 
-    fn protect_local_acp(&self, spec: &process::Spawn) -> Result<process::Spawn> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp");
-        assert!(spec.program.starts_with(dir), "execute only the offline fixture");
-        Ok(spec.clone())
-    }
-
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
         panic!("custom session reached built-in launch")
     }

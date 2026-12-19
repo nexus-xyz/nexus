@@ -213,12 +213,15 @@ def run(load):
         except (FileNotFoundError, PermissionError):
             pass
         else:
-            raise AssertionError("Desktop vault was visible")
-    if empty := os.getenv("ACP_EMPTY_FILE"):
+            raise AssertionError("Private file was visible")
+    if probe := os.getenv("ACP_WRITE_PROBE"):
         try:
-            assert Path(empty).read_bytes() == b"", "CLI credential file was visible"
+            Path(probe).write_text("sandbox fixture", encoding="utf8")
         except PermissionError:
             pass
+    if config := os.getenv("ACP_EXPECTED_CONFIG"):
+        assert os.getenv("NEXUS_CONFIG") == config, "Unexpected CLI config path"
+        assert not Path(config).exists(), "CLI config holds saved settings"
     if public := os.getenv("ACP_PUBLIC_FILE"):
         assert Path(public).read_text() == "project fixture", "Project file was hidden"
     signal.signal(signal.SIGALRM, signal.SIG_DFL)

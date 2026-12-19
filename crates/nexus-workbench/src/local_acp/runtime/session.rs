@@ -11,8 +11,9 @@ use super::{Approvals, Control, Decision, LocalEvent, LocalProcess, StartLocal};
 use crate::{
     Result, Workbench, acp,
     acp_profile::Profiles,
+    agent_sandbox,
     driver::{self, Out, Protocol, Say},
-    event::{PermissionMode, WbEvent},
+    event::{PermissionMode, SessionAgent, WbEvent},
     lines::{LineEnding, Lines},
     local_acp::{AccessError, Run, Start, spawn},
     now_ms, process,
@@ -59,7 +60,8 @@ pub(super) fn launch(
                 stopping.clone(),
             )?
             .map(Arc::new);
-            let protected = wb.inner.host.protect_local_acp(&spec)?;
+            let protected = agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id())
+                .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?;
             let mut driver = local_driver(start, cwd)?;
 
             let child = start.profile.while_approved(|| {

@@ -1,7 +1,12 @@
-//! Desktop-owned identity and process protection for local ACP.
+//! Desktop-owned registry location and identity for local ACP.
 
 use std::path::Path;
 use uuid::Uuid;
+
+/// The folder holding approved profiles and the installation identity.
+pub fn registry_dir(data: &Path) -> std::path::PathBuf {
+    data.join("local-acp")
+}
 
 pub fn person_id(id: &str) -> Uuid {
     use sha2::{Digest, Sha256};

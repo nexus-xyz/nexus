@@ -10,8 +10,8 @@ use futures::future::BoxFuture;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench,
     acp_profile::{LocalProfile, LocalScope, Profile, ProfileId, Profiles},
-    local_acp::{LocalEvent, SessionIdentity, StartLocal, UNAVAILABLE},
-    process::{self, Spawn},
+    local_acp::{LocalEvent, SessionIdentity, StartLocal},
+    process,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -19,7 +19,7 @@ use uuid::Uuid;
 const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
 const SCOPE: &str = "offline|personal";
 const SCENARIO: &str = "ACP_SANDBOX_FIXTURE";
-const TEST: &str = "agent_sandbox::local_acp::production_tests::production_acp_sandbox_lifecycle";
+const TEST: &str = "agent_sandbox::local_acp_tests::production_acp_sandbox_lifecycle";
 
 struct DesktopFixture(LocalScope);
 
@@ -31,14 +31,6 @@ impl Host for DesktopFixture {
 
     fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
         self.with_local_acp_owner(publish)
-    }
-
-    fn protect_local_acp(&self, spec: &Spawn) -> Result<Spawn, String> {
-        let mut spec = spec.clone();
-        // Use the temporary Desktop home instead of the test runner's OS account home.
-        spec.env
-            .insert("HOME".into(), std::env::var("HOME").expect("fixture home"));
-        super::protect(&spec)
     }
 
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
@@ -59,23 +51,27 @@ impl Host for DesktopFixture {
 }
 
 #[test]
-#[ignore = "requires bubblewrap and Linux user namespaces"]
 fn production_acp_sandbox_lifecycle() {
     if let Ok(scenario) = std::env::var(SCENARIO) {
         let home = create_fixture_home();
+        if scenario == "drain" && super::bwrap().is_none() {
+            eprintln!("no working bwrap here: skipping the sandboxed launch");
+            return;
+        }
+        assert_eq!(super::serve(), None, "install the Desktop launch hook");
         tokio::runtime::Runtime::new()
             .expect("fixture runtime")
             .block_on(exercise(&scenario, home));
         return;
     }
-    for scenario in ["drain", "unsupported", "startup-exit"] {
+    for scenario in ["drain", "off", "fallback", "startup-exit"] {
         run_isolated(TEST, scenario);
     }
 }
 
 #[test]
 fn inherited_local_acp_scenario_refuses_an_existing_home() {
-    assert_existing_home_untouched(TEST, "unsupported");
+    assert_existing_home_untouched(TEST, "off");
 }
 
 fn assert_existing_home_untouched(test: &str, scenario: &str) {
@@ -89,10 +85,10 @@ fn assert_existing_home_untouched(test: &str, scenario: &str) {
         .output()
         .expect("run with an inherited scenario and existing sentinel home");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !output.status.success() && stdout.contains("create fresh fixture home"),
-        "{scenario}: {stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        !output.status.success() && stderr.contains("create fresh fixture home"),
+        "{scenario}: {stdout}\n{stderr}"
     );
     assert_eq!(
         std::fs::read_to_string(cli).expect("read sentinel CLI config"),
@@ -122,14 +118,19 @@ fn run_isolated(test: &str, scenario: &str) {
 fn fixture_child(test: &str, scenario: &str, home: &Path) -> std::process::Command {
     let mut command = process::command(std::env::current_exe().expect("test executable"));
     command
-        .args(["--ignored", "--exact", test])
+        .args(["--exact", test, "--nocapture"])
         .env_clear()
         .env(SCENARIO, scenario)
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
-        .env("NEXUS_CONFIG", home.join("cli.json"));
-    if scenario == "unsupported" {
-        command.env("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=acp-offline-fixture");
+        .env("NEXUS_CONFIG", home.join("cli.json"))
+        .env("NEXUS_API_KEY", "synthetic-parent-key")
+        .env(super::agent_cli_config::FLAG, "1");
+    if matches!(scenario, "drain" | "fallback") {
+        command.env(super::policy::FLAG, "1");
+    }
+    if scenario == "fallback" {
+        command.env("PATH", home.join("no-tools"));
     }
     command
 }
@@ -150,23 +151,33 @@ fn create_fixture_home() -> PathBuf {
 }
 
 async fn exercise(scenario: &str, root: PathBuf) {
-    let vault = root.join(".nexus/vault.json");
     let cli = root.join("cli.json");
     let public = root.join("project.txt");
     let trace = root.join("trace.jsonl");
-    std::fs::create_dir(root.join(".nexus")).expect("fixture Desktop folder");
-    std::fs::write(&vault, "synthetic Desktop credential").expect("seed fixture vault");
     std::fs::write(&cli, "synthetic CLI credential").expect("seed fixture CLI config");
     std::fs::write(&public, "project fixture").expect("seed readable project");
+    let expected_config = crate::paths::own_data_dir()
+        .expect("fixture agent data")
+        .join(super::agent_cli_config::DIR)
+        .join(super::agent_cli_config::FILE);
+    let registry = crate::local_acp::registry_dir(&crate::paths::data_dir().expect("fixture Desktop data"));
+    let private = registry.join("private");
+    let probe = registry.join("probe");
     let mut env: BTreeMap<String, String> = [
-        ("ACP_PRIVATE_FILE", &vault),
-        ("ACP_EMPTY_FILE", &cli),
+        ("ACP_EXPECTED_CONFIG", &expected_config),
         ("ACP_PUBLIC_FILE", &public),
         ("ACP_TRACE", &trace),
     ]
     .into_iter()
     .map(|(key, path)| (key.into(), path.to_str().expect("UTF-8 fixture path").into()))
     .collect();
+    if scenario == "drain" {
+        std::fs::create_dir_all(&registry).expect("fixture registry directory");
+        std::fs::write(&private, "approval fixture").expect("seed unreadable approval fixture");
+        for (key, path) in [("ACP_PRIVATE_FILE", &private), ("ACP_WRITE_PROBE", &probe)] {
+            env.insert(key.into(), path.to_str().expect("UTF-8 fixture path").into());
+        }
+    }
     if scenario == "startup-exit" {
         env.insert("ACP_REFUSE_OPEN".into(), "1".into());
     }
@@ -208,21 +219,17 @@ async fn exercise(scenario: &str, root: PathBuf) {
     let selection = history
         .select(SessionIdentity::Acp(id), &mut profiles)
         .expect("select approval");
-    let started = wb.start_local_acp(
-        StartLocal::Fresh {
-            selection,
-            project_id: "offline",
-            title: "Sandbox fixture",
-        },
-        &mut profiles,
-        &root,
-    );
-    if scenario == "unsupported" {
-        assert_eq!(started.err().expect("unsupported sandbox must refuse"), UNAVAILABLE);
-        assert!(!trace.exists());
-        return;
-    }
-    let mut peer = started.expect("start the real local launcher");
+    let mut peer = wb
+        .start_local_acp(
+            StartLocal::Fresh {
+                selection,
+                project_id: "offline",
+                title: "Sandbox fixture",
+            },
+            &mut profiles,
+            &root,
+        )
+        .expect("start the real local launcher");
     if scenario == "startup-exit" {
         let error = tokio::time::timeout(Duration::from_secs(5), peer.wait())
             .await
@@ -233,6 +240,17 @@ async fn exercise(scenario: &str, root: PathBuf) {
         return;
     }
     receive(&mut peer, |event| matches!(event, LocalEvent::Ready { .. })).await;
+    let started = read_trace(&trace);
+    assert_eq!(started[0]["env"]["NEXUS_API_KEY"], false);
+    if scenario != "drain" {
+        peer.prompt("exit".into()).expect("exit the fixture");
+        tokio::time::timeout(Duration::from_secs(5), peer.wait())
+            .await
+            .expect("fixture exit deadline")
+            .expect_err("peer exits mid-turn");
+        return;
+    }
+    assert!(!probe.exists(), "the agent's writes must not reach the registry");
     peer.prompt("descendant".into()).expect("start the descendant fixture");
     receive(&mut peer, |event| matches!(event, LocalEvent::Delta { .. })).await;
     let child = read_trace(&trace)

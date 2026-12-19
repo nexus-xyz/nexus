@@ -58,9 +58,6 @@ fn flag_on(value: Option<&str>) -> bool {
 /// (`__agent --session <id>`), and its conversation is carried into `dir` first. A launch without a folder (no data
 /// folder on this computer, or one that cannot be made), or whose conversation cannot be carried, keeps `env` as it is.
 pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionAgent, dir: Option<&Path>) {
-    if crate::local_acp::require_builtin(agent).is_err() {
-        return;
-    }
     let Some(dir) = dir else { return };
     if let Err(error) = std::fs::create_dir_all(dir) {
         eprintln!(
@@ -347,21 +344,14 @@ mod tests {
     }
 
     #[test]
-    fn custom_acp_never_touches_builtin_cli_config() {
-        let f = Folders::new("custom-acp");
+    fn only_nexus_carries_a_conversation() {
+        let f = Folders::new("no-carry");
         std::fs::write(f.cli_conversation("thread-1"), "[]").expect("written");
-        let before = f.env();
-        let mut env = before.clone();
-        apply(&mut env, &args("thread-1"), SessionAgent::Acp, Some(&f.app));
-        assert_eq!(env, before);
-        assert!(!f.app.exists());
-    }
-
-    #[test]
-    fn a_coding_agent_carries_no_conversation() {
-        let f = Folders::new("coding");
-        std::fs::write(f.cli_conversation("thread-1"), "[]").expect("written");
-        apply(&mut f.env(), &args("thread-1"), SessionAgent::Claude, Some(&f.app));
-        assert!(!f.app.join(SESSIONS).exists());
+        for agent in [SessionAgent::Claude, SessionAgent::Acp] {
+            let mut env = f.env();
+            apply(&mut env, &args("thread-1"), agent, Some(&f.app));
+            assert_eq!(Path::new(&env[CONFIG_ENV]), f.app.join(FILE));
+            assert!(!f.app.join(SESSIONS).exists());
+        }
     }
 }

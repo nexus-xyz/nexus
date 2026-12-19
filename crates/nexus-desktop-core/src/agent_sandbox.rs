@@ -13,7 +13,8 @@
 //! On macOS and Windows the app's data folder is also its config folder. It stays open: agents work in its
 //! worktrees, read their plan accounts and model catalogs there, and it holds no sign-in. On macOS the sign-in stays
 //! in the Keychain, where its item's access list makes macOS ask the person before another program reads it; closing
-//! the Keychain would also close Claude Code's own login there.
+//! the Keychain would also close Claude Code's own login there. On every OS the local ACP registry inside the data
+//! folder is closed so agents cannot change the approvals.
 //!
 //! How each system enforces it:
 //!
@@ -287,7 +288,7 @@ pub fn icacls_args(dir: &Path, open: bool) -> Vec<String> {
     let (verb, rights) = if open {
         ("/grant", format!("{sid}:(OI)(CI)(M)"))
     } else {
-        ("/deny", format!("{sid}:(OI)(CI)(R)"))
+        ("/deny", format!("{sid}:(OI)(CI)(M)"))
     };
     vec![dir.to_string_lossy().into_owned(), verb.into(), rights]
 }
@@ -295,7 +296,7 @@ pub fn icacls_args(dir: &Path, open: bool) -> Vec<String> {
 /// Whether `listing` (what `icacls <dir>` prints) already has the entry [`icacls_args`] adds: `icacls` adds a
 /// copy on every call. The account's name is translated, the rights are not.
 pub fn icacls_has_entry(listing: &str, open: bool) -> bool {
-    let rights = if open { ":(OI)(CI)(M)" } else { ":(OI)(CI)(DENY)(R)" };
+    let rights = if open { ":(OI)(CI)(M)" } else { ":(OI)(CI)(DENY)(M)" };
     listing.lines().any(|line| line.trim_end().ends_with(rights))
 }
 
@@ -349,14 +350,11 @@ fn add_to(settings: &mut serde_json::Value, keys: &[&str], items: Vec<serde_json
     }
 }
 
-/// Claude Code's read rule for `dir`: `~/`-relative under `home`, `//`-absolute elsewhere, with `/` separators.
-fn claude_rule(dir: &Path, home: &Path) -> String {
+/// A Claude Code file permission: `~/`-relative under `home`, `//`-absolute elsewhere, with `/` separators.
+fn claude_rule(tool: &str, dir: &Path, home: &Path) -> serde_json::Value {
     let path = claude_sandbox_path(dir, home);
-    if path.starts_with("~/") {
-        format!("Read({path}/**)")
-    } else {
-        format!("Read(/{path}/**)")
-    }
+    let root = if path.starts_with("~/") { "" } else { "/" };
+    serde_json::Value::String(format!("{tool}({root}{path}/**)"))
 }
 
 /// Adds read deny rules for `plan`'s closed folders to Claude Code's arguments: into the JSON of an existing
@@ -365,7 +363,15 @@ fn claude_rule(dir: &Path, home: &Path) -> String {
 /// sandbox is the one that holds them, so no command may leave it (`allowUnsandboxedCommands: false`).
 /// [`secrets_base`], and each other spelling of it in `shell_only`, gets only the sandbox deny: a permission rule would
 /// also refuse the agent's own secret, in its open session folder, to its shell.
-pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool, shell_only: &[PathBuf]) {
+/// `write_closed` also denies edits and shell writes to the local ACP registry.
+pub fn with_claude_denies(
+    args: &mut Vec<String>,
+    plan: &Plan,
+    home: &Path,
+    own_sandbox: bool,
+    shell_only: &[PathBuf],
+    write_closed: &[PathBuf],
+) {
     if plan.closed.is_empty() && plan.files.is_empty() {
         return;
     }
@@ -374,7 +380,8 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_
         .closed
         .iter()
         .filter(|dir| **dir != secrets && !shell_only.contains(dir))
-        .map(|dir| serde_json::Value::String(claude_rule(dir, home)))
+        .map(|dir| claude_rule("Read", dir, home))
+        .chain(write_closed.iter().map(|dir| claude_rule("Edit", dir, home)))
         .collect();
     let existing = args.iter().position(|arg| arg == "--settings").filter(|at| {
         args.get(at + 1)
@@ -398,6 +405,13 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_
         &["sandbox", "filesystem", "allowRead"],
         plan.open.iter().map(sandbox_path).collect(),
     );
+    if !write_closed.is_empty() {
+        add_to(
+            &mut settings,
+            &["sandbox", "filesystem", "denyWrite"],
+            write_closed.iter().map(sandbox_path).collect(),
+        );
+    }
     if own_sandbox && let Some(sandbox) = settings["sandbox"].as_object_mut() {
         sandbox.insert("allowUnsandboxedCommands".into(), serde_json::Value::Bool(false));
     }
