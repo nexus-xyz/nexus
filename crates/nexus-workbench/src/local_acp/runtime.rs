@@ -19,23 +19,39 @@ mod session;
 pub(crate) use session::DispatchedApproval;
 
 #[cfg(target_os = "linux")]
-type LaunchSetup = fn() -> Result<Option<crate::agent_cli_config::EmptyConfig>>;
+type CheckLaunchPolicy = fn() -> Result<()>;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct LaunchSetup {
+    check_policy: CheckLaunchPolicy,
+    prepare_config: fn() -> Option<crate::agent_cli_config::EmptyConfig>,
+}
 
 #[cfg(target_os = "linux")]
 static LAUNCH_SETUP: std::sync::OnceLock<LaunchSetup> = std::sync::OnceLock::new();
 
 /// Install the Desktop launch policy and CLI config preparation. Only the first call counts.
 #[cfg(target_os = "linux")]
-pub fn install_launch_setup(setup: LaunchSetup) {
-    let _ = LAUNCH_SETUP.set(setup);
+pub fn install_launch_setup(
+    check_policy: CheckLaunchPolicy,
+    prepare_config: fn() -> Option<crate::agent_cli_config::EmptyConfig>,
+) {
+    let _ = LAUNCH_SETUP.set(LaunchSetup {
+        check_policy,
+        prepare_config,
+    });
 }
 
 #[cfg(target_os = "linux")]
-async fn prepare_launch() -> Result<Option<crate::agent_cli_config::EmptyConfig>> {
+async fn prepare_launch() -> Result<(CheckLaunchPolicy, Option<crate::agent_cli_config::EmptyConfig>)> {
     let setup = *LAUNCH_SETUP.get().ok_or(super::UNAVAILABLE)?;
-    tokio::task::spawn_blocking(setup)
-        .await
-        .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?
+    tokio::task::spawn_blocking(move || {
+        (setup.check_policy)()?;
+        Ok((setup.check_policy, (setup.prepare_config)()))
+    })
+    .await
+    .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?
 }
 
 pub enum StartLocal<'a> {

@@ -45,7 +45,7 @@ pub(super) async fn launch(
 ) -> Result<LocalProcess> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Local ACP requires the Desktop runtime.")?;
     let epoch = wb.inner.custom_processes.state().epoch;
-    let config = super::prepare_launch().await?;
+    let (check_policy, config) = super::prepare_launch().await?;
     wb.custom_acp_history()
         .launch(request, profiles, |start, run, history| {
             let (mut spec, toolsets) = spawn::spawn_spec(start, cwd)?;
@@ -68,9 +68,9 @@ pub(super) async fn launch(
                 .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?;
             let mut driver = local_driver(start, cwd)?;
 
-            let child = start.profile.while_approved(|| {
-                spawn::spawn(&protected).map_err(|error| format!("Could not start the local ACP agent: {error}"))
-            })?;
+            let child = start
+                .profile
+                .while_approved(|| spawn::spawn(&protected, check_policy))?;
             let id = run.id().to_owned();
             let key = Uuid::new_v4();
             let (prompts, pending_prompts) = mpsc::channel(32);

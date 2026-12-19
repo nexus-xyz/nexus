@@ -139,7 +139,7 @@ impl Fixture {
     }
 
     fn workbench_with_memory(&self, memory: Option<nexus_agent_memory::Store>) -> Workbench {
-        crate::local_acp::install_launch_setup(|| Ok(None));
+        crate::local_acp::install_launch_setup(|| Ok(()), || None);
         Workbench::new(
             Store::open(&self.store_path()).expect("open fixture history"),
             self.host.clone(),

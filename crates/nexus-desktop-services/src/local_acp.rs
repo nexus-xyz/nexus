@@ -163,6 +163,14 @@ fn profile_database_path(dir: &Path, create: bool) -> Result<std::path::PathBuf,
 pub fn allowed_policy() -> bool {
     let (policy, path) = nexus_desktop_core::settings::managed();
     let default = nexus_client::config::managed_config_path(&|_| None);
+    allows_unmanaged_launch(&policy, &path, &default)
+}
+
+pub(super) fn allows_unmanaged_launch(
+    policy: &nexus_desktop_core::policy::Policy,
+    path: &Path,
+    default: &Path,
+) -> bool {
     policy.allow_local_cache
         && policy.errors.is_empty()
         && policy.forced.is_empty()
@@ -173,18 +181,21 @@ pub fn allowed_policy() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn prepare_launch() -> Result<Option<nexus_desktop_core::agent_cli_config::EmptyConfig>, String> {
-    use nexus_desktop_core::agent_cli_config;
+pub(super) fn check_launch_policy() -> Result<(), String> {
+    allowed_policy()
+        .then_some(())
+        .ok_or_else(|| nexus_workbench::local_acp::UNAVAILABLE.into())
+}
 
-    if !allowed_policy() {
-        return Err(nexus_workbench::local_acp::UNAVAILABLE.into());
-    }
+#[cfg(target_os = "linux")]
+pub(super) fn prepare_cli_config() -> Option<nexus_desktop_core::agent_cli_config::EmptyConfig> {
+    use nexus_desktop_core::agent_cli_config;
     if !agent_cli_config::enabled() {
-        return Ok(None);
+        return None;
     }
-    Ok(crate::paths::agent_cli_config_dir()
+    crate::paths::agent_cli_config_dir()
         .as_deref()
-        .and_then(agent_cli_config::EmptyConfig::prepare))
+        .and_then(agent_cli_config::EmptyConfig::prepare)
 }
 
 #[cfg(all(test, target_os = "linux"))]

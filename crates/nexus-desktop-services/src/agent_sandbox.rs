@@ -1,4 +1,4 @@
-//! Runs local coding agents in the read sandbox `nexus_desktop_core::agent_sandbox` describes, with its switch on.
+//! Runs local coding agents and custom ACP agents in the read sandbox from `nexus_desktop_core::agent_sandbox`.
 //! The policy (what is closed, the Seatbelt profile, bubblewrap's arguments) lives there; this module applies it on
 //! each system:
 //!
@@ -335,22 +335,27 @@ fn hides_session_bus(plan: &Plan, runtime: Option<&Path>) -> bool {
     runtime.is_some_and(|dir| plan.files.contains(&dir.join("bus")))
 }
 
-/// `bwrap` on `PATH`, when it can make a sandbox here (some systems turn user namespaces off), and which processes
-/// its sandbox sees: its own, or the host's where bwrap could not make its own process namespace and `/proc`.
-/// [`policy::Processes::Own`] is cached once it works. Any other result is probed again at the next launch, so a
-/// passing failure (such as too many processes) does not keep later agents on the host's `/proc`.
 #[cfg(target_os = "linux")]
-fn bwrap() -> Option<(&'static Path, policy::Processes)> {
+fn bwrap_path() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
-    static OWN_WORKS: OnceLock<()> = OnceLock::new();
-    let bwrap = FOUND
+    FOUND
         .get_or_init(|| {
             let path = std::env::var_os("PATH")?;
             std::env::split_paths(&path)
                 .map(|dir| dir.join("bwrap"))
                 .find(|candidate| candidate.is_file())
         })
-        .as_deref()?;
+        .as_deref()
+}
+
+/// `bwrap` on `PATH`, when it can make a sandbox here (some systems turn user namespaces off), and which processes
+/// its sandbox sees: its own, or the host's where bwrap could not make its own process namespace and `/proc`.
+/// [`policy::Processes::Own`] is cached once it works. Any other result is probed again at the next launch, so a
+/// passing failure (such as too many processes) does not keep later agents on the host's `/proc`.
+#[cfg(target_os = "linux")]
+fn bwrap() -> Option<(&'static Path, policy::Processes)> {
+    static OWN_WORKS: OnceLock<()> = OnceLock::new();
+    let bwrap = bwrap_path()?;
     let works = |processes| {
         nexus_workbench::process::command(bwrap)
             .args(policy::bwrap_args(&Plan::default(), processes, &|_| false))
@@ -502,7 +507,10 @@ fn harden() {
 /// Return the Windows sandbox launcher's exit code when invoked as a launcher.
 pub fn serve() -> Option<i32> {
     #[cfg(target_os = "linux")]
-    nexus_workbench::local_acp::install_launch_setup(crate::local_acp::prepare_launch);
+    nexus_workbench::local_acp::install_launch_setup(
+        crate::local_acp::check_launch_policy,
+        crate::local_acp::prepare_cli_config,
+    );
     if !policy::enabled() {
         return None;
     }

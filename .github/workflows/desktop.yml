@@ -86,7 +86,7 @@ jobs:
         run: |
           rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
           rustup default 1.97
-      # The local ACP launch test needs bubblewrap and working user namespaces on Linux.
+      # Install bubblewrap for the sandbox tests. They skip sandboxed launches when user namespaces are unavailable.
       - name: Linux packages GPUI needs
         if: runner.os == 'Linux'
         run: |

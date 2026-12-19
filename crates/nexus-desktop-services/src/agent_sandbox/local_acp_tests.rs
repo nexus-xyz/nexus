@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -10,8 +10,10 @@ use futures::future::BoxFuture;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench,
     acp_profile::{LocalProfile, LocalScope, Profile, ProfileId, Profiles},
+    event::ThreadStatus,
     local_acp::{LocalEvent, SessionIdentity, StartLocal, UNAVAILABLE},
     process,
+    store::custom::CustomThreadStatus,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -21,11 +23,17 @@ const SCOPE: &str = "offline|personal";
 const SCENARIO: &str = "ACP_SANDBOX_FIXTURE";
 const TEST: &str = "agent_sandbox::local_acp_tests::production_acp_sandbox_lifecycle";
 
-struct DesktopFixture(LocalScope);
+struct DesktopFixture {
+    owner: LocalScope,
+    install_policy_on_claim: Mutex<Option<PathBuf>>,
+}
 
 impl Host for DesktopFixture {
     fn with_local_acp_owner(&self, visit: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
-        visit(SCOPE, self.0);
+        if let Some(path) = self.install_policy_on_claim.lock().expect("policy fixture lock").take() {
+            std::fs::write(path, r#"{"org":"managed-fixture"}"#).expect("install policy after preflight");
+        }
+        visit(SCOPE, self.owner);
         Ok(())
     }
 
@@ -55,9 +63,16 @@ fn production_acp_sandbox_lifecycle() {
     if let Ok(scenario) = std::env::var(SCENARIO) {
         let home = create_fixture_home();
         if scenario == "drain" && super::bwrap().is_none() {
-            assert!(std::env::var_os("CI").is_none(), "CI requires a working bubblewrap");
-            eprintln!("no working bwrap here: skipping the sandboxed launch");
+            assert!(
+                std::env::var_os("CI").is_none() || super::bwrap_path().is_some(),
+                "CI requires bubblewrap on PATH"
+            );
+            eprintln!("Skipping the sandboxed ACP launch because Bubblewrap could not start a namespace here.");
             return;
+        }
+        if scenario == "managed" {
+            // Use the fixture's own managed file so the test can install it without touching system policy.
+            nexus_workbench::local_acp::install_launch_setup(fixture_policy, crate::local_acp::prepare_cli_config);
         }
         assert_eq!(super::serve(), None, "install the Desktop launch hook");
         tokio::runtime::Runtime::new()
@@ -76,8 +91,19 @@ fn inherited_local_acp_scenario_refuses_an_existing_home() {
 }
 
 #[test]
-fn managed_policy_refuses_an_approved_profile() {
+fn managed_policy_written_after_preflight_stops_an_approved_launch() {
     run_isolated(TEST, "managed");
+}
+
+fn fixture_policy() -> Result<(), String> {
+    let file = PathBuf::from(std::env::var_os("HOME").expect("fixture home")).join("managed.json");
+    let policy = nexus_desktop_core::policy::Policy {
+        managed: nexus_client::config::load_managed_config(&file),
+        ..Default::default()
+    };
+    crate::local_acp::allows_unmanaged_launch(&policy, &file, &file)
+        .then_some(())
+        .ok_or_else(|| UNAVAILABLE.into())
 }
 
 fn assert_existing_home_untouched(test: &str, scenario: &str) {
@@ -114,11 +140,17 @@ fn run_isolated(test: &str, scenario: &str) {
         .output()
         .expect("run with an isolated Desktop environment");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed;"),
-        "{scenario}: {stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{scenario}: {stdout}\n{stderr}"
     );
+    for reason in stderr
+        .lines()
+        .filter(|line| line.starts_with("Skipping the sandboxed ACP launch"))
+    {
+        eprintln!("{reason}");
+    }
 }
 
 fn fixture_child(test: &str, scenario: &str, home: &Path) -> std::process::Command {
@@ -139,9 +171,6 @@ fn fixture_child(test: &str, scenario: &str, home: &Path) -> std::process::Comma
     if scenario == "fallback" {
         command.env("PATH", home.join("no-tools"));
     }
-    if scenario == "managed" {
-        command.env("NEXUS_MANAGED_CONFIG", home.join("managed.json"));
-    }
     command
 }
 
@@ -161,10 +190,8 @@ fn create_fixture_home() -> PathBuf {
 }
 
 async fn exercise(scenario: &str, root: PathBuf) {
-    let cli = root.join("cli.json");
     let public = root.join("project.txt");
     let trace = root.join("trace.jsonl");
-    std::fs::write(&cli, "synthetic CLI credential").expect("seed fixture CLI config");
     std::fs::write(&public, "project fixture").expect("seed readable project");
     let expected_config = crate::paths::agent_cli_config_dir()
         .expect("fixture CLI config directory")
@@ -213,9 +240,13 @@ async fn exercise(scenario: &str, root: PathBuf) {
         .expect("save profile");
     let review = profiles.review(id, owner).expect("review profile");
     profiles.approve(id, owner, review).expect("approve profile");
+    let host = Arc::new(DesktopFixture {
+        owner,
+        install_policy_on_claim: Mutex::new(None),
+    });
     let wb = Workbench::new(
         nexus_workbench::app_store::open(&root, true).expect("open fixture history"),
-        Arc::new(DesktopFixture(owner)),
+        host.clone(),
         Config {
             scope: SCOPE.into(),
             interrupt_grace: Duration::from_millis(100),
@@ -228,8 +259,8 @@ async fn exercise(scenario: &str, root: PathBuf) {
         .select(SessionIdentity::Acp(id), &mut profiles)
         .expect("select approval");
     if scenario == "managed" {
-        std::fs::write(root.join("managed.json"), r#"{"org":"managed-fixture"}"#)
-            .expect("install policy after selecting the approved profile");
+        // The next owner check starts the history claim, after the initial launch policy check passed.
+        *host.install_policy_on_claim.lock().expect("policy fixture lock") = Some(root.join("managed.json"));
     }
     let started = wb
         .start_local_acp(
@@ -244,7 +275,9 @@ async fn exercise(scenario: &str, root: PathBuf) {
         .await;
     if scenario == "managed" {
         assert_eq!(started.err().as_deref(), Some(UNAVAILABLE));
-        assert!(history.threads().expect("fixture history").is_empty());
+        let threads = history.threads().expect("fixture history");
+        assert_eq!(threads.len(), 1, "the policy changed after the initial launch check");
+        assert_eq!(threads[0].status, CustomThreadStatus::Known(ThreadStatus::Interrupted));
         assert!(!trace.exists(), "managed policy must block the peer before it starts");
         return;
     }
