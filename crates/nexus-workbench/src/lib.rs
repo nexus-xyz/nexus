@@ -699,10 +699,6 @@ pub struct Config {
     /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
     /// None by default.
     pub control_records: Vec<PathBuf>,
-    /// The phone's mailbox through Gateway, beside the device link ([`device_link`]): the command and request polls, the
-    /// presence heartbeat, the per-thread leases and the live command stream. Off by default: the device link carries
-    /// requests and commands. `NEXUS_LEGACY_MAILBOX=1` turns it back on ([`device_link::legacy_mailbox`]).
-    pub legacy_mailbox: bool,
     /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default,
     /// so a test's reopened store stays as it was: every host and the desktop app turn it on.
     pub resume_cut_turns: bool,
@@ -744,7 +740,6 @@ impl Default for Config {
             shell: process::Shell::Login,
             transcripts: None,
             control_records: Vec::new(),
-            legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
             resume_cut_turns: false,
             machine_awake: None,
         }
@@ -3008,14 +3003,21 @@ impl Workbench {
 
     /// Saves `url`, a pull request the session's agent opened from its shell (created_pulls.rs), as the session's
     /// latest: on its worktree, or on the session when it works in its project's folder. The command printed it, so
-    /// no branch is guessed. None when nothing changed: a review, or a pull request it has already. Not activity.
+    /// no branch is guessed. It is marked as one the session created (`created_pull_requests`), even when the watch
+    /// found it first. None when nothing changed: a review, or a pull request it has and created already. Not activity.
     pub fn link_created_pull_request(&self, thread_id: &str, url: &str) -> Result<Option<ThreadSummary>> {
+        self.link_shell_pull(thread_id, url, true)
+    }
+
+    /// Saves `url` as [`Workbench::link_created_pull_request`] does; marked as created only when `created`.
+    fn link_shell_pull(&self, thread_id: &str, url: &str, created: bool) -> Result<Option<ThreadSummary>> {
         let unlinked = |summary: &ThreadSummary| {
             summary
                 .worktree
                 .as_ref()
                 .is_none_or(|worktree| worktree.review.is_none())
-                && !summary.pulls().contains(&url)
+                && (!summary.pulls().contains(&url)
+                    || created && !summary.created_pulls().iter().any(|known| known == url))
         };
         if !unlinked(&self.record(thread_id)?.summary) {
             return Ok(None);
@@ -3023,9 +3025,14 @@ impl Workbench {
         let mut linked = false;
         let summary = self.change_at(thread_id, false, |record| {
             if unlinked(&record.summary) {
-                record.summary.add_pull(url);
-                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
-                record.summary.aside.settled_at = None;
+                if !record.summary.pulls().contains(&url) {
+                    record.summary.add_pull(url);
+                    // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                    record.summary.aside.settled_at = None;
+                }
+                if created {
+                    record.summary.mark_created(url);
+                }
                 linked = true;
             }
         })?;
@@ -3033,8 +3040,8 @@ impl Workbench {
     }
 
     /// Saves a pull request the session's agent merged, checked out, readied or reviewed (created_pulls_worked.rs),
-    /// as [`Workbench::link_created_pull_request`] does. A bare number is resolved with `gh pr view` in the folder the
-    /// command ran in, under a deadline. None when nothing changed.
+    /// as [`Workbench::link_created_pull_request`] does, but not as one it created. A bare number is resolved with
+    /// `gh pr view` in the folder the command ran in, under a deadline. None when nothing changed.
     pub fn link_worked_pull_request(
         &self,
         thread_id: &str,
@@ -3060,7 +3067,7 @@ impl Workbench {
                 }
             }
         };
-        self.link_created_pull_request(thread_id, &url)
+        self.link_shell_pull(thread_id, &url, false)
     }
 
     /// Saves the branches the session's agent pushed (pushed_branches.rs): the pull request watch looks up the pull
@@ -3620,9 +3627,7 @@ impl Workbench {
     pub fn events(&self, thread_id: &str, after_seq: i64) -> Result<Vec<StoredEvent>> {
         // A screen reading the log may not have the streamed text so far (it opened the session mid-answer, or missed
         // a delta): the next delta of each stream is whole again.
-        if let Some(live) = self.live(thread_id) {
-            self.replies_reloaded(thread_id, &live);
-        }
+        self.request_reply_replay(thread_id);
         self.reader().events_after(thread_id, after_seq)
     }
 
@@ -3638,10 +3643,8 @@ impl Workbench {
     /// A page of the session's log (page.rs): the latest when `before` is None, else the one ending before it.
     pub fn events_page(&self, thread_id: &str, before: Option<i64>, limit: Option<usize>) -> Result<store::EventsPage> {
         // The latest page stands in for a read of the log (see `events`): the next delta of each stream is whole again.
-        if before.is_none()
-            && let Some(live) = self.live(thread_id)
-        {
-            self.replies_reloaded(thread_id, &live);
+        if before.is_none() {
+            self.request_reply_replay(thread_id);
         }
         self.reader().events_page(thread_id, before, limit)
     }
@@ -3960,6 +3963,7 @@ impl Workbench {
                 pinned: false,
                 worktree,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -4095,6 +4099,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: None,
                 changes: None,
             })
@@ -4134,6 +4139,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: Some(crate::event::Review {
                     number: review.number,
                     url: review.url,
@@ -4313,6 +4319,10 @@ impl Workbench {
         // Drain uploads only after the filesystem checks succeed. The tombstone then follows every upload.
         let sync = self.session_sync_lock(thread_id);
         let _sync = sync.lock().await;
+        // Under its message gate no new message lands: each waiting one bounces, then its rows go with the session.
+        let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
+        let _gate = gate.lock().await;
+        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
@@ -4446,6 +4456,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review,
                 changes: None,
             })
@@ -4496,6 +4507,7 @@ impl Workbench {
                 pinned: false,
                 worktree: Some(worktree),
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -6693,6 +6705,13 @@ impl Workbench {
                 return Err(linked::inbox::BUSY.into());
             }
             self.settle(&thread_id).await?;
+        }
+        // The session keeps the account this run speaks for, so other sessions of that account still reach it once the
+        // run ends (`linked::messages`). A failed write keeps the account saved before, or none.
+        if let Some(identity) = &live.identity
+            && let Err(error) = self.store().set_owner_identity(&thread_id, identity)
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         let prompt_counts = match &first {
             Say::User { text, images } | Say::Steer { text, images, .. } => {
@@ -9475,7 +9494,8 @@ impl Workbench {
 
     fn on_archived(&self, summary: &ThreadSummary) {
         // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
-        self.expire_inbox_of(&summary.id);
+        self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived);
+        self.forget_held_end(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::archived(summary));

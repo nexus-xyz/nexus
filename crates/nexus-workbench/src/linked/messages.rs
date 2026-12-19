@@ -19,6 +19,8 @@ use crate::event::{InboxStatus, Sender, SessionAgent, ThreadStatus};
 use crate::store::{InboxKind, InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
 
+const UNAVAILABLE: &str = "That session is unavailable for messages in this account.";
+
 /// The subscriptions, in memory: they end with the app. A result they caught waits in its subscriber's inbox as a
 /// `subscription` note (`store::inbox_notes`), so it survives a restart.
 #[derive(Debug, Default)]
@@ -181,31 +183,7 @@ impl Workbench {
         if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
-        let mut chain = vec![caller.clone()];
-        chain.extend(self.ancestors(&caller)?);
-        if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
-            return refuse(
-                OrchCode::PlanMode,
-                "A session in Plan only can't message other sessions.",
-            );
-        }
-        if let Some(halt) = Halt::of(&caller) {
-            return refuse(OrchCode::Halted, super::halts::refusal(halt));
-        }
-        let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(&caller));
-        let recipient_mode = self.mode_in_force(&target);
-        if recipient_mode.lower(mode) != recipient_mode {
-            return refuse(
-                OrchCode::BadInput,
-                "That session can take actions above this session's permission level.",
-            );
-        }
-        if self.start_refusal(target_id)?.is_some() {
-            return refuse(
-                OrchCode::Halted,
-                "The person stopped that session. Only they can start it again.",
-            );
-        }
+        self.peer_reach(&caller, &target)?;
         let text = text.trim();
         if text.is_empty() || text.chars().count() > MAX_PROMPT {
             return refuse(
@@ -221,6 +199,50 @@ impl Workbench {
         let accepted = self.inbox_send(&caller, &target, text, &roots, key).await?;
         self.show_pauses(&roots);
         Ok(SentMessage::of(accepted))
+    }
+
+    /// Whether `caller_id` may message `target_id` now: every check a send makes before it reads the text, the same
+    /// code [`Workbench::send_to_session`] runs, so `list_sessions`' reach and a send cannot disagree. A retry with a
+    /// used key and a tree's turn limit are left out: they depend on the message.
+    pub fn reach(&self, caller_id: &str, target_id: &str) -> Result<(), OrchError> {
+        if self.direct_child(caller_id, target_id).is_ok() {
+            let (parent, child) = self.child_pair(caller_id, target_id)?;
+            return self.child_reach(&parent, &child);
+        }
+        let caller = self.orchestrating_parent(caller_id)?;
+        let target = self.other_session(&caller, target_id)?;
+        self.peer_reach(&caller, &target)
+    }
+
+    /// A send's checks on a caller and a peer that [`Workbench::other_session`] admitted: Plan only, a halt, a
+    /// permission level above the caller's, and a target the person stopped.
+    fn peer_reach(&self, caller: &ThreadRecord, target: &ThreadRecord) -> Result<(), OrchError> {
+        let mut chain = vec![caller.clone()];
+        chain.extend(self.ancestors(caller)?);
+        if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
+            return refuse(
+                OrchCode::PlanMode,
+                "A session in Plan only can't message other sessions.",
+            );
+        }
+        if let Some(halt) = Halt::of(caller) {
+            return refuse(OrchCode::Halted, super::halts::refusal(halt));
+        }
+        let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(caller));
+        let recipient_mode = self.mode_in_force(target);
+        if recipient_mode.lower(mode) != recipient_mode {
+            return refuse(
+                OrchCode::BadInput,
+                "That session can take actions above this session's permission level.",
+            );
+        }
+        if self.start_refusal(&target.summary.id)?.is_some() {
+            return refuse(
+                OrchCode::Halted,
+                "The person stopped that session. Only they can start it again.",
+            );
+        }
+        Ok(())
     }
 
     /// The trees in `roots` that a message just paused show the pause.
@@ -485,13 +507,16 @@ impl Workbench {
         if let Some(owner) = bound {
             return Ok(self.session_sync_identity(&owner.identity.scope).as_ref() == Some(&owner.identity));
         }
-        // Unbound logs have no durable account identity. A current authenticated run can speak for itself.
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };
-        Ok(self
-            .live(id)
-            .is_some_and(|live| live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope)))
+        // A current run speaks for itself. An unbound session that is not running has the account of its last
+        // signed-in run (`store::reach`); one that never ran signed in since Nexus kept it stays unreachable.
+        if let Some(live) = self.live(id) {
+            return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
+        }
+        let owner = self.reader().owner_identity(id, &self.config().scope)?;
+        Ok(owner == Some(active_identity))
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
@@ -505,19 +530,32 @@ impl Workbench {
         {
             return refuse(OrchCode::BadInput, super::inbox::SIDE_CHAT_TARGET);
         }
+        let archived = target.as_ref().is_some_and(|record| record.summary.archived);
         let target = target.filter(|record| {
             record.scope == caller.scope
                 && self.in_scope(&record.scope)
                 && record.summary.orchestration
                 && !record.summary.side_chat
         });
-        if let Some(target) = target
-            && self.peer_owned(&caller.summary.id)?
-            && self.peer_owned(target_id)?
-        {
-            if let Some(limit) = self.tree_limit(caller)
-                && self.root_of(&target)? != self.root_of(caller)?
-            {
+        let owned = target.is_some() && self.peer_owned(&caller.summary.id)? && self.peer_owned(target_id)?;
+        if let Some(target) = target.filter(|_| owned) {
+            let confined = match self.tree_limit(caller) {
+                Some(limit) if self.root_of(&target)? != self.root_of(caller)? => Some(limit),
+                _ => None,
+            };
+            if archived {
+                // A handed-off session's work goes on in its successor: say which, to a caller that could reach it.
+                if confined.is_none()
+                    && let Some(next) = self.reader().successor(target_id, &caller.scope)?
+                {
+                    return refuse(OrchCode::BadInput, super::inbox::frame::handed_off(&next));
+                }
+                if confined.is_some() {
+                    return refuse(OrchCode::BadInput, UNAVAILABLE);
+                }
+                // Archived with no successor: the dormant refusal below says how to bring it back.
+            }
+            if let Some(limit) = confined {
                 return refuse(OrchCode::ProjectUntrusted, limit);
             }
             // Said only once the caller may reach the session: archived or settled, it takes no message until the
@@ -527,10 +565,7 @@ impl Workbench {
             }
             return Ok(target);
         }
-        refuse(
-            OrchCode::BadInput,
-            "That session is unavailable for messages in this account.",
-        )
+        refuse(OrchCode::BadInput, UNAVAILABLE)
     }
 
     /// Whether session `thread_id` is at work: in a turn, with a message waiting, stopping, or starting.

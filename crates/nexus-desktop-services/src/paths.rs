@@ -966,6 +966,104 @@ thread_local! {
 /// `sidebar_team`'s value in memory, in `AGENT_LOGOS`'s states.
 static SIDEBAR_TEAM: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
+/// Settings › Appearance's "New design" (`newDesign`): the sidebar splits into a rail of tabs (Work, Chat, Inbox,
+/// Board, Artifacts) and the list of the tab picked (the app's `sidebar_rail.rs`). Off by default; on keeps `true`.
+/// The sidebar reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn new_design() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = NEW_DESIGN_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match NEW_DESIGN.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("newDesign")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            NEW_DESIGN.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_new_design(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("newDesign".into(), Value::Bool(true));
+        } else {
+            stored.remove("newDesign");
+        }
+    })?;
+    NEW_DESIGN.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests turn the new design on or off in memory only, for their own thread, as `set_pin_prompt_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_new_design_in_memory(on: bool) {
+    NEW_DESIGN_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The New design switch a test picked on this thread (`set_new_design_in_memory`).
+    static NEW_DESIGN_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `new_design`'s value in memory, in `AGENT_LOGOS`'s states.
+static NEW_DESIGN: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "Section in New session" (`newSessionSection`): New session's where line shows a section
+/// chip after the project's, to pick the section the session goes in (`section_chip.rs`). Off by default; on keeps
+/// `true`. With it off, a session still goes in a section when started from that section's "+". The where line reads
+/// it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn new_session_section() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = NEW_SESSION_SECTION_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match NEW_SESSION_SECTION.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("newSessionSection")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            NEW_SESSION_SECTION.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_new_session_section(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("newSessionSection".into(), Value::Bool(true));
+        } else {
+            stored.remove("newSessionSection");
+        }
+    })?;
+    NEW_SESSION_SECTION.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests show or hide New session's section chip in memory only, for their own thread, as `set_pin_prompt_in_memory`
+/// does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_new_session_section_in_memory(on: bool) {
+    NEW_SESSION_SECTION_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The section chip switch a test picked on this thread (`set_new_session_section_in_memory`).
+    static NEW_SESSION_SECTION_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `new_session_section`'s value in memory, in `AGENT_LOGOS`'s states.
+static NEW_SESSION_SECTION: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.
 const CLONE_PARENT: &str = "cloneParent";

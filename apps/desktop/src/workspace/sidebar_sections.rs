@@ -148,6 +148,7 @@ impl Workspace {
             from: self.listed_place(session),
             pinned: session.pinned,
             linked: super::session_tree::listed_parent(session).is_some(),
+            reorder_only: false,
             with: Vec::new(),
         };
         let target = match to {
@@ -175,8 +176,9 @@ impl Workspace {
 
     /// The "+" on a section's head: New session, as a project's "+" opens it. A section spans projects, so it opens on the
     /// project of the section's top session when that one answers, else on the one New session opens on; the person
-    /// can pick another there. The session they start goes in the section, on top (`hold_section_start`). New session
-    /// has no section picker: a session started anywhere else goes in no section, and the person moves it later.
+    /// can pick another there. The session they start goes in the section, on top (`hold_section_start`). With
+    /// Settings › Appearance › Section in New session on, New session's section chip shows the pick and can change it;
+    /// off, a session started anywhere else goes in no section, and the person moves it later.
     pub(super) fn new_session_in_section(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_section_menu();
         self.finish_section_rename(false, cx);
@@ -186,6 +188,30 @@ impl Workspace {
         }
         self.groups.section_pending = Some(id.to_string());
         cx.notify();
+    }
+
+    /// A pick on the new session's section chip (`section_pick.rs`): the session goes in section `to` once it is made,
+    /// or, with None, stays in its project.
+    pub(super) fn pick_new_session_section(&mut self, to: Option<String>, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        self.groups.section_pending = to;
+        cx.notify();
+    }
+
+    /// New section on the new session's section chip: a section over the projects, picked for the session, with its
+    /// name to type in its head, as the session menu's New section does (board M2).
+    pub(super) fn new_section_for_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        self.finish_section_rename(false, cx);
+        let id = self
+            .groups
+            .groups
+            .add_section(&tr("New section"), crate::code::now_ms());
+        self.save_groups();
+        self.groups.section_pending = Some(id.clone());
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
+        self.begin_section_rename(&id, true, window, cx);
     }
 
     /// The project of section `id`'s top session, as the section lists it, when the project is on this computer or on
@@ -483,7 +509,8 @@ impl Workspace {
     }
     /// The sections, top first, each with its rows. A search shows only the sections it found sessions in. The default
     /// section (`project_groups::DEFAULT_SECTION`) also lists `chats`, the chats in no project, and, as Recents did,
-    /// shows only when it has rows or a failed read of the chats to say.
+    /// shows only when it has rows or a failed read of the chats to say. Each comes with its key ([`section_key`]). With
+    /// `mixed`, the new design's one list, a section drags anywhere in it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sections(
         &self,
@@ -491,11 +518,12 @@ impl Workspace {
         filed: Vec<Filed<'_>>,
         chats: Vec<&crate::model::SessionSummary>,
         filtering: bool,
+        mixed: Option<std::rc::Rc<[String]>>,
         now_ms: i64,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(String, AnyElement)> {
         let mut chats = Some(chats);
         let sessions = self.chat_sessions.state(cx);
         let chats_failed = sessions.error().is_some() && sessions.list().is_empty() && self.account_gateway().is_some();
@@ -514,7 +542,14 @@ impl Workspace {
                 } else {
                     filtering && empty
                 };
-                (!hide).then(|| self.render_section(sb, filed, chats, filtering, now_ms, palette, window, cx))
+                let key = section_key(&filed.section.id);
+                let mixed = mixed.clone();
+                (!hide).then(|| {
+                    (
+                        key,
+                        self.render_section(sb, filed, chats, filtering, mixed, now_ms, palette, window, cx),
+                    )
+                })
             })
             .collect()
     }
@@ -526,6 +561,7 @@ impl Workspace {
         filed: Filed<'_>,
         chats: Vec<&crate::model::SessionSummary>,
         filtering: bool,
+        mixed: Option<std::rc::Rc<[String]>>,
         now_ms: i64,
         palette: Palette,
         window: &mut Window,
@@ -598,6 +634,7 @@ impl Workspace {
                 .map(|(((session, depth), (top, last)), family)| {
                     let row =
                         self.render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
+                    let row = super::sidebar::rail_work::with_project_letter(self, row, session, *depth, palette);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
                     let row = self.filter_cursor_mark(sb, row, &open, palette);
                     // A section's row is a drop target as a project's is (`session_drop.rs`): it takes any session.
@@ -730,13 +767,15 @@ impl Workspace {
             super::project_drag::ProjectSlot {
                 key: key.clone(),
                 pinned: false,
-                listed: self
-                    .groups
-                    .groups
-                    .sections()
-                    .iter()
-                    .map(|section| section_key(&section.id))
-                    .collect(),
+                mixed: mixed.is_some(),
+                listed: mixed.unwrap_or_else(|| {
+                    self.groups
+                        .groups
+                        .sections()
+                        .iter()
+                        .map(|section| section_key(&section.id))
+                        .collect()
+                }),
             }
         });
         let head = if let Some(slot) = &slot {
@@ -902,6 +941,10 @@ impl Workspace {
                         .w(px(ACTIONS))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 )
+            })
+            // The new design marks a section with a list, beside the projects' folders.
+            .when(crate::paths::new_design(), |head| {
+                head.child(super::glyph(Lucide::List, palette.icon))
             })
             .child(name)
             .when_some(hidden_state, |head, state| {
