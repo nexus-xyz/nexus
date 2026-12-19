@@ -33,8 +33,8 @@ pub type OpenPage = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 /// Set up: asks for a login's cloud approval in the browser.
 pub type SetUp = Rc<dyn Fn(PlanUsage, &mut Window, &mut App)>;
 
-/// What the strip reads from the window that shows the page. The page reads the facts each time it draws, so a
-/// budget or plan setting that changes under an open page shows at once.
+/// What the page reads from the window that shows it. The page reads the facts each time it draws, so a budget or
+/// plan setting that changes under an open page shows at once.
 #[derive(Clone)]
 pub struct PayLinks {
     pub facts: Rc<dyn Fn(&App) -> PayFacts>,
@@ -45,6 +45,8 @@ pub struct PayLinks {
     pub refresh: Rc<dyn Fn(&mut Window, &mut App)>,
     /// Set up: asks for a login's cloud approval in the browser, as New session's row does.
     pub set_up: SetUp,
+    /// Opens a run's session from History's details.
+    pub open_session: super::history::OpenSession,
 }
 
 /// The line under the checked login of a bot with no pin.
@@ -322,7 +324,7 @@ pub(crate) fn switching_row<V: 'static>(palette: Palette, cx: &mut Context<V>) -
     let on = subscriptions::switching(SessionAgent::Claude);
     let flip = click(cx.listener(move |_: &mut V, _, _, cx| {
         subscriptions::note_switching(SessionAgent::Claude, !on);
-        let saving = subscriptions::set_switching(SessionAgent::Claude, !on);
+        let saving = subscriptions::set_switching(SessionAgent::Claude, !on, cx.background_executor());
         cx.spawn(async move |_, _| {
             if let Err(error) = saving.await {
                 subscriptions::note_switching(SessionAgent::Claude, on);
