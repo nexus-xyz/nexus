@@ -185,6 +185,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   - `gpui-pre-apple/src/metal_renderer.rs`, `shaders.metal` and `build.rs`: the same on Metal, with two MSL passes
     in place of zui's `MPSImageGaussianBlur`. A blit needs a drawable that is not framebuffer-only. The layer turns
     `framebufferOnly` off when a frame blurs. It turns it back on after 30 frames without a blur.
+- `gpui-pre/src/hot_reload.rs`: the hot reload client reads dx messages up to 256 MiB. The desktop app's patch
+  message (its jump table) is about 17 MiB, past tungstenite's 16 MiB default, and the client dropped the connection.
 
 To update GPUI or global-hotkey, copy the new versions from `~/.cargo/registry/src/*/` and apply the changes again.
 Remove this folder when gpui-kit's GPUI draws external textures itself, or move the changes to a fork.

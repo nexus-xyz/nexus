@@ -1,7 +1,15 @@
-Dioxus CLI 0.7.12 with DioxusLabs/dioxus#5903 ("Filter crates that are not in target", main d2fba497), backported.
-Without it, `dx serve --hotpatch` fails on any edit to a library crate that a workspace crate outside the running
-binary also uses ("Missing rustc args for replay"). apps/desktop/scripts/ui-hot applies it to the v0.7.12 tag.
-Dioxus is MIT OR Apache-2.0. Drop this file when a dioxus-cli 0.7 release includes the fix.
+Dioxus CLI 0.7.12 with two fixes for `dx serve --hotpatch`. Dioxus is MIT OR Apache-2.0.
+apps/desktop/scripts/ui-hot applies this file to the v0.7.12 tag.
+
+1. DioxusLabs/dioxus#5903 ("Filter crates that are not in target", main d2fba497), backported (builder.rs,
+   rustcwrapper.rs). Without it, an edit to a library crate fails when a workspace crate outside the running binary
+   also uses it ("Missing rustc args for replay").
+2. Ours (link.rs): a binary whose package also has a library (src/lib.rs + src/main.rs, as nexus-desktop-gpui) gets
+   the library's changes. dx replays every modified workspace crate except the running binary's package, and its thin
+   build compiles only that package's binary target. So an edit in the package's library compiled nothing, and the
+   patch "applied" with the old code. Not upstream yet (main has the same filter).
+
+Drop each part when a dioxus-cli 0.7 release includes it.
 
 diff --git a/packages/cli/src/build/builder.rs b/packages/cli/src/build/builder.rs
 index b0a1007..85f953d 100644
@@ -38,6 +46,44 @@ index b0a1007..85f953d 100644
              self.modified_crates.insert(c.clone());
              for dep in self.build.workspace_dependents_of(&c) {
                  if dep != tip_crate_name && !visited.contains(&dep) {
+diff --git a/packages/cli/src/build/link.rs b/packages/cli/src/build/link.rs
+index 8115965..a740682 100644
+--- a/packages/cli/src/build/link.rs
++++ b/packages/cli/src/build/link.rs
+@@ -146,7 +146,8 @@ impl BuildRequest {
+         // Replay the rustcs for all modified workspace crates. This is not the final tip binary.
+         // Note that the final tip might include itself as a lib (lib.rs + main.rs) which gets covered here.
+         ctx.profile_phase("Workspace hotpatch replay");
+-        let replayed_crates = self.workspace_hotpatch_replay_order(modified_crates)?;
++        let replayed_crates =
++            self.workspace_hotpatch_replay_order(modified_crates, workspace_rustc_args)?;
+         tracing::debug!("replaying crates: {replayed_crates:?}");
+         for crate_name in &replayed_crates {
+             let rustc_args = self
+@@ -614,14 +615,21 @@ impl BuildRequest {
+     fn workspace_hotpatch_replay_order(
+         &self,
+         modified_crates: &HashSet<String>,
++        workspace_rustc_args: &WorkspaceRustcArgs,
+     ) -> Result<Vec<String>> {
+-        // Exclude the tip crate — it's compiled separately via cargo_build after replay.
++        // Exclude the tip crate — its bin is compiled separately via cargo_build after replay.
+         // Modified crates are tracked by *package* name, which can differ from the bin
+         // target name (`tip_crate_name()`), e.g. package `browser` with `[[bin]] name = "blitz"`.
++        //
++        // A tip package with a lib target (lib.rs + main.rs) keeps its lib here: the thin build
++        // only recompiles the bin, so without a replay the lib's changes never reach the patch.
+         let tip = self.tip_package_name();
++        let tip_has_lib = workspace_rustc_args
++            .rustc_args
++            .contains_key(&format!("{tip}.lib"));
+         let crates: HashSet<&String> = modified_crates
+             .iter()
+-            .filter(|name| **name != tip)
++            .filter(|name| **name != tip || tip_has_lib)
+             .collect();
+ 
+         // Build the subgraph: edge A→B means "A must compile before B".
 diff --git a/packages/cli/src/rustcwrapper.rs b/packages/cli/src/rustcwrapper.rs
 index b02173e..616afd8 100644
 --- a/packages/cli/src/rustcwrapper.rs

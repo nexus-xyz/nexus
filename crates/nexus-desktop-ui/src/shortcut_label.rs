@@ -11,7 +11,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// The Workbench's keys, bound in `main.rs` and labelled in `workspace/side_pane.rs` from these same strings.
+/// The Workbench's keys, bound in the app's `lib.rs` and labelled in `workspace/side_pane.rs` from these same strings.
 pub const TOGGLE_SIDE_PANE: &str = if cfg!(target_os = "macos") {
     "alt-cmd-\\"
 } else {

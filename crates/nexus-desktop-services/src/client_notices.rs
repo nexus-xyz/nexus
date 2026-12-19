@@ -295,8 +295,8 @@ async fn tell(client: &Client, id: &str) {
 }
 
 /// Read the notices now and then every poll interval, on a thread of its own, for the life of the process.
-/// `current_client` gives the app's signed-in Gateway client (`gateway::current_client` in `main.rs`): services read it
-/// through this function and do not import the app.
+/// `current_client` gives the app's signed-in Gateway client (`gateway::current_client` in the app's `lib.rs`):
+/// services read it through this function and do not import the app.
 pub fn start(current_client: fn() -> Option<Client>) {
     let (send, receive) = mpsc::unbounded_channel();
     if DISMISSALS.set(send).is_err() {

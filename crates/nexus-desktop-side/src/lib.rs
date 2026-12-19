@@ -2,11 +2,11 @@
 //! Browser, each a view of the session's folder that works whether this build or the Nexus app runs the session.
 //!
 //! Moved from `apps/desktop/src/side/` (`apps/desktop/ARCHITECTURE.md`, step 8). The app keeps `crate::side` through a
-//! re-export in `main.rs`.
+//! re-export in the app's `lib.rs`.
 
 // A writing open of the Code sessions' store waits for a running session's write lock (clippy.toml).
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
-// Tests start git and write the store as a running session does, as the app's tests do (`apps/desktop/src/main.rs`).
+// Tests start git and write the store as a running session does, as the app's tests do (`apps/desktop/src/lib.rs`).
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 // Lints the moved code already had: the app's clippy run never denied them. Fix them in their own PRs.
 #![allow(

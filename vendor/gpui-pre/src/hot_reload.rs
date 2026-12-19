@@ -1,6 +1,6 @@
 use crate::{App, AppContext as _, Global, Task};
 use anyhow::{Context as _, Result};
-use async_tungstenite::tungstenite::Message;
+use async_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use dioxus_devtools_types::DevserverMsg;
 use futures::StreamExt;
 use std::net::SocketAddr;
@@ -58,6 +58,9 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(HotReload { _task: task });
 }
 
+/// Nexus: the largest dx message the client reads. The desktop app's jump table is about 17 MiB.
+const MAX_PATCH_MESSAGE: usize = 256 << 20;
+
 async fn receive_patches(
     address: SocketAddr,
     endpoint: String,
@@ -68,9 +71,14 @@ async fn receive_patches(
     let stream = smol::net::TcpStream::connect(address)
         .await
         .context("connecting to the dx development server")?;
-    let (mut websocket, _) = async_tungstenite::client_async(endpoint, stream)
-        .await
-        .context("opening the dx development websocket")?;
+    // Nexus: a large app's patch message (its jump table) passes tungstenite's 16 MiB default.
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_PATCH_MESSAGE))
+        .max_frame_size(Some(MAX_PATCH_MESSAGE));
+    let (mut websocket, _) =
+        async_tungstenite::client_async_with_config(endpoint, stream, Some(config))
+            .await
+            .context("opening the dx development websocket")?;
     log::info!("GPUI hot reload connected");
 
     while let Some(message) = websocket.next().await {

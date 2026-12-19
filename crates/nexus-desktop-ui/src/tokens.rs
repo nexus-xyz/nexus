@@ -55,7 +55,7 @@ pub const CODE_FONT: &str = "Geist Mono";
 
 /// The interface font: the system's own on macOS (SF Pro) and Windows (Segoe UI), as t3code and native apps use. GPUI
 /// maps `.SystemUIFont` to it. Linux has no one system font GPUI resolves, so it keeps DM Sans, bundled with the app
-/// (main.rs).
+/// (the app's lib.rs).
 pub const UI_FONT: &str = if cfg!(any(target_os = "macos", target_os = "windows")) {
     ".SystemUIFont"
 } else {

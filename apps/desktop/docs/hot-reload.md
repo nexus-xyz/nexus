@@ -1,9 +1,10 @@
 # Hot reload for UI work
 
-This page is for people and coding agents who change the desktop app's widgets.
-Hot reload patches the running UI gallery when you save a Rust file.
+This page is for people and coding agents who change the desktop app's views and widgets.
+Hot reload patches the running UI gallery, or the running app, when you save a Rust file.
 The window keeps its state, and the change shows in about 5 to 10 seconds.
 A rebuild and relaunch of the gallery takes about 16 seconds and loses the window's state.
+In the app, a patch takes longer (see [The app](#the-app)).
 
 ## Run it
 
@@ -46,11 +47,36 @@ A compile error leaves the window on the old code.
 
 ## The app
 
-The app (`nexus-desktop-gpui`) runs under `dx`, but its patches do not link.
-Its crate is a binary, so its `thread_local!` values use a thread-local model that a patch library cannot hold.
-`mold` then reports `relocation R_X86_64_TPOFF32 ... can not be used when making a shared object`.
-Each patch links the binary's crate again, so an edit to `nexus-desktop-ui` fails in the app too.
-The fix is to move the app's code into a library crate with a small `main.rs`, as the gallery's widgets are.
+Run the app through `ui-hot app`, from the repository root (Linux only):
+
+```sh
+apps/desktop/scripts/ui-hot app
+```
+
+The app runs in folders of its own, in `~/.cache/nexus-ui-hot/app` (set `UI_HOT_APP_HOME` to move them).
+It never reads or writes your own Nexus data, and it does not hand its launch to your running Nexus.
+Sign in once there. The folders keep the sign-in for the next run.
+
+The first build takes as long as a clean debug build. A restart after that takes about a minute.
+On a machine that other builds shared, these edits took this long from save to window:
+
+| Edit | Save to window |
+| --- | --- |
+| A label in `src/workspace/sign_in_view.rs` | 34 s |
+| A padding in the same file | 26 s |
+| A colour in `palette::current` (`crates/nexus-desktop-ui`) | 132 s |
+
+An edit in the app's own code compiles only the app's library.
+An edit in a shared crate also compiles the workspace crates that use it, about twenty for `nexus-desktop-ui`.
+Each patch holds every change since the app started.
+So after an edit to a shared crate, each later patch compiles those crates again: a label then took 140 s.
+Press `r` to restart and get the fast patches back.
+
+Some changes do not show until a restart, in addition to the ones above:
+
+- a palette colour: the app reads the palette into a global (`Theme`) once, at start;
+- a value that a view keeps in its state;
+- a `thread_local!` value: each patch starts with a fresh one.
 
 ## How it works
 
@@ -65,9 +91,19 @@ GPUI loads the library between frames and draws every window again.
 GPUI only turns the feature on in a build with debug assertions.
 A release build ignores it, so it cannot ship.
 
-`ui-hot` builds `dx` 0.7.12 with one fix from Dioxus's main branch (`scripts/ui-hot-dx.patch`).
-Without it, an edit to `nexus-desktop-ui` fails to patch, because workspace crates outside the gallery use it.
-Remove the patch when a `dioxus-cli` 0.7 release has the fix.
+`ui-hot` builds `dx` 0.7.12 with two fixes (`scripts/ui-hot-dx.patch`).
+The first comes from Dioxus's main branch. Without it, an edit to `nexus-desktop-ui` fails to patch, because
+workspace crates outside the gallery use it.
+The second is ours. Without it, an edit to the app's library patches nothing: `dx` compiles and links only the
+binary of the package it runs, and the app's code is in its library.
+Remove the patch when a `dioxus-cli` 0.7 release has both fixes.
+
+The app is a library that `src/main.rs` runs.
+A binary crate's `thread_local!` values use a thread-local model that a patch library cannot hold.
+In a binary, `mold` reports `relocation R_X86_64_TPOFF32 ... can not be used when making a shared object`.
+
+GPUI's hot reload client reads messages of up to 256 MiB (`vendor/README.md`).
+The app's table of patched functions is about 17 MiB, past the 16 MiB default.
 
 `ui-hot` also turns on incremental builds and turns off sccache, which refuses them.
 A patch then compiles only what changed in each crate.
@@ -81,4 +117,5 @@ GPUI then logs `cannot allocate memory in static TLS block`.
 
 - Tested on Linux (X11) only. macOS and Windows are untested.
 - An edit to `nexus-desktop-ui` compiles that crate and the gallery again. It takes longer than an edit to the gallery.
+- App mode runs on Linux only: on macOS and Windows the app's folders do not follow `XDG_*`.
 - The times above come from a machine that other builds shared.

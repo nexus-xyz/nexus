@@ -1,8 +1,8 @@
 //! Nexus Desktop's Code sessions: the store, runs on this computer, SSH servers, cloud machines, the agents' socket,
 //! the background service and the pull request watch. The app keeps the old `crate::code_run` (and other) paths
-//! through re-exports in `main.rs`.
+//! through re-exports in the app's `lib.rs`.
 
-// Tests start git, sshd and stand-in agents with `Command::new`, as the app's tests do (`apps/desktop/src/main.rs`).
+// Tests start git, sshd and stand-in agents with `Command::new`, as the app's tests do (`apps/desktop/src/lib.rs`).
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod answer_links;

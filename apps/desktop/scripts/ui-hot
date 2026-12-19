@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Hot reload for UI work (apps/desktop/docs/hot-reload.md): run the UI gallery as a debug build under
-# `dx serve --hotpatch`, so a saved edit to a widget shows in the running window with no restart.
+# Hot reload for UI work (apps/desktop/docs/hot-reload.md): run the UI gallery, or the whole app, as a debug build
+# under `dx serve --hotpatch`, so a saved edit shows in the running window with no restart.
 #
-#   apps/desktop/scripts/ui-hot [more dx serve arguments]
+#   apps/desktop/scripts/ui-hot [more dx serve arguments]       the UI gallery
+#   apps/desktop/scripts/ui-hot app [more dx serve arguments]   the app, in its own folders (Linux)
 #
 # The first run builds the Dioxus CLI it needs (`dx` 0.7.12 with ui-hot-dx.patch) into
 # ~/.cache/nexus-ui-hot, once. Set UI_HOT_DX to use another dx.
@@ -12,12 +13,45 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 cd "$root"
 
-if [ ! -d crates/nexus-desktop-gallery ]; then
-  echo "ui-hot: crates/nexus-desktop-gallery is missing. Hot reload runs the UI gallery." >&2
-  exit 2
+case "$(uname -s)" in
+  Linux) platform=--linux ;;
+  Darwin) platform=--macos ;;
+  *) platform=--windows ;;
+esac
+
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/nexus-ui-hot
+
+if [ "${1:-}" = app ]; then
+  shift
+  # The app keeps one running copy per person: in the person's own folders, a second copy hands its launch to their
+  # Nexus and exits. So the hot app gets folders of its own, as the desktop sandbox does. Sign in once there; the
+  # folders stay for the next run. Set UI_HOT_APP_HOME to keep them elsewhere.
+  if [ "$platform" != --linux ]; then
+    echo "ui-hot: app mode runs on Linux only. Elsewhere the app's folders do not follow XDG_*." >&2
+    exit 2
+  fi
+  home=${UI_HOT_APP_HOME:-$cache/app}
+  mkdir -p "$home"/data "$home"/config "$home"/cache "$home"/state "$home"/run
+  chmod 700 "$home/run"
+  # A Wayland display's name is relative to XDG_RUNTIME_DIR, which moves below: keep the person's display.
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${WAYLAND_DISPLAY#/}" = "$WAYLAND_DISPLAY" ]; then
+    export WAYLAND_DISPLAY=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$WAYLAND_DISPLAY
+  fi
+  export XDG_DATA_HOME=$home/data XDG_CONFIG_HOME=$home/config XDG_CACHE_HOME=$home/cache
+  export XDG_STATE_HOME=$home/state XDG_RUNTIME_DIR=$home/run
+  # GPUI says in the log when it applied a patch, and when one failed to load.
+  export NEXUS_LOG=${NEXUS_LOG:-warn,nexus_desktop_gpui=info,gpui::hot_reload=info}
+  echo "ui-hot: the app's folders are in $home" >&2
+  target=(-p nexus-desktop-gpui --bin nexus-desktop-gpui)
+else
+  if [ ! -d crates/nexus-desktop-gallery ]; then
+    echo "ui-hot: crates/nexus-desktop-gallery is missing. Run \`ui-hot app\` for the app." >&2
+    exit 2
+  fi
+  target=(-p nexus-desktop-gallery --bin nexus-gallery)
 fi
 
-dx=${UI_HOT_DX:-${XDG_CACHE_HOME:-$HOME/.cache}/nexus-ui-hot/dx-0.7.12-p1/bin/dx}
+dx=${UI_HOT_DX:-$cache/dx-0.7.12-p2/bin/dx}
 if [ ! -x "$dx" ]; then
   # 0.7.12 speaks the Subsecond protocol of GPUI's hot reload (subsecond 0.7.10, vendor/gpui-pre/Cargo.toml).
   # The patch makes a library edit patch the running binary only (ui-hot-dx.patch says why).
@@ -28,12 +62,6 @@ if [ ! -x "$dx" ]; then
   git -C "$src" apply "$here/ui-hot-dx.patch"
   (cd "$src" && cargo install --locked --path packages/cli --root "$(dirname "$(dirname "$dx")")")
 fi
-
-case "$(uname -s)" in
-  Linux) platform=--linux ;;
-  Darwin) platform=--macos ;;
-  *) platform=--windows ;;
-esac
 
 # A patch compiles each changed workspace crate again. Incremental builds keep that to the changed code: without them
 # an edit to nexus-desktop-ui recompiles it whole. sccache refuses incremental builds, so it is off here.
@@ -48,4 +76,4 @@ if [ "$platform" = --linux ]; then
 fi
 
 exec "$dx" serve --hotpatch "$platform" --open false --always-on-top false \
-  -p nexus-desktop-gallery --bin nexus-gallery --features nexus-desktop-ui/hot-reload "$@"
+  "${target[@]}" --features nexus-desktop-ui/hot-reload "$@"

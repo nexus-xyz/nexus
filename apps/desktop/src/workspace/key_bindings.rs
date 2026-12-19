@@ -510,7 +510,7 @@ fn shifted(sign: &str) -> Option<&'static str> {
 }
 
 /// The GPUI keystrokes a key is on a platform, the first the one labels show. A sign with Shift is bound as its
-/// shifted character too, since some platforms report that (as `main.rs` binds Ctrl+~ beside Ctrl+Shift+`). A key
+/// shifted character too, since some platforms report that (as `lib.rs` binds Ctrl+~ beside Ctrl+Shift+`). A key
 /// that may have Shift or not (`anyShift`) is bound both ways.
 pub fn keystrokes(key: &Key, mac: bool) -> Vec<String> {
     let Some(name) = gpui_key(&key.key) else {

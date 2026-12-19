@@ -133,9 +133,9 @@ pub(super) use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 const NEW_HINT: &str = if cfg!(target_os = "macos") { "⌘ N" } else { "Ctrl N" };
 /// The search palette's shortcut as this platform writes it (`FindChat`).
 const SEARCH_HINT: &str = if cfg!(target_os = "macos") { "⌘ K" } else { "Ctrl K" };
-/// The Assistant's shortcut as this platform writes it (`main.rs` binds it to `OpenAssistant`).
+/// The Assistant's shortcut as this platform writes it (`lib.rs` binds it to `OpenAssistant`).
 pub(super) const ASSISTANT_HINT: &str = if cfg!(target_os = "macos") { "⌘ J" } else { "Ctrl J" };
-/// A new conversation's shortcut (`main.rs` binds it to `NewConversation`).
+/// A new conversation's shortcut (`lib.rs` binds it to `NewConversation`).
 pub(super) const NEW_CONVERSATION_HINT: &str = if cfg!(target_os = "macos") {
     "⇧ ⌘ J"
 } else {

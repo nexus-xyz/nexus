@@ -2,16 +2,24 @@
 # It reuses the shared Rust client and the desktop crates (README.md).
 [package]
 name = "nexus-desktop-gpui"
-version = "0.15.2"
+version = "0.15.3"
 edition = "2024"
 rust-version.workspace = true
 publish = false
 license = "MIT"
 description = "Nexus Desktop on GPUI, over nexus-client and the shared desktop core."
 
+# The app is a library (`src/lib.rs`) that a small binary runs (`src/main.rs`). `dx serve --hotpatch` patches library
+# code only: a binary crate's thread-locals cannot go into a patch. The app's docs hold no doctests.
+[lib]
+path = "src/lib.rs"
+doctest = false
+
 [[bin]]
 name = "nexus-desktop-gpui"
 path = "src/main.rs"
+# The library's docs are the app's: one page per name.
+doc = false
 
 # Chromium's helper processes on macOS, a small binary instead of five copies of the app (`src/helper.rs`).
 [[bin]]
