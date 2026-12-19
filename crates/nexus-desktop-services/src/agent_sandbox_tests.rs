@@ -23,7 +23,7 @@ impl Tree {
         Plan {
             closed: vec![self.root.join("closed")],
             open: vec![self.root.join("closed").join("open")],
-            files: Vec::new(),
+            ..Plan::default()
         }
     }
 
@@ -174,7 +174,7 @@ fn cat(path: &Path) -> Spawn {
 #[cfg(unix)]
 fn can_sandbox() -> bool {
     #[cfg(target_os = "linux")]
-    if bwrap().is_none() {
+    if tool().is_none() {
         eprintln!("no working bwrap here: the Linux sandbox test is skipped");
         return false;
     }
@@ -187,7 +187,7 @@ fn own_processes() -> bool {
     if !can_sandbox() {
         return false;
     }
-    if bwrap().is_some_and(|(_, processes)| processes == policy::Processes::Shared) {
+    if tool().is_some_and(|(_, processes)| processes == policy::Processes::Shared) {
         eprintln!("bwrap could not make its own process namespace and /proc here: the test is skipped");
         return false;
     }
@@ -452,11 +452,19 @@ fn the_plan_excludes_local_service_credentials() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_linux_sandbox_drops_the_session_bus_address_without_a_runtime_dir() {
+fn a_linux_sandbox_drops_dbus_addresses_and_activation_variables() {
+    let bus_env = [
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fixture/bus"),
+        ("DBUS_STARTER_ADDRESS", "unix:path=/fixture/starter"),
+        ("DBUS_STARTER_BUS_TYPE", "session"),
+    ];
     let spawn = Spawn {
         program: "/bin/true".into(),
         args: Vec::new(),
-        env: [("DBUS_SESSION_BUS_ADDRESS".into(), "unix:path=/fixture/bus".into())].into(),
+        env: bus_env
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect(),
         cwd: std::env::temp_dir(),
     };
     let wrapped = sandboxed_with(
@@ -464,7 +472,37 @@ fn a_linux_sandbox_drops_the_session_bus_address_without_a_runtime_dir() {
         &Plan::default(),
         (Path::new("/usr/bin/bwrap"), policy::Processes::Own),
     );
-    assert!(!wrapped.env.contains_key("DBUS_SESSION_BUS_ADDRESS"));
+    for (key, _) in bus_env {
+        assert!(!wrapped.env.contains_key(key));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_bus_address_list_closes_each_filesystem_socket() {
+    use std::os::unix::net::UnixListener;
+
+    let temp = tempfile::tempdir().expect("test runtime");
+    let first = temp.path().join("one,1");
+    let second = temp.path().join("two");
+    let _first = UnixListener::bind(&first).expect("test listener");
+    let _second = UnixListener::bind(&second).expect("test listener");
+    let mut plan = Plan::default();
+    let addresses = format!(
+        "unix:path={}/one%2C1,guid=0123456789abcdef0123456789abcdef;unix:path={}",
+        temp.path().display(),
+        second.display(),
+    );
+    assert!(!add_session_bus_paths(&mut plan, &addresses));
+    assert_eq!(plan.files, [first.clone(), second.clone()]);
+    for non_path in [
+        "unix:abstract=/tmp/bus",
+        "unix:tmpdir=/tmp",
+        "tcp:host=localhost,port=5555",
+    ] {
+        assert!(add_session_bus_paths(&mut plan, &format!("{addresses};{non_path}")));
+    }
+    assert_eq!(plan.files, [first, second]);
 }
 
 #[cfg(target_os = "linux")]
@@ -505,7 +543,7 @@ fn a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets() {
         listener
     });
     let vars = |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.display().to_string());
-    let plan = policy::plan(Os::Linux, temp.path(), &vars, None, false, None);
+    let plan = policy::plan(Os::Linux, temp.path(), &vars, None, false, None, None);
     let spawn = Spawn {
         program: std::env::current_exe().expect("test binary"),
         args: ["--exact", NAME, "--nocapture"].map(String::from).to_vec(),
