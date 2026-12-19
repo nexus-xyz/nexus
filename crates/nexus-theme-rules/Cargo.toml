@@ -14,6 +14,6 @@ license = "MIT"
 [dependencies]
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The account form's colour syntaxes (`rgb()`, `oklch()`) and a theme's name: the same patterns the server checks.
-regex = "=1.13.1"
+regex = "=1.13.2"
 # The browser's `https` page in a layout (`layout::https_domain`): a real URL parser, not a pattern.
 url = "=2.5.9"
