@@ -54,6 +54,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<NewBotForm>, &mut VisualTestContext)
             limits: Rc::new(|_| GaugeBody::None),
             refresh: Rc::new(|_, _| {}),
             set_up: Rc::new(|_, _, _| {}),
+            open_session: Rc::new(|_, _, _| {}),
         }),
     };
     let (form, cx) = cx.add_window_view(|window, cx| NewBotForm::new(bots, setup, window, cx));
