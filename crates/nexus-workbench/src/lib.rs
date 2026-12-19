@@ -59,6 +59,7 @@ mod codex_computer_use;
 pub mod default_setup;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
+pub mod code_skills;
 mod commands;
 pub mod composer_drafts;
 pub mod computer;
@@ -152,6 +153,7 @@ mod receipt;
 mod reply_show;
 pub mod reply_stream;
 mod resource_actions;
+mod rest;
 pub mod restack;
 mod restart_resume;
 pub mod resume_recovery;
@@ -314,6 +316,12 @@ pub trait Host: Send + Sync + 'static {
     fn tool_path(&self) -> String {
         std::env::var("PATH").unwrap_or_default()
     }
+    /// The environment a metadata probe inherits on this execution host.
+    fn skill_environment(&self) -> HashMap<String, String> {
+        let mut env: HashMap<_, _> = std::env::vars().collect();
+        env.insert("PATH".into(), self.tool_path());
+        env
+    }
     /// Configuration search roots on the machine that launches OpenCode.
     fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
         opencode_config::Roots::installed(env)
@@ -378,10 +386,6 @@ pub trait Host: Send + Sync + 'static {
     /// Publish local ACP events while the trusted account is stable. The callback only sends events.
     fn with_local_acp_publication(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
-    }
-    /// Select the required process protection for a validated local ACP declaration.
-    fn protect_local_acp(&self, _spawn: &Spawn) -> Result<Spawn> {
-        Err(local_acp::UNAVAILABLE.into())
     }
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
     fn update_recovery_identity(&self) -> Option<String> {
@@ -704,6 +708,10 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
+    /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
+    /// and by default.
+    pub desktop_link: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -741,6 +749,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            desktop_link: None,
         }
     }
 }
@@ -760,6 +769,26 @@ pub(crate) struct CreationGuard {
     pub generation: i64,
     pub sender: String,
     pub selection: Option<(SessionAgent, computer::Selection)>,
+    /// The desktop app's computer the request was for ([`computer::RequestTarget::desktop`]).
+    pub desktop: Option<device_link::consent_snapshot::Desktop>,
+}
+
+impl CreationGuard {
+    /// The guard of a phone's request to `target`, from `identity`'s account.
+    pub(crate) fn of_request(
+        identity: &session_sync::Identity,
+        target: &computer::RequestTarget,
+        selection: Option<(SessionAgent, computer::Selection)>,
+    ) -> CreationGuard {
+        CreationGuard {
+            identity: identity.clone(),
+            expires_at: target.expires_at,
+            generation: target.generation,
+            sender: target.sender.clone(),
+            selection,
+            desktop: target.desktop.clone(),
+        }
+    }
 }
 
 /// The execution choice checked at admission, carried with the first message.
@@ -2930,9 +2959,14 @@ impl Workbench {
                 if snooze::settles(&record.summary, number) {
                     record.summary.aside.settled_at = Some(now);
                     record.summary.aside.settled_by = Some(number);
+                    record.summary.limited = None;
                 }
             })
             .map(|summary| summary.aside.settled_at.is_some().then_some(summary))?;
+        if let Some(summary) = &settled {
+            // Settled while idle: what is left of it, an idle agent or a command it left running, stops (`rest`).
+            self.put_to_rest(summary);
+        }
         // Keyed by when it settled: a settle seen again runs nothing (`hooks::Fire`'s claim).
         if let Some(at) = settled.as_ref().and_then(|summary| summary.aside.settled_at) {
             self.fire_hooks(hooks::Fire::settled(thread_id, at));
@@ -2997,14 +3031,21 @@ impl Workbench {
 
     /// Saves `url`, a pull request the session's agent opened from its shell (created_pulls.rs), as the session's
     /// latest: on its worktree, or on the session when it works in its project's folder. The command printed it, so
-    /// no branch is guessed. None when nothing changed: a review, or a pull request it has already. Not activity.
+    /// no branch is guessed. It is marked as one the session created (`created_pull_requests`), even when the watch
+    /// found it first. None when nothing changed: a review, or a pull request it has and created already. Not activity.
     pub fn link_created_pull_request(&self, thread_id: &str, url: &str) -> Result<Option<ThreadSummary>> {
+        self.link_shell_pull(thread_id, url, true)
+    }
+
+    /// Saves `url` as [`Workbench::link_created_pull_request`] does; marked as created only when `created`.
+    fn link_shell_pull(&self, thread_id: &str, url: &str, created: bool) -> Result<Option<ThreadSummary>> {
         let unlinked = |summary: &ThreadSummary| {
             summary
                 .worktree
                 .as_ref()
                 .is_none_or(|worktree| worktree.review.is_none())
-                && !summary.pulls().contains(&url)
+                && (!summary.pulls().contains(&url)
+                    || created && !summary.created_pulls().iter().any(|known| known == url))
         };
         if !unlinked(&self.record(thread_id)?.summary) {
             return Ok(None);
@@ -3012,9 +3053,14 @@ impl Workbench {
         let mut linked = false;
         let summary = self.change_at(thread_id, false, |record| {
             if unlinked(&record.summary) {
-                record.summary.add_pull(url);
-                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
-                record.summary.aside.settled_at = None;
+                if !record.summary.pulls().contains(&url) {
+                    record.summary.add_pull(url);
+                    // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                    record.summary.aside.settled_at = None;
+                }
+                if created {
+                    record.summary.mark_created(url);
+                }
                 linked = true;
             }
         })?;
@@ -3022,8 +3068,8 @@ impl Workbench {
     }
 
     /// Saves a pull request the session's agent merged, checked out, readied or reviewed (created_pulls_worked.rs),
-    /// as [`Workbench::link_created_pull_request`] does. A bare number is resolved with `gh pr view` in the folder the
-    /// command ran in, under a deadline. None when nothing changed.
+    /// as [`Workbench::link_created_pull_request`] does, but not as one it created. A bare number is resolved with
+    /// `gh pr view` in the folder the command ran in, under a deadline. None when nothing changed.
     pub fn link_worked_pull_request(
         &self,
         thread_id: &str,
@@ -3049,7 +3095,7 @@ impl Workbench {
                 }
             }
         };
-        self.link_created_pull_request(thread_id, &url)
+        self.link_shell_pull(thread_id, &url, false)
     }
 
     /// Saves the branches the session's agent pushed (pushed_branches.rs): the pull request watch looks up the pull
@@ -3526,7 +3572,8 @@ impl Workbench {
     fn continue_elsewhere(&self, thread_id: &str) {
         let (this, id) = (self.clone(), thread_id.to_string());
         tokio::spawn(async move {
-            if this.shutting_down() {
+            // Archived or settled meanwhile: it never continues by itself (`snooze.rs`).
+            if this.shutting_down() || this.is_dormant(&id) {
                 return;
             }
             if let Err(error) = this.resume(&id).await {
@@ -3561,7 +3608,8 @@ impl Workbench {
             let cleared = self.change_at(&thread_id, false, |record| {
                 if record.summary.limited.is_some_and(|stop| stop.scheduled) {
                     record.summary.limited = None;
-                    taken = true;
+                    // A dormant session never continues by itself (`snooze.rs`): its stop just goes.
+                    taken = !record.summary.dormant();
                 }
             });
             if cleared.is_err() || !taken {
@@ -3751,21 +3799,50 @@ impl Workbench {
                 .host
                 .session_sync()
                 .map_or(session_sync::DeviceTrust::Approvals, |backend| backend.device_trust());
+            let desktop = guard.desktop.as_ref();
             let current = self.config().scope == guard.identity.scope
                 && crate::now_ms() < guard.expires_at
                 && self.session_sync_identity(&guard.identity.scope).as_ref() == Some(&guard.identity)
-                && self.store().control_allows_in(&guard.identity, trust, &guard.sender)?
-                && self
-                    .store()
-                    .computer_info(&guard.identity.scope, &guard.identity.user)?
-                    .generation
-                    == guard.generation;
+                && self.request_sender_allowed(&guard.identity, trust, &guard.sender, desktop)?
+                && self.request_generation(&guard.identity, desktop)? == Some(guard.generation);
             if !current {
                 return Err("Computer request expired, was disabled, or its account changed.".into());
             }
         }
         Ok(())
     }
+    /// Whether `sender` may control the computer a request is for: this one by its store, or the desktop app's by the
+    /// consent it wrote (`device_link/consent_snapshot.rs`).
+    pub(crate) fn request_sender_allowed(
+        &self,
+        identity: &session_sync::Identity,
+        trust: session_sync::DeviceTrust,
+        sender: &str,
+        desktop: Option<&device_link::consent_snapshot::Desktop>,
+    ) -> Result<bool> {
+        match desktop {
+            Some(desktop) => Ok(desktop
+                .consent(identity)
+                .is_some_and(|consent| consent.allows(sender, now_ms()))),
+            None => self.store().control_allows_in(identity, trust, sender),
+        }
+    }
+
+    /// The generation of the computer a request is for, as [`Self::request_sender_allowed`] reads it. None: the
+    /// desktop's consent cannot be read.
+    fn request_generation(
+        &self,
+        identity: &session_sync::Identity,
+        desktop: Option<&device_link::consent_snapshot::Desktop>,
+    ) -> Result<Option<i64>> {
+        match desktop {
+            Some(desktop) => Ok(desktop.consent(identity).map(|consent| consent.generation)),
+            None => Ok(Some(
+                self.store().computer_info(&identity.scope, &identity.user)?.generation,
+            )),
+        }
+    }
+
     async fn check_creation_admission(&self, guard: Option<&CreationGuard>) -> Result<Option<AdmittedExecution>> {
         self.check_creation_guard(guard)?;
         let Some(guard) = guard else { return Ok(None) };
@@ -3943,6 +4020,7 @@ impl Workbench {
                 pinned: false,
                 worktree,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -4078,6 +4156,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: None,
                 changes: None,
             })
@@ -4117,6 +4196,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: Some(crate::event::Review {
                     number: review.number,
                     url: review.url,
@@ -4433,6 +4513,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review,
                 changes: None,
             })
@@ -4483,6 +4564,7 @@ impl Workbench {
                 pinned: false,
                 worktree: Some(worktree),
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -5306,6 +5388,13 @@ impl Workbench {
         }
         self.settle(thread_id).await?;
         let record = self.record(thread_id)?;
+        // A dormant session (archived or settled) takes only the person's own message, which brings it back below.
+        // Anything else is refused before it is logged: an agent brings the session back first (`session.restore`).
+        if !(person && from.is_none())
+            && let Some(refusal) = snooze::dormant_refusal(&record.summary)
+        {
+            return Err(refusal.into());
+        }
         if self
             .worktree_of(&record)
             .as_ref()
@@ -5406,8 +5495,12 @@ impl Workbench {
         if typed_by_person || from_parent {
             self.inner.terminals.reset_watch_budget(thread_id);
         }
-        if record.summary.archived {
-            self.change(thread_id, |record| record.summary.archived = false)?;
+        // The person's own message brings a dormant session back to the active list (`snooze.rs`).
+        if owed && record.summary.dormant() {
+            self.change(thread_id, |record| {
+                record.summary.archived = false;
+                record.summary.aside.settled_at = None;
+            })?;
         }
         if person && let Some(live) = self.live(thread_id) {
             self.arm_live_result_resume(thread_id, &live);
@@ -6311,6 +6404,11 @@ impl Workbench {
         if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
             return Err(linked::inbox::QUIT.into());
         }
+        // Read now, not from `record`: the person's message brought the session back after its caller read it, and an
+        // archive or a settle may have come since. A dormant session starts nothing (`snooze.rs`); a result waits.
+        if let Some(refusal) = snooze::dormant_refusal(&self.record(&thread_id)?.summary) {
+            return if idle_result { Ok(false) } else { Err(refusal.into()) };
+        }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
         if let Some(existing) = self.live(&thread_id) {
@@ -6410,7 +6508,14 @@ impl Workbench {
         let review = self
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
-        let trust = self.claude_trust_launch(record.summary.agent, &project, &cwd, review, &events);
+        let trust = self.claude_trust_launch(
+            record.summary.agent,
+            &project,
+            &cwd,
+            review,
+            &events,
+            &record.summary.id,
+        );
         // Shared memory follows the project's Memory choice, and a review keeps to its repository.
         let memory_sharing = self.memory_sharing_launch(&project, review);
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
@@ -7413,6 +7518,9 @@ impl Workbench {
                         && let Some(capabilities) = &mut live.state().capabilities
                     {
                         native.apply(capabilities, commands);
+                    }
+                    if let Err(error) = self.save_mcp_commands(thread_id, commands) {
+                        eprintln!("nexus-workbench: saving the session's MCP prompts: {error}");
                     }
                     self.change(thread_id, |_| {})?;
                 }
@@ -8539,8 +8647,13 @@ impl Workbench {
                     self.cancel_result_resume(thread_id, seq);
                 }
             }
-            let offer_after_idle = live.state().stop == Some(StopReason::Idle);
-            self.run_ended(thread_id, live, retry_result, offer_after_idle);
+            let stop = live.state().stop;
+            self.run_ended(thread_id, live, retry_result, stop == Some(StopReason::Idle));
+            // A message that came while the agent stopped waited in the inbox: a session restored meanwhile takes it
+            // now. A halted or dormant one does not (`inbox_open`).
+            if stop == Some(StopReason::Stop) {
+                self.poke_inbox(thread_id);
+            }
         }
         if let Some(session) = nexus_session {
             if let Err(error) = self.store().close_session(&session) {
@@ -9356,6 +9469,8 @@ impl Workbench {
                 Some(true) if record.summary.aside.settled_at.is_none() => {
                     record.summary.aside.settled_at = Some(now_ms());
                     record.summary.aside.keep_listed = false;
+                    // Settled, it never continues by itself either.
+                    record.summary.limited = None;
                 }
                 Some(false) => record.summary.aside.settled_at = None,
                 _ => {}
@@ -9378,6 +9493,10 @@ impl Workbench {
         self.mark_mode(thread_id, mode_was, &summary)?;
         if archiving {
             self.on_archived(&summary);
+        }
+        // Dormant now: nothing of it runs on (`rest`).
+        if (archiving || settling) && summary.dormant() {
+            self.put_to_rest(&summary);
         }
         // Keyed by when it settled, as a merge's settle (`settle_merged_at`).
         if let Some(at) = summary.aside.settled_at.filter(|_| settling) {
@@ -9532,11 +9651,23 @@ impl Workbench {
         // The machine's lease says which sessions work, as it says for the machine's sleep ([`lease`]).
         let lease = self.lease();
         for (id, live) in self.all_live() {
+            // Backstop: an idle agent still running for a dormant session (archived on another device and synced, or a
+            // turn that slipped past the gate) stops now, whatever it holds. One in a turn stops once the turn ends.
+            if live.state().turns.is_empty() && self.record(&id).is_ok_and(|record| record.summary.dormant()) {
+                self.stop_live(&live, StopReason::Stop, None);
+                continue;
+            }
             // The rule lives in `idle_hold`, so the Resources page's "stops in" reads the same one.
             if idle_hold::hold(self.facts(&id, &live, &lease), idle_after).stops_now() {
                 self.stop_live(&live, StopReason::Idle, None);
             }
         }
+    }
+
+    /// Whether the session is archived or settled ([`ThreadSummary::dormant`]). Nexus sends a dormant session nothing on
+    /// the person's behalf (Continue at reset, a pull request's news); a session it can't read counts as dormant.
+    pub fn is_dormant(&self, thread_id: &str) -> bool {
+        self.record(thread_id).map_or(true, |record| record.summary.dormant())
     }
 
     /// Whether an agent process is running for the session.
