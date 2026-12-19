@@ -88,17 +88,21 @@ async fn a_token_change_withdraws_the_old_owner_and_starts_the_drain() {
     fixture.bind().await;
     let adapter = fixture.adapter();
     let old = adapter.control.lock().expect("read the original owner").epoch;
-    adapter.runtime_owner.draining.notified().await;
-
-    fixture.gateway.test_set_token(Some("fake-renewed".into()));
-    assert!(fixture.runner.host.local_acp_owner(|_, _| ()).is_err());
-    // The Desktop review host clears its stale binding before an accepted read can bind again.
-    fixture.runner.clear_acp_proposal_account();
-    fixture.assert_unbound();
     timeout(LIMIT, adapter.runtime_owner.draining.notified())
         .await
-        .expect("withdrawal starts draining");
+        .expect("the original activation drained");
+    fixture.gateway.test_set_token(Some("fake-renewed".into()));
+    assert!(fixture.runner.host.local_acp_owner(|_, _| ()).is_err());
+
     fixture.bind().await;
+    timeout(LIMIT, adapter.runtime_owner.draining.notified())
+        .await
+        .expect("binding the renewed credential starts a new drain");
+    fixture
+        .runner
+        .host
+        .local_acp_owner(|_, _| ())
+        .expect("admit the renewed credential");
     assert_ne!(adapter.control.lock().expect("read the replacement owner").epoch, old);
 }
 
@@ -115,4 +119,21 @@ async fn changing_a_poisoned_scope_withdraws_the_previous_account() {
     fixture.runner.apply_scope(RENAMED);
     fixture.assert_unbound();
     assert_eq!(fixture.runner.host.scope(), RENAMED);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_an_update_reopens_runner_admission() {
+    let fixture = RunnerFixture::new();
+    fixture.bind().await;
+    tokio::task::block_in_place(|| fixture.runner.shutdown_for_update());
+    fixture.assert_unbound();
+
+    fixture.runner.api.workbench().force_stop_local_acp();
+    fixture.runner.cancel_update_restart();
+    fixture.bind().await;
+    fixture
+        .runner
+        .host
+        .local_acp_owner(|_, _| ())
+        .expect("admit after cancelling the update");
 }
