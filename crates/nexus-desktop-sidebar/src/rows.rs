@@ -12,9 +12,10 @@ use nexus_desktop_sessions::code::Status;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::menu_item_hover;
+use nexus_desktop_ui::motion::HoverFade as _;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
-use nexus_desktop_ui::{motion, tokens};
+use nexus_desktop_ui::{kit, motion, tokens};
 
 /// A picked row's fill: the primary tone, soft enough to keep the text readable, stronger than the open row's grey.
 /// Moved from the app's `workspace/sidebar_select.rs`.
@@ -51,26 +52,11 @@ pub fn place_row_with(
     palette: Palette,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    h_flex()
-        .id(id)
+    kit::Row::new(id)
+        .selected(selected)
+        .render(palette)
         .debug_selector(|| id.into())
-        .h(px(ROW))
-        .px(px(8.))
-        .gap(px(8.))
-        .rounded(px(tokens::radius::CONTROL))
         .text_size(px(ROW_TEXT))
-        .cursor_pointer()
-        .relative()
-        .when(selected, |row| row.bg(palette.selected).text_color(palette.foreground))
-        // The fill fades under the pointer; a selected row is filled already.
-        .when(!selected, |row| {
-            row.child(motion::hover_fill("hover", palette.hover, 8.))
-        })
-        // Hover is set on every row, selected or not: left off a selected row, it kept the last hover's bright text
-        // once the row lost its selection.
-        .hover(move |style| style.text_color(palette.foreground))
-        .when(!selected, |row| row.text_color(palette.secondary))
-        .active(|style| style.opacity(0.85))
         .child(icon)
         .child(div().flex_1().child(label))
 }
@@ -143,13 +129,14 @@ pub fn thread_row_marked(
         .cursor_pointer()
         .relative()
         .when_some(fill, |row, fill| row.bg(fill).text_color(palette.foreground))
-        // The fill fades under the pointer; a selected or picked row is filled already.
-        .when(fill.is_none(), |row| {
-            row.child(motion::hover_fill("hover", palette.hover, 8.))
-        })
+        // Hover, press, selection and picking fade in and out (`motion::HoverFade`). A filled row keeps its fill.
+        .hover_fade()
         // Hover is set on every row, selected or not: left off a selected row, it kept the last hover's bright text
         // once the row lost its selection.
-        .hover(move |style| style.text_color(palette.foreground))
+        .hover(move |style| {
+            let style = style.text_color(palette.foreground);
+            if fill.is_some() { style } else { style.bg(palette.hover) }
+        })
         .when(!selected, |row| row.text_color(palette.secondary))
         .active(|style| style.opacity(0.85))
         .when_some(mark, |row, mark| {
@@ -408,6 +395,7 @@ pub fn small_button(id: impl Into<ElementId>, icon: Lucide, palette: Palette) ->
         .justify_center()
         .rounded(px(6.))
         .cursor_pointer()
+        .hover_fade()
         .hover(|style| style.bg(palette.selected))
         .child(glyph(icon, palette.icon).size(px(14.)))
 }
@@ -422,6 +410,7 @@ pub fn icon_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful
         .justify_center()
         .rounded(px(tokens::radius::CONTROL))
         .cursor_pointer()
+        .hover_fade()
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.8))
         .child(glyph(icon, palette.icon).size(px(16.)))
@@ -433,6 +422,7 @@ pub const MENU_ROW_HEIGHT: f32 = 30.;
 pub fn menu_row(id: &'static str, icon: Lucide, label: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
     menu_row_still(id, icon, label, palette)
         .cursor_pointer()
+        .hover_fade()
         .hover(|style| menu_item_hover(style, palette))
 }
 

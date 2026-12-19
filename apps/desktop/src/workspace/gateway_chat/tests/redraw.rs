@@ -55,7 +55,11 @@ fn the_answering_chats_spinner_turns_without_drawing_the_sidebar(cx: &mut TestAp
         "the answering chat's row spins, over the sidebar"
     );
     // The first frame settles what the chat's start left pending; the frames after it are the spinner's alone.
+    // The test clock stands still, so the row's fade to its new look would never end: it ends at once here.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| cx.set_reduce_motion(false));
     cx.run_until_parked();
     let sidebar = drawn::count(Region::Sidebar);
     let mut frames = 0;
