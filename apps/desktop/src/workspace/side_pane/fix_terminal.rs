@@ -32,7 +32,7 @@ impl Workspace {
         // First-run onboarding has no Workbench: the step runs in a terminal under the plans, where it is seen.
         if self.onboarding.active() {
             let dir = step.cwd.clone().unwrap_or_else(|| self.side.dir.clone());
-            let shell = cx.new(|cx| Terminal::run_once(dir, &step.command, cx));
+            let shell = cx.new(|cx| install_terminal(dir, &step.command, cx));
             let handle = shell.read(cx).focus_handle().clone();
             window.focus(&handle, cx);
             let name = step.name.clone().unwrap_or_else(|| step.command.clone());
@@ -83,4 +83,17 @@ impl Workspace {
         cx.notify();
         FixTerminal::Shell(shell)
     }
+}
+
+/// The first-run install's terminal, which runs `command` once.
+#[cfg(not(test))]
+fn install_terminal(dir: std::path::PathBuf, command: &str, cx: &mut Context<Terminal>) -> Terminal {
+    Terminal::run_once(dir, command, cx)
+}
+
+/// A test's install terminal starts no shell. The shell's output thread would wake GPUI's test scheduler from another
+/// thread, which panics. The tests end the step themselves (`fix_step_ended`).
+#[cfg(test)]
+fn install_terminal(dir: std::path::PathBuf, _command: &str, cx: &mut Context<Terminal>) -> Terminal {
+    Terminal::for_view_test(dir, cx)
 }
