@@ -1,0 +1,67 @@
+# Throwaway: measures where the macOS release build's time goes. Not for merging.
+name: Build lab
+on:
+  pull_request:
+    paths: [.github/workflows/build-lab.yml]
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [thin, nolto, cgu256]
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
+      CEF_PATH: ${{ github.workspace }}/apps/desktop/target/cef
+      CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: packed
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - name: Machine
+        run: |
+          sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
+          ( while true; do echo "$(date -u +%H:%M:%S) $(sysctl -n vm.swapusage) | $(memory_pressure | tail -1)"; sleep 60; done ) > "$RUNNER_TEMP/mem.log" 2>&1 &
+      - name: Build
+        working-directory: apps/desktop
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          case "$VARIANT" in
+            nolto) export CARGO_PROFILE_DIST_LTO=false ;;
+            cgu256) export CARGO_PROFILE_DIST_CODEGEN_UNITS=256 ;;
+          esac
+          # -Z time-passes on the app's own crate only, so the dependency builds are unchanged.
+          wrapper="$RUNNER_TEMP/rustc-wrapper"
+          printf '%s\n' '#!/usr/bin/env bash' \
+            'if [[ -n "${CARGO_PRIMARY_PACKAGE:-}" && "$*" == *"--crate-name nexus_desktop_gpui "* ]]; then' \
+            '  RUSTC_BOOTSTRAP=1 exec "$@" -Ztime-passes; fi' \
+            'exec "$@"' > "$wrapper"
+          chmod +x "$wrapper"
+          export RUSTC_WRAPPER="$wrapper"
+          start=$(date +%s)
+          cargo build --profile dist --locked --bins --timings 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -v '^time:' 
+          echo "TOTAL $(( ($(date +%s) - start) / 60 )) min"
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## ${{ matrix.variant }}"
+            echo '```'
+            grep -E '^time:' "$RUNNER_TEMP/build.log" | sort -k2 -n | awk '$2+0 >= 5' || true
+            grep -E 'Finished|TOTAL' "$RUNNER_TEMP/build.log" || true
+            tail -n 200 "$RUNNER_TEMP/mem.log" | awk 'NR % 5 == 0'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lab-${{ matrix.variant }}
+          path: |
+            apps/desktop/target/cargo-timings/
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/mem.log
