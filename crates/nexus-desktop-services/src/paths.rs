@@ -9,9 +9,10 @@ use serde_json::Value;
 
 const APP_ID: &str = "xyz.nexus.desktop";
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }
 
@@ -66,10 +67,14 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// The custom ACP registry, inside the home folder that the agent sandbox closes.
-pub fn local_acp_dir() -> Option<PathBuf> {
-    person_dir("home", home)
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join(".nexus").join("local-acp"))
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn local_acp_dir(home: &std::path::Path) -> PathBuf {
+    home.join(".nexus").join("local-acp")
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn local_acp_home() -> Option<PathBuf> {
+    person_dir("home", home).filter(|home| home.is_absolute())
 }
 
 /// This build's own data folder, apart from the shared one: its crash file (`crash.rs`), so neither app takes the

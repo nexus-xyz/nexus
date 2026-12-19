@@ -14,6 +14,7 @@
 //!
 //! The launch's probes (version, login, plan) still run on the plain command: they run no agent turn.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -22,6 +23,8 @@ use nexus_desktop_mcp::secret_request::FOLDER;
 use nexus_workbench::event::{SessionAgent, SessionKind};
 use nexus_workbench::process::Spawn;
 
+use crate::paths::home;
+
 #[cfg(all(test, target_os = "linux"))]
 mod local_acp_tests;
 
@@ -29,13 +32,6 @@ mod local_acp_tests;
 pub const OUTER: &str = "--nexus-agent-sandbox";
 /// The restricted launcher's first argument: start the agent, wait for it, exit with its code.
 pub const INNER: &str = "--nexus-agent-sandbox-run";
-
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-}
 
 /// The folder of the Windows sealed vault (`nexus_desktop_core::sealed_vault`).
 pub fn sealed_dir() -> Option<PathBuf> {
@@ -151,12 +147,30 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 /// Makes `~/.nexus` and `~/.nexus/pages` when missing, so the sandbox has something to cover (bubblewrap's tmpfs,
 /// the Windows deny entry), a later `nexus auth login` saves into a folder already closed, and the agent's pages
 /// folder is open from its first page on.
-fn ensure_folders(home: &Path) {
+fn ensure_folders(home: &Path) -> io::Result<()> {
     let nexus = home.join(".nexus");
-    for dir in [nexus.clone(), nexus.join("pages")] {
-        if !dir.exists() {
-            let _ = nexus_client::config::create_private_dir(&dir);
+    ensure_directory(&nexus, true)?;
+    for (name, create) in [("pages", true), ("bin", false), ("lib", false)] {
+        ensure_directory(&nexus.join(name), create)?;
+    }
+    Ok(())
+}
+
+fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path).or_else(|error| {
+        if error.kind() != io::ErrorKind::NotFound || !create {
+            return Err(error);
         }
+        nexus_client::config::create_private_dir(path)?;
+        std::fs::symlink_metadata(path)
+    });
+    match metadata {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !create => Ok(()),
+        result => Err(io::Error::other(match result {
+            Ok(_) => format!("The sandbox needs a directory at {}.", path.display()),
+            Err(error) => format!("The sandbox cannot prepare {}. {error}", path.display()),
+        })),
     }
 }
 
@@ -193,7 +207,7 @@ fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> s
         return Ok(None);
     }
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
-    ensure_folders(home);
+    ensure_folders(home)?;
     let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
         use nexus_workbench::secret_files;
 
@@ -275,6 +289,7 @@ fn claude_settings(spawn: &Spawn, home: &Path) -> Vec<Option<serde_json::Value>>
 
 #[cfg(target_os = "macos")]
 fn with_resolved_paths(plan: &Plan) -> Plan {
+    let (plan, _) = policy::without_escaping_open(plan, &|path| path.canonicalize().ok());
     Plan {
         closed: with_resolved_spellings(plan.closed.clone()),
         open: with_resolved_spellings(plan.open.clone()),
@@ -530,7 +545,10 @@ pub fn serve() -> Option<i32> {
 #[cfg(windows)]
 fn outer(command: Vec<String>) -> i32 {
     if let Some(home) = home() {
-        ensure_folders(&home);
+        if let Err(error) = ensure_folders(&home) {
+            eprintln!("{error}");
+            return 1;
+        }
         close_folders(&plan(&home, None));
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -571,3 +589,31 @@ fn inner(command: Vec<String>) -> i32 {
 #[cfg(test)]
 #[path = "agent_sandbox_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod folder_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn the_sandbox_refuses_links_on_reopened_nexus_folders() {
+        let home = tempfile::tempdir().expect("home");
+        let nexus = home.path().join(".nexus");
+        std::fs::create_dir(&nexus).expect("create .nexus");
+        for name in ["pages", "bin", "lib"] {
+            let link = nexus.join(name);
+            symlink("local-acp", &link).expect("set an invalid sandbox folder");
+            assert!(ensure_folders(home.path()).is_err());
+            std::fs::remove_file(link).expect("remove fixture link");
+        }
+    }
+
+    #[test]
+    fn the_sandbox_requires_the_closed_nexus_directory() {
+        let root = tempfile::tempdir().expect("home parent");
+        let home = root.path().join("home");
+        std::fs::write(&home, "a file in place of the home directory").expect("unusable home");
+        assert!(ensure_folders(&home).is_err());
+        assert!(!home.join(".nexus").exists());
+    }
+}
