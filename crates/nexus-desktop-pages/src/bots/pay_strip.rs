@@ -292,7 +292,7 @@ pub(crate) fn switching_row<V: 'static>(palette: Palette, cx: &mut Context<V>) -
     let on = subscriptions::switching(SessionAgent::Claude);
     let flip = click(cx.listener(move |_: &mut V, _, _, cx| {
         subscriptions::note_switching(SessionAgent::Claude, !on);
-        let saving = subscriptions::set_switching(SessionAgent::Claude, !on);
+        let saving = subscriptions::set_switching(SessionAgent::Claude, !on, cx.background_executor());
         cx.spawn(async move |_, _| {
             if let Err(error) = saving.await {
                 subscriptions::note_switching(SessionAgent::Claude, on);
