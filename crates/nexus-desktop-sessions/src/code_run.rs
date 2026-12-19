@@ -60,8 +60,8 @@ use serde_json::{Map, Value, json};
 
 mod acp_proposals;
 pub use acp_proposals::{
-    AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview,
-    AcpProposalSurface,
+    AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
+    AcpProposalSavePreview, AcpProposalSurface,
 };
 
 use crate::app_socket::AppSocket;
@@ -2538,6 +2538,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn skill_environment(&self) -> HashMap<String, String> {
+        agent_env()
+    }
+
     fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
         self.acp_proposals.clone().map(|review| review as _)
     }
@@ -3021,7 +3025,7 @@ impl Host for GpuiHost {
             // conversation along, a file copy, so off the async workers.
             if nexus_desktop_core::agent_cli_config::enabled() {
                 launch = tokio::task::spawn_blocking(move || {
-                    let dir = crate::paths::own_data_dir().map(|dir| dir.join("agent-cli"));
+                    let dir = crate::paths::agent_cli_config_dir();
                     let spawn = &mut launch.spawn;
                     nexus_desktop_core::agent_cli_config::apply(
                         &mut spawn.env,
@@ -3391,6 +3395,19 @@ impl nexus_remote::machine::Sink for ServiceSink {
                 self.host.emit_from(emit, source);
             }
             None => self.notify_changed(),
+        }
+    }
+
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        let source = {
+            let shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
+            if !matches!(*shown, nexus_remote::machine::Status::Connected { .. }) {
+                return;
+            }
+            LocalDraftSource::Service(self.host.service_draft_generation())
+        };
+        if self.host.retire_draft_from(source, thread, target) {
+            self.host.stream_changed();
         }
     }
 

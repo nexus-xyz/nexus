@@ -32,8 +32,8 @@ pub type OpenPage = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 /// Set up: asks for a login's cloud approval in the browser.
 pub type SetUp = Rc<dyn Fn(PlanUsage, &mut Window, &mut App)>;
 
-/// What the strip reads from the window that shows the page. The page reads the facts each time it draws, so a
-/// budget or plan setting that changes under an open page shows at once.
+/// What the page reads from the window that shows it. The page reads the facts each time it draws, so a budget or
+/// plan setting that changes under an open page shows at once.
 #[derive(Clone)]
 pub struct PayLinks {
     pub facts: Rc<dyn Fn(&App) -> PayFacts>,
@@ -44,6 +44,8 @@ pub struct PayLinks {
     pub refresh: Rc<dyn Fn(&mut Window, &mut App)>,
     /// Set up: asks for a login's cloud approval in the browser, as New session's row does.
     pub set_up: SetUp,
+    /// Opens a run's session from History's details.
+    pub open_session: super::history::OpenSession,
 }
 
 /// Wide enough for a long work email beside its plan, and two meters under it: the session gauge's width.

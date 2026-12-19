@@ -20,10 +20,12 @@
 //! - Bot page, Overview's When it runs: [`Bots::triggers`] after [`Bots::load_triggers`]; [`Bots::set_trigger_enabled`],
 //!   [`Bots::save_trigger`] and [`Bots::delete_trigger`], with [`Bots::trigger_write`] for their state
 //!   (`bots_trigger_store.rs`).
-//! - The trigger form's Slack channels: [`Bots::slack_channels`] after [`Bots::load_slack_channels`]
-//!   (`bots_connector_reads.rs`).
+//! - The trigger form's Slack channels and Linear teams: [`Bots::slack_channels`] after [`Bots::load_slack_channels`],
+//!   [`Bots::linear_teams`] after [`Bots::load_linear_teams`] (`bots_connector_reads.rs`).
 //! - Bot page, Chat's model chip: [`Bots::pick_model`], [`Bots::picking`] for a refusal, and [`Bots::model_marks`]
 //!   for where the chat marks a change (`bots_model_pick.rs`).
+//! - Bot page, History: [`Bots::history`] while the tab holds the watch from [`Bots::watch_history`];
+//!   [`Bots::history_older`] and [`Bots::history_newer`] turn pages (`bots_history.rs`).
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
 //! - New bot form: the view keeps a [`NewBot`](super::bots_rows::NewBot) draft and calls [`Bots::create`].
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
@@ -59,6 +61,8 @@ pub use chat::Chat;
 mod connector_reads;
 #[path = "bots_edit.rs"]
 mod edit;
+#[path = "bots_history.rs"]
+pub mod history;
 #[path = "bots_model_pick.rs"]
 pub mod model_pick;
 #[path = "bots_trigger_store.rs"]
@@ -147,8 +151,10 @@ pub enum BotsEvent {
     /// Bot `id`'s triggers were read, or one was saved, turned on or off, or deleted, or that failed
     /// ([`Bots::triggers`], [`Bots::trigger_write`]).
     Triggers(String),
-    /// A read through a connector finished, or failed ([`Bots::slack_channels`]).
+    /// A read through a connector finished, or failed ([`Bots::slack_channels`], [`Bots::linear_teams`]).
     Connectors,
+    /// Bot `id`'s History was read, failed, or turned a page ([`Bots::history`]).
+    History(String),
 }
 
 /// What a running call is for. A new call for the same thing replaces the old one, which stops.
@@ -177,6 +183,13 @@ enum Call {
     Triggers(String),
     TriggerWrite(String),
     SlackChannels,
+    LinearTeams,
+    /// History's newest runs.
+    History(String),
+    /// History's older page.
+    HistoryOlder(String),
+    /// The wait before History's page 1 is read again.
+    HistoryFollow(String),
 }
 
 /// One window's bots for one organization.
@@ -209,6 +222,11 @@ pub struct Bots {
     upgraded: std::collections::HashSet<String>,
     /// The Slack channels Nexus's Slack connector sees, for the Slack trigger (`bots_connector_reads.rs`).
     slack_channels: Load<Vec<nexus_client::connector_reads::SlackChannel>>,
+    /// The Linear teams Nexus's Linear connector sees, for the Linear trigger (`bots_connector_reads.rs`).
+    linear_teams: Load<Vec<nexus_client::connector_reads::LinearTeam>>,
+    /// Each bot's History tab (`bots_history.rs`), and whether it shows.
+    history: HashMap<String, super::bot_runs::History>,
+    history_watches: history::Watches,
     calls: HashMap<Call, Task<()>>,
 }
 
@@ -308,7 +326,11 @@ impl Bots {
 
     /// Read bot `id`'s newest runs (Gateway's default count).
     pub fn load_runs(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(request) = self.gateway.as_ref().map(|gateway| gateway.read(bots::runs(id, None))) else {
+        let Some(request) = self
+            .gateway
+            .as_ref()
+            .map(|gateway| gateway.read(bots::runs(id, None, None)))
+        else {
             return;
         };
         self.runs.entry(id.into()).or_default().start();
