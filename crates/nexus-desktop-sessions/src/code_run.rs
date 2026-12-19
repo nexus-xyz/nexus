@@ -521,6 +521,8 @@ pub struct CodeRunner {
     pull_watch: bool,
 }
 
+const RUNNER_SHUTDOWN_BUDGET: Duration = Duration::from_secs(15);
+
 impl Drop for CodeRunner {
     fn drop(&mut self) {
         self.clear_acp_proposal_account();
@@ -2141,14 +2143,14 @@ impl CodeRunner {
     /// Stop every agent (each gets a few seconds to end its turn) and end its Nexus session. Blocks: called as the
     /// app quits, so the agents are not cut off.
     pub fn shutdown(&self) {
-        self.shutdown_runner(false);
+        self.shutdown_runner(false, RUNNER_SHUTDOWN_BUDGET);
     }
 
     pub fn shutdown_for_update(&self) {
-        self.shutdown_runner(true);
+        self.shutdown_runner(true, RUNNER_SHUTDOWN_BUDGET);
     }
 
-    fn shutdown_runner(&self, update: bool) {
+    fn shutdown_runner(&self, update: bool, budget: Duration) {
         self.host.stop_draft_admission();
         // No schedule starts a session, and no sweep removes a worktree, while the others stop.
         if let Some(upkeep) = &self.upkeep {
@@ -2171,7 +2173,7 @@ impl CodeRunner {
             let shutdown = async {
                 tokio::join!(self.drain_local_acp_at_shutdown(&workbench, update), stop);
             };
-            if tokio::time::timeout(Duration::from_secs(15), shutdown).await.is_err() {
+            if tokio::time::timeout(budget, shutdown).await.is_err() {
                 workbench.force_stop_local_acp();
             }
         });

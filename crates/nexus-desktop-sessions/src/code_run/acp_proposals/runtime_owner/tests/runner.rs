@@ -4,7 +4,7 @@ use super::*;
 use crate::code_run::{runtime, test_loops};
 
 struct RunnerFixture {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     runner: CodeRunner,
     gateway: Arc<Gateway>,
     account: Account,
@@ -27,7 +27,7 @@ impl RunnerFixture {
         }))
         .expect("personal account");
         Self {
-            _dir: dir,
+            dir,
             runner,
             gateway: Arc::new(gateway),
             account,
@@ -121,19 +121,4 @@ async fn changing_a_poisoned_scope_withdraws_the_previous_account() {
     assert_eq!(fixture.runner.host.scope(), RENAMED);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelling_an_update_reopens_runner_admission() {
-    let fixture = RunnerFixture::new();
-    fixture.bind().await;
-    tokio::task::block_in_place(|| fixture.runner.shutdown_for_update());
-    fixture.assert_unbound();
-
-    fixture.runner.api.workbench().force_stop_local_acp();
-    fixture.runner.cancel_update_restart();
-    fixture.bind().await;
-    fixture
-        .runner
-        .host
-        .local_acp_owner(|_, _| ())
-        .expect("admit after cancelling the update");
-}
+mod process;
