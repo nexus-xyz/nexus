@@ -311,7 +311,7 @@ async fn a_replayed_service_boundary_retires_a_draft_still_waiting_for_scope() {
     let _serial = LOCAL_DRAFT_TEST.lock().await;
     let data = tempfile::tempdir().expect("create a service fixture directory");
     let mut host = fixture_host(Arc::new(|| None));
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let (events, mut receiver) = futures::channel::mpsc::unbounded();
     host.events = Mutex::new(events);
     let host = Arc::new(host);
