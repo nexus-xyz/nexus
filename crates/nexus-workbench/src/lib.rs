@@ -152,6 +152,7 @@ mod receipt;
 mod reply_show;
 pub mod reply_stream;
 mod resource_actions;
+mod rest;
 pub mod restack;
 mod restart_resume;
 pub mod resume_recovery;
@@ -765,6 +766,26 @@ pub(crate) struct CreationGuard {
     pub generation: i64,
     pub sender: String,
     pub selection: Option<(SessionAgent, computer::Selection)>,
+    /// The desktop app's computer the request was for ([`computer::RequestTarget::desktop`]).
+    pub desktop: Option<device_link::consent_snapshot::Desktop>,
+}
+
+impl CreationGuard {
+    /// The guard of a phone's request to `target`, from `identity`'s account.
+    pub(crate) fn of_request(
+        identity: &session_sync::Identity,
+        target: &computer::RequestTarget,
+        selection: Option<(SessionAgent, computer::Selection)>,
+    ) -> CreationGuard {
+        CreationGuard {
+            identity: identity.clone(),
+            expires_at: target.expires_at,
+            generation: target.generation,
+            sender: target.sender.clone(),
+            selection,
+            desktop: target.desktop.clone(),
+        }
+    }
 }
 
 /// The execution choice checked at admission, carried with the first message.
@@ -2935,9 +2956,14 @@ impl Workbench {
                 if snooze::settles(&record.summary, number) {
                     record.summary.aside.settled_at = Some(now);
                     record.summary.aside.settled_by = Some(number);
+                    record.summary.limited = None;
                 }
             })
             .map(|summary| summary.aside.settled_at.is_some().then_some(summary))?;
+        if let Some(summary) = &settled {
+            // Settled while idle: what is left of it, an idle agent or a command it left running, stops (`rest`).
+            self.put_to_rest(summary);
+        }
         // Keyed by when it settled: a settle seen again runs nothing (`hooks::Fire`'s claim).
         if let Some(at) = settled.as_ref().and_then(|summary| summary.aside.settled_at) {
             self.fire_hooks(hooks::Fire::settled(thread_id, at));
@@ -3770,21 +3796,50 @@ impl Workbench {
                 .host
                 .session_sync()
                 .map_or(session_sync::DeviceTrust::Approvals, |backend| backend.device_trust());
+            let desktop = guard.desktop.as_ref();
             let current = self.config().scope == guard.identity.scope
                 && crate::now_ms() < guard.expires_at
                 && self.session_sync_identity(&guard.identity.scope).as_ref() == Some(&guard.identity)
-                && self.store().control_allows_in(&guard.identity, trust, &guard.sender)?
-                && self
-                    .store()
-                    .computer_info(&guard.identity.scope, &guard.identity.user)?
-                    .generation
-                    == guard.generation;
+                && self.request_sender_allowed(&guard.identity, trust, &guard.sender, desktop)?
+                && self.request_generation(&guard.identity, desktop)? == Some(guard.generation);
             if !current {
                 return Err("Computer request expired, was disabled, or its account changed.".into());
             }
         }
         Ok(())
     }
+    /// Whether `sender` may control the computer a request is for: this one by its store, or the desktop app's by the
+    /// consent it wrote (`device_link/consent_snapshot.rs`).
+    pub(crate) fn request_sender_allowed(
+        &self,
+        identity: &session_sync::Identity,
+        trust: session_sync::DeviceTrust,
+        sender: &str,
+        desktop: Option<&device_link::consent_snapshot::Desktop>,
+    ) -> Result<bool> {
+        match desktop {
+            Some(desktop) => Ok(desktop
+                .consent(identity)
+                .is_some_and(|consent| consent.allows(sender, now_ms()))),
+            None => self.store().control_allows_in(identity, trust, sender),
+        }
+    }
+
+    /// The generation of the computer a request is for, as [`Self::request_sender_allowed`] reads it. None: the
+    /// desktop's consent cannot be read.
+    fn request_generation(
+        &self,
+        identity: &session_sync::Identity,
+        desktop: Option<&device_link::consent_snapshot::Desktop>,
+    ) -> Result<Option<i64>> {
+        match desktop {
+            Some(desktop) => Ok(desktop.consent(identity).map(|consent| consent.generation)),
+            None => Ok(Some(
+                self.store().computer_info(&identity.scope, &identity.user)?.generation,
+            )),
+        }
+    }
+
     async fn check_creation_admission(&self, guard: Option<&CreationGuard>) -> Result<Option<AdmittedExecution>> {
         self.check_creation_guard(guard)?;
         let Some(guard) = guard else { return Ok(None) };
@@ -6450,7 +6505,14 @@ impl Workbench {
         let review = self
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
-        let trust = self.claude_trust_launch(record.summary.agent, &project, &cwd, review, &events);
+        let trust = self.claude_trust_launch(
+            record.summary.agent,
+            &project,
+            &cwd,
+            review,
+            &events,
+            &record.summary.id,
+        );
         // Shared memory follows the project's Memory choice, and a review keeps to its repository.
         let memory_sharing = self.memory_sharing_launch(&project, review);
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
@@ -8579,8 +8641,13 @@ impl Workbench {
                     self.cancel_result_resume(thread_id, seq);
                 }
             }
-            let offer_after_idle = live.state().stop == Some(StopReason::Idle);
-            self.run_ended(thread_id, live, retry_result, offer_after_idle);
+            let stop = live.state().stop;
+            self.run_ended(thread_id, live, retry_result, stop == Some(StopReason::Idle));
+            // A message that came while the agent stopped waited in the inbox: a session restored meanwhile takes it
+            // now. A halted or dormant one does not (`inbox_open`).
+            if stop == Some(StopReason::Stop) {
+                self.poke_inbox(thread_id);
+            }
         }
         if let Some(session) = nexus_session {
             if let Err(error) = self.store().close_session(&session) {
@@ -9396,6 +9463,8 @@ impl Workbench {
                 Some(true) if record.summary.aside.settled_at.is_none() => {
                     record.summary.aside.settled_at = Some(now_ms());
                     record.summary.aside.keep_listed = false;
+                    // Settled, it never continues by itself either.
+                    record.summary.limited = None;
                 }
                 Some(false) => record.summary.aside.settled_at = None,
                 _ => {}
@@ -9418,6 +9487,10 @@ impl Workbench {
         self.mark_mode(thread_id, mode_was, &summary)?;
         if archiving {
             self.on_archived(&summary);
+        }
+        // Dormant now: nothing of it runs on (`rest`).
+        if (archiving || settling) && summary.dormant() {
+            self.put_to_rest(&summary);
         }
         // Keyed by when it settled, as a merge's settle (`settle_merged_at`).
         if let Some(at) = summary.aside.settled_at.filter(|_| settling) {
@@ -9572,6 +9645,12 @@ impl Workbench {
         // The machine's lease says which sessions work, as it says for the machine's sleep ([`lease`]).
         let lease = self.lease();
         for (id, live) in self.all_live() {
+            // Backstop: an idle agent still running for a dormant session (archived on another device and synced, or a
+            // turn that slipped past the gate) stops now, whatever it holds. One in a turn stops once the turn ends.
+            if live.state().turns.is_empty() && self.record(&id).is_ok_and(|record| record.summary.dormant()) {
+                self.stop_live(&live, StopReason::Stop, None);
+                continue;
+            }
             // The rule lives in `idle_hold`, so the Resources page's "stops in" reads the same one.
             if idle_hold::hold(self.facts(&id, &live, &lease), idle_after).stops_now() {
                 self.stop_live(&live, StopReason::Idle, None);
