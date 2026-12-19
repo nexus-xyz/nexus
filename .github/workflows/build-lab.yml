@@ -1,0 +1,47 @@
+# Throwaway: does the shipped app run slower without thin LTO? Not for merging.
+name: Build lab
+on:
+  pull_request:
+    paths: [.github/workflows/build-lab.yml]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      CEF_PATH: ${{ github.workspace }}/apps/desktop/target/cef
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - name: Build the app's tests both ways
+        working-directory: apps/desktop
+        run: |
+          for lto in thin false; do
+            start=$(date +%s)
+            bin=$(CARGO_TARGET_DIR="$RUNNER_TEMP/t-$lto" CARGO_PROFILE_DIST_LTO=$lto \
+              cargo test --profile dist --locked --bin nexus-desktop-gpui --no-run --message-format=json \
+              | jq -r 'select(.profile.test == true and .executable != null) | .executable' | tail -1)
+            cp "$bin" "$RUNNER_TEMP/app-tests-$lto"
+            echo "BUILD $lto $(( ($(date +%s) - start) / 60 )) min"
+          done
+      - name: Measure
+        working-directory: apps/desktop
+        run: |
+          filters="frame_cost stream_history_benchmark model_picker_cost"
+          for round in 1 2 3 4; do
+            for lto in thin false; do
+              for f in $filters; do
+                "$RUNNER_TEMP/app-tests-$lto" "$f" --ignored --nocapture --test-threads=1 2>&1 \
+                  | grep -v '^test \|^running\|^$\|test result' | sed "s/^/R$round $lto $f: /" | tee -a "$RUNNER_TEMP/measure.log"
+              done
+            done
+          done
+          { echo '```'; cat "$RUNNER_TEMP/measure.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: measure
+          path: ${{ runner.temp }}/measure.log
