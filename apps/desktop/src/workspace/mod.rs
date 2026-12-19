@@ -1256,7 +1256,7 @@ impl Workspace {
                 }
             }
         });
-        // Who is signed in, when `main.rs` already read it: the first frame is the workspace or the sign-in card.
+        // Who is signed in, when `lib.rs` already read it: the first frame is the workspace or the sign-in card.
         let remembered_local = !panel && local_providers_opt_in.enabled() && crate::paths::local_workspace_remembered();
         let first_auth = startup::first_auth(
             if source.restore_sign_in {

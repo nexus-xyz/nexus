@@ -1,6 +1,6 @@
-//! What the session runner asks of the app's windows and pages, as plain functions `main.rs` sets at start: an agent's
-//! window command (`windows/agent.rs`) and every login's plan limits (`pages/subscriptions.rs`). The runner calls these,
-//! never the windows or the pages, so it does not depend on them.
+//! What the session runner asks of the app's windows and pages, as plain functions the app's `lib.rs` sets at start:
+//! an agent's window command (`windows/agent.rs`) and every login's plan limits (`pages/subscriptions.rs`). The runner
+//! calls these, never the windows or the pages, so it does not depend on them.
 //!
 //! Unset (the unit tests), a window command answers `ui_unavailable`, as with no window open, and the plans are none.
 

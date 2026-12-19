@@ -47,7 +47,7 @@ REPO = Path(__file__).resolve().parents[3]
 BINARY = "nexus-desktop-gpui"
 
 # The arguments that make the binary something other than the app, as `crates/nexus-resources/src/classify.rs` reads
-# them (`main.rs` stops on each).
+# them (`run` in `lib.rs` stops on each).
 HELPER_ARGS = {"--nexus-web-host", "--mcp", "--browser-mcp", "service", "resources", "--process-recording", "--frames"}
 
 

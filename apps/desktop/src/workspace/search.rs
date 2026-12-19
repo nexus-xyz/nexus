@@ -872,7 +872,7 @@ impl Workspace {
     }
 }
 
-/// The shortcuts the app really binds (`key_bindings` in `main.rs`, with the keys the person set in Settings ›
+/// The shortcuts the app really binds (`key_bindings` in `lib.rs`, with the keys the person set in Settings ›
 /// Keyboard shortcuts), plus the palette's own keys. A shortcut the person cleared is left out.
 pub(super) fn shortcut_rows() -> Vec<Row> {
     let mac = cfg!(target_os = "macos");

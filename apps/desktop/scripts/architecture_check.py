@@ -47,7 +47,7 @@ ADVICE = {
     "nexus_env_names": "Read `NEXUS_*` settings in one place, crates/nexus-desktop-services/src/config.rs, and call its accessors. See apps/desktop/ARCHITECTURE.md.",
     "sync_calls": "Let the model that owns the data update its views itself, rather than Workspace calling sync_*. See apps/desktop/ARCHITECTURE.md.",
     "direct_view_assignments": "Change the view through the model or view that owns it, not by assigning `self.view`. See apps/desktop/ARCHITECTURE.md.",
-    "top_level_modules": "Put new code in the folder of the feature it belongs to, not next to main.rs. See apps/desktop/ARCHITECTURE.md.",
+    "top_level_modules": "Put new code in the folder of the feature it belongs to, not next to lib.rs. See apps/desktop/ARCHITECTURE.md.",
 }
 
 # One line per new item: what to do about it. `{name}` is the item's name.
@@ -151,7 +151,8 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
     seen_env: set[str] = set()
     for p in files:
         rel = p.relative_to(src)
-        if p.parent == src:
+        # `lib.rs` is the crate root that `main.rs` runs: the two count as one file.
+        if p.parent == src and rel.name != "lib.rs":
             items["top_level_modules"].append((rel.name, shown(p), 1))
         for n, line in enumerate(lines[p], 1):
             if re.search(r"\bimpl\s+Workspace\b", line) and not any(i[1] == shown(p) for i in items["impl_workspace_files"]):
@@ -179,7 +180,7 @@ FEATURE_FOLDERS = ["pages", "side", "chat_bar", "agents", "voice", "web"]
 
 
 def same_layer_names(main_rs: list[str]) -> dict[str, str]:
-    """Top-level names main.rs re-exports from a folder (`pub(crate) use ui::{palette, ...}`): name -> folder."""
+    """Top-level names lib.rs re-exports from a folder (`pub(crate) use ui::{palette, ...}`): name -> folder."""
     text = "\n".join(main_rs)
     names: dict[str, str] = {}
     for folder, body in re.findall(r"\buse\s+([a-z_]+)::\{([^}]*)\}", text):
@@ -194,14 +195,15 @@ def split_readiness(desktop: Path) -> dict[str, dict]:
     """Per folder of SPLIT_FOLDERS, then FEATURE_FOLDERS, that exists: what blocks it from leaving for its own crate.
 
     `imports`: `crate::<name>` paths to the app's top-level modules (name -> uses). It leaves out the folder itself and the
-    folders below it in SPLIT_FOLDERS, the names main.rs re-exports from those, and `crate::workspace` (counted on its
+    folders below it in SPLIT_FOLDERS, the names lib.rs re-exports from those, and `crate::workspace` (counted on its
     own). `impl_workspace`: files with an
     `impl Workspace`. `workspace_uses`: lines with a `crate::workspace` path. A folder at zero on all three can move.
     """
     src = desktop / "src"
-    main_rs = code_lines(src / "main.rs") if (src / "main.rs").exists() else []
+    root = next((src / name for name in ("lib.rs", "main.rs") if (src / name).exists()), None)
+    main_rs = code_lines(root) if root else []
     own = same_layer_names(main_rs)
-    # Only the app's own modules: a glob import in main.rs (`use gpui_kit::*`) also makes `crate::gpui` resolve.
+    # Only the app's own modules: a glob import in the crate root (`use gpui_kit::*`) also makes `crate::gpui` resolve.
     top = set(re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_]\w*)\s*;", "\n".join(main_rs), re.M)) | set(own)
     report: dict[str, dict] = {}
     layers = [(folder, set(SPLIT_FOLDERS[: n + 1])) for n, folder in enumerate(SPLIT_FOLDERS)]
