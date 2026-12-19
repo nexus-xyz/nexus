@@ -2122,6 +2122,7 @@ impl CodeRunner {
 
     pub fn cancel_update_restart(&self) {
         self.api.workbench().cancel_update_restart();
+        self.reopen_local_acp_after_cancelled_update();
         self.host.resume_draft_admission();
     }
 
@@ -2156,7 +2157,7 @@ impl CodeRunner {
                 }
             };
             let shutdown = async {
-                tokio::join!(self.drain_local_acp_at_shutdown(&workbench), stop);
+                tokio::join!(self.drain_local_acp_at_shutdown(&workbench, update), stop);
             };
             if tokio::time::timeout(Duration::from_secs(15), shutdown).await.is_err() {
                 workbench.force_stop_local_acp();

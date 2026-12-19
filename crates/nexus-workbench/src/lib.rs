@@ -9694,6 +9694,7 @@ impl Workbench {
         let _lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         self.inner.update_restart.store(false, SeqCst);
         if self.inner.shutdown.load(SeqCst) == Shutdown::Update as u8 {
+            self.inner.custom_processes.reopen_after_cancelled_update();
             self.inner.shutdown.store(Shutdown::None as u8, SeqCst);
         }
     }

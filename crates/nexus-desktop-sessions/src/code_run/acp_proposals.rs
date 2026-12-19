@@ -106,6 +106,10 @@ impl Control {
             current.execution = next.execution.clone();
             return;
         }
+        self.reset_account(account);
+    }
+
+    fn reset_account(&mut self, account: Option<AccountBinding>) {
         self.account = account;
         self.runtime = runtime_owner::Admission::Pending;
         self.epoch = Uuid::new_v4();
@@ -142,21 +146,32 @@ impl Adapter {
     }
 
     fn set_account(&self, account: Option<AccountBinding>, withdraw: impl FnOnce()) -> Option<Uuid> {
-        let mut control = self.control.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if control.runtime == runtime_owner::Admission::Closed {
-            return None;
-        }
-        if control.account.is_none() && account.is_none() {
+        let (mut control, poisoned) = match self.control.lock() {
+            Ok(control) => (control, false),
+            Err(error) => (error.into_inner(), true),
+        };
+        if matches!(
+            control.runtime,
+            runtime_owner::Admission::Updating | runtime_owner::Admission::Closed
+        ) {
             return None;
         }
         let old = control.epoch;
-        control.replace_account(account);
+        if poisoned {
+            control.reset_account(account);
+        } else {
+            if control.account.is_none() && account.is_none() {
+                return None;
+            }
+            control.replace_account(account);
+        }
         if old == control.epoch {
             return (control.runtime == runtime_owner::Admission::Pending).then_some(old);
         }
         withdraw();
         self.proposals.set_owner(control.owner());
         control.receipts = Receipts::default();
+        self.control.clear_poison();
         Some(control.epoch)
     }
 

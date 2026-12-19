@@ -207,6 +207,13 @@ impl Processes {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    pub(crate) fn reopen_after_cancelled_update(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.state().force_stopped = false;
+        }
+    }
+
     fn stop_all(&self) -> Vec<Control> {
         let mut state = self.state();
         state.epoch += 1;

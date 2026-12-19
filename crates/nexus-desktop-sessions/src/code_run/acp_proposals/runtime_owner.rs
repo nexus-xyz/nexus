@@ -18,6 +18,7 @@ use crate::code_run::{CodeRunner, GpuiHost};
 pub(super) enum Admission {
     Pending,
     Ready,
+    Updating,
     Closed,
 }
 
@@ -217,7 +218,7 @@ impl Adapter {
 
     fn with_owner<T>(&self, action: impl FnOnce(&str, LocalScope) -> T) -> Result<T, String> {
         let installation = self.checked_installation()?;
-        let _in_flight = self.runtime_owner.in_flight.read().map_err(|_| LOCAL_ONLY)?;
+        let _in_flight = self.runtime_owner.in_flight.try_read().map_err(|_| LOCAL_ONLY)?;
         let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
         let admitted = self.admission(installation)?;
         Ok(action(&admitted.scope, admitted.owner))
@@ -232,12 +233,18 @@ impl Adapter {
         Ok(())
     }
 
-    fn close(&self, wb: &Workbench) {
+    fn close(&self, wb: &Workbench, update: bool) {
         let mut control = self.control.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        control.replace_account(None);
-        control.runtime = Admission::Closed;
+        let resume_on_cancel = update && control.runtime != Admission::Closed;
+        control.reset_account(None);
+        control.runtime = if resume_on_cancel {
+            Admission::Updating
+        } else {
+            Admission::Closed
+        };
         self.proposals.set_owner(None);
         control.receipts = Default::default();
+        self.control.clear_poison();
         wb.request_stop_local_acp();
     }
 }
@@ -256,9 +263,18 @@ impl CodeRunner {
         });
     }
 
-    pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench) {
+    pub(in crate::code_run) fn reopen_local_acp_after_cancelled_update(&self) {
+        if let Some(adapter) = &self.host.acp_proposals
+            && let Ok(mut control) = adapter.control.lock()
+            && control.runtime == Admission::Updating
+        {
+            control.runtime = Admission::Pending;
+        }
+    }
+
+    pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench, update: bool) {
         if let Some(adapter) = &self.host.acp_proposals {
-            adapter.close(wb);
+            adapter.close(wb, update);
             let _transition = adapter.runtime_owner.drain.lock().await;
             if let Err(error) = adapter.drain_runs(wb).await {
                 log::warn!("local ACP shutdown: {error}");

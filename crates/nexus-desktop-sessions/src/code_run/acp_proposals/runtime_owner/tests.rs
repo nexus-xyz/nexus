@@ -419,7 +419,7 @@ async fn shutdown_refuses_a_queued_account_activation() {
     let fixture = Fixture::new().await;
     let transition = fixture.owner().drain.lock().await;
     let queued = fixture.switch("account B");
-    fixture.adapter().close(&fixture.wb);
+    fixture.adapter().close(&fixture.wb, false);
     drop(transition);
 
     assert!(queued.await.expect("finish the queued transition").is_err());
@@ -476,4 +476,16 @@ async fn poisoned_publication_does_not_skip_the_stop_request_on_withdrawal() {
     });
     assert!(epoch.is_some() && stopped);
     assert!(fixture.host.local_acp_owner(|_, _| ()).is_err());
+    timeout(LIMIT, fixture.switch("account B"))
+        .await
+        .expect("account B transition deadline")
+        .expect("complete the transition task")
+        .expect("activate account B");
+    assert_eq!(
+        fixture
+            .host
+            .local_acp_owner(|_, owner| owner.user)
+            .expect("admit account B"),
+        local_acp::person_id("account B")
+    );
 }
