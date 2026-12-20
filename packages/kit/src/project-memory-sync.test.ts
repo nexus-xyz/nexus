@@ -321,6 +321,20 @@ describe("a read answers 410 purged, then the snapshot fails", () => {
   });
 });
 
+describe("a note Gateway no longer has", () => {
+  it("leaves the copy, with its replay's words, and the draft goes to review", () => {
+    let state = markAttempted(enqueueEdit(withNotes(note("a", 1, "old text")), { opId: "e1", noteId: "a" }, draft("landed words"), at(1), NOW), "e1");
+    state = settleOp(state, "e1", { kind: "landed", revision: 2 }, NOW);
+    state = markAttempted(enqueueEdit(state, { opId: "e2", noteId: "a" }, draft("mine"), at(2), NOW), "e2");
+    // A 412, then the note read again answers note_not_found.
+    const gone = settleOp(state, "e2", { kind: "refused", reason: "deleted" }, NOW);
+    expect(gone.notes).toEqual({});
+    expect(gone.landed).toEqual({});
+    expect(visibleNotes(gone)).toEqual([]);
+    expect(gone.conflicts).toMatchObject([{ noteId: "a", reason: "deleted", draft: { body: "mine" } }]);
+  });
+});
+
 describe("note IDs that name object properties", () => {
   it("keeps them through snapshot, feed, deletion and reload", () => {
     const ids = ["constructor", "__proto__", "toString"];

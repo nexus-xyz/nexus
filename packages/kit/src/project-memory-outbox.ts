@@ -215,12 +215,21 @@ export function settleOp(state: ProjectMemoryState, opId: string, outcome: Memor
   let next = state;
   if (outcome.current) next = applyEvent(next, { kind: "upsert", note: outcome.current });
   if (outcome.deletedAt !== undefined) next = applyEvent(next, { kind: "delete", id: op.noteId, revision: outcome.deletedAt });
+  // Gateway says no live note has this ID, without its last revision: the cached note and the replay's words go now,
+  // and the feed's deletion follows. The person's words go to review below.
+  else if (outcome.reason === "deleted") next = evictNote(next, op.noteId);
   // The generation moved under this op: no op made under it, or before, may be sent.
   if (outcome.reason === "purged") return forgetPurged(next, op.generation, now);
   if (outcome.reason !== "forbidden") return refuseNote(next, op.noteId, outcome.reason, now, outcome.current);
   // No write of this person's can land here now: every waiting change goes to review, and the view turns read-only.
   const notes = [...new Set(next.outbox.map((entry) => entry.noteId))];
   return notes.reduce<ProjectMemoryState>((acc, noteId) => refuseNote(acc, noteId, "forbidden", now), { ...next, canWrite: false });
+}
+
+/** Note `noteId` leaves the copy (its text, its replay overlay and review's copy of it), with no deletion recorded. */
+function evictNote(state: ProjectMemoryState, noteId: string): ProjectMemoryState {
+  const without = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => id !== noteId));
+  return { ...state, notes: without(state.notes), landed: without(state.landed), conflicts: state.conflicts.map((c) => (c.noteId === noteId ? withoutCurrent(c) : c)) };
 }
 
 /** Drops a landed op and gives the next op of its note the revision it landed at. */

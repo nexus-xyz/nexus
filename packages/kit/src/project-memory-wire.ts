@@ -28,6 +28,35 @@ export interface WireMemoryState {
   access: { read: boolean; write: boolean; admin: boolean };
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isText = (value: unknown): value is string => typeof value === "string";
+const isRevision = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
+
+/** Whether a body is a note a copy may keep: every field it reads, of the right type. */
+export function isWireNote(value: unknown): value is WireNote {
+  if (!isObject(value)) return false;
+  const { id, revision, title, body, tags, updatedAt } = value;
+  return isText(id) && id !== "" && isRevision(revision) && isText(title) && isText(body) && isText(updatedAt) && (tags === undefined || (Array.isArray(tags) && tags.every(isText)));
+}
+
+const isChange = (value: unknown): value is WireChange =>
+  isObject(value) && ((value.op === "upsert" && isWireNote(value.note)) || (value.op === "delete" && isObject(value.tombstone) && isText(value.tombstone.id) && isRevision(value.tombstone.revision)));
+
+export const isMemoryState = (value: unknown): value is WireMemoryState =>
+  isObject(value) && typeof value.enabled === "boolean" && isRevision(value.generation) && isObject(value.access) && typeof value.access.read === "boolean" && typeof value.access.write === "boolean";
+
+export const isChangesPage = (value: unknown): value is { changes: WireChange[]; cursor: string; generation: number; hasMore: boolean } =>
+  isObject(value) && Array.isArray(value.changes) && value.changes.every(isChange) && isText(value.cursor) && value.cursor !== "" && isRevision(value.generation) && typeof value.hasMore === "boolean";
+
+export const isSnapshotPage = (value: unknown): value is { notes: WireNote[]; generation: number; cursor: string; nextPageToken: string | null } =>
+  isObject(value) &&
+  Array.isArray(value.notes) &&
+  value.notes.every(isWireNote) &&
+  isText(value.cursor) &&
+  value.cursor !== "" &&
+  isRevision(value.generation) &&
+  (value.nextPageToken === null || value.nextPageToken === undefined || (isText(value.nextPageToken) && value.nextPageToken !== ""));
+
 const SOURCES: readonly string[] = ["human", "session", "bot", "imported"] satisfies ProjectNoteSource[];
 
 /** A wire note as the copy keeps it: its source is the kind of its last change. */
@@ -108,7 +137,8 @@ export function writeResult(reply: MemoryReply, deleting: boolean): MemorySendRe
     if (deleting) return settle({ kind: "deleted", revision });
     // A replay carries only the revision; a first answer carries the whole note.
     if (body.replayed === true) return settle(body.deleted === true ? { kind: "refused", reason: "deleted", deletedAt: revision } : { kind: "landed", revision });
-    return settle({ kind: "saved", note: noteFromWire(data as WireNote) });
+    // A first answer must be the whole note; anything else is no answer the copy can keep.
+    return isWireNote(data) ? settle({ kind: "saved", note: noteFromWire(data) }) : { kind: "scope", scope: "retry" };
   }
   if (status === 412 && code === "version_mismatch") return "mismatch";
   if (code === "note_deleted") return settle({ kind: "refused", reason: "deleted", ...deletedAt(num(details.revision)) });
@@ -134,7 +164,7 @@ const deletedAt = (revision: number | undefined) => (revision === undefined ? {}
  * the note is gone; any other refusal is about the memory as a whole, and the op stays queued.
  */
 export function afterMismatch(reply: MemoryReply): MemorySendResult {
-  if (reply.status === 200 && reply.data && typeof reply.data === "object") return { kind: "settle", outcome: { kind: "refused", reason: "changed", current: noteFromWire(reply.data as WireNote) } };
+  if (reply.status === 200) return isWireNote(reply.data) ? { kind: "settle", outcome: { kind: "refused", reason: "changed", current: noteFromWire(reply.data) } } : { kind: "scope", scope: "retry" };
   if (reply.code === "note_not_found") return { kind: "settle", outcome: { kind: "refused", reason: "deleted" } };
   return { kind: "scope", scope: scopeOf(reply) ?? "retry" };
 }
