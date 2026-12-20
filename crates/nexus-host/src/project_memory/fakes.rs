@@ -204,6 +204,8 @@ pub(crate) struct FakeCache {
     pub generation: Option<u64>,
     /// How many purges (and drops of an old generation's notes) fail before one succeeds.
     pub purges_failing: usize,
+    /// The cache file cannot be named.
+    pub no_instance: bool,
 }
 
 fn stale() -> std::io::Error {
@@ -341,6 +343,9 @@ impl Cache for FakeCache {
     }
 
     fn instance(&self) -> std::io::Result<String> {
+        if self.no_instance {
+            return Err(std::io::Error::other("no instance"));
+        }
         Ok(FAKE_INSTANCE.into())
     }
 

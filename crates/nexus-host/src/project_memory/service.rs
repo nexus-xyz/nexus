@@ -174,10 +174,13 @@ impl ProjectMemory {
                 *settled.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer.clone());
                 // A pull after it, so the next recall shows the change. The answer stands whatever this pull finds,
                 // but a lost access or a purge it finds is applied now.
-                if let Err(Failed::Moved(moved)) =
-                    sync::pull(self.gateway.as_ref(), project, held.cache.as_mut(), &held.operations).await
-                {
-                    self.settle(held, moved);
+                match sync::pull(self.gateway.as_ref(), project, held.cache.as_mut(), &held.operations).await {
+                    Ok(_) | Err(Failed::Unanswered(_)) => {}
+                    Err(Failed::Moved(moved)) => {
+                        self.settle(held, moved);
+                    }
+                    // A cleanup it left half done finishes before the next call.
+                    Err(failure) => self.failed_here(held, &failure),
                 }
                 Handled::Answer(answer)
             }
@@ -207,7 +210,10 @@ impl ProjectMemory {
             Err(Failed::Moved(moved)) => {
                 self.settle(held, moved);
             }
-            Err(failure) => eprintln!("project memory: {project}: a pull failed: {}", why(&failure)),
+            Err(failure) => {
+                self.failed_here(held, &failure);
+                eprintln!("project memory: {project}: a pull failed: {}", why(&failure));
+            }
         }
     }
 

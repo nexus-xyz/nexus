@@ -9,12 +9,17 @@
 //!   app said it is done with it.
 //! - A change to a note that has a change waiting waits behind it, also while an app is connected: the app does not have
 //!   that note yet, or has an older version of it.
+//! - A retry names its change by the `operationId` its first call carried (D102). While that change waits, the retry
+//!   gets the first answer and nothing is kept twice. Once the change has gone to the app, its outcome is unknown here:
+//!   the retry is refused, never kept again.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use nexus_agent_memory::{ChangeQueue, CloudNotes, QueuedChange, Repository, Store, tools};
-use serde::Deserialize;
+use nexus_workbench::memory::{OPERATION_ID, OPERATION_NEW};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::files::Paths;
@@ -23,8 +28,13 @@ use crate::server::{Peer, Server};
 /// A session's agent and folder, by the session's id.
 pub type SessionOf = Arc<dyn Fn(&str) -> Option<(String, PathBuf)> + Send + Sync>;
 
+/// What a retry of a kept change is told once that change has left the queue.
+pub(crate) const UNKNOWN_RETRY: &str = "The outcome of that change is unknown. Recall to check whether it was saved, then make it again without operationId if needed.";
+
 pub struct MemoryQueue {
     queue: ChangeQueue,
+    /// Each waiting change's `operationId`, and the answer it got: `memory-queue.operations.json`.
+    operations: PathBuf,
     /// The notes' read-only copy, which the agents' `recall` reads.
     copy: Store,
     session: SessionOf,
@@ -35,6 +45,7 @@ pub struct MemoryQueue {
 impl MemoryQueue {
     pub fn new(queue: PathBuf, copy: PathBuf, session: SessionOf) -> Self {
         Self {
+            operations: queue.with_extension("operations.json"),
             queue: ChangeQueue::new(queue),
             copy: Store::new(copy),
             session,
@@ -70,11 +81,56 @@ impl MemoryQueue {
             None => ("agent".to_string(), None),
         };
         let _held = self.hold();
+        let operation = arguments[OPERATION_ID].as_str();
+        // The session's tools mark the operationId they made for this call. Any other is a retry.
+        if let Some(operation) = operation
+            && message["params"][OPERATION_NEW] != true
+        {
+            return Some(nexus_workbench::memory::kept(message, self.retried(operation)));
+        }
         if connected && !self.has_waiting(arguments) {
             return None;
         }
-        let kept = self.keep(name, arguments, repository.as_ref(), (&agent, thread));
+        let kept = self.keep(name, arguments, repository.as_ref(), (&agent, thread), operation);
         Some(nexus_workbench::memory::kept(message, kept))
+    }
+
+    /// A retry's answer: the first one while its change waits, else [`UNKNOWN_RETRY`]. Never kept again.
+    fn retried(&self, operation: &str) -> Result<Value, String> {
+        let known = self.operations().ok().and_then(|mut known| known.remove(operation));
+        let waiting = self.queue.changes().ok().zip(known).and_then(|(changes, known)| {
+            changes
+                .iter()
+                .any(|change| change.id == known.change)
+                .then_some(known.answer)
+        });
+        waiting.ok_or_else(|| UNKNOWN_RETRY.to_string())
+    }
+
+    fn operations(&self) -> std::io::Result<BTreeMap<String, Operation>> {
+        match std::fs::read(&self.operations) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Records `operation`'s change and answer, and drops the records of changes no longer waiting.
+    fn record(&self, operation: &str, change: nexus_agent_memory::Uuid, answer: &Value) -> std::io::Result<()> {
+        let waiting: Vec<_> = self.queue.changes()?.into_iter().map(|change| change.id).collect();
+        let mut known = self.operations().unwrap_or_default();
+        known.retain(|_, known| waiting.contains(&known.change));
+        known.insert(
+            operation.to_string(),
+            Operation {
+                change,
+                answer: answer.clone(),
+            },
+        );
+        let bytes = serde_json::to_vec(&known).map_err(std::io::Error::other)?;
+        let partial = self.operations.with_extension("partial");
+        std::fs::write(&partial, bytes)?;
+        std::fs::rename(&partial, &self.operations)
     }
 
     /// The answer to session `thread`'s `recall` `message`: the copy, with the changes that wait on top, as the session
@@ -108,18 +164,26 @@ impl MemoryQueue {
         arguments: &Value,
         repository: Option<&Repository>,
         session: (&str, &str),
+        operation: Option<&str>,
     ) -> Result<Value, String> {
         let failed = |error: std::io::Error| format!("The note was not saved: {error}");
         let shown = self.copy.copied_notes().map_err(failed)?;
         let change = QueuedChange::from_call(name, arguments, &shown.notes, repository, session)?;
-        let note = change.note();
+        let (note, id) = (change.note(), change.id);
         self.queue.push(change)?;
+        let answer = json!({ "id": note, "kept": tools::QUEUED });
+        // A retry with no record is refused, never kept twice: a failure here costs only the retry's answer.
+        if let Some(operation) = operation
+            && let Err(error) = self.record(operation, id, &answer)
+        {
+            eprintln!("nexus-host: a kept change's operation was not recorded: {error}");
+        }
         // On disk from here: the change is kept even if the copy can't show it now.
         let changes = self.queue.changes().map_err(failed)?;
         if let Err(error) = self.show(shown, &changes) {
             eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
         }
-        Ok(json!({ "id": note, "kept": tools::QUEUED }))
+        Ok(answer)
     }
 
     /// Makes the copy `notes` with `changes` on top.
@@ -150,6 +214,13 @@ impl MemoryQueue {
 /// The repository at `folder`, when its origin is a hosted one: the only kind the person's app can name too.
 fn hosted(folder: &std::path::Path) -> Option<Repository> {
     Repository::discover(folder).filter(|repository| repository.key().starts_with("remote:"))
+}
+
+/// A waiting change's `operationId` record.
+#[derive(Serialize, Deserialize)]
+struct Operation {
+    change: nexus_agent_memory::Uuid,
+    answer: Value,
 }
 
 /// `host_memory_changes`' arguments.

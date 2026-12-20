@@ -182,3 +182,58 @@ fn the_relay_keeps_a_write_while_no_app_is_connected() {
     let first = waiting.next(None).expect("read").expect("a change");
     assert_eq!(waiting.next(Some(first.id)).expect("read"), None);
 }
+
+/// A write with `operationId`, marked as the session's first try or not.
+fn write(operation: &str, first: bool) -> Value {
+    let mut message = message("remember", json!({"text": "Use the VPN", "operationId": operation}));
+    if first {
+        message["params"][OPERATION_NEW] = true.into();
+    }
+    message
+}
+
+#[test]
+fn a_retry_while_its_change_waits_gets_the_first_answer_and_keeps_nothing_twice() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let first = kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry), result(&first));
+    assert!(!result(&first).1, "{first}");
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+    // Also with an app connected: the change still waits here.
+    let connected = kept.answer("t1", &write("op-1", false), true).expect("answered here");
+    assert_eq!(result(&connected), result(&first));
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+}
+
+#[test]
+fn a_retry_after_its_change_went_to_the_app_is_refused_and_keeps_nothing() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let change = kept.queue.changes().expect("read")[0].id;
+    kept.next(Some(change)).expect("the app took it");
+    let (answer, failed) = result(&kept.answer("t1", &write("op-1", false), false).expect("answered here"));
+    assert!(failed);
+    assert_eq!(answer["message"], UNKNOWN_RETRY);
+    // With an app connected too: a retry is answered here, never handed on.
+    let retry = kept.answer("t1", &write("op-1", false), true).expect("answered here");
+    assert_eq!(result(&retry).0["message"], UNKNOWN_RETRY);
+    // A retry this host never saw is refused the same way.
+    let unknown = kept.answer("t1", &write("op-2", false), false).expect("answered here");
+    assert_eq!(result(&unknown).0["message"], UNKNOWN_RETRY);
+    assert!(kept.queue.changes().expect("read").is_empty());
+}
+
+#[test]
+fn a_first_try_is_kept_as_today() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    kept.answer("t1", &write("op-2", true), false).expect("kept here");
+    assert_eq!(kept.queue.changes().expect("read").len(), 2);
+    // With an app connected and nothing waiting for its note, a first try goes to the app.
+    let tmp = tempfile::tempdir().expect("a folder");
+    assert!(queue(tmp.path()).answer("t1", &write("op-3", true), true).is_none());
+}

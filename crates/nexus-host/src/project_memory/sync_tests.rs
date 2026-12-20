@@ -103,6 +103,36 @@ async fn a_delete_on_one_page_leaves_the_machine_even_when_the_next_page_fails()
 }
 
 #[tokio::test]
+async fn a_delete_while_a_snapshot_catches_up_leaves_the_records_even_when_a_later_page_fails() {
+    let gateway = FakeGateway::default();
+    let operations = ops();
+    let id = uuid::Uuid::now_v7().to_string();
+    let arguments = json!({"text": "Secret", "operationId": id});
+    let request =
+        super::super::request::derive("remember", &arguments, "prj_1", 1, None, "test-instance").expect("a create");
+    operations.begin(&id, "t1", &arguments, &request, 0).expect("recorded");
+    // A replaced cache: no cursor, so the pull reads a snapshot, then the changes after it.
+    let mut cache = FakeCache::default();
+    FakeGateway::script(
+        &gateway.snapshot,
+        [ok(
+            json!({"notes": [note(&request.note, 1, "Secret", "Secret")], "cursor": "c1", "nextPageToken": null, "generation": 1}),
+        )],
+    );
+    FakeGateway::script(
+        &gateway.changes,
+        [
+            ok(json!({"changes": [delete(&request.note, 2)], "cursor": "c2", "hasMore": true, "generation": 1})),
+            Err("timed out".into()),
+        ],
+    );
+    assert!(pull(&gateway, "prj_1", &mut cache, &operations).await.is_err());
+    assert!(operations.texts().is_empty(), "the deleted text left the records");
+    // The snapshot is still all or nothing.
+    assert!(cache.notes.is_empty() && cache.cursor.is_none());
+}
+
+#[tokio::test]
 async fn a_reset_reads_a_fresh_snapshot_and_drops_what_it_lacks() {
     let gateway = FakeGateway::default();
     let operations = ops();

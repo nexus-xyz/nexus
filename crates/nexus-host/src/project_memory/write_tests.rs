@@ -90,6 +90,41 @@ async fn a_save_is_acknowledged_only_after_gateway_commits_it() {
 }
 
 #[tokio::test]
+async fn every_saved_answer_names_its_version_or_says_to_recall_for_it() {
+    // An earlier send of this create committed: "saved", with the version an edit needs.
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Committed before");
+    pulls(&gateway, 1, 1);
+    let request = request::derive("remember", &arguments, "prj_1", 1, None, FAKE_INSTANCE).expect("a create");
+    FakeGateway::script(
+        &gateway.write,
+        [refused(409, "note_exists", json!({ "revision": 1, "deleted": false }))],
+    );
+    let answer = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(answer["message"], answers::SAVED);
+    assert_eq!(answer["version"], request::version(1, 1, FAKE_INSTANCE, &request.note));
+
+    // A retry commits after the cache can no longer be named: still "saved", and no version that names nothing.
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Lost answer");
+    pulls(&gateway, 1, 2);
+    let request = request::derive("remember", &arguments, "prj_1", 1, None, FAKE_INSTANCE).expect("a create");
+    FakeGateway::script(
+        &gateway.write,
+        [
+            Err("connection reset".into()),
+            ok(note(&request.note, 1, "Lost answer", "Lost answer")),
+        ],
+    );
+    text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    cache.no_instance = true;
+    let answer = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(answer["message"], answers::SAVED);
+    assert!(answer.get("version").is_none(), "{answer}");
+    assert_eq!(answer["versionUnknown"], answers::RECALL_FOR_VERSION);
+}
+
+#[tokio::test]
 async fn a_success_the_host_cannot_read_is_not_claimed_as_saved() {
     let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
     let arguments = remember("Unreadable");

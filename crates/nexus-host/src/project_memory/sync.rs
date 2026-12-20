@@ -126,8 +126,14 @@ fn generation(value: i64) -> Result<u64, Failed> {
     u64::try_from(value).map_err(|_| Failed::Unanswered("a page Gateway sent did not read".into()))
 }
 
-/// None: Gateway asks for a fresh snapshot.
-async fn changes_after(gateway: &dyn Gateway, project: &str, cursor: &str) -> Result<Option<CaughtUp>, Failed> {
+/// None: Gateway asks for a fresh snapshot. The cache gets the changes only with the snapshot, but each page's
+/// deletions leave the operation records as it is read: a later page that fails keeps their text off the machine.
+async fn changes_after(
+    gateway: &dyn Gateway,
+    project: &str,
+    cursor: &str,
+    operations: &Operations,
+) -> Result<Option<CaughtUp>, Failed> {
     let mut caught_up = CaughtUp {
         changes: Vec::new(),
         cursor: cursor.to_string(),
@@ -139,6 +145,7 @@ async fn changes_after(gateway: &dyn Gateway, project: &str, cursor: &str) -> Re
         };
         caught_up.cursor = answer.cursor;
         caught_up.generation = generation(answer.generation)?;
+        operations.forget_notes(deleted(&answer.changes).iter().map(String::as_str))?;
         caught_up.changes.extend(answer.changes);
         if !answer.has_more {
             return Ok(Some(caught_up));
@@ -174,7 +181,7 @@ async fn snapshot(
         .filter(|_| done)
         .ok_or_else(|| Failed::Unanswered("the snapshot did not end".into()))?;
     // Then the changes since that view, before anything is shown.
-    let caught_up = changes_after(gateway, project, &cursor)
+    let caught_up = changes_after(gateway, project, &cursor, operations)
         .await?
         .ok_or_else(|| Failed::Unanswered("the snapshot was reset while it was read".into()))?;
     let deleted: BTreeSet<String> = deleted(&caught_up.changes).into_iter().collect();

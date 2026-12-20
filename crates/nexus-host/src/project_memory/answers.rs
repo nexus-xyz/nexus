@@ -12,6 +12,8 @@ const FULL: usize = 10;
 const MORE: usize = 50;
 const PREVIEW_CHARS: usize = 200;
 
+/// A saved note's answer when this machine could not name its cache, so it gives no version to edit with.
+pub(crate) const RECALL_FOR_VERSION: &str = "Recall the note for the version an edit needs.";
 pub(crate) const SAVED: &str =
     "Saved to this project's memory in Nexus. Everyone with access to the project can read it.";
 pub(crate) const UNREACHABLE: &str =

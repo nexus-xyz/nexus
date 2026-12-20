@@ -172,26 +172,33 @@ async fn send(
     retry: bool,
 ) -> Result<Wrote, Failed> {
     let project = call.project;
-    let binding = cache.instance().unwrap_or_default();
-    let version = |id: &str, revision: i64| request::version(request.generation, revision, &binding, id);
+    // Read before the send: a version names the cache it came from, so with none known the answer gives no version.
+    let binding = cache.instance().ok();
+    // A version needs the revision too: a refusal that left it out gets none either.
+    let saved = |id: &str, revision: Option<i64>| {
+        let mut saved = json!({ "message": answers::SAVED, "id": id });
+        match (&binding, revision) {
+            (Some(binding), Some(revision)) => {
+                saved["version"] = request::version(request.generation, revision, binding, id).into();
+            }
+            _ => saved["versionUnknown"] = answers::RECALL_FOR_VERSION.into(),
+        }
+        saved
+    };
     let sent: Sent = gateway.write(request).await;
     let Ok(reply) = sent else {
         return Ok(answer(unconfirmed(operation, project)));
     };
     if reply.ok() {
         let saved = match read_written(&reply.body, reply.replayed) {
-            Some(Written::Note(note)) => {
-                json!({ "message": answers::SAVED, "id": note.id, "version": version(&note.id, note.revision) })
-            }
+            Some(Written::Note(note)) => saved(&note.id, Some(note.revision)),
             Some(Written::Deleted(tombstone)) => {
                 json!({ "message": answers::DELETED, "id": tombstone.id, "revision": tombstone.revision })
             }
             Some(Written::Replayed(replay)) if replay.deleted => {
                 json!({ "message": answers::DELETED, "id": replay.id, "revision": replay.revision })
             }
-            Some(Written::Replayed(replay)) => {
-                json!({ "message": answers::SAVED, "id": replay.id, "version": version(&replay.id, replay.revision) })
-            }
+            Some(Written::Replayed(replay)) => saved(&replay.id, Some(replay.revision)),
             // A success the host cannot read proves nothing it can repeat: the retry gets Gateway's replay.
             None => return Ok(answer(unconfirmed(operation, project))),
         };
@@ -219,10 +226,7 @@ async fn send(
         Refusal::NoteExists {
             deleted: false,
             revision,
-        } => {
-            let saved = json!({ "message": answers::SAVED, "id": request.note, "revision": revision });
-            confirmed(operations, operation, project, saved)
-        }
+        } => confirmed(operations, operation, project, saved(&request.note, revision)),
         // A retry may meet its own earlier commit, deleted since: that settles nothing about this one.
         Refusal::NoteExists { deleted: true, .. } | Refusal::NoteDeleted { .. } | Refusal::NoteNotFound if retry => {
             settled(answers::GONE)
