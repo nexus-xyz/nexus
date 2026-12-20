@@ -247,6 +247,29 @@ fn a_purge_seen_while_memory_is_off_drops_the_notes_though_no_snapshot_succeeds(
     assert!(held_text(&path).is_empty());
 }
 
+/// D140: off marks the cache, so its sessions say memory is off; the next pass with memory on ends it.
+#[test]
+fn memory_off_marks_the_cache_until_it_is_on_again() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Kept text.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    gateway.with(|state| state.enabled = false);
+    assert_eq!(pass(&path, &gateway), Status::Off);
+    let off = ProjectCache::open(&path).expect("open");
+    assert_eq!(
+        (off.memory_off().expect("off"), off.access().expect("access")),
+        (true, Access::None)
+    );
+
+    gateway.with(|state| state.enabled = true);
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    let on = ProjectCache::open(&path).expect("open");
+    assert!(!on.memory_off().expect("on"));
+    assert_eq!(held_text(&path).len(), 1, "off kept the notes");
+}
+
 /// The same purge, reported only on the old cursor (410 `purged`) while memory is off.
 #[test]
 fn a_purge_reported_on_the_cursor_while_memory_is_off_drops_the_notes() {

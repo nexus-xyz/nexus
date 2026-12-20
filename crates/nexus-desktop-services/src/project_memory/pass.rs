@@ -59,9 +59,9 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
         cache.observe_memory_generation(state.generation)?;
     }
     if !state.enabled {
-        // Access goes first, so no session queues an edit while the purge probe runs.
+        // Access goes first, so no session queues an edit while the purge probe runs. Sessions say memory is off.
         let local = cache.generation()?;
-        cache.set_access(local, Access::None)?;
+        cache.set_memory_off(local)?;
         probe_purge(cache, gateway, project).await?;
         return Ok(Status::Off);
     }
@@ -243,7 +243,7 @@ pub(super) fn refused(cache: &mut ProjectCache, reply: &Reply) -> io::Result<Sta
         }
         Refusal::MemoryOff => {
             let local = cache.generation()?;
-            cache.set_access(local, Access::None)?;
+            cache.set_memory_off(local)?;
             Status::Off
         }
         _ => Status::Retry,
