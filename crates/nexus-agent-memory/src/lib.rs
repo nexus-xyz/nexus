@@ -4,6 +4,7 @@ mod catalog;
 mod cloud;
 mod exchange;
 pub mod project;
+mod project_tools;
 mod queue;
 mod repository;
 mod sharing;

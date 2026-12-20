@@ -1,0 +1,219 @@
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use super::*;
+use crate::project::ProjectNote;
+use crate::tools::{AGENT_ENV, PROJECT_OFF, ROOT_ENV, SESSION_ENV, SHARING_ENV};
+use crate::{Scope, Store};
+
+fn note(id: &str, title: &str, body: &str) -> ProjectNote {
+    ProjectNote {
+        id: id.into(),
+        revision: 1,
+        title: title.into(),
+        body: body.into(),
+        tags: vec!["release".into()],
+        created_at: String::new(),
+        updated_at: String::new(),
+        created_by: None,
+        updated_by: None,
+    }
+}
+
+/// A project cache synced to one note, with `access`.
+fn project_cache(dir: &Path, access: Access) -> PathBuf {
+    let path = ProjectCache::path(dir, "gateway|person|org", "prj_1");
+    let mut cache = ProjectCache::open(&path).expect("open");
+    let generation = cache.generation().expect("generation");
+    cache.set_access(generation, access).expect("access");
+    cache.observe_memory_generation(1).expect("generation 1");
+    let notes = [note("p1", "Release steps", "Tag, then publish the notes.")];
+    cache
+        .apply_snapshot_then_changes(generation, &notes, &[], "c0")
+        .expect("sync");
+    path
+}
+
+fn session(store: &Store, cwd: &Path, project: Option<&Path>) -> Option<Session> {
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(store.root().display().to_string()),
+        AGENT_ENV => Some("codex".into()),
+        SESSION_ENV => Some("s".into()),
+        SHARING_ENV => Some("shared".into()),
+        PROJECT_CACHE_ENV => project.map(|path| path.display().to_string()),
+        PROJECT_NAME_ENV => Some("Atlas".into()),
+        _ => None,
+    };
+    Session::from_mcp_env(cwd, &env)
+}
+
+fn pending(path: &Path) -> usize {
+    ProjectCache::open(path).expect("open").pending().expect("pending")
+}
+
+/// The IDs a `recall` list names, sorted, with project notes marked `project:`.
+fn ids(answer: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = answer
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| {
+            let id = entry["id"].as_str().unwrap_or_default();
+            if entry["scope"] == "project" {
+                format!("project:{id}")
+            } else {
+                id.to_owned()
+            }
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Spec row "An existing local or Assistant user upgrades": local notes stay where they are and as they are, the
+/// tools still reach them, and nothing goes to the project.
+#[test]
+fn an_existing_local_user_keeps_notes_and_nothing_uploads() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let before = session(&store, tmp.path(), None).expect("local tools");
+    let kept = before
+        .call("remember", &json!({"text": "Use the staging key"}))
+        .expect("save");
+    let moved = before.call("remember", &json!({"text": "Old fact"})).expect("save");
+
+    // The project turns project memory on: the same person's next session gets its cache too.
+    let cache = project_cache(tmp.path(), Access::Write);
+    let after = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let listed = after.call("recall", &json!({})).expect("recall");
+    let mut expected: Vec<String> = [&kept, &moved]
+        .iter()
+        .map(|saved| saved["id"].as_str().unwrap_or_default().to_owned())
+        .chain(["project:p1".to_owned()])
+        .collect();
+    expected.sort();
+    assert_eq!(ids(&listed), expected);
+    // Local notes are edited and forgotten where they are.
+    after
+        .call(
+            "edit",
+            &json!({"id": kept["id"], "text": "Use the staging key, not prod"}),
+        )
+        .expect("edit");
+    after.call("forget", &json!({"id": moved["id"]})).expect("forget");
+    let saved = after
+        .call("remember", &json!({"text": "Local only", "scope": "shared"}))
+        .expect("save locally");
+    assert_eq!(saved["saved"], "Saved for all your projects.");
+    let entries = store.entries_with_issues(None).expect("entries").entries;
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|entry| entry.scope == Scope::Shared));
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text == "Use the staging key, not prod")
+    );
+    assert_eq!(pending(&cache), 0, "no automatic upload");
+}
+
+#[test]
+fn remember_saves_to_the_project_only_when_the_person_may_write_there() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let saved = tools
+        .call(
+            "remember",
+            &json!({"text": "Deploys need a second reviewer", "name": "Deploy rule"}),
+        )
+        .expect("save");
+    assert_eq!(saved["scope"], "project");
+    assert!(saved["saved"].as_str().is_some_and(|text| text.contains("Atlas")));
+    let read = tools.call("recall", &json!({"id": saved["id"]})).expect("read");
+    assert_eq!(
+        (read["name"].as_str(), read["state"].as_str()),
+        (Some("Deploy rule"), Some("pending"))
+    );
+    assert_eq!(pending(&cache), 1);
+
+    // Read-only: the default stays local, and an explicit project save is refused.
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    handle.set_access(generation, Access::Read).expect("read only");
+    let saved = tools.call("remember", &json!({"text": "A local fact"})).expect("save");
+    assert_eq!(saved["saved"], "Saved for all your projects.");
+    let refused = tools
+        .call("remember", &json!({"text": "x", "scope": "project"}))
+        .expect_err("read only");
+    assert!(refused.contains("can't change the project memory of Atlas"));
+
+    // The app removed the cache (sign-out): the session has no project notes, and says so.
+    ProjectCache::remove(&cache).expect("remove");
+    assert!(
+        !ids(&tools.call("recall", &json!({})).expect("recall"))
+            .iter()
+            .any(|id| id.starts_with("project:"))
+    );
+    let gone = tools
+        .call("remember", &json!({"text": "x", "scope": "project"}))
+        .expect_err("no cache");
+    assert_eq!(gone, UNAVAILABLE);
+}
+
+#[test]
+fn a_session_with_local_memory_off_still_has_project_memory() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    assert!(
+        session(&store, tmp.path(), None).is_none(),
+        "no tools without any memory"
+    );
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("project tools");
+    assert_eq!(ids(&tools.call("recall", &json!({})).expect("recall")), ["project:p1"]);
+    let found = tools.call("recall", &json!({"query": "publish"})).expect("search");
+    assert_eq!(
+        (found["total"].as_u64(), found["notes"][0]["id"].as_str()),
+        (Some(1), Some("p1"))
+    );
+    assert_eq!(
+        tools.call("remember", &json!({"text": "fact"})).expect("save")["scope"],
+        "project"
+    );
+    let off = tools
+        .call("remember", &json!({"text": "fact", "scope": "shared"}))
+        .expect_err("local memory is off");
+    assert_eq!(off, PROJECT_OFF);
+}
+
+#[test]
+fn edit_and_forget_act_on_the_project_note_they_name() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let edited = tools
+        .call("edit", &json!({"id": "p1", "text": "Tag, publish, then announce."}))
+        .expect("edit");
+    assert_eq!(edited["scope"], "project");
+    let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    assert_eq!(
+        (read["text"].as_str(), read["name"].as_str(), read["state"].as_str()),
+        (
+            Some("Tag, publish, then announce."),
+            Some("Release steps"),
+            Some("pending")
+        )
+    );
+    tools.call("forget", &json!({"id": "p1"})).expect("forget");
+    assert!(
+        tools.call("recall", &json!({"id": "p1"})).is_err(),
+        "a queued delete hides the note"
+    );
+    assert_eq!(pending(&cache), 1, "the delete took the unsent edit's place");
+}
