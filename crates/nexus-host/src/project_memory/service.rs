@@ -206,6 +206,7 @@ impl ProjectMemory {
     pub(crate) async fn refresh(&self, now_secs: u64) {
         let mut held = self.held.lock().await;
         let held = &mut *held;
+        reopen(held);
         let _ = held.operations.prune(now_secs);
         if !self.clean(held) || self.state(held, false).await != State::Synced {
             return;
@@ -361,16 +362,24 @@ impl ProjectMemory {
 }
 
 /// Opens the records that did not open before. They hold the text a purge must clear, so until they open every purge
-/// stays pending.
+/// stays pending. Pulls meanwhile cleared deleted notes from the stand-in only: the records keep text only for the notes
+/// the cache still holds before they are used.
 fn reopen(held: &mut Held) {
     let Some(path) = held.records.as_ref() else {
         return;
     };
-    if let Ok(operations) = Operations::open(path) {
-        held.operations = operations;
-        held.durable = true;
-        held.records = None;
+    let Ok(operations) = Operations::open(path) else {
+        return;
+    };
+    let Ok(live) = held.cache.notes() else {
+        return;
+    };
+    if operations.keep_only(live.iter().map(|note| note.id.as_str())).is_err() {
+        return;
     }
+    held.operations = operations;
+    held.durable = true;
+    held.records = None;
 }
 
 /// Every recorded text first, then the cached notes: a crash in between leaves less text, never more. While the

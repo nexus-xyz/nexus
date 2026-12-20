@@ -103,8 +103,13 @@ pub(crate) async fn write(
     }
     // The version an edit or a delete passed is checked before anything is read: the pull, then the cached note.
     let binding = cache.instance()?;
-    if let Err(message) = request::checked_version(call.tool, call.arguments, &binding) {
-        return Ok(answer(failed(&message, project, json!({}))));
+    match request::checked_version(call.tool, call.arguments, &binding) {
+        Err(message) => return Ok(answer(failed(&message, project, json!({})))),
+        // A version from before a generation Gateway already named is refused before the pull reads anything.
+        Ok(Some((read_at, _))) if operations.generation()?.is_some_and(|known| read_at < known) => {
+            return Ok(answer(failed(request::OLD_VERSION, project, json!({}))));
+        }
+        Ok(_) => {}
     }
     let generation = match pulled(gateway, project, cache, operations).await? {
         Ok(generation) => generation,
@@ -253,7 +258,8 @@ async fn send(
             settled(answers::GONE)
         }
         Refusal::NoteExists { .. } | Refusal::NoteDeleted { .. } | Refusal::NoteNotFound => settled(answers::NOTE_GONE),
-        Refusal::VersionMismatch { .. } if retry => settled(answers::GONE),
+        // A same-key resend replays and never gets 412: a 412 says the first send did not commit, and the note is live
+        // at another revision.
         Refusal::VersionMismatch { .. } => settled(answers::CHANGED),
         Refusal::GenerationChanged { generation } => {
             // The project's notes were reset: this write and every older one are void, never sent again.
@@ -277,23 +283,20 @@ async fn send(
     }
 }
 
-/// Whether Gateway's success answers `request`: the same note in the same project, written as asked (a delete for a
-/// delete, a note for a create or an edit, an edit to a newer revision than the one it named).
+/// Whether Gateway's success answers `request`: the same note in this project (the contract names it in every
+/// answer), written as asked (a delete for a delete, a note for a create or an edit), at a revision newer than the one
+/// it named (a create's first revision is 1).
 fn answers_request(written: &Written, request: &WriteRequest, project: &str) -> bool {
     let deleting = request.method == "DELETE";
-    let in_project = |id: &str| id.is_empty() || id == project;
-    let newer = |revision: i64| {
-        request
-            .if_match
-            .is_none_or(|named| u64::try_from(revision).is_ok_and(|revision| revision > named))
+    let named = request.if_match.unwrap_or(0);
+    let ours = |id: &str, project_id: &str, revision: i64| {
+        id == request.note && project_id == project && u64::try_from(revision).is_ok_and(|revision| revision > named)
     };
     match written {
-        Written::Note(note) => {
-            !deleting && note.id == request.note && in_project(&note.project_id) && newer(note.revision)
-        }
-        Written::Deleted(tombstone) => deleting && tombstone.id == request.note,
+        Written::Note(note) => !deleting && ours(&note.id, &note.project_id, note.revision),
+        Written::Deleted(tombstone) => deleting && ours(&tombstone.id, &tombstone.project_id, tombstone.revision),
         Written::Replayed(replay) => {
-            replay.deleted == deleting && replay.id == request.note && in_project(&replay.project_id)
+            replay.deleted == deleting && ours(&replay.id, &replay.project_id, replay.revision)
         }
     }
 }

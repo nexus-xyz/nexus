@@ -301,3 +301,23 @@ fn a_retry_record_keeps_no_note_text_and_goes_with_its_change() {
     kept.next(Some(change)).expect("the app took it");
     assert!(kept.operations().expect("the records").is_empty());
 }
+
+#[test]
+fn records_that_do_not_read_are_never_written_over() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let first = kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let records = std::fs::read(&kept.operations).expect("the records");
+    std::fs::write(&kept.operations, b"not json").expect("damage");
+
+    // A new tracked change is refused, and the app's ack of another change leaves the file alone.
+    let (_, failed) = result(&kept.answer("t1", &write("op-2", true), false).expect("answered here"));
+    assert!(failed);
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+    assert_eq!(std::fs::read(&kept.operations).expect("the records"), b"not json");
+
+    // Once the file reads again, the first change's retry gets its answer.
+    std::fs::write(&kept.operations, records).expect("repair");
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry), result(&first));
+}

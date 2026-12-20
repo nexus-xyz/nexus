@@ -591,3 +591,52 @@ async fn lost_access_while_the_records_did_not_open_clears_them_once_they_open()
     assert!(Operations::open(&path).expect("open").texts().is_empty());
     assert_eq!(gateway.called("state"), 2);
 }
+
+#[tokio::test]
+async fn a_delete_pulled_while_the_records_did_not_open_leaves_no_text_once_they_open() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path().join("project-memory");
+    std::fs::create_dir_all(&root).expect("root");
+    let path = root.join("operations.sqlite");
+    let request = crate::project_memory::request::WriteRequest {
+        method: "PUT".into(),
+        path: "/notes/note_aaaa".into(),
+        note: "note_aaaa".into(),
+        if_match: Some(1),
+        key: "k".into(),
+        generation: 1,
+        body: Some(json!({ "body": "the text" })),
+    };
+    Operations::open(&path)
+        .expect("open")
+        .begin("op_1", "t1", &json!({ "text": "the text" }), &request, 0)
+        .expect("begin");
+    let away = root.join("operations.away");
+    std::fs::rename(&path, &away).expect("move");
+    std::fs::create_dir(&path).expect("block");
+
+    let gateway = Arc::new(FakeGateway::default());
+    FakeGateway::script(&gateway.state, [on(1)]);
+    FakeGateway::script(
+        &gateway.snapshot,
+        [snapshot(json!([note("note_aaaa", 1, "A", "the text")]))],
+    );
+    FakeGateway::script(
+        &gateway.changes,
+        [
+            changes(json!([]), "c1"),
+            changes(json!([delete("note_aaaa", 2)]), "c2"),
+            changes(json!([]), "c2"),
+        ],
+    );
+    let memory = ProjectMemory::open(dir.path(), "prj_1", Box::new(gateway.clone())).expect("memory");
+    memory.call("t1", "recall", &json!({}), 0, true).await;
+    // The delete arrives while the records are away: only the stand-in hears of it.
+    let pulled = text(&memory.call("t1", "recall", &json!({}), 0, true).await);
+    assert!(ids(&pulled).is_empty(), "{pulled}");
+
+    std::fs::remove_dir(&path).expect("unblock");
+    std::fs::rename(&away, &path).expect("restore");
+    memory.call("t1", "recall", &json!({}), 0, true).await;
+    assert!(Operations::open(&path).expect("open").texts().is_empty());
+}

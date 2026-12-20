@@ -140,10 +140,11 @@ impl MemoryQueue {
         self.save(&known)
     }
 
-    /// The records of the changes that still wait.
+    /// The records of the changes that still wait. Records that do not read are an error, never taken as none: a save
+    /// over them would erase other changes' records.
     fn waiting_records(&self) -> std::io::Result<BTreeMap<String, Operation>> {
         let waiting: Vec<_> = self.queue.changes()?.into_iter().map(|change| change.id).collect();
-        let mut known = self.operations().unwrap_or_default();
+        let mut known = self.operations()?;
         known.retain(|_, known| waiting.contains(&known.change));
         Ok(known)
     }

@@ -487,3 +487,123 @@ async fn a_malformed_version_is_refused_before_anything_is_read_or_sent() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_success_must_name_this_project_and_a_newer_revision() {
+    let tombstone =
+        |project: &str, revision| ok(json!({ "id": "note_abcdefgh", "projectId": project, "revision": revision }));
+    let replay = |revision| {
+        replayed(json!({ "id": "note_abcdefgh", "projectId": "prj_1", "revision": revision, "deleted": false }))
+    };
+    let cases = [
+        ("forget", tombstone("prj_other", 3)),
+        ("forget", tombstone("prj_1", 2)),
+        ("edit", replay(2)),
+        // Without its project, the answer is incomplete.
+        (
+            "edit",
+            ok(json!({ "id": "note_abcdefgh", "revision": 3, "title": "T", "body": "b", "tags": [] })),
+        ),
+    ];
+    for (tool, answer) in cases {
+        let (gateway, operations, mut cache) =
+            (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+        cache
+            .notes
+            .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
+        let arguments = if tool == "edit" {
+            edit_of("note_abcdefgh")
+        } else {
+            forget()
+        };
+        pulls(&gateway, 1, 1);
+        FakeGateway::script(&gateway.write, [answer]);
+        let answer = text(&call(&gateway, &mut cache, &operations, tool, &arguments).await);
+        assert_eq!(answer["retryable"], true, "{tool} {answer}");
+    }
+    // A create's first revision is 1: a note at revision 0 answers nothing.
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("x");
+    pulls(&gateway, 1, 2);
+    FakeGateway::script(&gateway.write, [Err("timed out".into())]);
+    call(&gateway, &mut cache, &operations, "remember", &arguments).await;
+    let id = gateway.writes.lock().expect("writes")[0].note.clone();
+    FakeGateway::script(&gateway.write, [ok(note(&id, 0, "T", "x"))]);
+    let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(retry["retryable"], true, "{retry}");
+}
+
+#[tokio::test]
+async fn a_version_from_before_a_known_reset_is_refused_before_the_pull() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    // Gateway named generation 2 to this machine before.
+    operations.void_before(2).expect("generation");
+    for tool in ["edit", "forget"] {
+        let arguments = if tool == "edit" {
+            edit_of("note_abcdefgh")
+        } else {
+            forget()
+        };
+        let answer = text(&call(&gateway, &mut cache, &operations, tool, &arguments).await);
+        assert_eq!(answer["message"], request::OLD_VERSION, "{tool}");
+    }
+    assert_eq!(
+        (
+            gateway.called("changes"),
+            gateway.called("snapshot"),
+            gateway.called("write")
+        ),
+        (0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_delete_whose_answer_was_lost_still_replays_after_a_pull_saw_its_tombstone() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    cache
+        .notes
+        .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
+    let arguments = forget();
+    FakeGateway::script(
+        &gateway.changes,
+        [
+            caught_up(1),
+            ok(
+                json!({ "changes": [crate::project_memory::fakes::delete("note_abcdefgh", 3)], "cursor": "c2",
+                       "hasMore": false, "generation": 1 }),
+            ),
+        ],
+    );
+    FakeGateway::script(
+        &gateway.write,
+        [
+            Err("timed out".into()),
+            replayed(json!({ "id": "note_abcdefgh", "projectId": "prj_1", "revision": 3, "deleted": true })),
+        ],
+    );
+    call(&gateway, &mut cache, &operations, "forget", &arguments).await;
+    let retry = text(&call(&gateway, &mut cache, &operations, "forget", &arguments).await);
+    assert_eq!(retry["message"], answers::DELETED, "{retry}");
+    let writes = gateway.writes.lock().expect("writes").clone();
+    assert_eq!((writes.len(), &writes[0]), (2, &writes[1]));
+}
+
+#[tokio::test]
+async fn a_retry_refused_with_412_says_the_note_changed_not_that_it_went() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    cache
+        .notes
+        .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
+    let arguments = edit_of("note_abcdefgh");
+    pulls(&gateway, 1, 2);
+    FakeGateway::script(
+        &gateway.write,
+        [
+            Err("timed out".into()),
+            refused(412, "version_mismatch", json!({ "revision": 3 })),
+        ],
+    );
+    call(&gateway, &mut cache, &operations, "edit", &arguments).await;
+    let retry = text(&call(&gateway, &mut cache, &operations, "edit", &arguments).await);
+    assert_eq!(retry["message"], answers::CHANGED);
+}

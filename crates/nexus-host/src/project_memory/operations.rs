@@ -17,6 +17,9 @@ use serde_json::Value;
 
 use super::request::{RETRY_DAYS, WriteRequest};
 
+/// The records whose text a delete clears: every one but a delete's, which holds no note text.
+const HOLDS_TEXT: &str = "(request IS NULL OR json_extract(request, '$.method') IS NOT 'DELETE')";
+
 /// Where a recorded write stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -99,7 +102,8 @@ impl Operations {
                 request TEXT,
                 answer TEXT
             );
-            CREATE INDEX IF NOT EXISTS operations_note ON operations (note);",
+            CREATE INDEX IF NOT EXISTS operations_note ON operations (note);
+            CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         )?;
         Ok(Self { db: Mutex::new(db) })
     }
@@ -165,13 +169,14 @@ impl Operations {
         Ok(())
     }
 
-    /// The notes `notes` were deleted: their operations keep no text.
+    /// The notes `notes` were deleted: their operations keep no text. A delete's own record holds none (its arguments
+    /// name the note and its version), so it stays whole: its retry, after a pull saw its tombstone, still replays.
     pub(crate) fn forget_notes<'a>(&self, notes: impl IntoIterator<Item = &'a str>) -> rusqlite::Result<()> {
         let db = self.db();
         let tx = db.unchecked_transaction()?;
         for note in notes {
             tx.execute(
-                "UPDATE operations SET arguments = NULL, request = NULL, answer = NULL WHERE note = ?1",
+                &format!("UPDATE operations SET arguments = NULL, request = NULL, answer = NULL WHERE note = ?1 AND {HOLDS_TEXT}"),
                 params![note],
             )?;
         }
@@ -188,22 +193,41 @@ impl Operations {
             tx.execute("INSERT OR IGNORE INTO live (note) VALUES (?1)", params![note])?;
         }
         tx.execute(
-            "UPDATE operations SET arguments = NULL, request = NULL, answer = NULL
-             WHERE note NOT IN (SELECT note FROM live)",
+            &format!(
+                "UPDATE operations SET arguments = NULL, request = NULL, answer = NULL
+                 WHERE note NOT IN (SELECT note FROM live) AND {HOLDS_TEXT}"
+            ),
             [],
         )?;
         tx.execute("DELETE FROM live", [])?;
         tx.commit()
     }
 
-    /// The project's memory is at `generation`: every older operation is void and keeps no text.
+    /// The project's memory is at `generation`, as Gateway said: every older operation is void and keeps no text.
     pub(crate) fn void_before(&self, generation: u64) -> rusqlite::Result<()> {
-        self.db().execute(
+        let db = self.db();
+        let tx = db.unchecked_transaction()?;
+        tx.execute(
             "UPDATE operations SET stage = 'void', arguments = NULL, request = NULL, answer = NULL
              WHERE generation < ?1",
             params![generation as i64],
         )?;
-        Ok(())
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('generation', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)",
+            params![generation as i64],
+        )?;
+        tx.commit()
+    }
+
+    /// The newest memory generation Gateway named to this machine, if any.
+    pub(crate) fn generation(&self) -> rusqlite::Result<Option<u64>> {
+        self.db()
+            .query_row("SELECT value FROM meta WHERE key = 'generation'", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()
+            .map(|generation| generation.and_then(|generation| u64::try_from(generation).ok()))
     }
 
     /// The cache was purged: no operation keeps text. The metadata stays.
