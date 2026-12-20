@@ -46,17 +46,23 @@ export function noteTitle(title: string, body: string): string {
   return [...line].slice(0, NOTE_TITLE_CHARS).join("");
 }
 
-/** One change waiting to reach Gateway. `opId` is its `Idempotency-Key`, the same on every try. */
+/**
+ * One change waiting to reach Gateway. `opId` is its `Idempotency-Key`, the same on every try. `generation` is the
+ * project memory's generation it was made under (`Nexus-Memory-Generation`): a purge moves it, and an op of an older one
+ * is never sent.
+ */
+type OpCommon = { opId: string; noteId: string; generation: number; createdAt: number; attempted: boolean };
 export type MemoryOp =
-  | ({ kind: "create"; opId: string; noteId: string; createdAt: number; attempted: boolean } & ProjectNoteDraft)
-  | ({ kind: "edit"; opId: string; noteId: string; base: number | null; createdAt: number; attempted: boolean } & ProjectNoteDraft)
-  | { kind: "delete"; opId: string; noteId: string; base: number | null; createdAt: number; attempted: boolean };
+  | ({ kind: "create" } & OpCommon & ProjectNoteDraft)
+  | ({ kind: "edit"; base: number | null } & OpCommon & ProjectNoteDraft)
+  | ({ kind: "delete"; base: number | null } & OpCommon);
 
 /**
  * Why a change came back for review: the note was deleted, changed since it was read, the person may not write here,
- * the create is older than Gateway keeps its receipts, or Gateway refused the change itself (out of bounds).
+ * the change is older than the client sends, the project's memory was purged since, or Gateway refused the change
+ * itself (out of bounds).
  */
-export type MemoryConflictReason = "deleted" | "changed" | "forbidden" | "expired" | "invalid";
+export type MemoryConflictReason = "deleted" | "changed" | "forbidden" | "expired" | "purged" | "invalid";
 
 /** A refused change, kept with its draft until the person decides. */
 export interface MemoryConflict {
@@ -73,6 +79,8 @@ export interface MemoryConflict {
 
 export interface ProjectMemoryState {
   v: 1;
+  /** The project memory's generation the copy holds; null before the first snapshot. Nothing is queued until it is known. */
+  generation: number | null;
   cursor: string | null;
   /** When the copy last read the feed or a snapshot (ms since 1970). */
   syncedAt: number | null;
@@ -83,6 +91,16 @@ export interface ProjectMemoryState {
   conflicts: MemoryConflict[];
   /** False once Gateway refused a write for lack of access. */
   canWrite: boolean;
+  /**
+   * Access ended: nothing shows and nothing is sent until a fresh snapshot and catch-up succeed. The outbox and the
+   * drafts in review are held meanwhile.
+   */
+  held: boolean;
+  /**
+   * Writes Gateway answered with a revision only (a replay): their words show until the feed brings that revision. They
+   * are never a canonical note, so the feed's note at that revision still applies.
+   */
+  landed: Record<string, ProjectNoteDraft & { revision: number }>;
 }
 
 /** How long Gateway keeps the feed, deletions and receipts: a copy older than this starts from a snapshot. */
@@ -94,7 +112,7 @@ export const MEMORY_OFFLINE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
  */
 export const MEMORY_OP_MAX_AGE_MS = 29 * 24 * 60 * 60 * 1000;
 
-export const emptyMemoryState = (): ProjectMemoryState => ({ v: 1, cursor: null, syncedAt: null, notes: {}, gone: {}, outbox: [], conflicts: [], canWrite: true });
+export const emptyMemoryState = (): ProjectMemoryState => ({ v: 1, generation: null, cursor: null, syncedAt: null, notes: {}, gone: {}, outbox: [], conflicts: [], canWrite: true, held: false, landed: {} });
 
 /** Whether the copy must start from a snapshot: it never read one, or it was away longer than Gateway remembers. */
 export function needsSnapshot(state: ProjectMemoryState, now: number): boolean {
@@ -116,12 +134,15 @@ export function applyEvent(state: ProjectMemoryState, event: ProjectNoteEvent): 
   if (revision <= knownRevision(state, id) || (event.kind === "upsert" && state.gone[id] !== undefined)) return state;
   const notes = { ...state.notes };
   const gone = { ...state.gone };
+  const landed = { ...state.landed };
+  if ((landed[id]?.revision ?? Infinity) <= revision) delete landed[id];
   if (event.kind === "upsert") notes[id] = event.note;
   else {
     delete notes[id];
+    delete landed[id];
     gone[id] = revision;
   }
-  return { ...state, notes, gone };
+  return { ...state, notes, gone, landed };
 }
 
 /** A page of the feed and the cursor after it, as one new state: store it in one write. */
@@ -130,25 +151,25 @@ export function applyChanges(state: ProjectMemoryState, events: readonly Project
 }
 
 /**
- * A whole snapshot and its cursor: the copy's notes become the snapshot's. A cached note the snapshot lacks was
- * deleted, or is no longer readable: it goes, and is remembered as gone at its known revision, so a late answer
- * cannot bring it back. Then the outbox is reconciled (`reconcileOutbox` in `project-memory-outbox.ts`).
+ * A whole snapshot and its cursor: the copy's notes become the snapshot's. A cached note the snapshot lacks goes from
+ * the cache, but is not taken as deleted: a note changed after the snapshot's head is left out of later pages, and the
+ * changes after the cursor bring it. Only a deletion Gateway reported makes an ID gone. Apply the catch-up and reconcile
+ * the outbox in the same write (`applyReset` in `project-memory-outbox.ts`).
  */
 export function replaceWithSnapshot(state: ProjectMemoryState, notes: readonly ProjectNote[], cursor: string, now: number): ProjectMemoryState {
   const fresh: Record<string, ProjectNote> = {};
-  for (const note of notes) fresh[note.id] = note;
-  const gone: Record<string, number> = {};
-  for (const [id, revision] of Object.entries(state.gone)) if (!fresh[id]) gone[id] = revision;
-  for (const [id, note] of Object.entries(state.notes)) if (!fresh[id]) gone[id] = Math.max(gone[id] ?? 0, note.revision);
-  return { ...state, notes: fresh, gone, cursor, syncedAt: now };
+  for (const note of notes) if (state.gone[note.id] === undefined) fresh[note.id] = note;
+  return { ...state, notes: fresh, cursor, syncedAt: now };
 }
 
 /**
- * The copy after its access ended: the notes, the deletions and the cursor go. The outbox and the drafts in review
- * stay, held: they are the person's own words, Gateway checks each write when it arrives, and sign-out clears them.
+ * The copy after its access ended: every text Gateway gave goes (the notes, the notes kept in review, the deletions)
+ * with the cursor. The outbox and the drafts in review stay, held: they are the person's own words, nothing shows or is
+ * sent until a fresh snapshot succeeds, Gateway checks each write when it arrives, and sign-out clears them.
  */
 export function forgetNotes(state: ProjectMemoryState): ProjectMemoryState {
-  return { ...state, notes: {}, gone: {}, cursor: null, syncedAt: null };
+  const conflicts = state.conflicts.map(({ current: _current, ...rest }) => rest);
+  return { ...state, notes: {}, gone: {}, landed: {}, conflicts, cursor: null, syncedAt: null, held: true };
 }
 
 /** A row the view shows: the note with the person's pending change on it. */
@@ -159,25 +180,39 @@ export interface ProjectNoteRow {
   tags: string[];
   updatedAt: string;
   source?: ProjectNoteSource;
+  /** The revision the row shows, which an edit or a delete of it names; 0 for a note not created yet. */
+  revision: number;
   /** A change of the person's has not reached Gateway yet. */
   pending: boolean;
 }
 
 /** The notes as the person sees them: newest first, pending changes on them, and a pending delete hidden. */
 export function visibleNotes(state: ProjectMemoryState): ProjectNoteRow[] {
+  if (state.held) return [];
   const latest = new Map<string, MemoryOp>();
   for (const op of state.outbox) latest.set(op.noteId, op);
   const rows: ProjectNoteRow[] = [];
+  const seen = new Set<string>();
   for (const note of Object.values(state.notes)) {
+    seen.add(note.id);
     const op = latest.get(note.id);
     if (op?.kind === "delete") continue;
-    rows.push(op ? { ...note, title: op.title, body: op.body, tags: op.tags, pending: true } : { ...note, pending: false });
+    const landed = state.landed[note.id];
+    const shown = landed && landed.revision > note.revision ? { ...note, ...landed } : note;
+    rows.push(op ? { ...shown, title: op.title, body: op.body, tags: op.tags, pending: true } : { ...shown, pending: false });
+  }
+  for (const [id, landed] of Object.entries(state.landed)) {
+    if (seen.has(id) || state.gone[id] !== undefined || latest.get(id)?.kind === "delete") continue;
+    seen.add(id);
+    const op = latest.get(id);
+    const words = op && op.kind !== "delete" ? { title: op.title, body: op.body, tags: op.tags } : landed;
+    rows.push({ id, ...words, revision: landed.revision, updatedAt: new Date(0).toISOString(), pending: !!op });
   }
   for (const op of latest.values()) {
     // A deleted note's ID never shows again: words refused for it live in review only.
-    if (op.kind === "delete" || state.notes[op.noteId] || state.gone[op.noteId] !== undefined) continue;
+    if (op.kind === "delete" || seen.has(op.noteId) || state.gone[op.noteId] !== undefined) continue;
     // A create not answered yet; an edit of a note the copy no longer has stays in the outbox until it is refused.
-    if (op.kind === "create") rows.push({ id: op.noteId, title: op.title, body: op.body, tags: op.tags, updatedAt: new Date(op.createdAt).toISOString(), pending: true });
+    if (op.kind === "create") rows.push({ id: op.noteId, title: op.title, body: op.body, tags: op.tags, revision: 0, updatedAt: new Date(op.createdAt).toISOString(), pending: true });
   }
   return rows.sort((a, b) => (a.pending === b.pending ? b.updatedAt.localeCompare(a.updatedAt) : a.pending ? -1 : 1));
 }
