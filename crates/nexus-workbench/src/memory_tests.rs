@@ -134,7 +134,10 @@ fn without_the_hosts_socket_recall_reads_the_copy_and_writes_refuse() {
     assert_eq!(refused["isError"], true);
     // Without the host, nothing is added: each tool keeps the shared schema exactly.
     for definition in nexus_agent_memory::tools::definitions() {
-        let tool = tools.iter().find(|tool| tool.name == definition["name"]).expect("the tool");
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == definition["name"])
+            .expect("the tool");
         assert_eq!(tool.input_schema, definition["inputSchema"], "{}", tool.name);
     }
 }
