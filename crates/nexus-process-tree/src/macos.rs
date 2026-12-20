@@ -4,6 +4,39 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_int;
+use std::os::unix::process::CommandExt;
+
+/// Mark inherited descriptors from 3 up to the soft limit close-on-exec.
+/// The scan stops before descriptor 65,536, even if the limit is higher or unlimited.
+/// A failure other than an unopened descriptor aborts the launch.
+pub fn close_inherited_on_exec(command: &mut std::process::Command) {
+    const FD_SCAN_LIMIT: libc::rlim_t = 65_536;
+
+    // SAFETY: macOS getrlimit forwards to the kernel without allocation or locking. fcntl is
+    // async-signal-safe, and failure only reads errno. CLOEXEC keeps Rust's error pipe open until exec.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+
+            let end = limit.rlim_cur.min(FD_SCAN_LIMIT) as c_int;
+            for fd in 3..end {
+                if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::EBADF) {
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+}
 
 pub(crate) fn pids() -> Vec<u32> {
     // SAFETY: a null buffer asks for the count only.
