@@ -7,14 +7,16 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::{App, Global};
 use nexus_agent_memory::project::ProjectCache;
+#[cfg(test)]
 use nexus_client::Client;
 use nexus_workbench::project_memory_launch::{self as launch, ProjectMemoryLaunch};
 
-use super::Status;
-use super::engine::{self, Engine, Target};
+use super::engine::{self, Engine, SignIn, Target};
+use super::{Status, cleanup, gate, removal};
 
 /// A Gateway project and the local projects linked to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,114 +60,123 @@ struct Running {
 
 #[derive(Default)]
 struct Syncs {
-    /// The account and the sign-in ([`engine::credential`]) the running syncs belong to.
-    signed_in: Option<(String, String)>,
+    /// The account the running syncs are in, and the sign-in they run under.
+    signed_in: Option<(String, Arc<dyn SignIn>)>,
+    /// The cache gate's epoch they started in.
+    epoch: u64,
     running: BTreeMap<String, Running>,
+    /// Projects that left the links, until their own state route settles whether they are gone.
+    removing: BTreeMap<String, removal::Check>,
 }
 
 impl Global for Syncs {}
 
-/// Sync exactly `links` for `account` (`projects_mode::scope`), with the client `current_client` gives
-/// (`nexus_desktop_gateway::current_client`); None, the flag off, or no client stops every sync. Another sign-in,
-/// even to the same account, restarts them, so no edit goes out under a sign-in it was not made in.
-pub fn update(account: Option<String>, links: Vec<Link>, current_client: fn() -> Option<Client>, cx: &mut App) {
-    let credential = current_client().map(|client| engine::credential(&client));
-    let wanted = match (crate::config::project_memory_enabled(), account, credential) {
-        (true, Some(account), Some(credential)) => Some((account, credential, links)),
-        _ => None,
-    };
-    let mut syncs = std::mem::take(cx.default_global::<Syncs>());
-    let signed_in = wanted
-        .as_ref()
-        .map(|(account, credential, _)| (account.clone(), credential.clone()));
-    if syncs.signed_in != signed_in {
-        stop_all(&mut syncs);
-        syncs.signed_in = signed_in;
-    }
-    if let (Some((account, credential, links)), Some(root)) = (wanted, root()) {
-        let links: BTreeMap<_, _> = links
-            .into_iter()
-            .map(|link| (link.gateway_project.clone(), link))
-            .collect();
-        for (project, running) in std::mem::take(&mut syncs.running) {
-            match links.get(&project) {
-                Some(link) if link.name == running.name => {
-                    syncs.running.insert(project, running);
-                }
-                Some(_) => unpublish(&running.locals.borrow()),
-                None => {
-                    // Its notes stay until its own state route confirms it is gone; a missing link proves nothing.
-                    unpublish(&running.locals.borrow());
-                    let target = running.target.clone();
-                    drop(running);
-                    engine::confirm_removal(target, current_client);
-                }
+/// What [`update`] does with the links it is given.
+#[derive(Debug, PartialEq, Eq)]
+enum Plan {
+    /// Sync them, in this account.
+    Sync(String),
+    /// A list read for another account than the sign-in's arrived late: keep what runs.
+    Stale,
+    /// Signed out, the flag off, or no account: stop every sync.
+    Stop,
+}
+
+/// Whether to sync links read for `account` under `sign_in`. Both must name the same account, so a cache is never
+/// synced under another account's sign-in.
+fn plan(enabled: bool, account: Option<String>, sign_in: Option<&dyn SignIn>) -> Plan {
+    match (enabled, account, sign_in) {
+        (true, Some(account), Some(sign_in)) if sign_in.current() => {
+            if sign_in.account().as_deref() == Some(account.as_str()) {
+                Plan::Sync(account)
+            } else {
+                Plan::Stale
             }
         }
-        for (project, link) in links {
-            match syncs.running.get(&project) {
-                Some(running) => relink(running, &link.local_projects),
-                None => {
-                    let running = start(&root, &account, &credential, link, current_client, cx);
-                    syncs.running.insert(project, running);
-                }
+        _ => Plan::Stop,
+    }
+}
+
+/// Sync exactly `links`, read for `account` (`projects_mode::scope`), under `sign_in`, the app's account handle.
+/// No sign-in, the flag off or no account stops every sync. Another sign-in, even to the same account, restarts them,
+/// so no edit goes out under a sign-in it was not made in.
+pub fn update(account: Option<String>, links: Vec<Link>, sign_in: Option<Arc<dyn SignIn>>, cx: &mut App) {
+    let mut syncs = std::mem::take(cx.default_global::<Syncs>());
+    if syncs.signed_in.as_ref().is_some_and(|(_, running)| !running.current()) {
+        stop_all(&mut syncs);
+    }
+    match plan(crate::config::project_memory_enabled(), account, sign_in.as_deref()) {
+        Plan::Stale => {}
+        Plan::Stop => stop_all(&mut syncs),
+        Plan::Sync(account) => {
+            if let (Some(sign_in), Some(root)) = (sign_in, root()) {
+                sync(&mut syncs, &root, account, sign_in, links, cx);
             }
         }
     }
     cx.set_global(syncs);
 }
 
-/// The person signed out: every sync stops, and every cache on this computer is removed with its unsent changes and
-/// any copy set aside at a layout upgrade.
-/// The app has one sign-in, so a cache any earlier account or organization left behind goes too.
+fn sync(syncs: &mut Syncs, root: &Path, account: String, sign_in: Arc<dyn SignIn>, links: Vec<Link>, cx: &mut App) {
+    if syncs.signed_in.as_ref().is_none_or(|(running, _)| *running != account) {
+        stop_all(syncs);
+        syncs.epoch = gate::advance(|epoch| epoch);
+        syncs.signed_in = Some((account.clone(), sign_in.clone()));
+    }
+    let links: BTreeMap<_, _> = links
+        .into_iter()
+        .map(|link| (link.gateway_project.clone(), link))
+        .collect();
+    for (project, running) in std::mem::take(&mut syncs.running) {
+        match links.get(&project) {
+            Some(link) if link.name == running.name => {
+                syncs.running.insert(project, running);
+            }
+            Some(_) => unpublish(&running.locals.borrow()),
+            None => {
+                // Its notes stay until its own state route confirms it is gone; a missing link proves nothing.
+                unpublish(&running.locals.borrow());
+                let target = running.target.clone();
+                drop(running);
+                syncs.removing.insert(project, removal::start(target));
+            }
+        }
+    }
+    for (project, link) in links {
+        syncs.removing.remove(&project);
+        match syncs.running.get(&project) {
+            Some(running) => relink(running, &link.local_projects),
+            None => {
+                let target = Target {
+                    project_id: project.clone(),
+                    cache: ProjectCache::path(root, &account, &project),
+                    sign_in: sign_in.clone(),
+                    epoch: syncs.epoch,
+                };
+                syncs.running.insert(project, start(target, link, cx));
+            }
+        }
+    }
+}
+
+/// The person signed out: every sync stops, and every cache on this computer is removed ([`cleanup`]).
 pub fn sign_out(cx: &mut App) {
     let mut syncs = std::mem::take(cx.default_global::<Syncs>());
     stop_all(&mut syncs);
-    syncs.signed_in = None;
-    if let Some(root) = root()
-        && let Err(error) = remove_all(&root)
-    {
-        log::warn!("project memory: the caches were not removed: {}", error.kind());
+    if let Some(root) = root() {
+        cleanup::sign_out(root);
     }
     cx.set_global(syncs);
 }
 
-/// Remove every account's caches under `root`.
-fn remove_all(root: &Path) -> std::io::Result<()> {
-    let accounts = match std::fs::read_dir(root.join("projects")) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for account in accounts {
-        let dir = account?.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        for entry in std::fs::read_dir(&dir)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|extension| extension == "db") {
-                ProjectCache::remove(&path)?;
-            }
-        }
-        // A copy set aside at a layout upgrade holds this account's notes too, so it leaves with them (D120).
-        for entry in std::fs::read_dir(&dir)? {
-            let path = entry?.path();
-            if path
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().contains(".pre-v1-"))
-            {
-                std::fs::remove_file(&path)?;
-            }
-        }
-        let _ = std::fs::remove_dir(&dir);
-    }
-    Ok(())
-}
-
+/// Stop every sync and removal check. Their sign-in's epoch ends, so none of them opens a cache from now on.
 fn stop_all(syncs: &mut Syncs) {
+    syncs.removing.clear();
     for running in std::mem::take(&mut syncs.running).into_values() {
         unpublish(&running.locals.borrow());
+    }
+    if syncs.signed_in.take().is_some() {
+        syncs.epoch = gate::advance(|epoch| epoch);
     }
 }
 
@@ -186,15 +197,8 @@ fn relink(running: &Running, locals: &[String]) {
     *before = now;
 }
 
-fn start(
-    root: &Path,
-    account: &str,
-    credential: &str,
-    link: Link,
-    current_client: fn() -> Option<Client>,
-    cx: &mut App,
-) -> Running {
-    let cache = ProjectCache::path(root, account, &link.gateway_project);
+fn start(target: Target, link: Link, cx: &mut App) -> Running {
+    let cache = target.cache.clone();
     let locals = Rc::new(RefCell::new(
         link.local_projects.iter().cloned().collect::<BTreeSet<_>>(),
     ));
@@ -205,16 +209,10 @@ fn start(
     for local in locals.borrow().iter() {
         launch::set_project(local, first.clone());
     }
-    let target = Target {
-        project_id: link.gateway_project.clone(),
-        cache: cache.clone(),
-        credential: credential.to_owned(),
-    };
     let (heard, held) = (locals.clone(), state.clone());
     let name = link.name.clone();
     let engine = engine::start(
         target.clone(),
-        current_client,
         move |status, instance, _| {
             let next = after(status, instance, &cache, &name, held.borrow().clone());
             *held.borrow_mut() = next.clone();
@@ -279,23 +277,33 @@ mod tests {
         assert_eq!(after(Status::NoAccess, None, cache, "Atlas", ready), None);
     }
 
-    /// Judge item 4: a sign-out removes the caches every earlier account or organization left, not only the last.
-    #[test]
-    fn a_sign_out_removes_every_accounts_caches() {
-        let tmp = tempfile::tempdir().expect("temp dir");
-        let caches = [
-            ProjectCache::path(tmp.path(), "gw|person|org-a", "prj_1"),
-            ProjectCache::path(tmp.path(), "gw|person|org-b", "prj_2"),
-        ];
-        for path in &caches {
-            ProjectCache::open(path).expect("open");
+    /// A sign-in in a known account, which the test ends by hand.
+    struct Signed(&'static str, std::sync::atomic::AtomicBool);
+
+    impl SignIn for Signed {
+        fn account(&self) -> Option<String> {
+            Some(self.0.into())
         }
-        let mut aside = caches[0].as_os_str().to_owned();
-        aside.push(".pre-v1-1700000000");
-        std::fs::write(&aside, b"old layout").expect("set aside");
-        remove_all(tmp.path()).expect("remove");
-        assert!(caches.iter().all(|path| !path.exists()));
-        assert!(!Path::new(&aside).exists());
-        assert!(!ProjectCache::account_dir(tmp.path(), "gw|person|org-a").exists());
+
+        fn current(&self) -> bool {
+            self.1.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn client(&self) -> Option<Client> {
+            None
+        }
+    }
+
+    /// Judge item 1 (round 2): links read for Alice that arrive after Bob signed in are never synced under Bob's
+    /// sign-in, and an ended sign-in syncs nothing.
+    #[test]
+    fn links_sync_only_under_a_current_sign_in_to_their_own_account() {
+        let bob = Signed("bob", true.into());
+        assert_eq!(plan(true, Some("bob".into()), Some(&bob)), Plan::Sync("bob".into()));
+        assert_eq!(plan(true, Some("alice".into()), Some(&bob)), Plan::Stale);
+        assert_eq!(plan(false, Some("bob".into()), Some(&bob)), Plan::Stop);
+        assert_eq!(plan(true, None, Some(&bob)), Plan::Stop);
+        bob.1.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(plan(true, Some("bob".into()), Some(&bob)), Plan::Stop);
     }
 }

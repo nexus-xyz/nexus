@@ -14,6 +14,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::gateway_groups::GatewayGroups;
 use super::overlay::OverlaySlot;
@@ -21,10 +22,12 @@ use super::project_page::{PageEvent, ProjectPage, Tab, Target};
 use super::projects_mode::{Cloud, CloudLink};
 use super::{View, Workspace, inbox_view, team_presence};
 use crate::gateway::Account;
+use crate::gateway::account::AccountGateway;
 use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
 use crate::pages::bot_new::{NewBotEvent, NewBotForm};
+use crate::services::project_memory::engine::SignIn;
 use gpui_kit::*;
 
 /// The open New bot dialog and the window's hold on what it says (dropped with it).
@@ -670,12 +673,15 @@ impl Workspace {
             .org_scope
             .projects_mode
             .update(cx, |mode, _| mode.link(&self.projects, &picks, folder));
-        // Every call, not only on a change: a sign-in again to the same account restarts the syncs.
+        // Every call, not only on a change: a sign-in again to the same account restarts the syncs. The syncs run
+        // under this sign-in's account handle, and only for links read in the account recorded for it.
+        let sign_in = self
+            .account_gateway()
+            .map(|account| Arc::new(MemorySignIn(account)) as Arc<dyn SignIn>);
         let mode = self.org_scope.projects_mode.read(cx);
-        let signed_in = nexus_desktop_gateway::current_client().is_some();
         let current = mode
             .links()
-            .filter(|(scope, _)| signed_in && mode.scope() == Some(*scope) && mode.gateway_projects().is_some());
+            .filter(|(scope, _)| mode.scope() == Some(*scope) && mode.gateway_projects().is_some());
         let (account, memory) = match current {
             Some((scope, links)) => {
                 let listed = mode.gateway_projects();
@@ -694,7 +700,7 @@ impl Workspace {
             }
             None => (None, Vec::new()),
         };
-        crate::services::project_memory::linked::update(account, memory, nexus_desktop_gateway::current_client, cx);
+        crate::services::project_memory::linked::update(account, memory, sign_in, cx);
         let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
             return;
         };
@@ -839,3 +845,22 @@ impl Workspace {
 #[cfg(test)]
 #[path = "project_store_tests.rs"]
 mod project_store_tests;
+
+/// Project memory's syncs run under the account handle: it ends at a sign-out or another sign-in, and its account is
+/// the one the app recorded for this sign-in (`projects_mode::remembered`).
+struct MemorySignIn(AccountGateway);
+
+impl SignIn for MemorySignIn {
+    fn account(&self) -> Option<String> {
+        let marker = self.0.marker()?;
+        projects_mode::remembered(self.0.url(), &marker)
+    }
+
+    fn current(&self) -> bool {
+        self.0.current()
+    }
+
+    fn client(&self) -> Option<nexus_client::Client> {
+        self.0.live_client()
+    }
+}

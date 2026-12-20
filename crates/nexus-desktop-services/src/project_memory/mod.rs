@@ -8,17 +8,20 @@
 //!
 //! The pass talks to Gateway through [`Gateway`], so tests drive it against a fake.
 
+mod cleanup;
 mod client;
 pub mod engine;
 pub mod events;
+mod gate;
 pub mod linked;
 mod pass;
+mod removal;
 mod send;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-pub use pass::{Status, confirm_removed, sync_once};
+pub use pass::{Removal, Status, confirm_removed, sync_once};
 
 /// The verbs the memory routes take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

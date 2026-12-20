@@ -6,7 +6,7 @@ use futures::executor::block_on;
 use nexus_agent_memory::project::{Access, Draft, OpState, ProjectCache, SyncState};
 
 use super::fake_gateway::{Fake, PROJECT};
-use super::{Status, Verb, confirm_removed, sync_once};
+use super::{Removal, Status, Verb, confirm_removed, sync_once};
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -184,15 +184,40 @@ fn a_project_leaves_this_computer_only_when_gateway_confirms_it_is_gone() {
         let mut cache = ProjectCache::open(&path).expect("open");
         block_on(confirm_removed(&mut cache, gateway, PROJECT)).expect("confirm")
     };
-    // Still listed by its own route: nothing changes.
-    assert!(!confirm(&gateway));
+    // Still readable by its own route, or no answer that settles it: nothing changes.
+    assert_eq!(confirm(&gateway), Removal::Present);
+    gateway.with(|state| state.state_fails = 1);
+    assert_eq!(confirm(&gateway), Removal::Unsure);
     assert_eq!(shown(&path).len(), 2);
     gateway.with(|state| state.gone = true);
-    assert!(confirm(&gateway));
+    assert_eq!(confirm(&gateway), Removal::Confirmed);
     assert!(shown(&path).is_empty());
     let cache = ProjectCache::open(&path).expect("open");
     assert_eq!(cache.access().expect("access"), Access::None);
     assert_eq!(cache.pending().expect("pending"), 1);
+}
+
+/// Judge item 3 (round 2): a whole state with memory on and neither read nor write confirms a removal as a refusal
+/// does; a state that doesn't read proves nothing.
+#[test]
+fn a_removed_project_whose_state_takes_all_access_away_leaves_too() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Kept.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    let confirm = |gateway: &Fake| {
+        let mut cache = ProjectCache::open(&path).expect("open");
+        block_on(confirm_removed(&mut cache, gateway, PROJECT)).expect("confirm")
+    };
+    gateway.with(|state| state.state_answer = Some(serde_json::json!({"enabled": true, "access": {"read": false}})));
+    assert_eq!(confirm(&gateway), Removal::Unsure);
+    assert_eq!(shown(&path).len(), 1);
+    gateway.with(|state| {
+        state.state_answer = Some(serde_json::json!({"enabled": true, "access": {"read": false, "write": false}}));
+    });
+    assert_eq!(confirm(&gateway), Removal::Confirmed);
+    assert!(shown(&path).is_empty());
 }
 
 /// Judge item 7: a project purged while its memory is off. The state's new generation drops the notes' text at

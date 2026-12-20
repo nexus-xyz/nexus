@@ -177,25 +177,54 @@ fn generation_moved(cache: &mut ProjectCache, generation: i64) -> io::Result<Opt
     Ok(Some(cache.generation()? != before))
 }
 
+/// What a removed project's own state route said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// Gone or unreadable for this sign-in: the notes left this computer.
+    Confirmed,
+    /// Still there for this sign-in (readable, or its memory is off or not served): nothing changed.
+    Present,
+    /// No answer, a failure, or a state that doesn't read: nothing changed, ask again later.
+    Unsure,
+}
+
 /// A synced project left the app's list. Its notes leave this computer only when its own state route confirms it
-/// is gone or unreadable; any other answer, or none, changes nothing. The outbox stays either way. True when the
-/// notes were removed.
-pub async fn confirm_removed(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str) -> io::Result<bool> {
+/// is gone or unreadable: a refusal that says so, or a whole state with memory on and neither read nor write. The
+/// outbox stays either way.
+pub async fn confirm_removed(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str) -> io::Result<Removal> {
     let Some(reply) = get(gateway, routes::memory(project)).await else {
-        return Ok(false);
+        return Ok(Removal::Unsure);
     };
-    if reply.ok() {
-        return Ok(false);
-    }
-    match refusal(reply.status, &reply.body) {
-        Refusal::ReadForbidden | Refusal::ProjectGone => {
-            let local = cache.generation()?;
-            cache.set_access(local, Access::None)?;
-            refused(cache, &reply)?;
-            Ok(true)
+    let revoked = if reply.ok() {
+        match strict_access(&reply.body) {
+            None => return Ok(Removal::Unsure),
+            Some((enabled, read, write)) => enabled && !read && !write,
         }
-        _ => Ok(false),
+    } else {
+        match refusal(reply.status, &reply.body) {
+            Refusal::ReadForbidden | Refusal::ProjectGone => true,
+            Refusal::NotOn | Refusal::MemoryOff => false,
+            _ => return Ok(Removal::Unsure),
+        }
+    };
+    if !revoked {
+        return Ok(Removal::Present);
     }
+    let local = cache.generation()?;
+    cache.set_access(local, Access::None)?;
+    cache.purge_notes()?;
+    Ok(Removal::Confirmed)
+}
+
+/// `enabled`, `access.read` and `access.write` of a state answer, only when all three are there as booleans: the
+/// lenient [`read_state`] reads anything else as no access, which is no proof of removal.
+fn strict_access(body: &serde_json::Value) -> Option<(bool, bool, bool)> {
+    let access = body.get("access")?;
+    Some((
+        body.get("enabled")?.as_bool()?,
+        access.get("read")?.as_bool()?,
+        access.get("write")?.as_bool()?,
+    ))
 }
 
 /// A refused read or write that stops the pass.

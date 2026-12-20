@@ -37,6 +37,10 @@ pub struct State {
     pub not_served: bool,
     /// The project is gone for this sign-in (404 `project_not_found`).
     pub gone: bool,
+    /// The next this many calls fail (503).
+    pub state_fails: u32,
+    /// The state route answers this body instead of the state.
+    pub state_answer: Option<Value>,
 }
 
 pub struct Fake {
@@ -109,8 +113,18 @@ impl State {
         if self.not_served {
             return Ok(refused(404, "not_found", json!({})));
         }
+        if self.state_fails > 0 {
+            self.state_fails -= 1;
+            return Ok(refused(503, "unavailable", json!({})));
+        }
         if self.gone {
             return Ok(refused(404, "project_not_found", json!({})));
+        }
+        if call.verb == Verb::Get
+            && call.path == base
+            && let Some(body) = self.state_answer.clone()
+        {
+            return Ok(ok(body));
         }
         if call.verb == Verb::Get && call.path == base {
             let access = json!({"read": self.read, "write": self.write, "admin": false});
