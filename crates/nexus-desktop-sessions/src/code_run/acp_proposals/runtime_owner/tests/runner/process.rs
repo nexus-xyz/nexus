@@ -84,7 +84,7 @@ impl RunnerFixture {
         let admitted = adapter
             .admission(adapter.checked_installation().expect("read installation"))
             .expect("read the admitted owner");
-        let path = local_acp::profile_database(&adapter.dir).expect("resolve the validated registry");
+        let path = local_acp::profile_database().expect("resolve the validated registry");
         let mut profiles = Profiles::open(&path, &admitted.scope, admitted.owner, |_, _| values.clone())
             .expect("open the owner's profiles");
         let id = ProfileId::generate();
