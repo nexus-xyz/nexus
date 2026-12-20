@@ -39,6 +39,17 @@ export function isWireNote(value: unknown): value is WireNote {
   return isText(id) && id !== "" && isRevision(revision) && isText(title) && isText(body) && isText(updatedAt) && (tags === undefined || (Array.isArray(tags) && tags.every(isText)));
 }
 
+/** A time as Gateway writes it: ISO 8601 in UTC, such as `2026-12-19T12:00:00.000Z`. */
+const isTime = (value: unknown): value is string => isText(value) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/.test(value) && !Number.isNaN(Date.parse(value));
+/** Gateway's `Provenance`: who made a change, of a kind the contract names. */
+const isProvenance = (value: unknown): boolean => isObject(value) && isText(value.kind) && SOURCES.includes(value.kind);
+
+/** Gateway's whole `Tombstone`: the note, its project, its final revision, when and by whom it was deleted. */
+export function isTombstone(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  return isText(value.id) && value.id !== "" && isText(value.projectId) && value.projectId !== "" && isRevision(value.revision) && isTime(value.deletedAt) && isProvenance(value.deletedBy);
+}
+
 const isChange = (value: unknown): value is WireChange =>
   isObject(value) && ((value.op === "upsert" && isWireNote(value.note)) || (value.op === "delete" && isObject(value.tombstone) && isText(value.tombstone.id) && isRevision(value.tombstone.revision)));
 
@@ -152,13 +163,13 @@ export function writeResult(reply: MemoryReply, write: MemoryWrite): MemorySendR
     if (!isObject(data) || !isReceiptOf(data, write)) return noAnswer;
     const revision = data.revision as number;
     // A replay carries the receipt: the note, the project, the revision and whether the write was a delete.
+    // A create or edit whose note was deleted since never replays as a success: Gateway answers 409 `note_deleted`.
     if (data.replayed === true) {
-      if (typeof data.deleted !== "boolean") return noAnswer;
-      if (write.kind === "delete") return data.deleted ? settle({ kind: "deleted", revision }) : noAnswer;
-      return settle(data.deleted ? { kind: "refused", reason: "deleted", deletedAt: revision } : { kind: "landed", revision });
+      if (typeof data.deleted !== "boolean" || data.deleted !== (write.kind === "delete")) return noAnswer;
+      return settle(write.kind === "delete" ? { kind: "deleted", revision } : { kind: "landed", revision });
     }
     // A first delete answers the whole tombstone; a first create or edit the whole note.
-    if (write.kind === "delete") return isText(data.deletedAt) && data.deletedAt !== "" ? settle({ kind: "deleted", revision }) : noAnswer;
+    if (write.kind === "delete") return isTombstone(data) ? settle({ kind: "deleted", revision }) : noAnswer;
     return isWireNote(data) ? settle({ kind: "saved", note: noteFromWire(data) }) : noAnswer;
   }
   if (status === 412 && code === "version_mismatch") return "mismatch";

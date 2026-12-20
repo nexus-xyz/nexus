@@ -150,11 +150,14 @@ describe("a snapshot the copy cannot install", () => {
 
 describe("a write receipt the copy cannot settle", () => {
   it("settles nothing on a receipt that is incomplete or names another note, project or revision", async () => {
-    const tombstone = { id: "n1", projectId: "prj_1", revision: 4, deletedAt: "2026-12-19T12:00:00.000Z" };
+    const tombstone = { id: "n1", projectId: "prj_1", revision: 4, deletedAt: "2026-12-19T12:00:00.000Z", deletedBy: { kind: "human", userId: "usr_1" } };
     const replay = { id: "n1", projectId: "prj_1", revision: 4, deleted: true, replayed: true };
     const bad: Reply[] = [
       { status: 200, body: { revision: 4 } },
       { status: 200, body: { ...tombstone, deletedAt: undefined } },
+      { status: 200, body: { ...tombstone, deletedAt: "x" } },
+      { status: 200, body: { ...tombstone, deletedBy: undefined } },
+      { status: 200, body: { ...tombstone, deletedBy: { kind: "robot" } } },
       { status: 200, body: { ...tombstone, id: "n2" } },
       { status: 200, body: { ...tombstone, projectId: "prj_2" } },
       { status: 200, body: { ...tombstone, revision: 3 } },
@@ -162,10 +165,14 @@ describe("a write receipt the copy cannot settle", () => {
       { status: 200, body: { ...replay, deleted: false } },
       { status: 200, body: { ...replay, projectId: "prj_2" } },
     ];
-    const { memory } = gateway({ [`DELETE ${P}/notes/n1`]: [...bad, { status: 200, body: tombstone }], [`PUT ${P}/notes/n1`]: [{ status: 200, body: { ...replay, id: "n9", deleted: false } }] });
+    const { memory } = gateway({
+      [`DELETE ${P}/notes/n1`]: [...bad, { status: 200, body: tombstone }],
+      // Another note's replay, and an edit replayed as deleted (Gateway answers that with 409 note_deleted instead).
+      [`PUT ${P}/notes/n1`]: [{ status: 200, body: { ...replay, id: "n9", deleted: false } }, { status: 200, body: replay }],
+    });
     for (let i = 0; i < bad.length; i++) expect(await memory.send("prj_1", del)).toEqual({ kind: "scope", scope: "retry" });
     expect(await memory.send("prj_1", del)).toEqual({ kind: "settle", outcome: { kind: "deleted", revision: 4 } });
-    expect(await memory.send("prj_1", edit)).toEqual({ kind: "scope", scope: "retry" });
+    for (let i = 0; i < 2; i++) expect(await memory.send("prj_1", edit)).toEqual({ kind: "scope", scope: "retry" });
   });
 });
 
@@ -200,6 +207,18 @@ describe("project memory reads", () => {
     const off = (generation: number): Reply => ({ status: 200, body: { enabled: false, memberWrite: false, generation, version: 1, access: { read: true, write: true, admin: false } } });
     const { memory } = gateway({ [`GET ${P}`]: [off(3)] });
     expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "paused", generation: 3 });
+  });
+
+  it("names the generation its state read saw before it asks for any snapshot page", async () => {
+    const { memory, seen } = gateway({
+      [`GET ${P}`]: [state(3)],
+      [`GET ${P}/snapshot?limit=200`]: [{ status: 200, body: { notes: [], generation: 3, cursor: "H", nextPageToken: null } }],
+      [`GET ${P}/changes?cursor=H&limit=200`]: [{ status: 200, body: { changes: [], generation: 3, cursor: "H", hasMore: false } }],
+    });
+    const heard: [number, number][] = [];
+    await memory.reset("prj_1", undefined, (generation) => heard.push([generation, seen.length]));
+    // Heard after the state read alone: a stalled snapshot cannot hold back the forgetting of a purge.
+    expect(heard).toEqual([[3, 1]]);
   });
 
   it("asks for a reset when the cursor expired or the generation moved between pages, and names a purge", async () => {
