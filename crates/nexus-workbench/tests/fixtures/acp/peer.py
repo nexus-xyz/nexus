@@ -31,7 +31,8 @@ def write_output(text):
 
 
 def send(**message):
-    write_output(json.dumps(dict(jsonrpc="2.0", **message)) + "\n")
+    with OUTPUT_LOCK:
+        print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
 
 
 def final_frame(**message):
@@ -228,12 +229,20 @@ def run(load):
 
 def flood(session):
     update = dict(sessionId=session, update=dict(sessionUpdate="usage_update", used=12, size=1024))
-    line = json.dumps(dict(jsonrpc="2.0", method="session/update", params=update)) + "\n"
+    line = json.dumps(dict(jsonrpc="2.0", method="session/update", params=update)).encode() + b"\n"
     batch = line * 16
-    write_output(batch)
+
+    def write_batch():
+        with OUTPUT_LOCK:
+            remaining = memoryview(batch)
+            while remaining:
+                written = os.write(sys.stdout.fileno(), remaining)
+                remaining = remaining[written:]
+
+    write_batch()
     trace(flood_started=True)
     while True:
-        write_output(batch)
+        write_batch()
 
 
 def memory_request(server, method, params):
