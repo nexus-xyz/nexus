@@ -1,6 +1,6 @@
 //! The desktop app's own background service on every system, Windows too: started as the app starts it
 //! (nexus-remote's `LocalService`, here with `nexus-host local`), reached through a `Remote` (over its Unix socket, or
-//! on Windows its loopback port and token), reached again after a dropped connection, and stopped as the app stops
+//! on Windows its named pipe, with its token), reached again after a dropped connection, and stopped as the app stops
 //! it (SIGTERM, or `host_stop` on Windows). No agent and no network: tests/local.rs runs the full service on Unix.
 
 use std::path::{Path, PathBuf};
@@ -66,19 +66,20 @@ impl Drop for StopService {
     }
 }
 
-/// A connection of its own to the service, as the `nexus` CLI opens one: its socket, or on Windows its loopback port.
+/// A connection of its own to the service, as the `nexus` CLI opens one: its socket, or on Windows its named pipe
+/// (and no loopback port).
 async fn cli_stream(local: &LocalService) -> Box<dyn nexus_remote::Duplex> {
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(&local.socket)
         .await
         .expect("the socket");
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     let stream = {
-        let port = std::fs::read_to_string(local.data.join("run").join("host.port")).expect("the port file");
-        let port: u16 = port.trim().parse().expect("a port");
-        tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .expect("the port")
+        let run = local.data.join("run");
+        assert!(!run.join("host.port").exists(), "no loopback port");
+        let name = std::fs::read_to_string(run.join("host.pipe")).expect("the pipe file");
+        assert!(name.starts_with(r"\\.\pipe\nexus-host-"), "{name}");
+        nexus_host::client::open_pipe(name.trim()).await.expect("the pipe")
     };
     Box::new(stream)
 }
@@ -113,6 +114,9 @@ async fn the_app_starts_reaches_and_stops_its_service() {
     let app = Remote::start(Arc::new(local.clone()), Arc::new(Statuses(tx)), fast);
     connected(&mut statuses).await;
     assert!(local.is_running());
+    // Its process id, for a force stop on Windows.
+    let pid = local.data.join("run").join("host.pid");
+    assert!(std::fs::read_to_string(&pid).is_ok_and(|pid| pid.trim().parse::<u32>().is_ok()));
     let status = app.call("host_status", Value::Null).await;
     assert!(status.is_ok(), "{status:?}");
 
@@ -139,6 +143,7 @@ async fn the_app_starts_reaches_and_stops_its_service() {
     app.close();
     assert_eq!(local.stop().await, Ok(true));
     assert!(!local.is_running());
+    assert!(!pid.exists(), "a clean exit removes its pid file");
     let store = nexus_workbench::owner::StoreOwner::take(&local.data);
     assert!(store.is_ok(), "the service let go of the store");
     drop(store);

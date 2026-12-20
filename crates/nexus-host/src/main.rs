@@ -477,7 +477,7 @@ async fn proxy() -> Result<(), String> {
             .map_err(|e| format!("Could not reach the Nexus host: {e}"))?;
         tokio::io::copy_bidirectional(&mut stdio, &mut stream).await
     } else {
-        let mut stream = nexus_host::client::open_socket(&paths.socket())
+        let mut stream = nexus_host::client::open_socket(&paths)
             .await
             .map_err(|e| format!("Could not reach the Nexus host: {e}"))?;
         tokio::io::copy_bidirectional(&mut stdio, &mut stream).await
@@ -598,7 +598,7 @@ async fn live_status(paths: &Paths) -> Result<Value, String> {
         let mut connection = nexus_host::client::connect(stream, token).await?;
         connection.call("host_status", Value::Null).await.0
     } else {
-        let stream = nexus_host::client::open_socket(&paths.socket())
+        let stream = nexus_host::client::open_socket(paths)
             .await
             .map_err(|e| e.to_string())?;
         let mut connection = nexus_host::client::connect(stream, token).await?;

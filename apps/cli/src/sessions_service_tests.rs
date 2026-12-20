@@ -59,7 +59,57 @@ fn listen(place: &Place) -> impl FnMut() -> Stream + Send + use<> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind a loopback port");
     let port = listener.local_addr().expect("port").port();
     std::fs::write(place.data.join("run").join("host.port"), format!("{port}\n")).expect("port file");
-    move || listener.accept().expect("accept").0
+    move || -> Stream { Box::new(listener.accept().expect("accept").0) }
+}
+
+/// On Windows the CLI opens the service's named pipe, as `run/host.pipe` names it, and says hello with the token.
+#[cfg(not(unix))]
+#[test]
+fn on_windows_the_cli_reaches_the_service_over_its_named_pipe() {
+    use futures::{SinkExt as _, StreamExt as _};
+    let dir = std::env::temp_dir().join(format!("nexus-cli-pipe-{}", uuid::Uuid::new_v4().simple()));
+    let place = Place {
+        data: dir.clone(),
+        socket: dir.join("unused.sock"),
+    };
+    std::fs::create_dir_all(place.data.join("run")).expect("run folder");
+    std::fs::write(place.data.join("token"), TOKEN).expect("token");
+    let name = format!(r"\\.\pipe\nexus-cli-test-{}", uuid::Uuid::new_v4().simple());
+    std::fs::write(place.data.join("run").join("host.pipe"), format!("{name}\n")).expect("pipe file");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let server = runtime.block_on(async {
+        tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .expect("the pipe")
+    });
+    let service = std::thread::spawn(move || {
+        runtime.block_on(async move {
+            server.connect().await.expect("a client");
+            let mut ws = tokio_tungstenite::accept_async(server).await.expect("upgrade");
+            async fn next<S: futures::Stream<Item = tungstenite::Result<Message>> + Unpin>(ws: &mut S) -> Value {
+                loop {
+                    if let Some(Ok(Message::Text(text))) = ws.next().await {
+                        return serde_json::from_str(text.as_str()).expect("JSON");
+                    }
+                }
+            }
+            assert_eq!(next(&mut ws).await["hello"]["token"], TOKEN);
+            let hello = json!({"hello": {"version": "test", "protocol": nexus_workbench::api::PROTOCOL}});
+            ws.send(Message::text(hello.to_string())).await.expect("hello");
+            let request = next(&mut ws).await;
+            let reply = json!({"id": request["id"], "ok": {"sessions": [], "name": request["args"]["name"]}});
+            ws.send(Message::text(reply.to_string())).await.expect("reply");
+            while ws.next().await.is_some_and(|read| read.is_ok()) {}
+        });
+    });
+    let answer = place.call("list_sessions", &json!({}), Duration::from_secs(20));
+    assert_eq!(answer, Ok(json!({"sessions": [], "name": "list_sessions"})));
+    service.join().expect("the stand-in service");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn json_of(socket: &mut tungstenite::WebSocket<Stream>) -> Value {

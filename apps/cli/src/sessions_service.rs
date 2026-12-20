@@ -1,7 +1,8 @@
 //! `nexus sessions` while Nexus for desktop is closed: the app's own background service (nexus-host's `local` mode,
 //! `nexus-desktop-gpui service`) runs the same sessions tools (`host_sessions_tool`, nexus-desktop-sessions'
 //! `outside::service_tool`). The CLI reaches it as the app does (nexus-remote's `local` module): its WebSocket on its
-//! Unix socket, or on Windows the loopback port in `run/host.port`, with the token in the app's data folder in the
+//! Unix socket, or on Windows the named pipe in `run/host.pipe` (an older service's loopback port in `run/host.port`),
+//! with the token in the app's data folder in the
 //! hello. Reading that token is the CLI's access: only this person's account can, so no consent prompt asks.
 //!
 //! With no service running, the CLI starts one from the installed app's binary, as the app starts it.
@@ -25,8 +26,14 @@ const IDLE_EXIT_SECS: u64 = 15 * 60;
 
 #[cfg(unix)]
 type Stream = std::os::unix::net::UnixStream;
+/// The service's named pipe (a file here), or an older service's loopback port.
 #[cfg(not(unix))]
-type Stream = std::net::TcpStream;
+type Stream = Box<dyn Duplex>;
+
+#[cfg(not(unix))]
+pub(crate) trait Duplex: std::io::Read + std::io::Write + Send {}
+#[cfg(not(unix))]
+impl<T: std::io::Read + std::io::Write + Send> Duplex for T {}
 
 /// How `nexus sessions` reaches the sessions.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,8 +111,15 @@ impl Place {
         if cfg!(unix) {
             self.socket.exists()
         } else {
-            self.port().is_some()
+            self.pipe().is_some() || self.port().is_some()
         }
+    }
+
+    /// The service's named pipe on Windows (nexus-host's `run/host.pipe`).
+    fn pipe(&self) -> Option<String> {
+        let name = std::fs::read_to_string(self.run("host.pipe")).ok()?;
+        let name = name.trim();
+        name.starts_with(r"\\.\pipe\").then(|| name.to_string())
     }
 
     fn port(&self) -> Option<u16> {
@@ -122,12 +136,33 @@ impl Place {
         Stream::connect(&self.socket)
     }
 
+    /// Its named pipe, opened as a file: identification only, so the service cannot act as this person. An older
+    /// service wrote only its loopback port.
     #[cfg(not(unix))]
     fn connect(&self) -> std::io::Result<Stream> {
-        let port = self
-            .port()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no port file"))?;
-        Stream::connect(("127.0.0.1", port))
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+        const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+        const PIPE_BUSY: i32 = 231;
+        let Some(name) = self.pipe() else {
+            let port = self
+                .port()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no pipe or port file"))?;
+            return Ok(Box::new(std::net::TcpStream::connect(("127.0.0.1", port))?));
+        };
+        let mut tries = 0;
+        loop {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+                .open(&name)
+            {
+                Err(error) if error.raw_os_error() == Some(PIPE_BUSY) && tries < 50 => tries += 1,
+                opened => return Ok(Box::new(opened?)),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Starts the service from the app's binary `program`, as the app does (nexus-remote's `LocalService::spawn`):
@@ -169,15 +204,36 @@ impl Place {
     }
 
     /// Runs sessions tool `name` on the service: its structured answer, or its error. `wait` bounds the whole call.
+    #[cfg(unix)]
     pub fn call(&self, name: &str, arguments: &Value, wait: Duration) -> Result<Value, String> {
+        self.call_on(name, arguments, wait)
+    }
+
+    /// A pipe opened as a file takes no timeouts: the call runs on a thread of its own, given up on after `wait`.
+    #[cfg(not(unix))]
+    pub fn call(&self, name: &str, arguments: &Value, wait: Duration) -> Result<Value, String> {
+        let (place, name, arguments) = (self.clone(), name.to_string(), arguments.clone());
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(place.call_on(&name, &arguments, wait));
+        });
+        answered
+            .recv_timeout(wait)
+            .unwrap_or_else(|_| Err("Nexus for desktop's background service did not answer in time.".into()))
+    }
+
+    fn call_on(&self, name: &str, arguments: &Value, wait: Duration) -> Result<Value, String> {
         let deadline = Instant::now() + wait;
         let token = self
             .token()
             .ok_or("Nexus for desktop's background service has no token yet.")?;
         let unreachable = |e: String| format!("Could not reach Nexus for desktop's background service: {e}");
         let stream = self.connect().map_err(|e| unreachable(e.to_string()))?;
-        let _ = stream.set_read_timeout(Some(wait));
-        let _ = stream.set_write_timeout(Some(wait.min(Duration::from_secs(5))));
+        #[cfg(unix)]
+        {
+            let _ = stream.set_read_timeout(Some(wait));
+            let _ = stream.set_write_timeout(Some(wait.min(Duration::from_secs(5))));
+        }
         let (mut socket, _) =
             tungstenite::client::client("ws://localhost/", stream).map_err(|e| unreachable(e.to_string()))?;
         let protocol = nexus_workbench::api::PROTOCOL;

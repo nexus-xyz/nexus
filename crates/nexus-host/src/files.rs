@@ -9,8 +9,8 @@
 //! - `mcp-servers.json`: on a server or a cloud machine, Settings' MCP servers as the app last handed them
 //!   ([`crate::saved_mcp`]).
 //! - `native-sessions.json`: on a server, the native sessions Gateway started here, by thread ([`crate::session_runner`]).
-//! - `run/host.sock`: the WebSocket; `run/host.port` when it listens on a loopback port instead; `run/host.lock`: one
-//!   host per person. The desktop app's own background service ([`crate::local`]) puts its socket elsewhere
+//! - `run/host.sock`: the WebSocket; `run/host.port` when it listens on a loopback port instead; `run/host.pipe` on
+//!   Windows, the named pipe's name; `run/host.pid`: its process id; `run/host.lock`: one host per person. The desktop app's own background service ([`crate::local`]) puts its socket elsewhere
 //!   ([`Paths::socket_at`]).
 
 use std::fs::File;
@@ -122,6 +122,16 @@ impl Paths {
 
     pub fn port(&self) -> PathBuf {
         self.run().join("host.port")
+    }
+
+    /// On Windows, the named pipe's name ([`pipe_name`]): where clients find the host.
+    pub fn pipe(&self) -> PathBuf {
+        self.run().join("host.pipe")
+    }
+
+    /// The running host's process id ([`PidFile`]). Windows keeps the lock unreadable while it is held.
+    pub fn pid(&self) -> PathBuf {
+        self.run().join("host.pid")
     }
 
     pub fn lock(&self) -> PathBuf {
@@ -289,6 +299,41 @@ pub fn token(path: &Path) -> Result<String> {
     Ok(token)
 }
 
+/// The host's named pipe on Windows: one per person and data folder (a hash of both, so two people or two folders
+/// never share one), and a random `nonce` a start, so no one can create the name before the host does. Written to
+/// [`Paths::pipe`] for clients.
+pub fn pipe_name(dir: &Path, user: &str, nonce: &str) -> String {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    // Windows paths and account names are case-insensitive.
+    let key = format!("{}\0{}", user.to_lowercase(), dir.to_string_lossy().to_lowercase());
+    let hash = nexus_workbench::orchestra::grant::sha256_hex(&key);
+    format!(r"\\.\pipe\nexus-host-{}-{nonce}", &hash[..16])
+}
+
+/// The pipe name in [`Paths::pipe`]; None when there is none.
+pub fn read_pipe_name(path: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(path).ok()?;
+    let name = name.trim();
+    name.starts_with(r"\\.\pipe\").then(|| name.to_string())
+}
+
+/// [`Paths::pid`], written once the host holds its lock and removed when it lets go: the app's force stop on Windows
+/// reads it, as Unix reads the lock.
+pub struct PidFile(PathBuf);
+
+impl PidFile {
+    pub fn write(path: &Path) -> Result<PidFile> {
+        save_private(path, &format!("{}\n", std::process::id()))?;
+        Ok(PidFile(path.to_path_buf()))
+    }
+}
+
+impl Drop for PidFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// The socket's token is made and checked as the agents' MCP grants are.
 pub use nexus_workbench::orchestra::grant::{new_token, same_token};
 
@@ -449,6 +494,46 @@ mod tests {
             "a read leaves the file as it was"
         );
         assert!(changed_credentials(&path, "nx_current_machine_token").is_none());
+        let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    #[test]
+    fn a_pipe_name_is_per_person_and_folder() {
+        let paths = temp("pipe");
+        paths.create().unwrap_or_else(|e| panic!("{e}"));
+        let other = temp("pipe-other");
+        other.create().unwrap_or_else(|e| panic!("{e}"));
+        let name = pipe_name(&paths.dir, "ana", "n1");
+        assert!(
+            name.starts_with(r"\\.\pipe\nexus-host-") && name.ends_with("-n1"),
+            "{name}"
+        );
+        // The same folder (in any case) and person: the same hash.
+        let upper = PathBuf::from(paths.dir.to_string_lossy().to_uppercase());
+        let same = if cfg!(windows) { &upper } else { &paths.dir };
+        assert_eq!(pipe_name(same, "ANA", "n1"), name);
+        assert_ne!(pipe_name(&paths.dir, "bo", "n1"), name);
+        assert_ne!(pipe_name(&other.dir, "ana", "n1"), name);
+        assert_ne!(pipe_name(&paths.dir, "ana", "n2"), name);
+        // Clients read it back; anything but a pipe name is no name.
+        assert_eq!(read_pipe_name(&paths.pipe()), None);
+        save_private(&paths.pipe(), &format!("{name}\n")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read_pipe_name(&paths.pipe()), Some(name));
+        save_private(&paths.pipe(), "C:\\elsewhere\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read_pipe_name(&paths.pipe()), None);
+        let _ = std::fs::remove_dir_all(&paths.dir);
+        let _ = std::fs::remove_dir_all(&other.dir);
+    }
+
+    #[test]
+    fn the_pid_file_says_this_process_until_dropped() {
+        let paths = temp("pid");
+        paths.create().unwrap_or_else(|e| panic!("{e}"));
+        let pid = PidFile::write(&paths.pid()).unwrap_or_else(|e| panic!("{e}"));
+        let read = std::fs::read_to_string(paths.pid()).unwrap_or_default();
+        assert_eq!(read.trim().parse::<u32>().ok(), Some(std::process::id()));
+        drop(pid);
+        assert!(!paths.pid().exists());
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 

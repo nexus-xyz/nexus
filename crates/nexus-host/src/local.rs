@@ -1,7 +1,7 @@
 //! The desktop app's own background service: the same host as on a server, run on this computer so Code
 //! sessions keep running when the app quits or crashes. The app starts it detached (`nexus-desktop service …`, or
 //! `nexus-host local …` in the tests) and reaches it as it reaches a server's host, through nexus-remote's `local`
-//! module, over a Unix socket only this person can open (a loopback port on Windows), with the token in the
+//! module, over a Unix socket only this person can open (a named pipe on Windows), with the token in the
 //! service's folder.
 //!
 //! What differs from a server:
@@ -15,8 +15,9 @@
 //! - Its agents get the built-in Nexus server, as the app's own do: the app's binary ([`Options::app_program`]) and
 //!   the app's socket, which the service serves and passes on to the app ([`crate::app_relay`]).
 //!
-//! On Windows, which has no Unix socket here and no signals, it listens on a free loopback port written to
-//! `run/host.port` (every connection still needs the token), and the app stops it with a `host_stop` request.
+//! On Windows, which has no Unix socket here and no signals, it listens on a named pipe whose name it writes to
+//! `run/host.pipe` (every connection still needs the token), and the app stops it with a `host_stop` request, or ends
+//! the process in `run/host.pid` when that does not stop it.
 //!
 //! On stop (SIGTERM or `host_stop` from the app, or the idle exit) it stops every agent as quitting the app does: their
 //! whole process groups, so their MCP servers and shells end with them. A hangup is ignored: the service has no
