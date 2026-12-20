@@ -150,6 +150,14 @@ impl Harness for Codex {
         self.provider_model_id(id)
     }
 
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
+    }
+
     fn answers_asks(&self) -> bool {
         false
     }

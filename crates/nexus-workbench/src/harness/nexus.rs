@@ -103,6 +103,14 @@ impl Harness for Nexus {
     }
 
     /// Nexus's own agent asks the workbench, which answers in Auto and Full access. Its asks are Nexus's own tools'.
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
+    }
+
     fn answers_asks(&self) -> bool {
         true
     }

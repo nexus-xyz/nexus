@@ -93,6 +93,14 @@ impl Harness for Acp {
         id.to_string()
     }
 
+    fn reads_model_catalog(&self) -> bool {
+        false
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        false
+    }
+
     fn answers_asks(&self) -> bool {
         false
     }

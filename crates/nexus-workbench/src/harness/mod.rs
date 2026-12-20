@@ -315,6 +315,10 @@ pub trait Harness: Sync {
     fn fault_component(&self) -> &'static str;
     /// A policy id (`openai/gpt-6.1-terra`) as the agent names the model (`gpt-6.1-terra`).
     fn native_model(&self, id: &str) -> String;
+    /// Whether the machine supplies installed model information for this harness.
+    fn reads_model_catalog(&self) -> bool;
+    /// Whether Gateway's model policy can handle choices for this harness.
+    fn uses_gateway_model_policy(&self) -> bool;
     /// Whether the workbench may answer this agent's permission asks, in a mode that runs tools unasked
     /// ([`crate::driver::answers_ask`]). A coding agent maps each mode to its own setting, so an ask that still comes
     /// is the person's.
