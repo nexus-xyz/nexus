@@ -43,7 +43,10 @@ impl ExecutionAuthority {
         self.epoch.load(std::sync::atomic::Ordering::SeqCst) == self.expected
     }
     pub(crate) fn same_read(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.epoch, &other.epoch) && self.expected == other.expected
+        self.same_source(other) && self.expected == other.expected
+    }
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.epoch, &other.epoch)
     }
     pub fn matches(&self, epoch: &std::sync::Arc<std::sync::atomic::AtomicU64>) -> bool {
         std::sync::Arc::ptr_eq(&self.epoch, epoch) && self.current()

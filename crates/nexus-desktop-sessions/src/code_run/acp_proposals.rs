@@ -96,14 +96,14 @@ impl Control {
 
     fn replace_account(&mut self, account: Option<AccountBinding>) {
         if let Some((current, next)) = self.account.as_mut().zip(account.as_ref())
-            && current.execution.current()
-            && next.execution.current()
             && current.scope == next.scope
             && current.user == next.user
             && current.organization == next.organization
-            && current.composer_account.same_sign_in(&next.composer_account)
+            && (current.composer_account.same_sign_in(&next.composer_account)
+                || current.composer_account.same_sign_in_source(&next.composer_account))
         {
             current.execution = next.execution.clone();
+            current.composer_account = next.composer_account.clone();
             return;
         }
         self.reset_account(account);
@@ -153,7 +153,8 @@ impl Adapter {
         if matches!(
             control.runtime,
             runtime_owner::Admission::Updating | runtime_owner::Admission::Closed
-        ) {
+        ) || account.as_ref().is_some_and(|account| !account.current())
+        {
             return None;
         }
         let old = control.epoch;
@@ -250,7 +251,8 @@ impl Adapter {
 
     fn checked_review(&self, surface: Uuid, review: &AcpProposalReview) -> Result<(), &'static str> {
         let authority = self.surface_authority(surface)?;
-        if review.surface != surface
+        if !review.execution.current()
+            || review.surface != surface
             || !review.authority.same_epoch(&authority)
             || self.live_pending(&authority)?.0 != review.review.ticket()
         {
@@ -297,12 +299,17 @@ impl Adapter {
     }
 
     fn surface_authority(&self, surface: Uuid) -> Result<Authority, &'static str> {
+        self.surface_execution(surface).map(|(authority, _)| authority)
+    }
+
+    fn surface_execution(&self, surface: Uuid) -> Result<(Authority, ExecutionAuthority), &'static str> {
         let authority = self.checked_authority()?;
         let control = self.control.lock().map_err(|_| UNAVAILABLE)?;
         let (current, active) = control.current().ok_or(UNAVAILABLE)?;
-        (active.id == surface && current.same_epoch(&authority))
-            .then_some(authority)
-            .ok_or(STALE)
+        if active.id != surface || !current.same_epoch(&authority) {
+            return Err(STALE);
+        }
+        Ok((authority, control.account.as_ref().ok_or(STALE)?.execution.clone()))
     }
 }
 
@@ -446,6 +453,7 @@ fn notify_pending(outcome: Outcome, signal: &Signal) -> Outcome {
 #[derive(Clone)]
 pub struct AcpProposalReview {
     authority: Authority,
+    execution: ExecutionAuthority,
     surface: Uuid,
     review: Arc<ProposalReview>,
 }
@@ -498,11 +506,12 @@ impl AcpProposalSurface {
 
     pub async fn review_pending(&self) -> Result<AcpProposalReview, String> {
         self.work(|adapter, surface| {
-            let authority = adapter.surface_authority(surface)?;
+            let (authority, execution) = adapter.surface_execution(surface)?;
             let (ticket, _) = adapter.live_pending(&authority)?;
             let review = adapter.resolve_review(&authority, surface, ticket)?;
             let review = AcpProposalReview {
                 authority,
+                execution,
                 surface,
                 review: Arc::new(review),
             };
@@ -558,15 +567,22 @@ impl CodeRunner {
             return;
         };
         // Verify the execution epoch against the backend that owns this account handle.
-        let accepted = accepted.filter(|(execution, account)| account.execution_window(execution).is_some());
+        let verified = accepted
+            .as_ref()
+            .is_some_and(|(execution, account)| account.execution_window(execution).is_some());
         {
             let Ok(sign_in) = self.host.sign_in.read() else { return };
             let Ok(scope) = self.host.scope.read() else { return };
+            if accepted
+                .as_ref()
+                .is_some_and(|(execution, account)| !execution.current() || !account.current())
+            {
+                return;
+            }
             let binding = || {
                 let expected = format!("{gateway}|{}", account.org);
-                let (execution, composer_account) = accepted.filter(|(execution, composer_account)| {
-                    execution.current()
-                        && composer_account.current()
+                let (execution, composer_account) = accepted.filter(|(_, composer_account)| {
+                    verified
                         && composer_account.url() == gateway
                         && account.personal
                         && sign_in.gateway == gateway

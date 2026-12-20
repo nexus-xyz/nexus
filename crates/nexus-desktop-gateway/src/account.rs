@@ -111,6 +111,14 @@ impl AccountGateway {
         self.backend.url()
     }
 
+    /// Compare the sign-in source across credential changes after the caller verifies the account identity.
+    pub fn same_sign_in_source(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.backend, &other.backend)
+            && matches!((&self.credential, &other.credential),
+                (AccountCredential::SignedIn(old), AccountCredential::SignedIn(new))
+                    if old.same_source(new))
+    }
+
     pub fn site_url(&self) -> String {
         self.backend.site_url()
     }

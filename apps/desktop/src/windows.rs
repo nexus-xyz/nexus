@@ -1160,7 +1160,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
             match retention::identity_event(event) {
                 IdentityEvent::SignedIn => {
                     // Gateway replaces the credential before it sends SignedIn.
-                    cx.update(acp_review::revoke_stale);
+                    cx.update(acp_review::credentials_changed);
                     access.accept_sign_in();
                     let Some(account) = access.account() else { continue };
                     signed_in = true;
@@ -1188,7 +1188,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                     account.load_account();
                 }
                 IdentityEvent::SignedOut => {
-                    cx.update(acp_review::revoke_stale);
+                    cx.update(acp_review::signed_out);
                     let was_signed_in = std::mem::take(&mut signed_in);
                     if gateway.marker().is_none() {
                         crate::workspace::gateway_access::clear_workspace_services();

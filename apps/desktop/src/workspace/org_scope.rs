@@ -21,6 +21,7 @@ use super::overlay::OverlaySlot;
 use super::project_page::{PageEvent, ProjectPage, Tab, Target};
 use super::projects_mode::{Cloud, CloudLink};
 use super::{View, Workspace, inbox_view, team_presence};
+use crate::backend::ExecutionAuthority;
 use crate::gateway::Account;
 use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
@@ -63,6 +64,7 @@ impl NewBotOpen {
 pub(super) struct OrgScope {
     /// Who is signed in and in which organization (`GET /v1/tenants/me`).
     account: Option<Account>,
+    account_authority: Option<ExecutionAuthority>,
     /// This window has had an account before: a later sign-in (another Gateway or organization) may open the last
     /// place again, as a launch's first window does ([`last_place::landing`]).
     had_account: bool,
@@ -104,10 +106,11 @@ impl OrgScope {
 
     /// The account was read. Another organization than the one shown sends `Changed`; the same one only takes the
     /// new read (a name or a role may have changed).
-    pub(super) fn enter(&mut self, account: Account, cx: &mut Context<Self>) {
+    pub(super) fn enter(&mut self, account: Account, authority: Option<ExecutionAuthority>, cx: &mut Context<Self>) {
         let from = self.account.as_ref().map(|before| before.org.clone());
         let to = account.org.clone();
         self.account = Some(account);
+        self.account_authority = authority;
         if from.as_deref() != Some(to.as_str()) {
             cx.emit(OrgScopeEvent::Changed { from, to });
         }
@@ -123,6 +126,7 @@ impl OrgScope {
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.forget_pays(cx);
         let from = self.account.take().map(|account| account.org);
+        self.account_authority = None;
         cx.emit(OrgScopeEvent::Left { from });
         cx.notify();
     }
@@ -185,6 +189,14 @@ impl OrgWindow {
         self.entity.read(cx).account()
     }
 
+    pub(super) fn verified_account<'a>(&self, cx: &'a App) -> Option<(&'a Account, &'a ExecutionAuthority)> {
+        let scope = self.entity.read(cx);
+        Some((
+            scope.account()?,
+            scope.account_authority.as_ref().filter(|proof| proof.current())?,
+        ))
+    }
+
     pub(super) fn had_account(&self, cx: &App) -> bool {
         self.entity.read(cx).had_account()
     }
@@ -194,6 +206,7 @@ impl OrgWindow {
     pub(super) fn put_account(&self, account: Option<Account>, cx: &mut App) {
         self.entity.update(cx, |scope, cx| {
             scope.account = account;
+            scope.account_authority = None;
             cx.notify();
         });
     }

@@ -66,6 +66,10 @@ impl Registry {
         Prepared {
             profiles: Mutex::new(Some(profiles)),
             review,
+            execution: ExecutionAuthority::from_read(
+                self.fixture.read.clone(),
+                self.fixture.read.load(Ordering::SeqCst),
+            ),
         }
     }
 
@@ -78,6 +82,29 @@ impl Registry {
 }
 
 use nexus_workbench::acp_profile::Profiles;
+
+#[test]
+fn a_pending_proposal_requires_a_fresh_review_after_token_refresh() {
+    let r = Registry::new(fixture_run("session", "run", |_| true));
+    let old = r.prepare();
+    let adapter = &r.fixture.adapter;
+    r.fixture.read.fetch_add(1, Ordering::SeqCst);
+    assert!(adapter.surface_authority(r.surface).is_err());
+    assert!(matches!(
+        adapter.commit(r.surface, &r.authority, &old),
+        Err(AcpProposalSaveError::Stale)
+    ));
+    assert_eq!(r.rows(), 0);
+
+    r.fixture.account("a");
+    assert!(matches!(
+        adapter.commit(r.surface, &r.authority, &old),
+        Err(AcpProposalSaveError::Stale)
+    ));
+    assert!(adapter.commit(r.surface, &r.authority, &r.prepare()).is_ok());
+    assert_eq!(r.rows(), 1);
+    assert!(matches!(r.fixture.status(&r.run), Outcome::Applied));
+}
 
 #[test]
 fn revoked_grant_after_staging_rolls_back() {

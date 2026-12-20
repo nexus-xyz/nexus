@@ -191,6 +191,40 @@ fn code_access_of_another_sign_in_is_dropped(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn a_new_account_proof_cannot_rebind_the_previous_person(cx: &mut TestAppContext) {
+    use crate::backend::ExecutionAuthority;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let epoch = Arc::new(AtomicU64::new(1));
+    workspace.update(cx, |workspace, cx| {
+        let first = ExecutionAuthority::from_read(epoch.clone(), 1);
+        workspace.org_scope.entity.update(cx, |scope, cx| {
+            scope.enter(account("org-a", "person-a"), Some(first), cx);
+        });
+        assert!(workspace.org_scope.verified_account(cx).is_some());
+
+        epoch.store(2, Ordering::SeqCst);
+        workspace.gateway_account_authority = Some(ExecutionAuthority::from_read(epoch, 2));
+        assert!(workspace.org_scope.verified_account(cx).is_none());
+
+        workspace.org_scope.entity.update(cx, |scope, cx| {
+            scope.enter(
+                account("org-a", "person-b"),
+                workspace.gateway_account_authority.clone(),
+                cx,
+            );
+        });
+        let (verified, _) = workspace.org_scope.verified_account(cx).expect("read the new owner");
+        assert_eq!(verified.person_id.as_deref(), Some("person-b"));
+    });
+}
+
 /// The organization's own model says how the organization changed, and only when it did.
 #[gpui_kit::test]
 fn the_org_scope_sends_changed_and_left(cx: &mut TestAppContext) {
@@ -208,10 +242,10 @@ fn the_org_scope_sends_changed_and_left(cx: &mut TestAppContext) {
             seen.borrow_mut().push(event.clone())
         })
     });
-    scope.update(cx, |scope, cx| scope.enter(org("org-a"), cx));
+    scope.update(cx, |scope, cx| scope.enter(org("org-a"), None, cx));
     // The same organization read again is no change.
-    scope.update(cx, |scope, cx| scope.enter(org("org-a"), cx));
-    scope.update(cx, |scope, cx| scope.enter(org("org-b"), cx));
+    scope.update(cx, |scope, cx| scope.enter(org("org-a"), None, cx));
+    scope.update(cx, |scope, cx| scope.enter(org("org-b"), None, cx));
     scope.update(cx, |scope, cx| {
         scope.set_spend(serde_json::json!({ "org": "org-b" }), cx)
     });

@@ -33,6 +33,14 @@ impl Identity {
         &self.org
     }
 
+    pub fn same_person(&self, other: &Self) -> bool {
+        self.gateway == other.gateway
+            && self.person.is_some()
+            && self.person == other.person
+            && self.user == other.user
+            && self.org == other.org
+    }
+
     pub fn matches_gateway(&self, gateway: &dyn Backend) -> bool {
         self.matches_credential(gateway.url(), gateway.marker().as_deref())
     }
@@ -55,5 +63,21 @@ mod tests {
         assert!(!identity.matches_credential("https://gw.example", Some("marker-b")));
         assert!(!identity.matches_credential("https://other.example", Some("marker-a")));
         assert!(!identity.matches_credential("https://gw.example", None));
+    }
+
+    #[test]
+    fn matching_a_person_does_not_relax_credential_equality() {
+        let account = Account::from_json(&serde_json::json!({
+            "tenant": {"id": "acme"}, "user": {"id": "person"},
+        }))
+        .unwrap();
+        let before = Identity::at("https://gw.example", "marker-a".into(), &account).unwrap();
+        let after = Identity::at("https://gw.example", "marker-b".into(), &account).unwrap();
+        assert!(before.same_person(&after));
+        assert!(before != after);
+
+        let unknown = Account::from_json(&serde_json::json!({"tenant": {"id": "acme"}})).unwrap();
+        let unknown = Identity::at("https://gw.example", "marker-a".into(), &unknown).unwrap();
+        assert!(!unknown.same_person(&unknown));
     }
 }

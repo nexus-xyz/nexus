@@ -4,7 +4,7 @@ use crate::gateway::{Account, Gateway};
 use std::sync::Arc;
 
 fn account() -> Account {
-    Account::from_json(&serde_json::json!({"tenant": {"id": "org"}})).unwrap()
+    Account::from_json(&serde_json::json!({"tenant": {"id": "org"}, "user": {"id": "person"}})).unwrap()
 }
 
 fn identity(credential: &str) -> Identity {
@@ -22,7 +22,7 @@ fn owner(identity: &Identity, current: bool) -> Option<Owner<'_>> {
 #[test]
 fn accepted_reads_share_a_host_until_the_owner_or_runner_changes() {
     let first = identity("first");
-    let other = identity("other");
+    let renewed = identity("renewed");
     let read = |identity, scope, same_runner| {
         Event::AccountRead(Some(AccountRead {
             identity,
@@ -44,20 +44,20 @@ fn accepted_reads_share_a_host_until_the_owner_or_runner_changes() {
     );
     assert_eq!(
         transition(owner(&first, false), read(&first, "gateway|org", true)),
-        Change::Replace
+        Change::Rebind
     );
     assert_eq!(
         transition(owner(&first, true), read(&first, "gateway|other", true)),
         Change::Replace
     );
     assert_eq!(
-        transition(owner(&first, true), read(&other, "gateway|org", true)),
-        Change::Replace
+        transition(owner(&first, false), read(&renewed, "gateway|org", true)),
+        Change::Rebind
     );
 }
 
 #[test]
-fn credential_replacement_withdraws_before_an_account_reply() {
+fn credential_replacement_suspends_until_a_verified_account_reply() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -80,7 +80,7 @@ fn credential_replacement_withdraws_before_an_account_reply() {
     gateway.test_set_token(Some("second-token".into()));
     assert_eq!(
         transition(owner(&identity, accepted.current()), Event::CredentialsChanged),
-        Change::Withdraw
+        Change::Suspend
     );
     assert!(super::super::select_account(&backend, gateway.url(), true, false, &proof).is_none());
 }
@@ -88,19 +88,50 @@ fn credential_replacement_withdraws_before_an_account_reply() {
 #[test]
 fn account_and_runner_scope_changes_withdraw_the_previous_owner() {
     let first = identity("first");
-    let other = identity("other");
     assert_eq!(
         transition(owner(&first, true), Event::IdentityChanged(Some(&first))),
         Change::Keep
     );
     assert_eq!(
         transition(owner(&first, false), Event::IdentityChanged(Some(&first))),
-        Change::Withdraw
+        Change::Suspend
     );
     assert_eq!(
-        transition(owner(&first, true), Event::IdentityChanged(Some(&other))),
-        Change::Withdraw
+        transition(owner(&first, false), Event::IdentityChanged(Some(&identity("renewed")))),
+        Change::Suspend
     );
+    let mut other_person = account();
+    other_person.person_id = Some("other".into());
+    let mut other_user = account();
+    other_user.user_id = Some("other".into());
+    let mut other_org = account();
+    other_org.org = "other".into();
+    let mut unknown = account();
+    unknown.person_id = None;
+    for (gateway, account) in [
+        ("https://gateway.invalid", other_person),
+        ("https://gateway.invalid", other_user),
+        ("https://gateway.invalid", other_org),
+        ("https://gateway.invalid", unknown),
+        ("https://other.invalid", account()),
+    ] {
+        let other = Identity::at(gateway, "renewed".into(), &account).unwrap();
+        assert_eq!(
+            transition(owner(&first, false), Event::IdentityChanged(Some(&other))),
+            Change::Withdraw
+        );
+        assert_eq!(
+            transition(
+                owner(&first, false),
+                Event::AccountRead(Some(AccountRead {
+                    identity: &other,
+                    scope: "gateway|org",
+                    same_runner: true,
+                }))
+            ),
+            Change::Replace
+        );
+    }
     assert_eq!(
         transition(owner(&first, true), Event::IdentityChanged(None)),
         Change::Withdraw
@@ -113,6 +144,20 @@ fn account_and_runner_scope_changes_withdraw_the_previous_owner() {
         transition(owner(&first, true), Event::ScopeChanged("gateway|other")),
         Change::Withdraw
     );
+}
+
+#[test]
+fn sign_out_and_failed_sign_in_withdraw_even_with_current_credentials() {
+    use crate::windows::retention::{IdentityEvent, identity_event};
+
+    let first = identity("first");
+    for event in [
+        crate::gateway::Event::SignedOut,
+        crate::gateway::Event::SignInFailed("fixture failure".into()),
+    ] {
+        assert!(matches!(identity_event(event), IdentityEvent::SignedOut));
+        assert_eq!(transition(owner(&first, true), Event::SignedOut), Change::Withdraw);
+    }
 }
 
 #[test]

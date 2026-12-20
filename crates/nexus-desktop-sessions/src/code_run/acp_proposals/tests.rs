@@ -179,7 +179,7 @@ fn current_auth_and_a_live_review_receiver_are_required() {
     f.read.fetch_add(1, Ordering::SeqCst);
     assert!(f.adapter.authority().is_none());
     f.account("a");
-    assert!(!f.authority().same_epoch(&authority));
+    assert!(f.authority().same_epoch(&authority));
     f.receiver.close();
     assert!(f.adapter.authority().is_none());
 }

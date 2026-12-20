@@ -102,10 +102,25 @@ pub(crate) fn account_read(
         scope,
         same_runner: host.is_some_and(|host| Rc::ptr_eq(&host.runner, runner)),
     };
-    if transition(host.map(ReviewHost::owner), Event::AccountRead(Some(read))) == Change::Keep {
-        runner.set_acp_proposal_account(account, &gateway, Some((execution.clone(), sign_in)));
-        route_changed(cx);
-        return;
+    match transition(host.map(ReviewHost::owner), Event::AccountRead(Some(read))) {
+        Change::Keep => {
+            runner.set_acp_proposal_account(account, &gateway, Some((execution.clone(), sign_in)));
+            route_changed(cx);
+            return;
+        }
+        Change::Rebind => {
+            hide_card(cx);
+            runner.set_acp_proposal_account(account, &gateway, Some((execution.clone(), sign_in.clone())));
+            let host = cx.global_mut::<ReviewHost>();
+            host.account = sign_in;
+            host.identity = identity;
+            if let Err(error) = host.answers.unbounded_send(Message::Changed) {
+                log::warn!("reload custom ACP proposal review: {error}");
+            }
+            return;
+        }
+        Change::Replace => {}
+        Change::Suspend | Change::Withdraw => return,
     }
     withdraw(cx);
     let Some((surface, changes)) = runner.install_acp_proposal_review() else {
@@ -131,13 +146,24 @@ pub(crate) fn account_read(
 }
 
 fn apply(event: Event<'_>, cx: &mut App) {
-    if transition(cx.try_global::<ReviewHost>().map(ReviewHost::owner), event) != Change::Withdraw {
-        return;
+    match transition(cx.try_global::<ReviewHost>().map(ReviewHost::owner), event) {
+        Change::Suspend => hide_card(cx),
+        Change::Withdraw => {
+            let host = cx.remove_global::<ReviewHost>();
+            host.surface.deactivate();
+            host.runner.clear_acp_proposal_account();
+            if let Some(shown) = host.presentation {
+                refresh(shown.window, cx);
+            }
+        }
+        Change::Keep | Change::Rebind | Change::Replace => {}
     }
-    let host = cx.remove_global::<ReviewHost>();
-    host.surface.deactivate();
-    host.runner.clear_acp_proposal_account();
-    if let Some(shown) = host.presentation {
+}
+
+fn hide_card(cx: &mut App) {
+    let host = cx.global_mut::<ReviewHost>();
+    host.pending = None;
+    if let Some(shown) = host.presentation.take() {
         refresh(shown.window, cx);
     }
 }
@@ -146,8 +172,12 @@ pub(super) fn withdraw(cx: &mut App) {
     apply(Event::Teardown, cx);
 }
 
-pub(super) fn revoke_stale(cx: &mut App) {
+pub(super) fn credentials_changed(cx: &mut App) {
     apply(Event::CredentialsChanged, cx);
+}
+
+pub(super) fn signed_out(cx: &mut App) {
+    apply(Event::SignedOut, cx);
 }
 
 pub(super) fn identity_changed(identity: Option<&Identity>, cx: &mut App) {
@@ -181,6 +211,12 @@ fn listen(
         let mut events = stream::select(changes.map(|()| Message::Changed), replies);
         let mut request_id = Uuid::new_v4();
         while let Some(event) = events.next().await {
+            let account = cx.update(|cx| {
+                cx.try_global::<ReviewHost>()
+                    .filter(|host| host.id == id && host.account.current())
+                    .map(|host| host.account.clone())
+            });
+            let Some(account) = account else { continue };
             pending = match event {
                 Message::Changed => Pending::load(&*surface).await,
                 Message::Answer(id, decision) if id == request_id => {
@@ -193,7 +229,7 @@ fn listen(
             cx.update(|cx| {
                 if cx
                     .try_global::<ReviewHost>()
-                    .is_some_and(|host| host.id == id && host.account.current())
+                    .is_some_and(|host| host.id == id && account.current() && account.same_sign_in(&host.account))
                 {
                     let host = cx.global_mut::<ReviewHost>();
                     host.pending = pending

@@ -1717,7 +1717,7 @@ impl Workspace {
                 #[cfg(test)]
                 if self.account_view_fixture {
                     self.org_scope.entity.update(cx, |scope, cx| {
-                        scope.enter(account, cx);
+                        scope.enter(account, self.gateway_account_authority.clone(), cx);
                         scope.mark_had_account();
                     });
                     return;
@@ -1757,7 +1757,9 @@ impl Workspace {
                 if before.as_deref() != Some(account.org.as_str()) {
                     self.enter_org_accounts(&account.org, cx);
                 }
-                self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
+                self.org_scope.entity.update(cx, |scope, cx| {
+                    scope.enter(account, self.gateway_account_authority.clone(), cx)
+                });
                 if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
                     self.set_session_setup_target(runner, scope, cx);
                 }

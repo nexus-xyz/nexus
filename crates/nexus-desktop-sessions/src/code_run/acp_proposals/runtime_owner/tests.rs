@@ -14,6 +14,8 @@ use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
 use super::*;
 
+mod runner;
+
 const GATEWAY: &str = "https://gateway.invalid";
 const SCOPE: &str = "https://gateway.invalid|same-organization";
 const RENAMED: &str = "https://gateway.invalid|renamed";

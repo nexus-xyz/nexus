@@ -55,6 +55,7 @@ impl AcpProposalSavePreview {
 pub(super) struct Prepared {
     pub(super) profiles: Mutex<Option<Profiles>>,
     pub(super) review: SaveReview,
+    pub(super) execution: super::ExecutionAuthority,
 }
 
 /// Keep a clone while the save runs so the person can retry a failed disk write.
@@ -82,7 +83,7 @@ impl AcpProposalSurface {
         let wb = self.workbench.clone();
         self.work(move |adapter, surface| {
             adapter.checked_review(surface, &review)?;
-            let AcpProposalReview {authority,review,..} = review;
+            let AcpProposalReview {authority,review,execution,..} = review;
             if !values.is_empty() || !review.preview().environment_names().is_empty() {
                 return Err("Desktop cannot save this profile until local configuration for its environment values is available.");
             }
@@ -114,7 +115,7 @@ impl AcpProposalSurface {
             Ok(AcpProposalSave {
                 authority,
                 surface,
-                prepared: Arc::new(Prepared { profiles: Mutex::new(Some(profiles)), review }),
+                prepared: Arc::new(Prepared { profiles: Mutex::new(Some(profiles)), review, execution }),
                 preview,
             })
         })
@@ -180,6 +181,9 @@ impl Adapter {
         authority: &Authority,
         prepared: &Prepared,
     ) -> Result<ProfileId, AcpProposalSaveError> {
+        if !prepared.execution.current() {
+            return Err(AcpProposalSaveError::Stale);
+        }
         // The registry instance belongs to this review. Borrow it across I/O without holding its mutex.
         let mut profiles = prepared
             .profiles
@@ -193,6 +197,9 @@ impl Adapter {
             &mut profiles,
             |run, accept| {
                 self.accept(authority, surface, run, || {
+                    if !prepared.execution.current() {
+                        return Err(SaveError::Stale);
+                    }
                     accept();
                     Ok(())
                 })

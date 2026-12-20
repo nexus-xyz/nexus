@@ -190,11 +190,14 @@ impl Workspace {
         let mcp_account = accepted.as_ref().map_or(&gateway, |(_, canonical)| canonical);
         let mcp_target = (!account.org_name.is_empty()).then(|| (mcp_account.clone(), account.org_name.clone()));
         runner.set_mcp_setup_target(scope, mcp_target);
+        // The store can open before the window installs the new account.
         if !self.panel
-            && let Some((execution, canonical)) = accepted
+            && let Some((account, execution)) = self.org_scope.verified_account(cx)
+            && let Some(canonical) = crate::windows::acp_review::canonical_account(gateway.url(), execution, cx)
         {
             let account = account.clone();
-            crate::windows::acp_review::account_read(runner, scope, &account, execution, canonical, cx);
+            let execution = execution.clone();
+            crate::windows::acp_review::account_read(runner, scope, &account, &execution, canonical, cx);
         }
     }
 
