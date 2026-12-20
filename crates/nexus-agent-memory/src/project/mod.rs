@@ -157,6 +157,31 @@ insert or ignore into generation (id, value) values (1, 0);
 insert or ignore into meta (key, value) values ('instance', lower(hex(randomblob(16))));
 ";
 
+/// Bring a cache made by an earlier build up to [`SCHEMA`], in one transaction. An outbox from before `after_op` does
+/// not say which operation a waiting edit follows, so such edits wait for the person instead of guessing.
+fn migrate(db: &mut Connection) -> io::Result<()> {
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql)?;
+    let has_after_op: bool = tx
+        .query_row(
+            "select exists (select 1 from pragma_table_info('outbox') where name = 'after_op')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    if !has_after_op {
+        tx.execute_batch(
+            "alter table outbox add column after_op text; \
+             update outbox set state = 'conflict', conflict_revision = \
+                 (select revision from notes where notes.id = outbox.note_id), conflict_deleted = 0 \
+             where state = 'pending' and base_revision is null and kind != 'create';",
+        )
+        .map_err(sql)?;
+    }
+    tx.commit().map_err(sql)
+}
+
 impl ProjectCache {
     /// The folder of one account's caches. `account` is the signed-in account's own key (Gateway, person and
     /// organization), so two accounts on one computer never share a cache.
@@ -180,13 +205,14 @@ impl ProjectCache {
             }
             builder.create(dir)?;
         }
-        let db = Connection::open(path).map_err(sql)?;
+        let mut db = Connection::open(path).map_err(sql)?;
         // The person's app and each session's tools open the same file.
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
         // A deleted note's text is overwritten, not left in free pages.
         db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
         db.execute_batch(SCHEMA).map_err(sql)?;
+        migrate(&mut db)?;
         Ok(Self { db, clock: now })
     }
 
@@ -212,7 +238,12 @@ impl ProjectCache {
                 |row| row.get(0),
             )
             .map_err(sql)?;
-        Ok(ready.then_some(Self { db, clock: now }))
+        if !ready {
+            return Ok(None);
+        }
+        let mut db = db;
+        migrate(&mut db)?;
+        Ok(Some(Self { db, clock: now }))
     }
 
     /// This cache file's own ID, made when the file is made. A session's tools bind to it, so after a sign-out and a

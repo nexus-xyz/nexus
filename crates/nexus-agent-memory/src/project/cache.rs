@@ -228,8 +228,11 @@ impl ProjectCache {
         let tx = self.write()?;
         forget_notes(&tx)?;
         // The memory generation stays: drafts made before a purge of the project's notes are still void after it.
-        tx.execute("delete from meta where key != 'memory_generation'", [])
-            .map_err(sql)?;
+        tx.execute(
+            "delete from meta where key not in ('memory_generation', 'instance')",
+            [],
+        )
+        .map_err(sql)?;
         advance(&tx)?;
         tx.commit().map_err(sql)
     }
