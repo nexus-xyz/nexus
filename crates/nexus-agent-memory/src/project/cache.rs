@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use super::outbox::{self, OpKind, OpState, Seen};
 use super::reconcile::{self, Reconciled};
-use super::{Change, ProjectCache, ProjectNote, Tombstone, json, sql};
+use super::{BUSY, Change, ProjectCache, ProjectNote, Tombstone, json, sql};
 
 /// The refusal code of the operations held when the person's access became read-only, the same as Gateway's.
 pub const WRITE_FORBIDDEN: &str = "memory_write_forbidden";
@@ -65,9 +65,20 @@ impl ProjectCache {
         generation(&self.db)
     }
 
+    /// The project memory generation Gateway last named. None before the first sync.
+    pub fn memory_generation(&self) -> io::Result<Option<i64>> {
+        Ok(meta(&self.db, "memory_generation")?.and_then(|value| value.parse().ok()))
+    }
+
     /// The cursor of the cached notes. None while a snapshot is due or staged.
     pub fn cursor(&self) -> io::Result<Option<String>> {
         meta(&self.db, "cursor")
+    }
+
+    /// Whether a snapshot was ever caught up into this cache. A later reset of the cursor keeps it, since the notes
+    /// it brought still show; losing access or removing the cache clears it.
+    pub fn finished_a_sync(&self) -> io::Result<bool> {
+        Ok(meta(&self.db, "synced")?.is_some())
     }
 
     /// What to read next.
@@ -361,9 +372,25 @@ impl ProjectCache {
 
     /// A write transaction that takes the lock at once, so a session's tools and the app queue in turn.
     pub(super) fn write(&mut self) -> io::Result<Transaction<'_>> {
-        self.db
+        if let Some(deadline) = self.deadline {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The shared memory operation reached its time limit.",
+                ));
+            }
+            self.db.busy_timeout(left.min(BUSY)).map_err(sql)?;
+        }
+        let tx = self
+            .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)
+            .map_err(sql)?;
+        // The caller's deadline and write admission, under the write lock: an error drops the transaction unchanged.
+        if let Some(guard) = &self.guard {
+            guard()?;
+        }
+        Ok(tx)
     }
 }
 
@@ -528,6 +555,7 @@ fn swap_in(tx: &Connection, cursor: &str, now: u64) -> io::Result<Reconciled> {
     }
     clear_stage(tx)?;
     set_meta(tx, "cursor", cursor)?;
+    set_meta(tx, "synced", "1")?;
     reconcile::after_snapshot(tx, now)
 }
 
