@@ -53,11 +53,10 @@ impl Target {
         gate::within(self.epoch, || ProjectCache::open(&self.cache))
     }
 
-    /// Open the cache only if it exists, while the sync's epoch is current.
-    pub(super) fn open_existing(&self) -> Option<ProjectCache> {
-        gate::within(self.epoch, || ProjectCache::open_existing(&self.cache))?
-            .ok()
-            .flatten()
+    /// Open the cache only if it exists, while the sync's epoch is current. None once the epoch moved; `Ok(None)` when
+    /// there is no cache; an error when it exists but did not open (busy, for one), which a caller may try again.
+    pub(super) fn open_existing(&self) -> Option<std::io::Result<Option<ProjectCache>>> {
+        gate::within(self.epoch, || ProjectCache::open_existing(&self.cache))
     }
 }
 
@@ -167,7 +166,7 @@ pub fn start(target: Target, on_status: impl Fn(Status, Option<String>, &mut App
 /// The instance of a cache that finished a sync at some time, while it keeps read access; None for a first sync. A
 /// cursor that expired since, with its new snapshot not read yet, still leaves the notes it brought.
 fn restored(target: &Target) -> Option<String> {
-    let cache = target.open_existing()?;
+    let cache = target.open_existing()?.ok()??;
     let synced = cache.finished_a_sync().ok()?;
     let access = cache.access().ok()? != Access::None;
     (synced && access).then(|| cache.instance().ok().flatten()).flatten()

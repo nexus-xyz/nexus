@@ -22,7 +22,6 @@ use super::project_page::{PageEvent, ProjectPage, Tab, Target};
 use super::projects_mode::{Cloud, CloudLink};
 use super::{View, Workspace, inbox_view, team_presence};
 use crate::gateway::Account;
-use crate::gateway::account::AccountGateway;
 use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
@@ -597,9 +596,14 @@ impl Workspace {
             account.user_id.as_deref(),
             &account.org,
         );
-        // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`).
-        if let (Some(scope), Some(marker)) = (scope.as_deref(), self.gateway.marker())
-            && let Err(error) = projects_mode::remember(self.gateway.url(), &marker, scope)
+        // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`), and the account
+        // project memory syncs in. It is filed under the sign-in that read it, never one that came after the reply.
+        let read = self
+            .gateway_account_authority
+            .as_ref()
+            .and_then(|authority| self.gateway.account_for(authority));
+        if let Some(scope) = scope.as_deref()
+            && let Err(error) = super::memory_sign_in::record_scope(read.as_ref(), scope, projects_mode::remember)
         {
             eprintln!("nexus-desktop-gpui: projects account: {error}");
         }
@@ -677,7 +681,7 @@ impl Workspace {
         // under this sign-in's account handle, and only for links read in the account recorded for it.
         let sign_in = self
             .account_gateway()
-            .map(|account| Arc::new(MemorySignIn(account)) as Arc<dyn SignIn>);
+            .map(|account| Arc::new(super::memory_sign_in::MemorySignIn(account)) as Arc<dyn SignIn>);
         let mode = self.org_scope.projects_mode.read(cx);
         let current = mode
             .links()
@@ -845,22 +849,3 @@ impl Workspace {
 #[cfg(test)]
 #[path = "project_store_tests.rs"]
 mod project_store_tests;
-
-/// Project memory's syncs run under the account handle: it ends at a sign-out or another sign-in, and its account is
-/// the one the app recorded for this sign-in (`projects_mode::remembered`).
-struct MemorySignIn(AccountGateway);
-
-impl SignIn for MemorySignIn {
-    fn account(&self) -> Option<String> {
-        let marker = self.0.marker()?;
-        projects_mode::remembered(self.0.url(), &marker)
-    }
-
-    fn current(&self) -> bool {
-        self.0.current()
-    }
-
-    fn client(&self) -> Option<nexus_client::Client> {
-        self.0.live_client()
-    }
-}

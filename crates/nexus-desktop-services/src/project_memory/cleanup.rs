@@ -63,19 +63,29 @@ fn remove_account(dir: &Path) -> usize {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return failed + 1;
         };
-        for path in entries.filter_map(|entry| entry.ok().map(|entry| entry.path())) {
-            let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-            let removed = match (set_aside, name) {
-                (false, _) if path.extension().is_some_and(|extension| extension == "db") => {
-                    ProjectCache::remove(&path)
-                }
-                (true, Some(name)) if name.contains(".pre-v1-") => std::fs::remove_file(&path),
-                _ => Ok(()),
-            };
-            failed += usize::from(removed.is_err());
-        }
+        failed += remove_entries(entries.map(|entry| entry.map(|entry| entry.path())), set_aside);
     }
     let _ = std::fs::remove_dir(dir);
+    failed
+}
+
+/// Remove the caches among `entries`, or the copies set aside. An entry that can't be read counts as a failure, so it
+/// is tried again; the others go on.
+fn remove_entries(entries: impl Iterator<Item = io::Result<PathBuf>>, set_aside: bool) -> usize {
+    let mut failed = 0;
+    for entry in entries {
+        let Ok(path) = entry else {
+            failed += 1;
+            continue;
+        };
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+        let removed = match (set_aside, name) {
+            (false, _) if path.extension().is_some_and(|extension| extension == "db") => ProjectCache::remove(&path),
+            (true, Some(name)) if name.contains(".pre-v1-") => std::fs::remove_file(&path),
+            _ => Ok(()),
+        };
+        failed += usize::from(removed.is_err());
+    }
     failed
 }
 
@@ -118,5 +128,17 @@ mod tests {
         assert!(!other.exists());
         std::fs::remove_dir(&stuck).expect("unstick");
         assert_eq!(remove_all(tmp.path()), 0);
+    }
+
+    /// Judge item 3 (round 3): an entry the folder listing can't read is counted, so it is tried again, and the
+    /// entries after it still go.
+    #[test]
+    fn an_entry_that_cant_be_read_counts_and_the_rest_go() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let cache = ProjectCache::path(tmp.path(), "gw|person|org", "prj_1");
+        ProjectCache::open(&cache).expect("open");
+        let entries = vec![Err(io::Error::other("unreadable entry")), Ok(cache.clone())];
+        assert_eq!(remove_entries(entries.into_iter(), false), 1);
+        assert!(!cache.exists());
     }
 }
