@@ -1,6 +1,7 @@
 import type { ProjectMemoryClient, ProjectMemoryState } from "@nexus/kit";
 import { loadMemory, saveMemory } from "./project-memory-store";
 import { runSerial, syncProject, type SyncIo, type SyncResult } from "./project-memory-sync-task";
+import { savedChange, writable, type MemoryStatus, type SavedChange } from "./project-memory-view";
 
 /**
  * Which copy a piece of work belongs to. A sign-out ends the session (`endMemorySession`), and a project that left the
@@ -12,9 +13,15 @@ const cleared = new Map<string, number>();
 /** The access epoch of each copy: lost access bumps it, and a reset read before that is dropped. */
 const epochs = new Map<string, number>();
 
-/** Call before the sign-out removes what the phone keeps. */
+/** Call before the sign-out removes what the phone keeps, and when an organization switch succeeds. */
 export function endMemorySession(): void {
   session++;
+}
+
+/** A ticket for account-wide work (the project list): `live()` turns false at sign-out or an organization switch. */
+export function sessionTicket(): { live(): boolean } {
+  const at = session;
+  return { live: () => at === session };
 }
 
 /** Call before a project's copy is forgotten because the project left the list. */
@@ -23,10 +30,30 @@ export function clearProjectScope(key: string): void {
   epochs.set(key, (epochs.get(key) ?? 0) + 1);
 }
 
+/** Work on one copy, and whether its scope still holds. */
+export type MemoryTicket = { key: string; live(): boolean };
+
 /** A ticket for work on copy `key`, taken when the work is asked for: `live()` turns false once its scope ended. */
-export function memoryTicket(key: string): { key: string; live(): boolean } {
+export function memoryTicket(key: string): MemoryTicket {
   const at = { session, cleared: cleared.get(key) ?? 0 };
   return { key, live: () => at.session === session && at.cleared === (cleared.get(key) ?? 0) };
+}
+
+/**
+ * Keeps one change of the person's in copy `key`, made in the view that took `ticket` (when its sheet opened). It keeps
+ * nothing when that scope ended or is not the view's now (sign-out, organization switch, project gone). A change that
+ * queues a write needs write access now (`writable`); one that only keeps words in review, or drops a review, does
+ * not. Throws when storage refuses.
+ */
+export function keepChange(ticket: MemoryTicket | undefined, key: string | undefined, status: MemoryStatus, apply: (stored: ProjectMemoryState) => ProjectMemoryState): SavedChange {
+  if (!ticket || !key || ticket.key !== key || !ticket.live()) return "refused";
+  const before = loadMemory(key);
+  const next = apply(before);
+  const outcome = savedChange(before, next);
+  if (outcome === "refused") return outcome;
+  if (JSON.stringify(next.outbox) !== JSON.stringify(before.outbox) && !writable(before, status)) return "refused";
+  saveMemory(key, next);
+  return outcome;
 }
 
 /** Thrown by a store whose scope ended: the sync stops, and nothing is kept. */
@@ -38,7 +65,7 @@ export class ScopeEnded extends Error {
 }
 
 /** The stored copy behind one ticket: it reads and keeps `key`, and refuses to keep anything once the scope ended. */
-export function scopedIo(ticket: ReturnType<typeof memoryTicket>, projectId: string, api: ProjectMemoryClient, onState: (state: ProjectMemoryState) => void): SyncIo {
+export function scopedIo(ticket: MemoryTicket, projectId: string, api: ProjectMemoryClient, onState: (state: ProjectMemoryState) => void): SyncIo {
   const { key } = ticket;
   return {
     api,

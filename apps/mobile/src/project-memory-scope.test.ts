@@ -13,10 +13,18 @@ vi.mock("expo-sqlite/kv-store", () => {
 });
 vi.mock("./development", () => ({ DEVELOPMENT_GATEWAY: undefined }));
 
-const { clearProjectScope, endMemorySession, startSync } = await import("./project-memory-scope");
-const { memoryKey } = await import("./project-memory-store");
+const { clearProjectScope, endMemorySession, keepChange, memoryTicket, startSync } = await import("./project-memory-scope");
+const { loadMemory, loadProjects, memoryKey, saveMemory } = await import("./project-memory-store");
+const { readProjects } = await import("./project-memory-projects");
+const { applyReset, emptyMemoryState, enqueueCreate } = await import("@nexus/kit");
 
-const KEY = memoryKey({ gateway: "https://api.nexus.inc", user: "usr_ana", tenant: "ten_acme" }, "prj_1")!;
+const ACME = { gateway: "https://api.nexus.inc", user: "usr_ana", tenant: "ten_acme" };
+const KEY = memoryKey(ACME, "prj_1")!;
+const OTHER_ORG = memoryKey({ ...ACME, tenant: "ten_beta" }, "prj_1")!;
+const NOW = Date.parse("2026-12-19T12:00:00.000Z");
+const ready = () => applyReset(emptyMemoryState(), RESET.ok ? RESET.value : (undefined as never), NOW);
+const draft = { title: "Mine", body: "my words", tags: [] };
+const create = (s: ReturnType<typeof emptyMemoryState>) => enqueueCreate(s, { opId: "o1", noteId: "n1" }, draft, NOW);
 const STATE: MemoryAnswer<WireMemoryState> = { ok: true, value: { enabled: true, memberWrite: false, generation: 1, version: 1, access: { read: true, write: true, admin: false } } };
 const RESET: MemoryAnswer<MemoryReset> = {
   ok: true,
@@ -80,5 +88,50 @@ describe("project memory scope", () => {
     next.release();
     expect(await startSync(KEY, "prj_1", next.client, () => undefined)).toBe("synced");
     expect(disk.get(KEY)).toContain("secret");
+  });
+
+  it("keeps and shows nothing from a project list that lands after sign-out", async () => {
+    // A copy of a project the late list leaves out: the late list must not forget it.
+    const kept = memoryKey(ACME, "prj_gone")!;
+    saveMemory(kept, ready());
+    let answer!: (value: unknown) => void;
+    const read = readProjects(() => new Promise((resolve) => (answer = resolve)), ACME);
+    endMemorySession();
+    answer({ data: [{ id: "prj_1", name: "One" }] });
+    expect(await read).toEqual({ kind: "ended" });
+    expect(loadProjects(ACME)).toBeUndefined();
+    expect(Object.keys(loadMemory(kept).notes)).toEqual(["a"]);
+    // A list read in the scope that holds is kept, and forgets the copies of projects missing from it.
+    expect(await readProjects(async () => ({ data: [{ id: "prj_1", name: "One" }] }), ACME)).toEqual({ kind: "list", projects: [{ id: "prj_1", name: "One" }] });
+    expect(loadProjects(ACME)).toEqual([{ id: "prj_1", name: "One" }]);
+    expect(loadMemory(kept).notes).toEqual({});
+  });
+
+  it("does not save a draft opened before an organization switch into the new organization", () => {
+    saveMemory(KEY, ready());
+    saveMemory(OTHER_ORG, ready());
+    const opened = memoryTicket(KEY);
+    // The switch ends the session (`switchOrg` in auth.tsx), and the view now shows the new organization's copy.
+    endMemorySession();
+    expect(keepChange(opened, OTHER_ORG, "synced", create)).toBe("refused");
+    expect(keepChange(opened, KEY, "synced", create)).toBe("refused");
+    expect(loadMemory(OTHER_ORG).outbox).toEqual([]);
+    expect(loadMemory(KEY).outbox).toEqual([]);
+    // A sheet opened in the new scope saves there.
+    expect(keepChange(memoryTicket(OTHER_ORG), OTHER_ORG, "synced", create)).toBe("queued");
+    expect(loadMemory(OTHER_ORG).outbox).toMatchObject([{ opId: "o1" }]);
+  });
+
+  it("queues a write only while memory takes writes now, and still keeps words in review", () => {
+    saveMemory(KEY, ready());
+    const ticket = memoryTicket(KEY);
+    // Memory paused (or turned off) while the editor was open: the save keeps nothing, so the editor keeps the words.
+    expect(keepChange(ticket, KEY, "paused", create)).toBe("refused");
+    expect(keepChange(ticket, KEY, "off", create)).toBe("refused");
+    expect(loadMemory(KEY).outbox).toEqual([]);
+    // Words that only go to review need no write access.
+    const toReview = (s: ReturnType<typeof emptyMemoryState>) => ({ ...s, conflicts: [...s.conflicts, { id: "c1", noteId: "a", reason: "forbidden" as const, draft, at: NOW }] });
+    expect(keepChange(ticket, KEY, "paused", toReview)).toBe("review");
+    expect(loadMemory(KEY).conflicts).toMatchObject([{ id: "c1" }]);
   });
 });

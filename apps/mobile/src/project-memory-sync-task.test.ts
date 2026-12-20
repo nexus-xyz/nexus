@@ -11,6 +11,7 @@ import {
   type ProjectMemoryState,
   type ProjectNote,
   type WireMemoryState,
+  type AgentClient,
 } from "@nexus/kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -246,5 +247,24 @@ describe("upgrade", () => {
     expect(loadMemory(key).outbox).toEqual([]);
     expect(Object.keys(loadMemory(key).notes)).toEqual(["shared"]);
     for (const [stored, value] of before) expect(disk.get(stored)).toBe(value);
+
+    // An existing Assistant note reads through the Assistant memory page's own read path (`readMemory`, as `useMemory`
+    // does), unchanged, with the project memory switch off and on. That read uploads nothing to project memory.
+    const assistantNote = { id: "mem_1", text: "Ana prefers short answers", kind: "preference", createdAt: "2026-11-01T09:00:00.000Z" };
+    const view = { notes: [assistantNote], savedModel: "auto", controls: true as const };
+    for (const flag of [undefined, "on"]) {
+      vi.stubEnv("EXPO_PUBLIC_NEXUS_PROJECT_MEMORY", flag as string);
+      vi.resetModules();
+      const flagModule = await import("./project-memory-flag");
+      const { readMemory } = await import("./memory-read");
+      expect(flagModule.PROJECT_MEMORY).toBe(flag === "on");
+      const agent = { memory: vi.fn(async () => ({ kind: "view" as const, view: structuredClone(view) })), changeMemory: vi.fn() };
+      expect(await readMemory(agent as unknown as AgentClient)).toEqual({ kind: "view", view });
+      expect(agent.memory).toHaveBeenCalledTimes(1);
+      expect(agent.changeMemory).not.toHaveBeenCalled();
+      expect([...disk.keys()].filter((stored) => stored.startsWith("memory:") && stored !== key)).toEqual([]);
+      expect(loadMemory(key).outbox).toEqual([]);
+    }
+    vi.unstubAllEnvs();
   });
 });

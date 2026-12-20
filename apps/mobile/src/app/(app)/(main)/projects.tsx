@@ -3,39 +3,36 @@ import { useCallback, useEffect, useState } from "react";
 import { useAuth, useCore } from "@/auth";
 import { Blank, Empty, Footnote, LargeTitle, Loading, Page, Row, Section } from "@/list";
 import { PROJECT_MEMORY } from "@/project-memory-flag";
-import { clearProjectScope } from "@/project-memory-scope";
-import { forgetMissingProjects, loadProjects, parseProjects, saveProjects, type ProjectEntry } from "@/project-memory-store";
+import { readProjects } from "@/project-memory-projects";
+import { loadProjects, type MemoryAccount, type ProjectEntry } from "@/project-memory-store";
 
 /**
  * The organization's projects, each opening its shared memory. Behind the project memory build switch. Without a
  * network it shows the last good list, so cached notes still open. Only a whole list read now forgets this phone's
- * copies of projects no longer in it.
+ * copies of projects no longer in it. The list belongs to one sign-in and organization: another one starts afresh.
  */
 export default function Projects() {
+  const { memoryAccount } = useAuth();
   if (!PROJECT_MEMORY) return <Redirect href="/settings" />;
-  return <ProjectList />;
+  const scope = memoryAccount ? [memoryAccount.gateway, memoryAccount.user, memoryAccount.tenant].join("\n") : "";
+  return <ProjectList key={scope} account={memoryAccount} />;
 }
 
-function ProjectList() {
+function ProjectList({ account }: { account: MemoryAccount | undefined }) {
   const core = useCore();
-  const { memoryAccount } = useAuth();
-  const [projects, setProjects] = useState<ProjectEntry[] | undefined>(() => (memoryAccount ? loadProjects(memoryAccount) : undefined));
+  const [projects, setProjects] = useState<ProjectEntry[] | undefined>(() => (account ? loadProjects(account) : undefined));
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setError(null);
-    core.request<unknown>("GET", "/v1/projects").then(
-      (answer) => {
-        const live = parseProjects(answer);
-        if (!live) return setError("Projects did not read as a list.");
-        setProjects(live);
-        if (!memoryAccount) return;
-        saveProjects(memoryAccount, live);
-        forgetMissingProjects(memoryAccount, live.map((project) => project.id), clearProjectScope);
+    readProjects(() => core.request<unknown>("GET", "/v1/projects"), account).then(
+      (read) => {
+        if (read.kind === "invalid") setError("Projects did not read as a list.");
+        else if (read.kind === "list") setProjects(read.projects);
       },
       (e: Error) => setError(e.message),
     );
-  }, [core, memoryAccount]);
+  }, [core, account]);
   useEffect(load, [load]);
 
   if (!projects) return error ? <Blank title="Projects did not load" body={error} tone="danger" /> : <Loading alone />;

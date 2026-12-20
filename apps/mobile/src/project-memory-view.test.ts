@@ -1,6 +1,18 @@
-import { applyChanges, applyReset, emptyMemoryState, enqueueEdit, settleOp, markAttempted, type ProjectMemoryState, type ProjectNote } from "@nexus/kit";
+import {
+  applyChanges,
+  applyReset,
+  emptyMemoryState,
+  enqueueEdit,
+  markAttempted,
+  resolveConflict,
+  seenOf,
+  settleOp,
+  visibleNotes,
+  type ProjectMemoryState,
+  type ProjectNote,
+} from "@nexus/kit";
 import { describe, expect, it } from "vitest";
-import { reviewSeen, savedChange, writable } from "./project-memory-view";
+import { closesEditor, reviewBasis, reviewChoices, savedChange, writable } from "./project-memory-view";
 
 const NOW = Date.parse("2026-12-19T12:00:00.000Z");
 const note = (id: string, revision: number, body = `body of ${id}`): ProjectNote => ({ id, revision, title: id, body, tags: [], updatedAt: "2026-12-19T12:00:00.000Z" });
@@ -30,10 +42,40 @@ describe("a save on the phone", () => {
     expect(writable(ready, "paused")).toBe(false);
   });
 
-  it("applies a reviewed change again on the note review showed", () => {
+  it("closes the editor only once its words are kept, or when it holds nothing typed", () => {
+    expect(closesEditor("queued", false)).toBe(true);
+    expect(closesEditor("review", false)).toBe(true);
+    // A storage failure or a refused save keeps the editor open with the words.
+    expect(closesEditor("failed", false)).toBe(false);
+    expect(closesEditor("refused", false)).toBe(false);
+    expect(closesEditor(undefined, true)).toBe(true);
+  });
+
+  it("applies a reviewed change again only on what review showed, never over a newer waiting draft", () => {
     let state = markAttempted(enqueueEdit(synced(note("a", 1)), { opId: "e", noteId: "a" }, draft, { revision: 1, generation: 1 }, NOW), "e");
     state = settleOp(state, "e", { kind: "refused", reason: "changed", current: note("a", 3, "theirs") }, NOW);
     const conflict = state.conflicts[0]!;
-    expect(reviewSeen(state, conflict, [{ ...note("a", 2), pending: false }])).toMatchObject({ revision: 3, generation: 1 });
+    // The basis is taken when the review sheet opens: the note review shows, and no waiting op of the person's.
+    const basis = reviewBasis(state, conflict, visibleNotes(state));
+    expect(basis).toEqual({ revision: 3, generation: 1 });
+    // Meanwhile the person saves newer words on the note in another editor.
+    const row = visibleNotes(state).find((entry) => entry.id === "a")!;
+    state = enqueueEdit(state, { opId: "e2", noteId: "a" }, { ...draft, body: "newer words" }, seenOf(state, row), NOW);
+    // "Apply again" on the basis shown does not replace the newer draft: it goes back to review.
+    const before = state;
+    const after = resolveConflict(state, conflict.id, "apply-again", { opId: "e3", noteId: "a" }, basis!, NOW);
+    expect(after.outbox).toMatchObject([{ opId: "e2", body: "newer words" }]);
+    expect(savedChange(before, after)).toBe("review");
+  });
+
+  it("offers Apply again only when review shows the note now, and only discard without write access", () => {
+    let state = markAttempted(enqueueEdit(synced(note("a", 1)), { opId: "e", noteId: "a" }, draft, { revision: 1, generation: 1 }, NOW), "e");
+    state = settleOp(state, "e", { kind: "refused", reason: "invalid" }, NOW);
+    const conflict = { ...state.conflicts[0]!, reason: "changed" as const };
+    expect(conflict.current).toBeUndefined();
+    const all = ["discard", "save-new", "apply-again"] as const;
+    expect(reviewChoices(all, reviewBasis(state, conflict, visibleNotes(state)), true)).toEqual(["discard", "save-new"]);
+    expect(reviewChoices(all, { revision: 1, generation: 1 }, true)).toEqual(all);
+    expect(reviewChoices(all, { revision: 1, generation: 1 }, false)).toEqual(["discard"]);
   });
 });

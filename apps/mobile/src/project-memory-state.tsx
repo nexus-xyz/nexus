@@ -18,12 +18,12 @@ import { addNetworkStateListener } from "expo-network";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AppState } from "react-native";
 import { useAuth } from "@/auth";
-import { memoryTicket, startSync } from "@/project-memory-scope";
-import { loadMemory, memoryKey, saveMemory } from "@/project-memory-store";
-import { savedChange, writable, type MemoryStatus } from "@/project-memory-view";
+import { keepChange, memoryTicket, startSync, type MemoryTicket } from "@/project-memory-scope";
+import { loadMemory, memoryKey } from "@/project-memory-store";
+import { writable, type MemoryStatus, type SavedChange } from "@/project-memory-view";
 
 /** What a save came to (`savedChange`), or `failed` when the phone could not store it. */
-export type SaveOutcome = ReturnType<typeof savedChange> | "failed";
+export type SaveOutcome = SavedChange | "failed";
 
 /**
  * One project's memory on this phone: the copy, as rows, and the person's changes on it. It syncs when the view opens,
@@ -72,17 +72,19 @@ export function useProjectMemory(projectId: string) {
     };
   }, [sync]);
 
-  /** A change of the person's, stored before it shows, then sent: what came of it. */
+  const status = useRef(current.status);
+  status.current = current.status;
+
+  /**
+   * A change of the person's, made in the sheet that took `ticket`: stored before it shows, then sent. It keeps nothing
+   * once that scope ended, and queues a write only while memory takes writes now (`keepChange`).
+   */
   const change = useCallback(
-    (apply: (stored: ProjectMemoryState) => ProjectMemoryState): SaveOutcome => {
-      if (!key || !memoryTicket(key).live()) return "refused";
+    (ticket: MemoryTicket | undefined, apply: (stored: ProjectMemoryState) => ProjectMemoryState): SaveOutcome => {
       try {
-        const before = loadMemory(key);
-        const next = apply(before);
-        const outcome = savedChange(before, next);
-        if (outcome === "refused") return outcome;
-        saveMemory(key, next);
-        show(key, () => ({ state: next }));
+        const outcome = keepChange(ticket, key, status.current, apply);
+        if (outcome === "refused" || !key) return outcome;
+        show(key, () => ({ state: loadMemory(key) }));
         sync();
         return outcome;
       } catch {
@@ -94,18 +96,22 @@ export function useProjectMemory(projectId: string) {
   );
 
   const ids = (noteId?: string) => ({ opId: randomUUID(), noteId: noteId ?? randomUUID() });
-  const { state, status } = current;
+  const { state } = current;
   return {
+    /** The copy this view shows now; a sheet's ticket must name it. */
+    scope: key,
     state,
-    status,
+    status: current.status,
     rows: useMemo(() => visibleNotes(state), [state]),
-    canWrite: writable(state, status),
+    canWrite: writable(state, current.status),
     refresh: sync,
-    create: (draft: ProjectNoteDraft) => change((s) => enqueueCreate(s, ids(), draft, Date.now())),
-    edit: (noteId: string, draft: ProjectNoteDraft, seen: MemorySeen) => change((s) => enqueueEdit(s, ids(noteId), draft, seen, Date.now())),
-    remove: (noteId: string, seen: MemorySeen) => change((s) => enqueueDelete(s, ids(noteId), seen, Date.now())),
+    /** Taken when a sheet opens: its saves keep nothing once this scope ends. */
+    ticket: (): MemoryTicket | undefined => (key ? memoryTicket(key) : undefined),
+    create: (ticket: MemoryTicket | undefined, draft: ProjectNoteDraft) => change(ticket, (s) => enqueueCreate(s, ids(), draft, Date.now())),
+    edit: (ticket: MemoryTicket | undefined, noteId: string, draft: ProjectNoteDraft, seen: MemorySeen) => change(ticket, (s) => enqueueEdit(s, ids(noteId), draft, seen, Date.now())),
+    remove: (ticket: MemoryTicket | undefined, noteId: string, seen: MemorySeen) => change(ticket, (s) => enqueueDelete(s, ids(noteId), seen, Date.now())),
     choices: (conflict: MemoryConflict) => conflictChoices(state, conflict),
-    resolve: (conflict: MemoryConflict, choice: MemoryConflictChoice, seen: MemorySeen) =>
-      change((s) => resolveConflict(s, conflict.id, choice, ids(choice === "save-new" ? undefined : conflict.noteId), seen, Date.now())),
+    resolve: (ticket: MemoryTicket | undefined, conflict: MemoryConflict, choice: MemoryConflictChoice, seen: MemorySeen) =>
+      change(ticket, (s) => resolveConflict(s, conflict.id, choice, ids(choice === "save-new" ? undefined : conflict.noteId), seen, Date.now())),
   };
 }

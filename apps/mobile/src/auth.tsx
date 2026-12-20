@@ -441,6 +441,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const { saved, core, artifacts } = latest.current;
         if (!saved || !core) return;
         const answer = await core.switchOrg(key);
+        // Project memory work of the organization it leaves (a project list, a sync, an open editor's save) keeps
+        // nothing from now on.
+        endMemorySession();
         forgetCaches();
         forgetImages();
         await keep({
