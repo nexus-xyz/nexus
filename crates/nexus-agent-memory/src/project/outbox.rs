@@ -98,6 +98,18 @@ pub enum OpState {
     Refused(String),
 }
 
+/// What [`ProjectCache::keep_mine`] did with a draft from review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Queued again, as this operation.
+    Queued(Box<Op>),
+    /// Nothing to send: the operation was answered already, or it deleted a note that is gone.
+    Gone,
+    /// A delete made before the project's notes were purged: there is nothing left to delete, so it left review. Tell
+    /// the person.
+    Purged,
+}
+
 /// The request an operation sends, fixed when it is first sent: every retry sends exactly this.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,7 +195,7 @@ impl ProjectCache {
         let mut op = new_op(note_id, OpKind::Create, None, Some(draft), now);
         op.op_id = op_id.to_owned();
         op.stable = stable;
-        let op = insert(&tx, op)?;
+        let op = insert(&tx, op, None)?;
         tx.commit().map_err(sql)?;
         Ok(Some(op))
     }
@@ -242,11 +254,27 @@ impl ProjectCache {
         }
         let waiting = last_pending(&tx, note_id)?;
         let pending_create = waiting.as_ref().is_some_and(|op| op.kind == OpKind::Create);
-        if (live_revision(&tx, note_id)?.is_none() && !pending_create) || held_deleted(&tx, note_id)? {
-            return Err(not_found());
-        }
         let fresh = |base| with_id(new_op(note_id, kind, base, draft.clone(), now), fixed);
         let memory_generation = memory_generation(&tx)?;
+        let older = |seen: &Seen| seen.memory_generation != memory_generation;
+        if (live_revision(&tx, note_id)?.is_none() && !pending_create) || held_deleted(&tx, note_id)? {
+            // An editor that showed the note keeps its text when the note was deleted or purged since it opened.
+            let Some(seen) = seen.filter(|seen| kind == OpKind::Edit && seen.revision > 0) else {
+                return Err(not_found());
+            };
+            let mut op = fresh(Some(seen.revision));
+            op.state = if older(seen) {
+                OpState::Refused(GENERATION_CHANGED.into())
+            } else {
+                OpState::Conflict {
+                    revision: tombstone_revision(&tx, note_id)?,
+                    deleted: true,
+                }
+            };
+            let op = insert(&tx, op, None)?;
+            tx.commit().map_err(sql)?;
+            return Ok(Some(op));
+        }
         let op = match (waiting, seen) {
             (Some(op), _) if op.kind == OpKind::Delete => {
                 if kind == OpKind::Edit {
@@ -255,35 +283,33 @@ impl ProjectCache {
                 Some(op)
             }
             // The project's notes were purged since the editor opened: its ID and revision may name another note now.
-            (_, Some(seen))
-                if seen.memory_generation.is_some()
-                    && memory_generation.is_some()
-                    && seen.memory_generation != memory_generation =>
-            {
+            (_, Some(seen)) if older(seen) => {
                 let mut op = fresh(Some(seen.revision));
                 op.state = OpState::Refused(GENERATION_CHANGED.into());
-                Some(insert(&tx, op)?)
+                Some(insert(&tx, op, None)?)
             }
-            // The editor showed Gateway's version, not the edit queued since: that edit stands, this one waits.
+            // The editor showed another version than the one queued now (Gateway's, or an earlier draft): what is
+            // queued stands, this one waits.
             (Some(last), Some(seen)) if seen.based_on_op.as_deref() != Some(last.op_id.as_str()) => {
                 let mut op = fresh(Some(seen.revision));
                 op.state = OpState::Conflict {
                     revision: live_revision(&tx, note_id)?,
                     deleted: false,
                 };
-                Some(insert(&tx, op)?)
+                Some(insert(&tx, op, None)?)
             }
-            // A stable operation never joins another or takes another in, so its ID stays the one Gateway sees.
+            // The editor showed the queued edit and nothing went out yet: it takes the new draft. A stable operation
+            // never joins another or takes another in, so its ID stays the one Gateway sees.
             (Some(last), _) if last.attempts == 0 && !last.stable && fixed.is_none() => {
                 join(&tx, last, kind, draft.clone())?
             }
-            (Some(_), _) => Some(insert(&tx, fresh(None))?),
+            (Some(last), _) => Some(insert(&tx, fresh(None), Some(&last.op_id))?),
             (None, seen) => {
                 let base = match seen {
                     Some(seen) => Some(seen.revision),
                     None => live_revision(&tx, note_id)?,
                 };
-                Some(insert(&tx, fresh(base))?)
+                Some(insert(&tx, fresh(base), None)?)
             }
         };
         tx.commit().map_err(sql)?;
@@ -311,6 +337,7 @@ impl ProjectCache {
                 followers_to_review(&tx, &op, live_revision(&tx, &op.note_id)?)?;
                 continue;
             }
+            // Every queued operation names its generation ([`writable`]).
             let Some(memory_generation) = op.memory_generation else {
                 continue;
             };
@@ -346,9 +373,8 @@ impl ProjectCache {
                 if let Some(note) = note {
                     store_note(&tx, &note)?;
                 }
-                let seq = seq_of(&tx, op_id)?;
                 remove(&tx, op_id)?;
-                rebase_next(&tx, &note_id, seq, revision)?;
+                rebase_next(&tx, op_id, revision)?;
             }
             Outcome::Deleted { revision } => gone(&tx, &op, Some(revision))?,
             Outcome::Conflict {
@@ -426,49 +452,59 @@ impl ProjectCache {
             .map_err(sql)
     }
 
-    /// The person keeps their draft: a fresh action, so it goes as a new operation on the note's current revision and
-    /// the current memory generation. A draft for a note that is gone becomes a new note, since an edit never brings
-    /// a deleted note back.
-    pub fn keep_mine(&mut self, op_id: &str) -> io::Result<Option<Op>> {
+    /// The person keeps their draft: a fresh action, so it goes as a new operation under the current memory
+    /// generation. `shown` is the revision of Gateway's version the review showed next to the draft: the edit is
+    /// based on it, so a change made since still conflicts. A draft for a note that is gone becomes a new note, since
+    /// an edit never brings a deleted note back. So does one made before a purge, whose note ID may name another note
+    /// now; a delete made before a purge has nothing left to delete and leaves review.
+    pub fn keep_mine(&mut self, op_id: &str, shown: Option<i64>) -> io::Result<Kept> {
         let now = (self.clock)();
         let tx = self.write()?;
         writable(&tx)?;
         let Some(mut op) = one(&tx, op_id)? else {
-            return Ok(None);
+            return Ok(Kept::Gone);
         };
+        let current = memory_generation(&tx)?;
+        let purged_since = op.memory_generation != current;
+        if op.kind == OpKind::Delete && (purged_since || live_revision(&tx, &op.note_id)?.is_none()) {
+            remove(&tx, op_id)?;
+            tx.commit().map_err(sql)?;
+            return Ok(if purged_since { Kept::Purged } else { Kept::Gone });
+        }
         // A new operation in the old one's place, so operations queued after it still wait for it.
-        let fresh = Uuid::new_v4().to_string();
-        tx.execute("update outbox set op_id = ?2 where op_id = ?1", [op_id, fresh.as_str()])
-            .map_err(sql)?;
-        op.op_id = fresh;
+        op.op_id = rename(&tx, op_id)?;
         op.state = OpState::Pending;
         op.attempts = 0;
         op.created_at = now;
         op.stable = false;
         op.request = None;
-        op.memory_generation = memory_generation(&tx)?;
-        let live = live_revision(&tx, &op.note_id)?;
+        op.memory_generation = current;
+        let live = if purged_since {
+            None
+        } else {
+            live_revision(&tx, &op.note_id)?
+        };
         match op.kind {
-            OpKind::Create if live.is_none() && !held_deleted(&tx, &op.note_id)? => {}
-            OpKind::Delete if live.is_none() => {
-                remove(&tx, &op.op_id)?;
-                tx.commit().map_err(sql)?;
-                return Ok(None);
-            }
-            OpKind::Delete => op.base_revision = live,
+            OpKind::Create if !purged_since && live.is_none() && !held_deleted(&tx, &op.note_id)? => {}
             _ if live.is_none() => {
                 op.kind = OpKind::Create;
                 op.note_id = Uuid::new_v4().to_string();
                 op.base_revision = None;
+                tx.execute("update outbox set after_op = null where after_op = ?1", [&op.op_id])
+                    .map_err(sql)?;
             }
+            OpKind::Delete => op.base_revision = shown.or(live),
             _ => {
                 op.kind = OpKind::Edit;
-                op.base_revision = live;
+                op.base_revision = shown.or(live);
             }
         }
         update(&tx, &op)?;
+        // It waits for nothing now: it has its own base.
+        tx.execute("update outbox set after_op = null where op_id = ?1", [&op.op_id])
+            .map_err(sql)?;
         tx.commit().map_err(sql)?;
-        Ok(Some(op))
+        Ok(Kept::Queued(Box::new(op)))
     }
 
     /// The person drops their draft. Edits queued on top of it wait for review; with a create gone, they go too.
@@ -499,25 +535,19 @@ impl ProjectCache {
         if known.is_some_and(|known| known >= generation) {
             return Ok(0);
         }
-        let voided = if known.is_some() {
+        if known.is_some() {
             forget_notes(&tx)?;
             tx.execute("delete from meta where key = 'cursor'", []).map_err(sql)?;
             advance(&tx)?;
-            tx.execute(
+        }
+        // No write is queued before a generation is known ([`writable`]), so none is ever adopted into one.
+        let voided = tx
+            .execute(
                 "update outbox set state = 'refused', refused = ?2 \
                  where state = 'pending' and (memory_generation is null or memory_generation < ?1)",
                 params![generation, GENERATION_CHANGED],
             )
-            .map_err(sql)?
-        } else {
-            // Operations made before this computer knew a generation belong to the first one it learns.
-            tx.execute(
-                "update outbox set memory_generation = ?1 where memory_generation is null",
-                [generation],
-            )
             .map_err(sql)?;
-            0
-        };
         tx.execute(
             "insert or replace into meta (key, value) values ('memory_generation', ?1)",
             [generation.to_string()],
@@ -528,7 +558,9 @@ impl ProjectCache {
     }
 }
 
-/// Queue nothing without write access: a session that was running when access changed follows it at once.
+/// Queue nothing without write access: a session that was running when access changed follows it at once. Nor
+/// before the first sync told this computer the project memory generation: an operation must name the generation it
+/// was made for, so a purge it never saw can't adopt it.
 fn writable(tx: &Connection) -> io::Result<()> {
     if access(tx)? != Access::Write {
         return Err(io::Error::new(
@@ -536,10 +568,18 @@ fn writable(tx: &Connection) -> io::Result<()> {
             "You can't change this project's memory.",
         ));
     }
+    if memory_generation(tx)?.is_none() {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, NOT_SYNCED));
+    }
     Ok(())
 }
 
-/// Fold a new edit or delete into an operation not yet sent. None: a delete cancelled a create never sent.
+/// The error of a write made before the project's memory first synced.
+pub const NOT_SYNCED: &str = "This project's memory has not synced yet. Try again in a moment.";
+
+/// Fold a new edit or delete into an operation not yet sent. None: a delete cancelled a create never sent. The
+/// operation takes a new ID, safe since nothing was sent under the old one, so an editor that showed the earlier
+/// draft can tell it was replaced.
 fn join(tx: &Transaction<'_>, mut op: Op, kind: OpKind, draft: Option<Draft>) -> io::Result<Option<Op>> {
     match (op.kind, kind) {
         (OpKind::Create, OpKind::Delete) => {
@@ -553,8 +593,22 @@ fn join(tx: &Transaction<'_>, mut op: Op, kind: OpKind, draft: Option<Draft>) ->
         }
         _ => op.draft = draft,
     }
+    op.op_id = rename(tx, &op.op_id)?;
     update(tx, &op)?;
     Ok(Some(op))
+}
+
+/// Give an operation a new ID, and the operations waiting for it the same new predecessor.
+fn rename(tx: &Connection, op_id: &str) -> io::Result<String> {
+    let fresh = Uuid::new_v4().to_string();
+    tx.execute("update outbox set op_id = ?2 where op_id = ?1", [op_id, fresh.as_str()])
+        .map_err(sql)?;
+    tx.execute(
+        "update outbox set after_op = ?2 where after_op = ?1",
+        [op_id, fresh.as_str()],
+    )
+    .map_err(sql)?;
+    Ok(fresh)
 }
 
 fn with_id(mut op: Op, fixed: Option<&str>) -> Op {
@@ -673,19 +727,21 @@ fn gone(tx: &Transaction<'_>, op: &Op, revision: Option<i64>) -> io::Result<()> 
     to_review_after_delete(tx, &op.note_id)
 }
 
-fn seq_of(tx: &Connection, op_id: &str) -> io::Result<i64> {
-    tx.query_row("select seq from outbox where op_id = ?1", [op_id], |row| row.get(0))
-        .map_err(sql)
+fn tombstone_revision(tx: &Connection, note_id: &str) -> io::Result<Option<i64>> {
+    tx.query_row("select revision from tombstones where id = ?1", [note_id], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(sql)
 }
 
 /// The operation that waited for this one's answer takes the revision it made. Only that one: each after it waits
-/// for its own predecessor.
-fn rebase_next(tx: &Connection, note_id: &str, after: i64, revision: i64) -> io::Result<()> {
+/// for its own predecessor, whatever waits for review between them.
+fn rebase_next(tx: &Connection, op_id: &str, revision: i64) -> io::Result<()> {
     tx.execute(
-        "update outbox set base_revision = ?3 where op_id = ( \
-             select op_id from outbox where note_id = ?1 and seq > ?2 order by seq limit 1) \
-         and base_revision is null and kind != 'create' and state = 'pending'",
-        params![note_id, after, revision],
+        "update outbox set base_revision = ?2, after_op = null \
+         where after_op = ?1 and base_revision is null and kind != 'create' and state = 'pending'",
+        params![op_id, revision],
     )
     .map_err(sql)?;
     Ok(())
@@ -776,17 +832,19 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Op> {
     })
 }
 
-/// Queue `op` under the project memory generation this computer knows.
-fn insert(tx: &Transaction<'_>, mut op: Op) -> io::Result<Op> {
+/// Queue `op` under the project memory generation this computer knows. `after` is the operation it waits for, whose
+/// answer gives it its base revision.
+fn insert(tx: &Transaction<'_>, mut op: Op, after: Option<&str>) -> io::Result<Op> {
     op.memory_generation = memory_generation(tx)?;
     tx.execute(
-        "insert into outbox (op_id, seq, note_id, kind, created_at) \
-         values (?1, (select coalesce(max(seq), 0) + 1 from outbox), ?2, ?3, ?4)",
+        "insert into outbox (op_id, seq, note_id, kind, created_at, after_op) \
+         values (?1, (select coalesce(max(seq), 0) + 1 from outbox), ?2, ?3, ?4, ?5)",
         params![
             op.op_id,
             op.note_id,
             op.kind.as_str(),
-            i64::try_from(op.created_at).unwrap_or(i64::MAX)
+            i64::try_from(op.created_at).unwrap_or(i64::MAX),
+            after
         ],
     )
     .map_err(sql)?;
