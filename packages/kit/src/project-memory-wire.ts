@@ -30,7 +30,7 @@ export interface WireMemoryState {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === "string";
-const isRevision = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
+const isRevision = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 /** Whether a body is a note a copy may keep: every field it reads, of the right type. */
 export function isWireNote(value: unknown): value is WireNote {
@@ -55,7 +55,8 @@ export const isSnapshotPage = (value: unknown): value is { notes: WireNote[]; ge
   isText(value.cursor) &&
   value.cursor !== "" &&
   isRevision(value.generation) &&
-  (value.nextPageToken === null || value.nextPageToken === undefined || (isText(value.nextPageToken) && value.nextPageToken !== ""));
+  // The last page says so with an explicit null: a missing token is a cut answer, not the end.
+  (value.nextPageToken === null || (isText(value.nextPageToken) && value.nextPageToken !== ""));
 
 const SOURCES: readonly string[] = ["human", "session", "bot", "imported"] satisfies ProjectNoteSource[];
 
@@ -121,7 +122,8 @@ export type MemorySendResult = { kind: "settle"; outcome: MemoryOpOutcome; pull?
 
 const REFUSED_FORBIDDEN = new Set(["memory_write_forbidden", "bot_read_only", "bots_policy_off"]);
 const REFUSED_INVALID = new Set(["memory_invalid", "idempotency_key_reused", "if_match_required", "idempotency_key_required"]);
-const num = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+/** A revision from a receipt or refusal: a whole, safe, non-negative number, else none. */
+const num = (value: unknown): number | undefined => (isRevision(value) ? value : undefined);
 
 /**
  * The answer to a write, as an outcome. A 412 needs the note read again first (`afterMismatch`), so it is not here.

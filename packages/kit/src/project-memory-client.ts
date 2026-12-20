@@ -104,6 +104,8 @@ export function createProjectMemoryClient(exchange: MemoryExchange) {
       if (!answer.ok) return answer;
       if (answer.value.generation !== now.value.generation) return { ok: false, scope: "retry" };
       notes.push(...answer.value.notes.map(noteFromWire));
+      // Every page of one snapshot names the same head: a page with another cursor is not part of it.
+      if (cursor !== undefined && answer.value.cursor !== cursor) return { ok: false, scope: "retry" };
       cursor = answer.value.cursor;
       pageToken = answer.value.nextPageToken ?? undefined;
       if (!pageToken) break;
