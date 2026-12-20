@@ -334,24 +334,27 @@ impl ImportSheet {
         let sheet = self;
         let review = sheet.phase == Phase::Review;
         let mut rows = v_flex();
-        if review && !sheet.plan.joined.is_empty() {
-            let names = sheet.plan.joined.join(" and ");
-            let verb = if sheet.plan.joined.len() == 1 {
-                "already joined its project"
-            } else {
-                "already joined their projects"
-            };
-            rows = rows.child(
-                line(
-                    "import-joined",
-                    Lucide::Link,
-                    palette.icon,
-                    format!("{names} {verb} by git remote."),
-                    palette,
-                )
-                .debug_selector(|| "import-joined".into())
-                .pb(px(8.)),
-            );
+        if review {
+            // A folder whose project lists its repository joined by git remote; another, by the person's link.
+            for (by_remote, id, how) in [
+                (true, "import-joined", "by git remote"),
+                (false, "import-joined-manual", "because you linked it"),
+            ] {
+                let names: Vec<&str> = sheet
+                    .plan
+                    .joined
+                    .iter()
+                    .filter(|joined| joined.by_remote == by_remote)
+                    .map(|joined| joined.name.as_str())
+                    .collect();
+                if let Some(text) = joined_line(&names, how) {
+                    rows = rows.child(
+                        line(id, Lucide::Link, palette.icon, text, palette)
+                            .debug_selector(move || id.into())
+                            .pb(px(8.)),
+                    );
+                }
+            }
         }
         for row in &sheet.plan.rows {
             let run = sheet.runs.get(&row.local);
@@ -398,7 +401,10 @@ impl ImportSheet {
                     }
                 }
                 (Some(run), _) if run.state == StepState::Waiting => "Waiting".into(),
-                (_, Outcome::Link { .. }) => "Links to a project. Its repo is in several; pick one.".into(),
+                (_, Outcome::Link { choices }) if choices.len() > 1 => {
+                    "Links to a project. Its repo is in several; pick one.".into()
+                }
+                (_, Outcome::Link { .. }) => "Links to the project that lists its repo.".into(),
                 (_, Outcome::New { repo }) => format!("Becomes a new project with {}", repo.full_name).into(),
                 (_, Outcome::Stay(why)) => format!("Stays on this computer: {why}").into(),
             };
@@ -410,7 +416,7 @@ impl ImportSheet {
                         .iter()
                         .find(|(id, _)| Some(id) == pick.as_ref())
                         .map(|(_, name)| name.clone())
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| "Pick a project".into());
                     let local = local.clone();
                     Some(
                         h_flex()
@@ -662,6 +668,10 @@ impl ImportSheet {
                 Phase::Finished if sheet.failed() > 0 => {
                     Some((Lucide::Info, format!("{done} of {} imported.", sheet.runs.len())))
                 }
+                Phase::Review if ready && sheet.unpicked() > 0 => Some((
+                    Lucide::Info,
+                    "Pick a project for each folder whose repo is in several.".into(),
+                )),
                 Phase::Review if ready && sheet.plan.movable() > 0 => Some((
                     Lucide::Info,
                     "Nothing here is deleted. Each folder becomes this computer's copy of its project.".into(),
@@ -732,7 +742,7 @@ impl ImportSheet {
             phase => {
                 let running = phase == Phase::Running;
                 let count = sheet.checked.len();
-                let enabled = !running && !offline && count > 0;
+                let enabled = !running && !offline && count > 0 && sheet.unpicked() == 0;
                 let label = SharedString::from(if running {
                     "Importing…".to_string()
                 } else {
@@ -759,6 +769,16 @@ impl ImportSheet {
         };
         footer.into_any_element()
     }
+}
+
+/// The line for the folders already in their projects, joined `how`. None for no folder.
+fn joined_line(names: &[&str], how: &str) -> Option<String> {
+    let verb = match names.len() {
+        0 => return None,
+        1 => "already joined its project",
+        _ => "already joined their projects",
+    };
+    Some(format!("{} {verb} {how}.", names.join(" and ")))
 }
 
 /// The primary button with a label that counts (`project_button` takes a fixed one).
