@@ -41,6 +41,8 @@ struct Held {
     operations: Operations,
     /// The records are on disk. Without them no write goes anywhere: a retry could not be told from a new change.
     durable: bool,
+    /// Where the records live, while they did not open: each call tries them again.
+    records: Option<std::path::PathBuf>,
     /// A purge or a void failed: it finishes before the next call is served.
     dirty: bool,
     known: Option<(State, Instant)>,
@@ -72,6 +74,7 @@ impl ProjectMemory {
                 cache,
                 operations,
                 durable,
+                records: None,
                 dirty: false,
                 known: None,
             }),
@@ -100,7 +103,11 @@ impl ProjectMemory {
                 (operations, false)
             }
         };
-        Ok(Self::with(project, gateway, cache, operations, durable))
+        let mut memory = Self::with(project, gateway, cache, operations, durable);
+        if !durable {
+            memory.held.get_mut().records = Some(root.join("operations.sqlite"));
+        }
+        Ok(memory)
     }
 
     /// A session's memory call `tool` with `arguments`, from session `thread`. `fresh`: the session's tools made its
@@ -143,6 +150,7 @@ impl ProjectMemory {
         let held = &mut *held;
         let project = self.project.as_str();
         let write = tool != "recall";
+        reopen(held);
         if write && !held.durable {
             return Handled::Answer(failed(answers::NOT_RECORDED, project, json!({ "retryable": true })));
         }
@@ -352,8 +360,26 @@ impl ProjectMemory {
     }
 }
 
-/// Every recorded text first, then the cached notes: a crash in between leaves less text, never more.
+/// Opens the records that did not open before. They hold the text a purge must clear, so until they open every purge
+/// stays pending.
+fn reopen(held: &mut Held) {
+    let Some(path) = held.records.as_ref() else {
+        return;
+    };
+    if let Ok(operations) = Operations::open(path) {
+        held.operations = operations;
+        held.durable = true;
+        held.records = None;
+    }
+}
+
+/// Every recorded text first, then the cached notes: a crash in between leaves less text, never more. While the
+/// records on disk did not open, it fails: clearing the stand-in would leave their text.
 fn purge(held: &mut Held) -> Result<(), String> {
+    reopen(held);
+    if !held.durable {
+        return Err("the operation records are not open".into());
+    }
     held.operations.purge_text().map_err(|error| error.to_string())?;
     held.cache.purge_notes().map_err(|error| error.to_string())
 }
@@ -404,8 +430,9 @@ fn recorded(
     if !write::same_change(&record, tool, arguments) {
         return Handled::Answer(failed(answers::OTHER_CHANGE, project, json!({})));
     }
+    // "Saved" is never repeated here: the project's memory is off or absent now, so nothing can check it again.
     Handled::Answer(match (record.stage, record.answer) {
-        (Stage::Confirmed | Stage::Refused, Some(answer)) => answer,
+        (Stage::Refused, Some(answer)) => answer,
         (Stage::Void, _) => failed(answers::VOID, project, json!({})),
         _ => failed(answers::UNKNOWN_NOW, project, json!({})),
     })

@@ -79,12 +79,18 @@ pub(crate) async fn write(
         };
         return match (record.stage, record.request, record.answer) {
             (Stage::Void, ..) => Ok(answer(failed(answers::VOID, project, json!({})))),
-            (Stage::Confirmed | Stage::Refused, _, Some(stored)) => Ok(answer(stored)),
-            // A write made for an older generation is never sent again.
+            // A refusal is repeated: it claims nothing.
+            (Stage::Refused, _, Some(stored)) => Ok(answer(stored)),
+            // A write made for an older generation is never sent again. One that committed went with the reset.
             (Stage::Pending, Some(_), _) if record.generation != generation => {
                 Ok(answer(failed(answers::VOID, project, json!({}))))
             }
-            (Stage::Pending, Some(request), _) => {
+            (Stage::Confirmed, Some(_), _) if record.generation != generation => {
+                Ok(answer(failed(answers::GONE, project, json!({}))))
+            }
+            // "Saved" is never repeated from the record: the same request goes again, and Gateway's replay of it, with
+            // this machine's access checked now, is the answer.
+            (Stage::Pending | Stage::Confirmed, Some(request), _) => {
                 send(gateway, cache, operations, call, operation, &request, true).await
             }
             // Its text went with a delete or a purge.
@@ -94,6 +100,11 @@ pub(crate) async fn write(
     if !call.fresh {
         // A retry of a change this machine has no record of: its first send's destination and generation are unknown.
         return Ok(answer(failed(answers::NO_RECORD, project, json!({}))));
+    }
+    // The version an edit or a delete passed is checked before anything is read: the pull, then the cached note.
+    let binding = cache.instance()?;
+    if let Err(message) = request::checked_version(call.tool, call.arguments, &binding) {
+        return Ok(answer(failed(&message, project, json!({}))));
     }
     let generation = match pulled(gateway, project, cache, operations).await? {
         Ok(generation) => generation,
@@ -105,7 +116,6 @@ pub(crate) async fn write(
         }
     };
     let seen = seen(cache, call.arguments)?;
-    let binding = cache.instance()?;
     let request = match request::derive(call.tool, call.arguments, project, generation, seen.as_ref(), &binding) {
         Ok(request) => request,
         Err(message) => return Ok(answer(failed(&message, project, json!({})))),
@@ -190,7 +200,9 @@ async fn send(
         return Ok(answer(unconfirmed(operation, project)));
     };
     if reply.ok() {
-        let saved = match read_written(&reply.body, reply.replayed) {
+        let written =
+            read_written(&reply.body, reply.replayed).filter(|written| answers_request(written, request, project));
+        let saved = match written {
             Some(Written::Note(note)) => saved(&note.id, Some(note.revision)),
             Some(Written::Deleted(tombstone)) => {
                 json!({ "message": answers::DELETED, "id": tombstone.id, "revision": tombstone.revision })
@@ -199,10 +211,18 @@ async fn send(
                 json!({ "message": answers::DELETED, "id": replay.id, "revision": replay.revision })
             }
             Some(Written::Replayed(replay)) => saved(&replay.id, Some(replay.revision)),
-            // A success the host cannot read proves nothing it can repeat: the retry gets Gateway's replay.
-            None => return Ok(answer(unconfirmed(operation, project))),
+            // A success the host cannot read, or one of another change, proves nothing it can repeat: the retry gets
+            // Gateway's replay.
+            None => {
+                eprintln!("project memory: {project}: a write's success did not match its request");
+                return Ok(answer(unconfirmed(operation, project)));
+            }
         };
         return confirmed(operations, operation, project, saved);
+    }
+    // A failure of the server or the network path: the write may have committed, and a retry with its key is safe.
+    if matches!(reply.status, 408 | 425 | 429) || reply.status >= 500 {
+        return Ok(answer(unconfirmed(operation, project)));
     }
     let settled = |message: &str| -> Result<Wrote, Failed> {
         let value = failed(message, project, json!({}));
@@ -254,6 +274,27 @@ async fn send(
         Refusal::Other if matches!(reply.status, 400 | 413 | 422) => settled(answers::REFUSED),
         // A failure of the server, the sign-in or the network path: it may have committed.
         _ => Ok(answer(unconfirmed(operation, project))),
+    }
+}
+
+/// Whether Gateway's success answers `request`: the same note in the same project, written as asked (a delete for a
+/// delete, a note for a create or an edit, an edit to a newer revision than the one it named).
+fn answers_request(written: &Written, request: &WriteRequest, project: &str) -> bool {
+    let deleting = request.method == "DELETE";
+    let in_project = |id: &str| id.is_empty() || id == project;
+    let newer = |revision: i64| {
+        request
+            .if_match
+            .is_none_or(|named| u64::try_from(revision).is_ok_and(|revision| revision > named))
+    };
+    match written {
+        Written::Note(note) => {
+            !deleting && note.id == request.note && in_project(&note.project_id) && newer(note.revision)
+        }
+        Written::Deleted(tombstone) => deleting && tombstone.id == request.note,
+        Written::Replayed(replay) => {
+            replay.deleted == deleting && replay.id == request.note && in_project(&replay.project_id)
+        }
     }
 }
 

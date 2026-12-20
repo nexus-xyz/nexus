@@ -57,14 +57,38 @@ fn tag(binding: &str, note: &str) -> String {
     digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A version's memory generation, revision and tag. None: not one recall gave.
+/// A version's memory generation, revision and tag. None: not one recall gave. The host's versions name no queued draft,
+/// so the last part is empty; the numbers are within the wire's signed range.
 fn parse_version(version: &str) -> Option<(u64, u64, &str)> {
     let mut parts = version.splitn(4, '.');
-    let generation = parts.next()?.parse().ok()?;
-    let revision = parts.next()?.parse().ok()?;
+    let number = |part: Option<&str>| {
+        let part = part?;
+        let value: u64 = part.parse().ok()?;
+        (part.bytes().all(|b| b.is_ascii_digit()) && i64::try_from(value).is_ok()).then_some(value)
+    };
+    let generation = number(parts.next())?;
+    let revision = number(parts.next())?;
     let tag = parts.next()?;
-    parts.next()?;
-    Some((generation, revision, tag))
+    let is_tag = tag.len() == 16 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (is_tag && parts.next()?.is_empty()).then_some((generation, revision, tag))
+}
+
+/// The version an edit or a delete passed, checked against the note it names and this store before anything is read
+/// or sent: its generation and revision. The generation is checked after the pull, which learns the current one.
+pub(crate) fn checked_version(name: &str, arguments: &Value, binding: &str) -> Result<Option<(u64, u64)>, String> {
+    if !matches!(name, "edit" | "forget") {
+        return Ok(None);
+    }
+    let note = arguments["id"]
+        .as_str()
+        .filter(|id| valid_note_id(id))
+        .ok_or("Enter the note's ID, as recall gave it.")?;
+    let version = arguments["version"].as_str().ok_or(NO_VERSION)?;
+    let (generation, revision, given) = parse_version(version).ok_or(BAD_VERSION)?;
+    if given != tag(binding, note) {
+        return Err(BAD_VERSION.into());
+    }
+    Ok(Some((generation, revision)))
 }
 
 /// The method tool `tool`'s writes use.
@@ -104,14 +128,10 @@ pub(crate) fn derive(
             .ok_or("Enter the note's ID, as recall gave it.")
     };
     // The revision of the version the agent passed for `note`, checked before anything is read or sent.
-    let revision = |note: &str| -> Result<u64, &'static str> {
-        let version = arguments["version"].as_str().ok_or(NO_VERSION)?;
-        let (read_at, revision, given) = parse_version(version).ok_or(BAD_VERSION)?;
-        if given != tag(binding, note) {
-            return Err(BAD_VERSION);
-        }
+    let revision = |_note: &str| -> Result<u64, String> {
+        let (read_at, revision) = checked_version(name, arguments, binding)?.ok_or(BAD_VERSION)?;
         if read_at != generation {
-            return Err(OLD_VERSION);
+            return Err(OLD_VERSION.into());
         }
         Ok(revision)
     };

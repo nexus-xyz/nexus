@@ -224,11 +224,10 @@ async fn a_transient_failure_is_not_claimed_as_saved_and_a_retry_sends_the_same_
         assert!(!first["message"].as_str().expect("message").starts_with("Saved"));
 
         // Gateway committed the first send after all: the retry gets its replay.
+        let id = gateway.writes.lock().expect("writes")[0].note.clone();
         FakeGateway::script(
             &gateway.write,
-            [replayed(
-                json!({ "id": "note_x1234567", "projectId": "prj_1", "revision": 1 }),
-            )],
+            [replayed(json!({ "id": id, "projectId": "prj_1", "revision": 1 }))],
         );
         let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
         assert_eq!(retry["message"], answers::SAVED);
@@ -239,18 +238,27 @@ async fn a_transient_failure_is_not_claimed_as_saved_and_a_retry_sends_the_same_
 }
 
 #[tokio::test]
-async fn a_settled_write_answers_from_its_record_and_is_never_sent_again() {
+async fn a_retry_of_a_settled_write_is_answered_by_gateways_replay_not_its_record() {
     let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
     let arguments = remember("Pin the toolchain");
-    pulls(&gateway, 1, 2);
+    pulls(&gateway, 1, 3);
+    FakeGateway::script(&gateway.write, [Err("timed out".into())]);
+    call(&gateway, &mut cache, &operations, "remember", &arguments).await;
+    let id = gateway.writes.lock().expect("writes")[0].note.clone();
     FakeGateway::script(
         &gateway.write,
-        [ok(note("note_abcdefgh", 1, "Pin", "Pin the toolchain"))],
+        [
+            ok(note(&id, 1, "Pin", "Pin the toolchain")),
+            // Write access went since: the stored "saved" is not repeated.
+            error(403, "memory_write_forbidden"),
+        ],
     );
-    let first = call(&gateway, &mut cache, &operations, "remember", &arguments).await;
-    let again = call(&gateway, &mut cache, &operations, "remember", &arguments).await;
-    assert_eq!(first, again);
-    assert_eq!(gateway.called("write"), 1);
+    let saved = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(saved["message"], answers::SAVED);
+    let again = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_ne!(again["message"], answers::SAVED);
+    let writes = gateway.writes.lock().expect("writes").clone();
+    assert_eq!((writes.len(), &writes[0]), (3, &writes[2]));
 
     // Another session's operation ID is not this one's to settle.
     let other = Call {
@@ -365,4 +373,117 @@ async fn lost_access_moves_the_project_and_no_answer_before_sending_records_noth
             .expect("read")
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_success_that_answers_another_change_is_not_saved() {
+    let live = |id: &str, revision| ok(note(id, revision, "T", "t"));
+    let gone = |id: &str| ok(json!({ "id": id, "revision": 3, "deletedAt": "2026-12-01T00:00:00Z" }));
+    type Case = (&'static str, fn(&str) -> Value, Sent);
+    let cases: [Case; 4] = [
+        ("remember", |_| remember("x"), live("note_zzzzzzzz", 1)),
+        ("forget", |_| forget(), live("note_abcdefgh", 3)),
+        ("edit", |_| edit_of("note_abcdefgh"), gone("note_abcdefgh")),
+        ("edit", |_| edit_of("note_abcdefgh"), live("note_abcdefgh", 2)),
+    ];
+    for (tool, arguments, answer) in cases {
+        let (gateway, operations, mut cache) =
+            (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+        cache
+            .notes
+            .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
+        let arguments = arguments(tool);
+        pulls(&gateway, 1, 2);
+        FakeGateway::script(&gateway.write, [answer]);
+        let answer = text(&call(&gateway, &mut cache, &operations, tool, &arguments).await);
+        assert_ne!(answer["message"], answers::SAVED, "{tool}");
+        assert_eq!(answer["retryable"], true, "{tool}");
+        assert_eq!(answer["operationId"], arguments["operationId"], "{tool}");
+    }
+}
+
+fn edit_of(id: &str) -> Value {
+    json!({ "id": id, "version": request::version(1, 2, FAKE_INSTANCE, id), "text": "new",
+            "operationId": uuid::Uuid::now_v7().to_string() })
+}
+
+fn forget() -> Value {
+    json!({ "id": "note_abcdefgh", "version": request::version(1, 2, FAKE_INSTANCE, "note_abcdefgh"),
+            "operationId": uuid::Uuid::now_v7().to_string() })
+}
+
+#[tokio::test]
+async fn a_retry_that_meets_a_passing_failure_can_still_be_settled_by_the_replay() {
+    for passing in [
+        error(503, "unavailable"),
+        refused(409, "note_exists", json!({ "revision": 1 })),
+    ] {
+        let (gateway, operations, mut cache) =
+            (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+        let arguments = remember("Keep the logs");
+        pulls(&gateway, 1, 4);
+        FakeGateway::script(&gateway.write, [Err("timed out".into())]);
+        call(&gateway, &mut cache, &operations, "remember", &arguments).await;
+        let id = gateway.writes.lock().expect("writes")[0].note.clone();
+        FakeGateway::script(
+            &gateway.write,
+            [
+                passing,
+                replayed(json!({ "id": id, "projectId": "prj_1", "revision": 1 })),
+            ],
+        );
+        let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+        assert_ne!(retry["message"], answers::SAVED);
+        assert_ne!(retry["message"], answers::NOTE_EXISTS);
+        let again = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+        assert_eq!(again["message"], answers::SAVED);
+    }
+    // A 503 tells the agent how to retry.
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Keep the logs");
+    pulls(&gateway, 1, 2);
+    FakeGateway::script(&gateway.write, [Err("timed out".into()), error(503, "unavailable")]);
+    call(&gateway, &mut cache, &operations, "remember", &arguments).await;
+    let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(
+        (&retry["retryable"], &retry["operationId"]),
+        (&json!(true), &arguments["operationId"])
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_version_is_refused_before_anything_is_read_or_sent() {
+    let good = request::version(1, 2, FAKE_INSTANCE, "note_abcdefgh");
+    let tag = good.split('.').nth(2).expect("tag").to_string();
+    let malformed = [
+        format!("{good}x"),
+        format!("1.2.{tag}.op"),
+        format!("1.99999999999999999999.{tag}."),
+        format!("1.-2.{tag}."),
+        format!("1.2.{}.", tag.to_uppercase()),
+        "1.2".to_string(),
+    ];
+    for tool in ["edit", "forget"] {
+        for version in &malformed {
+            let (gateway, operations, mut cache) =
+                (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+            let mut arguments = if tool == "edit" {
+                edit_of("note_abcdefgh")
+            } else {
+                forget()
+            };
+            arguments["version"] = json!(version);
+            let answer = text(&call(&gateway, &mut cache, &operations, tool, &arguments).await);
+            assert_eq!(answer["message"], request::BAD_VERSION, "{tool} {version}");
+            assert_eq!(
+                (
+                    gateway.called("changes"),
+                    gateway.called("snapshot"),
+                    gateway.called("write")
+                ),
+                (0, 0, 0),
+                "{tool} {version}"
+            );
+        }
+    }
 }

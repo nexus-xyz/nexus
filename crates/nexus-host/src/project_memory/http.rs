@@ -32,26 +32,33 @@ impl HttpGateway {
         }
     }
 
-    fn client(&self) -> Result<Client, String> {
+    fn client(&self, method: &Method) -> Result<Client, String> {
         let credentials = Credentials::load(&self.credentials).ok_or("the machine has no Nexus key")?;
         let gateway = CloudFile::load(&self.cloud)
             .and_then(|file| file.gateway_url)
             .filter(|url| !url.trim().is_empty())
             .unwrap_or_else(|| credentials.gateway.clone());
-        Ok(Client::new(crate::gateway::client_options(
-            &gateway,
-            Some(credentials.token),
-        )))
+        Ok(Client::new(options(&gateway, credentials.token, method)))
     }
 
     async fn send(&self, method: Method, path: String, extra: Vec<(String, String)>, body: Option<&Value>) -> Sent {
-        let client = self.client()?;
+        let client = self.client(&method)?;
         let body = body.map(|body| Bytes::from(serde_json::to_vec(body).unwrap_or_default()));
         match tokio::time::timeout(CALL, client.exchange(method, &path, &extra, body)).await {
             Err(_) => Err("Gateway did not answer in time".into()),
             Ok(Err(error)) => Err(error.to_string()),
             Ok(Ok(exchange)) => Ok(reply(exchange)),
         }
+    }
+}
+
+/// The client's options for a call with `method`. A write is sent once per call: a retry inside the client could
+/// commit, lose its answer, then meet a refusal the host would take for the whole call's outcome. The agent's retry,
+/// with the same key, is the only one.
+fn options(gateway: &str, token: String, method: &Method) -> nexus_client::ClientOptions {
+    nexus_client::ClientOptions {
+        retry: *method == Method::GET,
+        ..crate::gateway::client_options(gateway, Some(token))
     }
 }
 
@@ -112,6 +119,22 @@ impl Gateway for HttpGateway {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_read_is_retried_inside_the_client() {
+        for (method, retried) in [
+            (Method::GET, true),
+            (Method::POST, false),
+            (Method::PUT, false),
+            (Method::DELETE, false),
+        ] {
+            assert_eq!(
+                options("https://gw.example", "k".into(), &method).retry,
+                retried,
+                "{method}"
+            );
+        }
+    }
 
     #[test]
     fn a_write_names_its_key_generation_and_revision_and_a_replay_is_read_from_its_header() {

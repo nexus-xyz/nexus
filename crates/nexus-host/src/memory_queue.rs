@@ -109,7 +109,7 @@ impl MemoryQueue {
         let Some(known) = known else {
             return Err(UNKNOWN_RETRY.to_string());
         };
-        if known.thread != thread || known.tool != name || &known.arguments != arguments {
+        if known.thread != thread || known.tool != name || known.call != digest(arguments) {
             return Err(OTHER_CHANGE.to_string());
         }
         let waiting = self
@@ -131,17 +131,45 @@ impl MemoryQueue {
         }
     }
 
-    /// Records `operation` before its change is queued, and drops the records of changes no longer waiting. A crash in
-    /// between leaves a record with no change: its retry is refused as unknown, never kept twice.
+    /// Records `operation` before its change is queued, and drops the records of changes no longer waiting. The record
+    /// is on disk before the change is: a crash in between, of the host or the machine, leaves a record with no change,
+    /// and its retry is refused as unknown, never kept twice.
     fn record(&self, operation: &str, record: Operation) -> std::io::Result<()> {
+        let mut known = self.waiting_records()?;
+        known.insert(operation.to_string(), record);
+        self.save(&known)
+    }
+
+    /// The records of the changes that still wait.
+    fn waiting_records(&self) -> std::io::Result<BTreeMap<String, Operation>> {
         let waiting: Vec<_> = self.queue.changes()?.into_iter().map(|change| change.id).collect();
         let mut known = self.operations().unwrap_or_default();
         known.retain(|_, known| waiting.contains(&known.change));
-        known.insert(operation.to_string(), record);
-        let bytes = serde_json::to_vec(&known).map_err(std::io::Error::other)?;
+        Ok(known)
+    }
+
+    /// Drops the records of changes no longer waiting.
+    fn prune(&self) -> std::io::Result<()> {
+        let known = self.waiting_records()?;
+        if self.operations().is_ok_and(|before| before.len() == known.len()) {
+            return Ok(());
+        }
+        self.save(&known)
+    }
+
+    /// Writes the records and syncs them to the disk, file and folder, so a machine crash keeps them.
+    fn save(&self, known: &BTreeMap<String, Operation>) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let bytes = serde_json::to_vec(known).map_err(std::io::Error::other)?;
         let partial = self.operations.with_extension("partial");
-        std::fs::write(&partial, bytes)?;
-        std::fs::rename(&partial, &self.operations)
+        let mut file = std::fs::File::create(&partial)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&partial, &self.operations)?;
+        if let Some(folder) = self.operations.parent() {
+            std::fs::File::open(folder)?.sync_all()?;
+        }
+        Ok(())
     }
 
     /// The answer to session `thread`'s `recall` `message`: the copy, with the changes that wait on top, as the session
@@ -189,11 +217,16 @@ impl MemoryQueue {
                 answer: answer.clone(),
                 thread: thread.to_string(),
                 tool: name.to_string(),
-                arguments: arguments.clone(),
+                call: digest(arguments),
             };
             self.record(operation, record).map_err(failed)?;
         }
-        self.queue.push(change)?;
+        if let Err(error) = self.queue.push(change) {
+            if let Err(error) = self.prune() {
+                eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
+            }
+            return Err(error);
+        }
         // On disk from here: the change is kept, whatever the copy can show now.
         match self.queue.changes() {
             Ok(changes) => {
@@ -226,6 +259,9 @@ impl MemoryQueue {
         let _held = self.hold();
         if let Some(done) = done {
             self.queue.done(done)?;
+            if let Err(error) = self.prune() {
+                eprintln!("nexus-host: the record of a change the app took stays until the next write: {error}");
+            }
         }
         Ok(self.queue.changes()?.into_iter().next())
     }
@@ -236,15 +272,34 @@ fn hosted(folder: &std::path::Path) -> Option<Repository> {
     Repository::discover(folder).filter(|repository| repository.key().starts_with("remote:"))
 }
 
-/// A waiting change's `operationId` record: the change, the answer it got, and the call that made it. It holds the
-/// change's text as the queue does, and goes with it.
+/// A waiting change's `operationId` record: the change, the answer it got, and the call that made it. It holds no
+/// note text: the call is kept as its digest, and the answer names only the note. It goes with its change.
 #[derive(Serialize, Deserialize)]
 struct Operation {
     change: nexus_agent_memory::Uuid,
     answer: Value,
     thread: String,
     tool: String,
-    arguments: Value,
+    /// [`digest`] of the call's arguments.
+    call: String,
+}
+
+/// The SHA-256 of `arguments`, with every object's keys in order, so the same call gives the same digest.
+fn digest(arguments: &Value) -> String {
+    use sha2::{Digest as _, Sha256};
+    fn sorted(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<_> = map.keys().collect();
+                keys.sort();
+                Value::Object(keys.into_iter().map(|key| (key.clone(), sorted(&map[key]))).collect())
+            }
+            Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+    let bytes = serde_json::to_vec(&sorted(arguments)).expect("JSON");
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// `host_memory_changes`' arguments.

@@ -274,11 +274,30 @@ fn a_retry_after_a_restart_still_gets_its_answer_and_a_record_with_no_change_is_
         answer: json!({}),
         thread: "t1".into(),
         tool: "remember".into(),
-        arguments: message["params"]["arguments"].clone(),
+        call: digest(&message["params"]["arguments"]),
     };
     kept.record("op-2", record).expect("recorded");
     let (answer, failed) = result(&kept.answer("t1", &write("op-2", false), false).expect("answered here"));
     assert!(failed);
     assert_eq!(answer["message"], UNKNOWN_RETRY);
     assert_eq!(kept.queue.changes().expect("read").len(), 1);
+}
+
+#[test]
+fn a_retry_record_keeps_no_note_text_and_goes_with_its_change() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let on_disk = std::fs::read_to_string(&kept.operations).expect("the records");
+    assert!(
+        on_disk.contains("op-1") && !on_disk.contains("Use the VPN"),
+        "{on_disk}"
+    );
+    // The same call in another key order is the same change.
+    let reordered = json!({"operationId": "op-1", "text": "Use the VPN"});
+    assert_eq!(digest(&reordered), digest(&write("op-1", true)["params"]["arguments"]));
+
+    let change = kept.queue.changes().expect("read")[0].id;
+    kept.next(Some(change)).expect("the app took it");
+    assert!(kept.operations().expect("the records").is_empty());
 }

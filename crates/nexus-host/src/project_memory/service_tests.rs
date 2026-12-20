@@ -532,10 +532,12 @@ fn todays_path_answers_from_a_record_only_for_the_same_change() {
     let saved = answers::done(json!({ "message": answers::SAVED }), "prj_1");
     operations.settle(id, Stage::Confirmed, &saved).expect("settled");
 
-    assert_eq!(
-        recorded(&operations, "prj_1", "t1", "remember", &arguments, now),
-        Handled::Answer(saved)
-    );
+    // Off or absent, nothing can check the change again: "saved" is not repeated.
+    let Handled::Answer(again) = recorded(&operations, "prj_1", "t1", "remember", &arguments, now) else {
+        panic!("answered");
+    };
+    let again: Value = serde_json::from_str(again["content"][0]["text"].as_str().expect("text")).expect("json");
+    assert_eq!(again["message"], answers::UNKNOWN_NOW);
     let mut changed = arguments.clone();
     changed["text"] = json!("other words");
     let Handled::Answer(other) = recorded(&operations, "prj_1", "t1", "remember", &changed, now) else {
@@ -547,4 +549,45 @@ fn todays_path_answers_from_a_record_only_for_the_same_change() {
         panic!("answered");
     };
     assert_eq!(forget["isError"], true);
+}
+
+#[tokio::test]
+async fn lost_access_while_the_records_did_not_open_clears_them_once_they_open() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path().join("project-memory");
+    std::fs::create_dir_all(&root).expect("root");
+    let path = root.join("operations.sqlite");
+    let request = crate::project_memory::request::WriteRequest {
+        method: "POST".into(),
+        path: "/notes".into(),
+        note: "note_aaaa".into(),
+        if_match: None,
+        key: "k".into(),
+        generation: 1,
+        body: Some(json!({ "body": "the text" })),
+    };
+    Operations::open(&path)
+        .expect("open")
+        .begin("op_1", "t1", &json!({ "text": "the text" }), &request, 0)
+        .expect("begin");
+    // The records are in the way for now.
+    let away = root.join("operations.away");
+    std::fs::rename(&path, &away).expect("move");
+    std::fs::create_dir(&path).expect("block");
+
+    let gateway = Arc::new(FakeGateway::default());
+    let denied = || ok(json!({ "projectId": "prj_1", "enabled": true, "generation": 1, "access": { "read": false } }));
+    FakeGateway::script(&gateway.state, [denied(), denied()]);
+    let memory = ProjectMemory::open(dir.path(), "prj_1", Box::new(gateway.clone())).expect("memory");
+
+    // Access went, and the text on disk could not be cleared: the call is not refused as denied for good.
+    let first = text(&memory.call("t1", "recall", &json!({}), 0, true).await);
+    assert_eq!(first["retryable"], true);
+
+    // The records are back: the purge clears their text before the next call is answered.
+    std::fs::remove_dir(&path).expect("unblock");
+    std::fs::rename(&away, &path).expect("restore");
+    memory.call("t1", "recall", &json!({}), 0, true).await;
+    assert!(Operations::open(&path).expect("open").texts().is_empty());
+    assert_eq!(gateway.called("state"), 2);
 }
