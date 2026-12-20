@@ -352,18 +352,28 @@ impl ChangeQueue {
     /// The app is done with change `id`: it goes, on disk before this returns. One that is gone already changes
     /// nothing.
     pub fn done(&self, id: Uuid) -> io::Result<()> {
+        self.done_with(id, sync_parent)
+    }
+
+    /// [`Self::done`], with `sync` for the folder sync. A change that is gone already still syncs the folder: an
+    /// earlier try may have removed it and then failed to sync.
+    fn done_with(&self, id: Uuid, sync: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
         let mut changes = self.changes()?;
         let before = changes.len();
         changes.retain(|change| change.id != id);
         if changes.len() == before {
-            return Ok(());
+            return match sync(&self.path) {
+                // No folder: nothing was ever queued here, so nothing can come back.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                synced => synced,
+            };
         }
         if changes.is_empty() {
             remove(&self.path)?;
         } else {
             write_atomic(&self.path, &serde_json::to_vec(&changes)?)?;
         }
-        sync_parent(&self.path)
+        sync(&self.path)
     }
 }
 
