@@ -53,8 +53,14 @@ export function enqueueDelete(state: ProjectMemoryState, ids: { opId: string; no
 
 /** Every op older than `MEMORY_OP_MAX_AGE_MS` goes to review: it is sent again only as a new op, by the person. */
 export function expireOps(state: ProjectMemoryState, now: number): ProjectMemoryState {
-  const old = [...new Set(state.outbox.filter((op) => now - op.createdAt > MEMORY_OP_MAX_AGE_MS).map((op) => op.noteId))];
-  return old.reduce((acc, noteId) => refuseNote(acc, noteId, "expired", now), state);
+  let next = state;
+  for (const op of state.outbox) {
+    if (now - op.createdAt <= MEMORY_OP_MAX_AGE_MS || !next.outbox.includes(op)) continue;
+    // A tried create whose note is here landed: what waits behind it starts from its revision 1.
+    if (op.kind === "create" && op.attempted && next.notes[op.noteId]) next = dropAndAdvance(next, op, 1);
+    else next = refuseNote(next, op.noteId, "expired", now);
+  }
+  return next;
 }
 
 /** The op to send next: the oldest that is not too old. Store the state it gives, and `markAttempted`, before sending. */

@@ -106,11 +106,14 @@ export function knownRevision(state: Pick<ProjectMemoryState, "notes" | "gone">,
   return Math.max(state.notes[id]?.revision ?? 0, state.gone[id] ?? 0);
 }
 
-/** One event, applied only when it is newer than what the copy knows. */
+/**
+ * One event, applied only when it is newer than what the copy knows. A deletion is final for its note ID: no upsert of
+ * that ID applies after it, whatever its revision (Gateway never reuses a deleted ID).
+ */
 export function applyEvent(state: ProjectMemoryState, event: ProjectNoteEvent): ProjectMemoryState {
   const id = event.kind === "upsert" ? event.note.id : event.id;
   const revision = event.kind === "upsert" ? event.note.revision : event.revision;
-  if (revision <= knownRevision(state, id)) return state;
+  if (revision <= knownRevision(state, id) || (event.kind === "upsert" && state.gone[id] !== undefined)) return state;
   const notes = { ...state.notes };
   const gone = { ...state.gone };
   if (event.kind === "upsert") notes[id] = event.note;
@@ -171,7 +174,8 @@ export function visibleNotes(state: ProjectMemoryState): ProjectNoteRow[] {
     rows.push(op ? { ...note, title: op.title, body: op.body, tags: op.tags, pending: true } : { ...note, pending: false });
   }
   for (const op of latest.values()) {
-    if (op.kind === "delete" || state.notes[op.noteId]) continue;
+    // A deleted note's ID never shows again: words refused for it live in review only.
+    if (op.kind === "delete" || state.notes[op.noteId] || state.gone[op.noteId] !== undefined) continue;
     // A create not answered yet; an edit of a note the copy no longer has stays in the outbox until it is refused.
     if (op.kind === "create") rows.push({ id: op.noteId, title: op.title, body: op.body, tags: op.tags, updatedAt: new Date(op.createdAt).toISOString(), pending: true });
   }

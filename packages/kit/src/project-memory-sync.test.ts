@@ -32,6 +32,14 @@ describe("feed", () => {
     expect(late.cursor).toBe("c3");
   });
 
+  it("keeps a deleted ID deleted, even for a newer upsert, and never shows words queued for it", () => {
+    let state = applyChanges(withNotes(note("a", 1)), [{ kind: "delete", id: "a", revision: 2 }], "c2", NOW);
+    state = applyChanges(state, [{ kind: "upsert", note: note("a", 7) }], "c3", NOW);
+    expect(state.notes.a).toBeUndefined();
+    const queued = enqueueCreate(state, { opId: "c", noteId: "a" }, draft("words"), NOW);
+    expect(visibleNotes(queued)).toEqual([]);
+  });
+
   it("asks for a snapshot with no cursor, or after the offline window", () => {
     expect(needsSnapshot(emptyMemoryState(), NOW)).toBe(true);
     const synced = withNotes(note("a", 1));
@@ -97,6 +105,14 @@ describe("old changes", () => {
     expect(next.conflicts).toMatchObject([{ noteId: "a", reason: "expired", draft: { body: "old words" } }]);
     // A fresh choice of the person's sends it again, as a new op.
     expect(resolveConflict(next, "old", "apply-again", { opId: "fresh", noteId: "unused" }, NOW).outbox.map((o) => o.opId)).toEqual(["new", "fresh"]);
+  });
+
+  it("counts an old tried create whose note is here as landed, not expired", () => {
+    let state = markAttempted(enqueueCreate(emptyMemoryState(), { opId: "c", noteId: "n" }, draft("x"), NOW - 30 * DAY), "c");
+    state = enqueueEdit(applyChanges(state, [{ kind: "upsert", note: note("n", 1, "x") }], "c2", NOW - 30 * DAY), { opId: "e", noteId: "n" }, draft("y"), NOW);
+    const { state: next, op } = nextOp(state, NOW);
+    expect(next.conflicts).toEqual([]);
+    expect(op).toMatchObject({ opId: "e", base: 1 });
   });
 });
 
