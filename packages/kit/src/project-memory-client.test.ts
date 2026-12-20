@@ -1,0 +1,141 @@
+import { describe, expect, it } from "vitest";
+import { createCoreClient } from "./core-client";
+import { createProjectMemoryClient } from "./project-memory-client";
+import type { MemoryOp } from "./project-memory-sync";
+
+type Reply = { status: number; body?: unknown; text?: string };
+type Seen = { method: string; path: string; headers: Headers; body: unknown };
+
+/** A Gateway that answers each `METHOD path` (query included) with the next reply listed for it. */
+function gateway(routes: Record<string, Reply[]>) {
+  const seen: Seen[] = [];
+  const core = createCoreClient({
+    baseUrl: "https://gateway.test",
+    apiKey: "k",
+    ifMatch: true,
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const key = `${init?.method ?? "GET"} ${url.pathname}${url.search}`;
+      seen.push({ method: init?.method ?? "GET", path: `${url.pathname}${url.search}`, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const reply = routes[key]?.shift();
+      if (!reply) throw new Error(`unexpected ${key}`);
+      return new Response(reply.text ?? (reply.body === undefined ? null : JSON.stringify(reply.body)), { status: reply.status });
+    },
+  });
+  return { memory: createProjectMemoryClient(core.exchange), seen };
+}
+
+const P = "/v1/projects/prj_1/memory";
+const wire = (id: string, revision: number, body = `body of ${id}`) => ({ id, projectId: "prj_1", revision, title: id, body, tags: [], updatedAt: "2026-12-19T12:00:00.000Z", updatedBy: { kind: "human" } });
+const err = (status: number, code: string, details?: Record<string, unknown>): Reply => ({ status, body: { error: { type: "x", code, message: "m", ...(details ? { details } : {}) } } });
+const OFF_404: Reply = { status: 404, body: { error: { type: "not_found", code: "not_found", message: "no such endpoint" } } };
+const OFF_405: Reply = { status: 405, body: { error: { type: "invalid_request_error", code: "method_not_allowed", message: "GET is not allowed" } } };
+const common = { generation: 2, createdAt: 0, attempted: true };
+const create: MemoryOp = { kind: "create", opId: "op-c", noteId: "n1", title: "", body: "First line\nmore", tags: [], ...common };
+const edit: MemoryOp = { kind: "edit", opId: "op-e", noteId: "n1", base: 3, title: "T", body: "B", tags: ["x"], ...common };
+const del: MemoryOp = { kind: "delete", opId: "op-d", noteId: "n1", base: 3, ...common };
+
+describe("project memory writes", () => {
+  it("sends the op's key, generation and base, and the derived title", async () => {
+    const { memory, seen } = gateway({ [`POST ${P}/notes`]: [{ status: 201, body: wire("n1", 1) }], [`PUT ${P}/notes/n1`]: [{ status: 200, body: wire("n1", 4) }] });
+    expect(await memory.send("prj_1", create)).toMatchObject({ kind: "settle", outcome: { kind: "saved", note: { id: "n1", revision: 1, source: "human" } } });
+    expect(await memory.send("prj_1", edit)).toMatchObject({ kind: "settle", outcome: { kind: "saved", note: { revision: 4 } } });
+    expect(seen.map((s) => [s.headers.get("idempotency-key"), s.headers.get("nexus-memory-generation"), s.headers.get("if-match")])).toEqual([["op-c", "2", null], ["op-e", "2", '"3"']]);
+    expect(seen[0]?.body).toEqual({ id: "n1", title: "First line", body: "First line\nmore", tags: [] });
+  });
+
+  it("reads a replay that carries only the revision as landed, or deleted for a delete", async () => {
+    const replay = (deleted: boolean): Reply => ({ status: 200, body: { id: "n1", projectId: "prj_1", revision: 4, deleted, replayed: true } });
+    const { memory } = gateway({ [`PUT ${P}/notes/n1`]: [replay(false)], [`DELETE ${P}/notes/n1`]: [replay(true)] });
+    expect(await memory.send("prj_1", edit)).toEqual({ kind: "settle", outcome: { kind: "landed", revision: 4 } });
+    expect(await memory.send("prj_1", del)).toEqual({ kind: "settle", outcome: { kind: "deleted", revision: 4 } });
+  });
+
+  it("reads a taken create ID as landed, or as deleted when it was deleted since", async () => {
+    const { memory } = gateway({ [`POST ${P}/notes`]: [err(409, "note_exists", { revision: 2, deleted: false }), err(409, "note_exists", { revision: 3, deleted: true })] });
+    expect(await memory.send("prj_1", create)).toEqual({ kind: "settle", outcome: { kind: "landed", revision: 2 } });
+    expect(await memory.send("prj_1", create)).toEqual({ kind: "settle", outcome: { kind: "refused", reason: "deleted", deletedAt: 3 } });
+  });
+
+  it("voids the generation and asks for a pull on a generation refusal, with or without the header", async () => {
+    const { memory } = gateway({ [`PUT ${P}/notes/n1`]: [err(409, "memory_generation_changed", { generation: 3 }), err(428, "memory_generation_required")] });
+    for (let i = 0; i < 2; i++) expect(await memory.send("prj_1", edit)).toEqual({ kind: "settle", outcome: { kind: "refused", reason: "purged" }, pull: true });
+  });
+
+  it("tells a refused write from a memory that is off, forbidden, paused or not answering", async () => {
+    const { memory } = gateway({
+      [`PUT ${P}/notes/n1`]: [err(409, "note_deleted", { revision: 5 }), err(403, "memory_write_forbidden"), err(403, "memory_read_forbidden"), err(409, "project_memory_off"), OFF_404, { status: 502, text: "<html>bad gateway</html>" }, err(400, "memory_invalid")],
+    });
+    const results = [];
+    for (let i = 0; i < 7; i++) results.push(await memory.send("prj_1", edit));
+    expect(results).toEqual([
+      { kind: "settle", outcome: { kind: "refused", reason: "deleted", deletedAt: 5 } },
+      { kind: "settle", outcome: { kind: "refused", reason: "forbidden" } },
+      { kind: "scope", scope: "forget" },
+      { kind: "scope", scope: "paused" },
+      { kind: "scope", scope: "off" },
+      { kind: "scope", scope: "retry" },
+      { kind: "settle", outcome: { kind: "refused", reason: "invalid" } },
+    ]);
+  });
+});
+
+describe("the read after a version mismatch", () => {
+  it("gives the current note to review, and only note_not_found means deleted", async () => {
+    const mismatch = err(412, "version_mismatch", { etag: '"5"', revision: 5 });
+    const { memory } = gateway({
+      [`PUT ${P}/notes/n1`]: Array.from({ length: 6 }, () => mismatch),
+      [`GET ${P}/notes/n1`]: [{ status: 200, body: wire("n1", 5, "theirs") }, err(404, "note_not_found"), err(404, "project_not_found"), OFF_404, OFF_405, { status: 404 }],
+    });
+    const results = [];
+    for (let i = 0; i < 6; i++) results.push(await memory.send("prj_1", edit));
+    expect(results).toEqual([
+      { kind: "settle", outcome: { kind: "refused", reason: "changed", current: expect.objectContaining({ revision: 5, body: "theirs" }) } },
+      { kind: "settle", outcome: { kind: "refused", reason: "deleted" } },
+      { kind: "scope", scope: "forget" },
+      // The flag went off between the 412 and the read.
+      { kind: "scope", scope: "off" },
+      { kind: "scope", scope: "off" },
+      // An empty 404 is not Gateway's memory answer: try again, keep the op.
+      { kind: "scope", scope: "retry" },
+    ]);
+  });
+});
+
+describe("project memory reads", () => {
+  const state = (generation: number, write = true): Reply => ({ status: 200, body: { enabled: true, memberWrite: false, generation, version: 1, access: { read: true, write, admin: false } } });
+
+  it("reads every snapshot page and the catch-up into one reset", async () => {
+    const { memory } = gateway({
+      [`GET ${P}`]: [state(2, false)],
+      [`GET ${P}/snapshot?limit=200`]: [{ status: 200, body: { notes: [wire("a", 1)], generation: 2, cursor: "H", nextPageToken: "p2" } }],
+      [`GET ${P}/snapshot?limit=200&pageToken=p2`]: [{ status: 200, body: { notes: [wire("b", 1)], generation: 2, cursor: "H", nextPageToken: null } }],
+      [`GET ${P}/changes?cursor=H&limit=200`]: [{ status: 200, body: { changes: [{ op: "upsert", note: wire("c", 2) }], generation: 2, cursor: "c1", hasMore: true } }],
+      [`GET ${P}/changes?cursor=c1&limit=200`]: [{ status: 200, body: { changes: [{ op: "delete", tombstone: { id: "a", projectId: "prj_1", revision: 2 } }], generation: 2, cursor: "c2", hasMore: false } }],
+    });
+    const answer = await memory.reset("prj_1");
+    expect(answer).toMatchObject({ ok: true, value: { generation: 2, canWrite: false, cursor: "H", changesCursor: "c2" } });
+    if (!answer.ok) return;
+    expect(answer.value.notes.map((n) => n.id)).toEqual(["a", "b"]);
+    expect(answer.value.changes).toEqual([{ kind: "upsert", note: expect.objectContaining({ id: "c" }) }, { kind: "delete", id: "a", revision: 2 }]);
+  });
+
+  it("starts no reset across a purge, and hides memory that is off", async () => {
+    const { memory } = gateway({
+      [`GET ${P}`]: [state(2), OFF_405],
+      [`GET ${P}/snapshot?limit=200`]: [{ status: 200, body: { notes: [], generation: 3, cursor: "H", nextPageToken: null } }],
+    });
+    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry" });
+    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "off" });
+  });
+
+  it("asks for a reset when the cursor expired or the generation moved between pages", async () => {
+    const { memory } = gateway({
+      [`GET ${P}/changes?cursor=old&limit=200`]: [err(410, "memory_reset_required", { reason: "expired" })],
+      [`GET ${P}/changes?cursor=c&limit=200`]: [{ status: 200, body: { changes: [], generation: 2, cursor: "d", hasMore: true } }],
+      [`GET ${P}/changes?cursor=d&limit=200`]: [{ status: 200, body: { changes: [], generation: 3, cursor: "e", hasMore: false } }],
+    });
+    expect(await memory.pull("prj_1", "old")).toEqual({ ok: false, scope: "reset" });
+    expect(await memory.pull("prj_1", "c")).toEqual({ ok: false, scope: "reset" });
+  });
+});

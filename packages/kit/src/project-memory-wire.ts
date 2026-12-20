@@ -1,0 +1,139 @@
+/**
+ * Project memory on the wire: Gateway's shapes (the project memory contract) and what each answer means to a client
+ * that keeps an offline copy. Pure functions, so every branch is tested without a network.
+ */
+import type { MemoryOpOutcome } from "./project-memory-outbox";
+import type { ProjectNote, ProjectNoteEvent, ProjectNoteSource } from "./project-memory-sync";
+
+/** Gateway's `Note`, with the fields a client reads. */
+export interface WireNote {
+  id: string;
+  revision: number;
+  title: string;
+  body: string;
+  tags?: string[];
+  updatedAt: string;
+  updatedBy?: { kind?: string };
+}
+
+/** Gateway's `Change`. */
+export type WireChange = { op: "upsert"; note: WireNote } | { op: "delete"; tombstone: { id: string; revision: number } };
+
+/** `GET /v1/projects/{id}/memory`. */
+export interface WireMemoryState {
+  enabled: boolean;
+  memberWrite: boolean;
+  generation: number;
+  version: number;
+  access: { read: boolean; write: boolean; admin: boolean };
+}
+
+const SOURCES: readonly string[] = ["human", "session", "bot", "imported"] satisfies ProjectNoteSource[];
+
+/** A wire note as the copy keeps it: its source is the kind of its last change. */
+export function noteFromWire(note: WireNote): ProjectNote {
+  const kind = note.updatedBy?.kind;
+  const source = kind && SOURCES.includes(kind) ? { source: kind as ProjectNoteSource } : {};
+  return { id: note.id, revision: note.revision, title: note.title, body: note.body, tags: note.tags ?? [], updatedAt: note.updatedAt, ...source };
+}
+
+export const eventFromWire = (change: WireChange): ProjectNoteEvent =>
+  change.op === "upsert" ? { kind: "upsert", note: noteFromWire(change.note) } : { kind: "delete", id: change.tombstone.id, revision: change.tombstone.revision };
+
+/** One answer, read: its status, its body as JSON when it is JSON, and Gateway's error code and details. */
+export interface MemoryReply {
+  status: number;
+  data: unknown;
+  code?: string;
+  details: Record<string, unknown>;
+}
+
+/** Reads an answer without throwing: a body that is not JSON reads as no body. */
+export async function readReply(response: Response): Promise<MemoryReply> {
+  const text = await response.text().catch(() => "");
+  let data: unknown;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    data = undefined;
+  }
+  const error = (data as { error?: { code?: unknown; details?: unknown } } | undefined)?.error;
+  const code = typeof error?.code === "string" ? error.code : undefined;
+  const details = error?.details && typeof error.details === "object" ? (error.details as Record<string, unknown>) : {};
+  return { status: response.status, data, ...(code ? { code } : {}), details };
+}
+
+/**
+ * What an answer says of the project's memory as a whole, whatever was asked, or `undefined` when it is about the call
+ * itself:
+ * - `off`: memory is not on here (the flag, or projects off): hide it, keep the copy and the outbox;
+ * - `forget`: the person may no longer read this project: forget its notes, hold the outbox;
+ * - `paused`: memory is switched off, archived, or not ready: keep everything, send nothing;
+ * - `reset`: the cursor or page no longer works: read a fresh snapshot;
+ * - `retry`: no usable answer (the network, a 5xx, an uncoded answer): try again later with the same keys.
+ */
+export type MemoryScope = "off" | "forget" | "paused" | "reset" | "retry";
+
+export function scopeOf(reply: MemoryReply): MemoryScope | undefined {
+  const { status, code } = reply;
+  if (status >= 200 && status < 300) return undefined;
+  if ((status === 404 && code === "not_found") || (status === 405 && code === "method_not_allowed")) return "off";
+  if (code === "project_not_found" || code === "memory_read_forbidden" || code === "memory_project_scope") return "forget";
+  if (code === "project_memory_off" || code === "project_archived" || code === "project_memory_unavailable") return "paused";
+  if (status === 410) return "reset";
+  // An answer without a code is no answer from the memory routes: a proxy, an outage, or a cut connection.
+  if (status >= 500 || status === 408 || status === 429 || code === "idempotency_in_progress" || !code) return "retry";
+  return undefined;
+}
+
+/** What one op's send came to: an outcome for `settleOp`, or a state of the whole memory. */
+export type MemorySendResult = { kind: "settle"; outcome: MemoryOpOutcome; pull?: true } | { kind: "scope"; scope: MemoryScope };
+
+const REFUSED_FORBIDDEN = new Set(["memory_write_forbidden", "bot_read_only", "bots_policy_off"]);
+const REFUSED_INVALID = new Set(["memory_invalid", "idempotency_key_reused", "if_match_required", "idempotency_key_required"]);
+const num = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+/**
+ * The answer to a write, as an outcome. A 412 needs the note read again first (`afterMismatch`), so it is not here.
+ * `deleting`: the op is a delete.
+ */
+export function writeResult(reply: MemoryReply, deleting: boolean): MemorySendResult | "mismatch" {
+  const { status, code, details, data } = reply;
+  const settle = (outcome: MemoryOpOutcome, pull?: true): MemorySendResult => ({ kind: "settle", outcome, ...(pull ? { pull } : {}) });
+  if (status >= 200 && status < 300) {
+    const body = (data ?? {}) as { replayed?: unknown; revision?: unknown; deleted?: unknown; note?: unknown };
+    const revision = num(body.revision);
+    if (revision === undefined) return { kind: "scope", scope: "retry" };
+    if (deleting) return settle({ kind: "deleted", revision });
+    // A replay carries only the revision; a first answer carries the whole note.
+    if (body.replayed === true) return settle(body.deleted === true ? { kind: "refused", reason: "deleted", deletedAt: revision } : { kind: "landed", revision });
+    return settle({ kind: "saved", note: noteFromWire(data as WireNote) });
+  }
+  if (status === 412 && code === "version_mismatch") return "mismatch";
+  if (code === "note_deleted") return settle({ kind: "refused", reason: "deleted", ...deletedAt(num(details.revision)) });
+  if (code === "note_exists") {
+    // A create retried after its receipt expired: the note is there (it landed), or it landed and was deleted since.
+    const revision = num(details.revision);
+    if (details.deleted === true) return settle({ kind: "refused", reason: "deleted", ...deletedAt(revision) });
+    return settle(revision === undefined ? { kind: "refused", reason: "invalid" } : { kind: "landed", revision });
+  }
+  if (code === "note_not_found") return settle({ kind: "refused", reason: "deleted" });
+  if (code === "memory_generation_changed" || code === "memory_generation_required") return settle({ kind: "refused", reason: "purged" }, true);
+  if (code && REFUSED_FORBIDDEN.has(code)) return settle({ kind: "refused", reason: "forbidden" });
+  const scope = scopeOf(reply);
+  if (scope) return { kind: "scope", scope };
+  if (code && REFUSED_INVALID.has(code)) return settle({ kind: "refused", reason: "invalid" });
+  return { kind: "scope", scope: "retry" };
+}
+
+const deletedAt = (revision: number | undefined) => (revision === undefined ? {} : { deletedAt: revision });
+
+/**
+ * After a 412, the note read again: its current state for review, or what the read says. Only `note_not_found` means
+ * the note is gone; any other refusal is about the memory as a whole, and the op stays queued.
+ */
+export function afterMismatch(reply: MemoryReply): MemorySendResult {
+  if (reply.status === 200 && reply.data && typeof reply.data === "object") return { kind: "settle", outcome: { kind: "refused", reason: "changed", current: noteFromWire(reply.data as WireNote) } };
+  if (reply.code === "note_not_found") return { kind: "settle", outcome: { kind: "refused", reason: "deleted" } };
+  return { kind: "scope", scope: scopeOf(reply) ?? "retry" };
+}
