@@ -19,8 +19,8 @@ mod cache;
 mod outbox;
 mod reconcile;
 
-pub use cache::{Access, NoteView, SyncState, is_stale, stale};
-pub use outbox::{Draft, Op, OpKind, OpState, Outcome};
+pub use cache::{Access, NextRead, NoteView, SyncState, WRITE_FORBIDDEN, is_stale, stale};
+pub use outbox::{Draft, GENERATION_CHANGED, Op, OpKind, OpState, Outcome, Request, Seen};
 pub use reconcile::Reconciled;
 
 use std::fs;
@@ -86,7 +86,7 @@ pub struct Tombstone {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Change {
-    Upsert { note: ProjectNote },
+    Upsert { note: Box<ProjectNote> },
     Delete { tombstone: Tombstone },
 }
 
@@ -124,7 +124,8 @@ const SCHEMA: &str = "
 create table if not exists meta (key text primary key, value text not null);
 create table if not exists notes (id text primary key, revision integer not null, note text not null);
 create table if not exists tombstones (id text primary key, revision integer not null);
-create table if not exists snapshot_stage (id text primary key, revision integer not null, note text not null);
+create table if not exists stage_notes (id text primary key, revision integer not null, note text not null);
+create table if not exists stage_tombstones (id text primary key, revision integer not null);
 create table if not exists outbox (
     op_id text primary key,
     seq integer not null,
@@ -138,10 +139,18 @@ create table if not exists outbox (
     refused text,
     created_at integer not null,
     attempts integer not null default 0,
-    memory_generation integer
+    memory_generation integer,
+    stable integer not null default 0,
+    request text
 );
 create index if not exists outbox_note on outbox (note_id, seq);
 create table if not exists settled (op_id text primary key, at integer not null);
+create trigger if not exists outbox_exit after delete on outbox begin
+    insert or replace into settled (op_id, at) values (old.op_id, unixepoch());
+end;
+create trigger if not exists outbox_renamed after update of op_id on outbox when old.op_id != new.op_id begin
+    insert or replace into settled (op_id, at) values (old.op_id, unixepoch());
+end;
 create table if not exists generation (id integer primary key check (id = 1), value integer not null);
 insert or ignore into generation (id, value) values (1, 0);
 ";
@@ -173,16 +182,35 @@ impl ProjectCache {
         // The person's app and each session's tools open the same file.
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
+        // A deleted note's text is overwritten, not left in free pages.
+        db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
         db.execute_batch(SCHEMA).map_err(sql)?;
         Ok(Self { db, clock: now })
     }
 
-    /// Open the cache at `path` only if it exists: a session's tools never create one.
+    /// Open the cache at `path` only if it exists: a session's tools never create one, even when the app removes it
+    /// while they look.
     pub fn open_existing(path: &Path) -> io::Result<Option<Self>> {
-        if !path.is_file() {
-            return Ok(None);
-        }
-        Self::open(path).map(Some)
+        use rusqlite::OpenFlags;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = match Connection::open_with_flags(path, flags) {
+            Ok(db) => db,
+            Err(rusqlite::Error::SqliteFailure(error, _)) if error.code == rusqlite::ErrorCode::CannotOpen => {
+                return Ok(None);
+            }
+            Err(error) => return Err(sql(error)),
+        };
+        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+        db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
+        // A file the app has not set up yet (it creates the schema in the same step as the file) holds no cache.
+        let ready: bool = db
+            .query_row(
+                "select exists (select 1 from sqlite_master where type = 'table' and name = 'generation')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        Ok(ready.then_some(Self { db, clock: now }))
     }
 
     #[cfg(test)]
@@ -191,8 +219,18 @@ impl ProjectCache {
         self
     }
 
-    /// Remove one project's cache and outbox: the project was removed from this computer.
+    /// Remove one project's cache and outbox: the project was removed from this computer. First it empties the file
+    /// and takes access away in one transaction, so a session that still has it open shows and queues nothing.
     pub fn remove(path: &Path) -> io::Result<()> {
+        if let Some(mut cache) = Self::open_existing(path)? {
+            let tx = cache.write()?;
+            cache::forget_notes(&tx)?;
+            for statement in ["delete from outbox", "delete from settled", "delete from meta"] {
+                tx.execute(statement, []).map_err(sql)?;
+            }
+            cache::advance(&tx)?;
+            tx.commit().map_err(sql)?;
+        }
         for suffix in ["", "-wal", "-shm"] {
             let mut file = path.as_os_str().to_owned();
             file.push(suffix);
@@ -203,15 +241,19 @@ impl ProjectCache {
 
     /// Remove every cache of an account: it signed out.
     pub fn remove_account(root: &Path, account: &str) -> io::Result<()> {
-        crate::remove_dir(&Self::account_dir(root, account))
-    }
-
-    fn meta(&self, key: &str) -> io::Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        self.db
-            .query_row("select value from meta where key = ?1", [key], |row| row.get(0))
-            .optional()
-            .map_err(sql)
+        let dir = Self::account_dir(root, account);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "db") {
+                Self::remove(&path)?;
+            }
+        }
+        crate::remove_dir(&dir)
     }
 }
 
