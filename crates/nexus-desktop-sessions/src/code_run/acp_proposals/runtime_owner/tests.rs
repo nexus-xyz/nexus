@@ -29,8 +29,9 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new_adapter(dir: &Path, composer: crate::code_run::mcp_setup::Slot) -> Adapter {
-        let mut adapter = Adapter::new(dir.join("local-acp"), composer);
+    fn new_adapter(data: &Path, composer: crate::code_run::mcp_setup::Slot) -> Adapter {
+        std::fs::create_dir_all(crate::paths::test_root().join("home")).expect("create the fixture registry home");
+        let mut adapter = Adapter::new(data.to_path_buf(), composer);
         adapter.runtime_owner.test_policy = Some(AtomicBool::new(true));
         adapter
     }
@@ -126,7 +127,7 @@ impl Fixture {
     }
 
     fn profile_path(&self) -> std::path::PathBuf {
-        local_acp::profile_database(&self.adapter().dir).expect("resolve fixture registry")
+        local_acp::profile_database().expect("resolve fixture registry")
     }
 
     async fn wait_until_draining(&self) {

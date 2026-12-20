@@ -149,7 +149,7 @@ impl Adapter {
         if self.checked_installation()? != owner.installation {
             return Err(LOCAL_ONLY.into());
         }
-        let path = local_acp::profile_database(&self.dir)?;
+        let path = local_acp::profile_database()?;
         wb.restore_local_acp_scope(&path, &scope, owner, &organization)?;
         let installation = self.checked_installation()?;
         let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
@@ -206,7 +206,7 @@ impl Adapter {
                 let installation = adapter.checked_installation()?;
                 let _profiles = adapter.runtime_owner.profile_work.read().map_err(|_| LOCAL_ONLY)?;
                 let ready = adapter.require_epoch(epoch, installation)?;
-                let path = local_acp::profile_database(&adapter.dir)?;
+                let path = local_acp::profile_database()?;
                 let mut profiles = Profiles::open(&path, &ready.scope, ready.owner, values)?;
                 adapter.require_epoch(epoch, installation)?;
                 operation(ready.owner, &mut profiles)
