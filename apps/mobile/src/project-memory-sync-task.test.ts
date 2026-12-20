@@ -1,0 +1,163 @@
+import {
+  emptyMemoryState,
+  enqueueCreate,
+  enqueueEdit,
+  visibleNotes,
+  type MemoryAnswer,
+  type MemoryPull,
+  type MemoryReset,
+  type MemorySendResult,
+  type ProjectMemoryClient,
+  type ProjectMemoryState,
+  type ProjectNote,
+  type WireMemoryState,
+} from "@nexus/kit";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const disk = vi.hoisted(() => new Map<string, string>());
+vi.mock("expo-sqlite/kv-store", () => {
+  const storage = {
+    getItemSync: (key: string) => disk.get(key) ?? null,
+    setItemSync: (key: string, value: string) => void disk.set(key, value),
+    removeItemSync: (key: string) => void disk.delete(key),
+    getAllKeysSync: () => [...disk.keys()],
+  };
+  return { default: storage, SQLiteStorage: class {} };
+});
+vi.mock("./development", () => ({ DEVELOPMENT_GATEWAY: undefined }));
+
+const { syncProject, runSerial } = await import("./project-memory-sync-task");
+const { loadMemory, memoryKey, saveMemory } = await import("./project-memory-store");
+const { projectMemoryOn } = await import("./project-memory-flag");
+
+const NOW = Date.parse("2026-12-19T12:00:00.000Z");
+const note = (id: string, revision: number, body = `body of ${id}`): ProjectNote => ({ id, revision, title: id, body, tags: [], updatedAt: "2026-12-19T12:00:00.000Z" });
+const memoryState = (generation = 1, write = true): MemoryAnswer<WireMemoryState> => ({ ok: true, value: { enabled: true, memberWrite: false, generation, version: 1, access: { read: true, write, admin: false } } });
+const resetOf = (notes: ProjectNote[], generation = 1, canWrite = true): MemoryAnswer<MemoryReset> => ({ ok: true, value: { generation, canWrite, notes, cursor: "s1", changes: [], changesCursor: "s2" } });
+
+/** A client that answers from scripted queues, and records what it was asked. */
+function fakeClient(script: { state?: MemoryAnswer<WireMemoryState>[]; reset?: MemoryAnswer<MemoryReset>[]; pull?: MemoryAnswer<MemoryPull>[]; send?: MemorySendResult[] }) {
+  const calls: string[] = [];
+  const next = <T,>(queue: T[] | undefined, name: string): T => {
+    calls.push(name);
+    const answer = queue?.shift();
+    if (!answer) throw new Error(`no scripted ${name}`);
+    return answer;
+  };
+  const client: ProjectMemoryClient = {
+    state: async () => next(script.state, "state"),
+    reset: async () => next(script.reset, "reset"),
+    pull: async () => next(script.pull, "pull"),
+    send: async (_project, op) => next(script.send, `send:${op.opId}`),
+  };
+  return { client, calls };
+}
+
+function io(client: ProjectMemoryClient, start: ProjectMemoryState) {
+  let state = start;
+  let epoch = 0;
+  return {
+    get state() {
+      return state;
+    },
+    io: { client, projectId: "prj_1", load: () => state, save: (s: ProjectMemoryState) => void (state = s), epoch: () => epoch, bumpEpoch: () => void epoch++, now: () => NOW },
+  };
+}
+
+const synced = (notes: ProjectNote[]): ProjectMemoryState => ({ ...emptyMemoryState(), generation: 1, cursor: "c1", syncedAt: NOW, notes: Object.fromEntries(notes.map((n) => [n.id, n])) });
+
+describe("a project's sync", () => {
+  it("starts from a snapshot, then sends what waits", async () => {
+    const { client, calls } = fakeClient({ state: [memoryState()], reset: [resetOf([note("a", 1)])], send: [{ kind: "settle", outcome: { kind: "saved", note: note("c", 1, "mine") } }] });
+    const run = io(client, { ...emptyMemoryState(), generation: 1 });
+    run.io.save(enqueueCreate(run.state, { opId: "op1", noteId: "c" }, { title: "", body: "mine", tags: [] }, NOW));
+    expect(await syncProject(run.io)).toBe("synced");
+    expect(calls).toEqual(["state", "reset", "send:op1"]);
+    expect(visibleNotes(run.state).map((row) => [row.id, row.pending])).toEqual([["a", false], ["c", false]]);
+  });
+
+  it("pulls the changes when the copy is current, and drains nothing when nothing waits", async () => {
+    const { client, calls } = fakeClient({ state: [memoryState()], pull: [{ ok: true, value: { events: [{ kind: "delete", id: "a", revision: 2 }], cursor: "c2", generation: 1 } }] });
+    const run = io(client, synced([note("a", 1)]));
+    expect(await syncProject(run.io)).toBe("synced");
+    expect(calls).toEqual(["state", "pull"]);
+    expect(run.state.cursor).toBe("c2");
+    expect(run.state.gone).toEqual({ a: 2 });
+  });
+
+  it("resets before it sends more when a write is refused for a new generation", async () => {
+    const { client, calls } = fakeClient({
+      state: [memoryState(1), memoryState(2)],
+      pull: [{ ok: true, value: { events: [], cursor: "c2", generation: 1 } }],
+      reset: [resetOf([note("x", 1)], 2)],
+      send: [{ kind: "settle", outcome: { kind: "refused", reason: "purged" }, pull: true }],
+    });
+    const run = io(client, enqueueEdit(synced([note("a", 1)]), { opId: "e", noteId: "a" }, { title: "", body: "mine", tags: [] }, { revision: 1, generation: 1 }, NOW));
+    expect(await syncProject(run.io)).toBe("synced");
+    expect(calls).toEqual(["state", "pull", "send:e", "state", "reset"]);
+    expect(run.state.generation).toBe(2);
+    expect(run.state.conflicts).toMatchObject([{ noteId: "a", reason: "purged" }]);
+    expect(visibleNotes(run.state).map((row) => row.id)).toEqual(["x"]);
+  });
+
+  it("forgets the notes and holds the outbox when access is lost, and keeps everything when memory is off", async () => {
+    const start = enqueueEdit(synced([note("a", 1)]), { opId: "e", noteId: "a" }, { title: "", body: "mine", tags: [] }, { revision: 1, generation: 1 }, NOW);
+    const lost = io(fakeClient({ state: [{ ok: false, scope: "forget" }] }).client, start);
+    expect(await syncProject(lost.io)).toBe("forgotten");
+    expect(lost.state.notes).toEqual({});
+    expect(lost.state.outbox).toHaveLength(1);
+    expect(lost.io.epoch()).toBe(1);
+    const off = io(fakeClient({ state: [{ ok: false, scope: "off" }] }).client, start);
+    expect(await syncProject(off.io)).toBe("off");
+    expect(off.state).toBe(start);
+  });
+
+  it("drops a reset read while access was lost", async () => {
+    let run: ReturnType<typeof io>;
+    const client: ProjectMemoryClient = {
+      state: async () => memoryState(),
+      reset: async () => {
+        run.io.bumpEpoch();
+        return resetOf([note("leaked", 1)]);
+      },
+      pull: async () => ({ ok: false, scope: "retry" }),
+      send: async () => ({ kind: "scope", scope: "retry" }),
+    };
+    run = io(client, emptyMemoryState());
+    expect(await syncProject(run.io)).toBe("retry");
+    expect(run.state.notes).toEqual({});
+  });
+
+  it("runs one sync at a time per account and project", async () => {
+    const order: string[] = [];
+    const slow = runSerial("k", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      order.push("first");
+    });
+    const fast = runSerial("k", async () => void order.push("second"));
+    await Promise.all([slow, fast]);
+    expect(order).toEqual(["first", "second"]);
+  });
+});
+
+describe("upgrade", () => {
+  beforeEach(() => disk.clear());
+
+  it("An existing local or Assistant user upgrades", () => {
+    // What an existing install keeps: device preferences, screen caches (the Assistant's memory page reads the agent
+    // API and keeps no notes on the phone), drafts.
+    const before = new Map([
+      ["pref:appearance", '"dark"'],
+      ["cache:acme:assistant-settings", '{"name":"Nexus"}'],
+      ["draft:acme:chat_1", '"half a message"'],
+    ]);
+    for (const [key, value] of before) disk.set(key, value);
+    // The switch is on only for the exact value `on`: a build that sets nothing, or anything else, keeps it off.
+    expect([undefined, "", "true", "1", "ON"].map(projectMemoryOn)).toEqual([false, false, false, false, false]);
+    // Opening a project's copy for the first time reads a fresh one and writes nothing until there is something to keep.
+    const key = memoryKey({ gateway: "https://api.nexus.inc", user: "usr_ana", tenant: "ten_acme" }, "prj_1")!;
+    expect(loadMemory(key)).toEqual(emptyMemoryState());
+    saveMemory(key, emptyMemoryState());
+    expect(new Map(disk)).toEqual(before);
+  });
+});
