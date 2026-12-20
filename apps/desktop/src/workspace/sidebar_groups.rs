@@ -188,7 +188,7 @@ impl GroupsState {
             };
         }
         let saved = save(&org, &self.groups);
-        self.unsaved = false;
+        self.unsaved = saved.is_err();
         saved
             .err()
             .map(|error| tr("Couldn't save your projects: {error}").replace("{error}", &error))

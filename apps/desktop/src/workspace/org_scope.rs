@@ -727,7 +727,21 @@ impl Workspace {
             None => (None, Vec::new()),
         };
         crate::services::project_memory::linked::update(account, memory, sign_in, cx);
-        let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
+        // Links found before the runner held the store (the window was read-only then) are written once it does.
+        let runner = self.runner.clone();
+        let changed = self
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, _| match (changed, &runner) {
+                (Some(changed), Some(_)) => Some(changed),
+                (Some(_), None) => {
+                    mode.mark_unwritten();
+                    None
+                }
+                (None, Some(_)) => mode.take_unwritten(),
+                (None, None) => None,
+            });
+        let (Some((scope, links)), Some(runner)) = (changed, runner) else {
             return;
         };
         let now = crate::code::now_ms();

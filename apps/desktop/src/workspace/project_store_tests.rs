@@ -463,6 +463,47 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx), ["Web App", "Payments"]);
 }
 
+/// Import's links found while no runner holds the store (the window is read-only) are kept for the runner: the next
+/// call once one holds it writes them, though they didn't change since.
+#[gpui_kit::test]
+fn links_found_before_the_runner_are_written_once_it_holds_the_store(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("unwritten", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("unwritten", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert!(workspace.runner.is_none(), "this fixture holds no runner");
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        workspace.groups.groups.set_gateway_link("l-mine", "web");
+        workspace.link_project_folders(cx);
+        // A list read again finds the same links: nothing new, and they still wait.
+        workspace.link_project_folders(cx);
+        let waiting = workspace
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, _| mode.take_unwritten())
+            .expect("kept for the runner");
+        assert_eq!(waiting.0, scope("unwritten", "p1"));
+        let manual: Vec<_> = waiting
+            .1
+            .iter()
+            .map(|link| {
+                (
+                    link.local_project_id.as_str(),
+                    link.gateway_project_id.as_str(),
+                    link.manual,
+                )
+            })
+            .collect();
+        assert_eq!(manual, [("l-mine", "web", true)]);
+        let again = workspace
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, _| mode.take_unwritten());
+        assert!(again.is_none(), "given once");
+    });
+}
+
 #[gpui_kit::test]
 fn linked_folders_join_their_project_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
