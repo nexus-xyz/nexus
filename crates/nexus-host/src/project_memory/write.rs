@@ -20,7 +20,9 @@ use super::sync::{self, Failed};
 pub(crate) enum Wrote {
     /// The tool's answer.
     Answer(Value),
-    /// The project's state changed under it: [`State::Denied`] (the caller purges and refuses).
+    /// The pull before it found the project's state changed: [`State::Denied`] (the caller purges and refuses), or
+    /// [`State::Off`] or [`State::Absent`] (the caller answers from the write's record, or takes today's path when there
+    /// is none: nothing was sent).
     Moved(State),
 }
 
@@ -105,8 +107,8 @@ async fn pulled(
             operations.void_before(generation)?;
             Ok(Ok(generation))
         }
-        Err(Failed::Moved(State::Denied)) => Ok(Err(Some(Wrote::Moved(State::Denied)))),
-        Err(Failed::Moved(_)) => Ok(Err(Some(answer(failed(answers::OFF, project, json!({})))))),
+        // The caller decides from the record: a write sent before may have committed, so "off" proves nothing.
+        Err(Failed::Moved(moved)) => Ok(Err(Some(Wrote::Moved(moved)))),
         Err(Failed::Unanswered(_)) => Ok(Err(None)),
         Err(local @ Failed::Local(_)) => Err(local),
     }

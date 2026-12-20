@@ -9,6 +9,8 @@
 //! - [`sync`]: one pull of the project's notes into the cache.
 //! - [`cache`]: the shared cache behind [`ports::Cache`].
 //! - [`write`]: a write sent at once, acknowledged only after Gateway commits it.
+//! - [`service`]: the path each call takes, and the lock and bound around it.
+//! - [`http`]: Gateway's routes behind [`ports::Gateway`], with the machine's own key.
 //! - [`answers`]: what the tools answer.
 
 // Wired into the host's memory calls in this same branch, once the Gateway contract is frozen.
@@ -18,9 +20,11 @@ pub(crate) mod answers;
 pub(crate) mod cache;
 #[cfg(test)]
 pub(crate) mod fakes;
+pub(crate) mod http;
 pub(crate) mod operations;
 pub(crate) mod ports;
 pub(crate) mod request;
 pub(crate) mod route;
+pub(crate) mod service;
 pub(crate) mod sync;
 pub(crate) mod write;

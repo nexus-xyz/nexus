@@ -46,6 +46,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 futures = "=0.3.34"
+bytes.workspace = true
 aho-corasick = "=1.1.5"
 url.workspace = true
 percent-encoding = "=2.3.2"

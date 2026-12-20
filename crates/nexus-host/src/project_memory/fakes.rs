@@ -116,6 +116,66 @@ impl Gateway for FakeGateway {
     }
 }
 
+/// The same fake, shared with the test that scripts it.
+impl Gateway for std::sync::Arc<FakeGateway> {
+    fn state<'a>(&'a self, project: &'a str) -> BoxFuture<'a, Sent> {
+        self.as_ref().state(project)
+    }
+
+    fn snapshot<'a>(&'a self, project: &'a str, page: Option<&'a str>) -> BoxFuture<'a, Sent> {
+        self.as_ref().snapshot(project, page)
+    }
+
+    fn changes<'a>(&'a self, project: &'a str, cursor: &'a str) -> BoxFuture<'a, Sent> {
+        self.as_ref().changes(project, cursor)
+    }
+
+    fn write<'a>(&'a self, request: &'a WriteRequest) -> BoxFuture<'a, Sent> {
+        self.as_ref().write(request)
+    }
+}
+
+/// A cache the test can read after handing it over.
+pub(crate) type SharedCache = std::sync::Arc<Mutex<FakeCache>>;
+
+impl Cache for SharedCache {
+    fn fence(&self) -> std::io::Result<i64> {
+        self.lock().expect("cache").fence()
+    }
+
+    fn cursor(&self) -> std::io::Result<Option<String>> {
+        Cache::cursor(&*self.lock().expect("cache"))
+    }
+
+    fn notes(&self) -> std::io::Result<Vec<Note>> {
+        Cache::notes(&*self.lock().expect("cache"))
+    }
+
+    fn apply_snapshot_then_changes(
+        &mut self,
+        fence: i64,
+        notes: &[Note],
+        changes: &[Change],
+        cursor: &str,
+    ) -> std::io::Result<()> {
+        self.lock()
+            .expect("cache")
+            .apply_snapshot_then_changes(fence, notes, changes, cursor)
+    }
+
+    fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Change], to: &str) -> std::io::Result<()> {
+        self.lock().expect("cache").apply_changes(fence, from, changes, to)
+    }
+
+    fn reset(&mut self) -> std::io::Result<()> {
+        self.lock().expect("cache").reset()
+    }
+
+    fn purge_notes(&mut self) -> std::io::Result<()> {
+        self.lock().expect("cache").purge_notes()
+    }
+}
+
 /// Notes by ID, with the contract's rule: a change applies only with a higher revision.
 #[derive(Default)]
 pub(crate) struct FakeCache {
