@@ -9,6 +9,9 @@ import { noteTitle } from "./project-memory-sync";
 import {
   afterMismatch,
   eventFromWire,
+  isChangesPage,
+  isMemoryState,
+  isSnapshotPage,
   noteFromWire,
   readReply,
   scopeOf,
@@ -16,9 +19,7 @@ import {
   type MemoryReply,
   type MemoryScope,
   type MemorySendResult,
-  type WireChange,
   type WireMemoryState,
-  type WireNote,
 } from "./project-memory-wire";
 
 /** One HTTP exchange with the client's credentials: the core client's `exchange`. */
@@ -58,26 +59,24 @@ export function createProjectMemoryClient(exchange: MemoryExchange) {
     }
   }
 
-  async function read<T>(path: string, signal?: AbortSignal): Promise<MemoryAnswer<T>> {
+  /** A read whose body must pass `valid`: a body that does not is no answer, and changes nothing. */
+  async function read<T>(path: string, valid: (value: unknown) => value is T, signal?: AbortSignal): Promise<MemoryAnswer<T>> {
     const reply = await ask("GET", path, { signal });
     if (!reply) return { ok: false, scope: "retry" };
     const scope = scopeOf(reply);
     if (scope) return { ok: false, scope };
-    if (reply.status !== 200 || !reply.data) return { ok: false, scope: "retry" };
-    return { ok: true, value: reply.data as T };
+    if (reply.status !== 200 || !valid(reply.data)) return { ok: false, scope: "retry" };
+    return { ok: true, value: reply.data };
   }
 
   /** The switch, the generation and the person's access. */
-  const state = (projectId: string, signal?: AbortSignal) => read<WireMemoryState>(memoryPath(projectId), signal);
+  const state = (projectId: string, signal?: AbortSignal) => read<WireMemoryState>(memoryPath(projectId), isMemoryState, signal);
 
   async function pullFrom(projectId: string, cursor: string, signal?: AbortSignal): Promise<MemoryAnswer<MemoryPull>> {
     const events: ProjectNoteEvent[] = [];
     let generation: number | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const answer = await read<{ changes: WireChange[]; cursor: string; generation: number; hasMore: boolean }>(
-        `${memoryPath(projectId)}/changes${query({ cursor, limit: PAGE })}`,
-        signal,
-      );
+      const answer = await read(`${memoryPath(projectId)}/changes${query({ cursor, limit: PAGE })}`, isChangesPage, signal);
       if (!answer.ok) return answer;
       // A generation that moves between pages is a purge: the pages do not belong together.
       if (generation !== undefined && answer.value.generation !== generation) return { ok: false, scope: "reset" };
@@ -101,10 +100,7 @@ export function createProjectMemoryClient(exchange: MemoryExchange) {
     let pageToken: string | undefined;
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const answer = await read<{ notes: WireNote[]; generation: number; cursor: string; nextPageToken: string | null }>(
-        `${memoryPath(projectId)}/snapshot${query({ limit: PAGE, pageToken })}`,
-        signal,
-      );
+      const answer = await read(`${memoryPath(projectId)}/snapshot${query({ limit: PAGE, pageToken })}`, isSnapshotPage, signal);
       if (!answer.ok) return answer;
       if (answer.value.generation !== now.value.generation) return { ok: false, scope: "retry" };
       notes.push(...answer.value.notes.map(noteFromWire));
@@ -143,7 +139,13 @@ export function createProjectMemoryClient(exchange: MemoryExchange) {
     const result = writeResult(reply, op.kind === "delete");
     if (result !== "mismatch") return result;
     const current = await ask("GET", notePath, { signal });
-    return current ? afterMismatch(current) : { kind: "scope", scope: "retry" };
+    if (!current) return { kind: "scope", scope: "retry" };
+    const found = afterMismatch(current);
+    if (found.kind !== "settle" || found.outcome.kind !== "refused" || !found.outcome.current) return found;
+    // The note read is of the generation the memory has now: a purge since the op was made makes it no note of the op's.
+    const now = await state(projectId, signal);
+    if (!now.ok) return { kind: "scope", scope: now.scope };
+    return now.value.generation === op.generation ? found : { kind: "settle", outcome: { kind: "refused", reason: "purged" }, pull: true };
   }
 
   return { state, reset, pull: pullFrom, send };

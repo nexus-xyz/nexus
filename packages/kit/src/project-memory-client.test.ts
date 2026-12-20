@@ -86,6 +86,7 @@ describe("the read after a version mismatch", () => {
     const { memory } = gateway({
       [`PUT ${P}/notes/n1`]: Array.from({ length: 6 }, () => mismatch),
       [`GET ${P}/notes/n1`]: [{ status: 200, body: wire("n1", 5, "theirs") }, err(404, "note_not_found"), err(404, "project_not_found"), OFF_404, OFF_405, { status: 404 }],
+      [`GET ${P}`]: [{ status: 200, body: { enabled: true, memberWrite: false, generation: 2, version: 1, access: { read: true, write: true, admin: false } } }],
     });
     const results = [];
     for (let i = 0; i < 6; i++) results.push(await memory.send("prj_1", edit));
@@ -99,6 +100,32 @@ describe("the read after a version mismatch", () => {
       // An empty 404 is not Gateway's memory answer: try again, keep the op.
       { kind: "scope", scope: "retry" },
     ]);
+  });
+});
+
+describe("answers the copy cannot keep", () => {
+  it("never installs a note read after a 412 across a purge", async () => {
+    const { memory } = gateway({
+      [`PUT ${P}/notes/n1`]: [err(412, "version_mismatch", { revision: 1 })],
+      [`GET ${P}/notes/n1`]: [{ status: 200, body: wire("n1", 1, "a new generation's note") }],
+      [`GET ${P}`]: [{ status: 200, body: { enabled: true, memberWrite: false, generation: 3, version: 4, access: { read: true, write: true, admin: false } } }],
+    });
+    expect(await memory.send("prj_1", edit)).toEqual({ kind: "settle", outcome: { kind: "refused", reason: "purged" }, pull: true });
+  });
+
+  it("reads a malformed page, note or state as no answer", async () => {
+    const { memory } = gateway({
+      [`GET ${P}/changes?cursor=c&limit=200`]: [
+        { status: 200, body: { changes: [], generation: 2, hasMore: false } },
+        { status: 200, body: { changes: [{ op: "upsert", note: { id: "n1" } }], generation: 2, cursor: "d", hasMore: false } },
+        { status: 200, body: { changes: [], generation: 2, cursor: "d" } },
+      ],
+      [`GET ${P}`]: [{ status: 200, body: { enabled: true, generation: "2" } }],
+      [`POST ${P}/notes`]: [{ status: 201, body: { id: "n1" } }],
+    });
+    for (let i = 0; i < 3; i++) expect(await memory.pull("prj_1", "c")).toEqual({ ok: false, scope: "retry" });
+    expect(await memory.state("prj_1")).toEqual({ ok: false, scope: "retry" });
+    expect(await memory.send("prj_1", create)).toEqual({ kind: "scope", scope: "retry" });
   });
 });
 
