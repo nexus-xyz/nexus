@@ -71,9 +71,14 @@ pub(super) async fn launch(
                 .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?;
             let mut driver = local_driver(start, cwd)?;
 
-            let child = start
-                .profile
-                .while_approved(|| spawn::spawn(&protected, check_policy))?;
+            let (child, mut state) = start.profile.while_approved(|| {
+                // Keep the new process visible to forced shutdown from the moment it spawns.
+                let state = wb.inner.custom_processes.state();
+                if state.force_stopped {
+                    return Err("The local ACP runtime is shutting down.".into());
+                }
+                Ok((spawn::spawn(&protected, check_policy)?, state))
+            })?;
             let id = run.id().to_owned();
             let key = Uuid::new_v4();
             let (prompts, pending_prompts) = mpsc::channel(32);
@@ -89,22 +94,18 @@ pub(super) async fn launch(
                 approvals: approvals.clone(),
                 memory: memory.clone(),
                 group: group.clone(),
+                mark: mark.clone(),
                 #[cfg(test)]
                 spawned_pid: child.id().expect("the peer was just spawned"),
                 stop,
                 interrupt,
                 done,
             };
-            {
-                let mut state = wb.inner.custom_processes.state();
-                if state.force_stopped {
-                    group.kill();
-                }
-                if state.epoch != epoch {
-                    control.request_stop();
-                }
-                state.running.insert(key, control.clone());
+            if state.epoch != epoch {
+                control.request_stop();
             }
+            state.running.insert(key, control.clone());
+            drop(state);
 
             let wb = wb.clone();
             let control_done = control.stop.clone();
@@ -175,6 +176,8 @@ impl Session<'_> {
         let mut buffer = Vec::new();
         let mut deadline = Some(Instant::now() + STARTUP);
         let mut exit_status = None;
+        let mut leftovers = None;
+        let end_run = |mark| nexus_task::spawn_blocking(move || run_mark::end_run_blocking(mark));
         let mut input_closed = false;
         let mut read = true;
         let mut output_burst = 0usize;
@@ -216,7 +219,11 @@ impl Session<'_> {
                         }
                         _ = until(deadline) => {
                             if let Some(status) = exit_status {
-                                return Err(exit_failure(status, self.turns.bound).into());
+                                return if status.success() && self.turns.bound && self.turns.active.is_none() {
+                                    Ok(())
+                                } else {
+                                    Err(exit_failure(status, self.turns.bound).into())
+                                };
                             }
                             if input_closed {
                                 return Err(AccessError::PeerInputClosed);
@@ -232,6 +239,8 @@ impl Session<'_> {
                         exit = group.wait(&mut child), if exit_status.is_none() => {
                             let status = exit.map_err(|error| error.to_string())?;
                             exit_status = Some(status);
+                            // A descendant can hold stdout open after the peer exits.
+                            leftovers = Some(end_run(mark.clone()));
                             prompts.close();
                             decisions.close();
                             self.turns.close_approvals();
@@ -390,8 +399,9 @@ impl Session<'_> {
         };
         drop(stdin);
         let reaped = cleanup.is_ok();
-        if reaped {
-            run_mark::end_run(mark);
+        // The runner waits for the last signal before it releases this process.
+        if let Err(error) = leftovers.unwrap_or_else(|| end_run(mark)).await {
+            eprintln!("local ACP leftover cleanup: {error}");
         }
         let result = result.or_else(AccessError::process_result).and(cleanup);
         self.turns.retain_pending_text(self.driver.end_text());

@@ -101,6 +101,8 @@ struct Control {
     memory: Option<Arc<super::memory_tools::Access>>,
     #[cfg(target_os = "linux")]
     group: group::Group,
+    #[cfg(target_os = "linux")]
+    mark: crate::run_mark::RunMark,
     #[cfg(all(test, target_os = "linux"))]
     spawned_pid: u32,
     stop: watch::Sender<bool>,
@@ -272,10 +274,18 @@ impl Workbench {
     pub fn force_stop_local_acp(&self) {
         #[cfg(target_os = "linux")]
         {
-            let mut state = self.inner.custom_processes.state();
-            state.force_stopped = true;
-            for control in state.running.values() {
+            use crate::run_mark::{RUN_VAR, end_marked};
+
+            let controls: Vec<_> = {
+                let mut state = self.inner.custom_processes.state();
+                state.force_stopped = true;
+                state.running.values().cloned().collect()
+            };
+            for control in &controls {
                 control.group.kill();
+            }
+            for control in controls {
+                end_marked(RUN_VAR, control.mark.as_str(), None);
             }
         }
     }
