@@ -1,26 +1,70 @@
-use std::{ffi::CString, io, os::unix::ffi::OsStrExt, path::Path};
+use std::{
+    fs::{File, symlink_metadata},
+    io::{self, ErrorKind},
+    path::Path,
+    sync::OnceLock,
+};
 
-// From <sys/acl.h>. Darwin ACLs can grant access independently of the mode bits.
-const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+use nix::{
+    fcntl::{OFlag, open},
+    sys::stat::Mode,
+};
 
-unsafe extern "C" {
-    fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
-    fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+#[derive(Clone, Copy)]
+pub enum AclPolicy {
+    NoExtendedAcl,
+    NoExternalWrites,
 }
 
-pub(super) fn check_no_extended_acl(path: &Path) -> io::Result<()> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: path is NUL-terminated and lives through the call. This API does not follow the final link.
-    let acl = unsafe { acl_get_link_np(path.as_ptr(), ACL_TYPE_EXTENDED) };
-    if acl.is_null() {
-        let error = io::Error::last_os_error();
-        return if error.kind() == io::ErrorKind::NotFound {
-            Ok(())
-        } else {
-            Err(error)
-        };
+type AclCheck = fn(&File, AclPolicy) -> io::Result<()>;
+static ACL_CHECK: OnceLock<AclCheck> = OnceLock::new();
+
+/// Install Desktop's native ACL reader. The registry requires it even when agents run outside the sandbox.
+pub fn install_acl_check(check: AclCheck) {
+    let _ = ACL_CHECK.set(check);
+}
+
+pub fn check_acl(file: &File, policy: AclPolicy) -> io::Result<()> {
+    let check = ACL_CHECK.get().ok_or(ErrorKind::Unsupported)?;
+    check(file, policy)
+}
+
+pub fn check_directory_acl(path: &Path, policy: AclPolicy) -> io::Result<()> {
+    let file = open(
+        path,
+        OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?;
+    check_acl(&File::from(file), policy)
+}
+
+pub(super) fn check_registry_ancestors(dir: &Path) -> io::Result<bool> {
+    let named = |path: &Path, name: &[u8]| {
+        path.file_name()
+            .is_some_and(|part| part.as_encoded_bytes().eq_ignore_ascii_case(name))
+    };
+    let Some(nexus) = dir
+        .parent()
+        .filter(|parent| named(dir, b"local-acp") && named(parent, b".nexus"))
+    else {
+        return Ok(false);
+    };
+    for parent in nexus.ancestors().skip(1) {
+        check_directory_acl(parent, AclPolicy::NoExternalWrites)?;
     }
-    // SAFETY: acl is the non-null result of acl_get_link_np and is freed once.
-    unsafe { acl_free(acl) };
-    Err(io::ErrorKind::PermissionDenied.into())
+    super::check_owner_permissions(&super::directory_metadata(nexus)?, 0o022)?;
+    for directory in [nexus, dir] {
+        check_directory_acl(directory, AclPolicy::NoExtendedAcl)?;
+    }
+    Ok(true)
+}
+
+pub(super) fn check_database_file(path: &Path, desktop_registry: bool) -> io::Result<()> {
+    if !desktop_registry {
+        return super::check_database_metadata(&symlink_metadata(path)?);
+    }
+    let flags = OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+    let file = File::from(open(path, flags, Mode::empty())?);
+    super::check_database_metadata(&file.metadata()?)?;
+    check_acl(&file, AclPolicy::NoExtendedAcl)
 }

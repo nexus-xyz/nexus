@@ -133,8 +133,6 @@ mod storage {
         assert!(profile_database_path(home.path(), false).is_err());
         assert!(!dir.parent().unwrap().exists());
 
-        #[cfg(target_os = "macos")]
-        prepare_test_nexus(home.path());
         let path = profile_database_path(home.path(), true).expect("create registry");
         let owner = LocalScope {
             installation: Uuid::new_v4(),
@@ -145,14 +143,6 @@ mod storage {
         for folder in [&dir, dir.parent().unwrap()] {
             assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn registry_creation_requires_an_existing_nexus_directory() {
-        let home = tempfile::tempdir().expect("home");
-        assert!(profile_database_path(home.path(), true).is_err());
-        assert!(!home.path().join(".nexus").exists());
     }
 
     #[test]
@@ -205,20 +195,67 @@ mod storage {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn registry_open_refuses_a_directory_with_an_extended_acl() {
-        let home = tempfile::tempdir().expect("home");
-        prepare_test_nexus(home.path());
-        let path = profile_database_path(home.path(), true).expect("private registry");
-        let registry = path.parent().expect("registry directory");
+    fn change_acl(path: &Path, action: &str, entry: &str) {
         let output = nexus_workbench::process::command("/bin/chmod")
-            .args(["+a", "everyone allow list"])
-            .arg(registry)
+            .args([action, entry])
+            .arg(path)
             .output()
-            .expect("set an extended ACL");
+            .expect("change an extended ACL");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(fs::metadata(registry).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_extended_acls_on_private_directories() {
+        for relative in [".nexus", ".nexus/local-acp"] {
+            let home = tempfile::tempdir().expect("home");
+            profile_database_path(home.path(), true).expect("private registry");
+            let directory = home.path().join(relative);
+            change_acl(&directory, "+a", "everyone allow list");
+            assert_eq!(fs::metadata(directory).unwrap().permissions().mode() & 0o777, 0o700);
+            assert!(profile_database_path(home.path(), false).is_err(), "{relative}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_a_write_acl_on_an_ancestor() {
+        let parent = tempfile::tempdir().expect("home parent");
+        let home = parent.path().join("home");
+        fs::create_dir(&home).expect("home");
+        change_acl(parent.path(), "+a", "everyone allow add_file");
+        assert!(profile_database_path(&home, true).is_err());
+        assert!(!home.join(".nexus").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_accepts_the_standard_deny_acl_on_the_home() {
+        let home = tempfile::tempdir().expect("home");
+        let entry = "group:everyone deny delete";
+        change_acl(home.path(), "+a", entry);
+        let result = profile_database_path(home.path(), true);
+        change_acl(home.path(), "-a", entry);
+        result.expect("open registry with a deny-only home ACL");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_an_extended_acl_on_a_database_file() {
+        let home = tempfile::tempdir().expect("home");
+        let path = profile_database_path(home.path(), true).expect("private registry");
+        change_acl(&path, "+a", "everyone allow read");
         assert!(profile_database_path(home.path(), false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installation_refuses_an_extended_acl_on_the_identity_file() {
+        let store = Store::new();
+        let dir = store.open_installation(true);
+        installation_in(&dir).expect("private installation");
+        change_acl(&dir.join("installation"), "+a", "everyone allow read");
+        assert!(installation_in(&dir).is_err());
     }
 
     #[cfg(target_os = "macos")]
@@ -232,25 +269,6 @@ mod storage {
             symlink("local-acp", &link).expect("link a sandbox exception to the registry");
             assert!(profile_database_path(home.path(), false).is_err(), "{name}");
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn registry_permissions_refuse_a_directory_owned_by_another_user() {
-        use nexus_workbench::acp_profile::registry_files::check_owner_permissions;
-        use std::{io::ErrorKind, os::unix::fs::MetadataExt};
-
-        let home = tempfile::tempdir().expect("home");
-        let owned = fs::metadata(home.path()).expect("owner of the fixture directory");
-        let root = Path::new("/");
-        let foreign = fs::metadata(root).expect("owner of the root directory");
-        assert_ne!(owned.uid(), foreign.uid(), "run this test as an unprivileged user");
-        // Test ownership without requiring write access to a root-owned directory.
-        assert!(check_owner_permissions(home.path(), &owned, 0).is_ok());
-        assert_eq!(
-            check_owner_permissions(root, &foreign, 0).unwrap_err().kind(),
-            ErrorKind::PermissionDenied
-        );
     }
 
     #[test]
@@ -296,6 +314,17 @@ mod storage {
         let alias = store.home().join("DATA");
         assert!(installation_directory(store.home(), &alias, true).is_err());
         assert!(installation_directory(store.home(), &alias, false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installation_refuses_a_data_volume_alias() {
+        let store = Store::new();
+        store.open_installation(true);
+        let canonical = store.data.canonicalize().expect("canonical data directory");
+        let alias = Path::new("/System/Volumes/Data").join(canonical.strip_prefix("/").unwrap());
+        assert!(alias.is_dir(), "fixture must exist under both spellings");
+        assert!(installation_directory(store.home(), &alias, true).is_err());
     }
 
     #[test]

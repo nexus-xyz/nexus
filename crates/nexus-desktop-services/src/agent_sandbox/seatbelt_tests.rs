@@ -35,33 +35,30 @@ fn assert_registry_is_closed(home: &Path) {
     let work = home.join("work");
     fs::create_dir(&work).expect("create working directory");
     fs::write(work.join("input"), "working directory\n").expect("write working file");
-    let data = crate::paths::data_dir().expect("isolated app data");
-    let registries = [crate::paths::local_acp_dir(home), data.join("local-acp")];
-    for registry in &registries {
-        fs::create_dir_all(registry).expect("create registry folder");
-        fs::write(registry.join("profiles.sqlite3"), "approval\n").expect("write registry fixture");
-    }
+    let registry = crate::paths::local_acp_dir(home);
+    fs::create_dir_all(&registry).expect("create registry folder");
+    let database = registry.join("profiles.sqlite3");
+    fs::write(&database, "approval\n").expect("write registry fixture");
 
     let script = r#"
         set -eu
-        for registry do
-            if /bin/cat "$registry/profiles.sqlite3"; then exit 1; fi
-            if (printf 'changed\n' >> "$registry/profiles.sqlite3"); then exit 2; fi
-            if (printf 'new\n' > "$registry/new"); then exit 3; fi
-        done
+        [ "$#" -eq 1 ] || exit 4
+        registry=$1
+        if /bin/cat "$registry/profiles.sqlite3"; then exit 1; fi
+        if (printf 'changed\n' >> "$registry/profiles.sqlite3"); then exit 2; fi
+        if (printf 'new\n' > "$registry/new"); then exit 3; fi
         /bin/cat input > result
     "#;
     let spawn = Spawn {
         program: "/bin/sh".into(),
-        args: ["-c", script, "registry-test"]
-            .map(String::from)
-            .into_iter()
-            .chain(
-                registries
-                    .iter()
-                    .map(|path| path.to_str().expect("UTF-8 test path").to_owned()),
-            )
-            .collect(),
+        args: [
+            "-c",
+            script,
+            "registry-test",
+            registry.to_str().expect("UTF-8 test path"),
+        ]
+        .map(String::from)
+        .to_vec(),
         env: Default::default(),
         cwd: work.clone(),
     };
@@ -82,12 +79,7 @@ fn assert_registry_is_closed(home: &Path) {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(fs::read_to_string(work.join("result")).unwrap(), "working directory\n");
-        for registry in &registries {
-            assert_eq!(
-                fs::read_to_string(registry.join("profiles.sqlite3")).unwrap(),
-                "approval\n"
-            );
-            assert!(!registry.join("new").exists());
-        }
+        assert_eq!(fs::read_to_string(&database).unwrap(), "approval\n");
+        assert!(!registry.join("new").exists());
     }
 }

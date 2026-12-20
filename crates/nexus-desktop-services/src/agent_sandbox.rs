@@ -151,15 +151,6 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
             plan.files.push(current);
         }
         plan.files.push(fallback);
-        #[cfg(target_os = "macos")]
-        plan.closed.push(data.join("local-acp"));
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(data) = SERVICE_DATA.get() {
-        let registry = data.join("local-acp");
-        if !plan.closed.contains(&registry) {
-            plan.closed.push(registry);
-        }
     }
     let (plan, dropped) = policy::without_escaping_open(&plan, &|path| path.canonicalize().ok());
     if !dropped.is_empty() {
@@ -585,6 +576,8 @@ fn harden() {
 /// Install local launch setup. With sandboxing on, install the shared wrapper and harden this process.
 /// Return the Windows sandbox launcher's exit code when invoked as a launcher.
 pub fn serve() -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    crate::local_acp::install_registry_acl_check();
     #[cfg(target_os = "linux")]
     nexus_workbench::local_acp::install_launch_setup(
         crate::local_acp::check_launch_policy,

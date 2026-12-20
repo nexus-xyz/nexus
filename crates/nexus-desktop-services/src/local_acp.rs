@@ -20,6 +20,13 @@ const IDENTITY_ERROR: &str = "The local ACP installation identity is unavailable
 
 const DATABASE_ERROR: &str = "The local ACP profile database is unavailable.";
 
+#[cfg(target_os = "macos")]
+mod acl;
+#[cfg(target_os = "macos")]
+pub(crate) fn install_registry_acl_check() {
+    acl::install();
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod storage;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
