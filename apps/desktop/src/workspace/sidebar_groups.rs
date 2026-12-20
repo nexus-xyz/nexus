@@ -127,7 +127,8 @@ impl GroupsState {
     /// Signed in again, the window draws the Gateway projects of the account it was last in before this read arrives
     /// (`ProjectsMode::signed_in`), so the person can already put a folder in a project or close the offer. Those
     /// picks (`Groups::keep_picks`) join the groups read when `drawn`, the organization drawn then, is `org`, and stay
-    /// `unsaved` for the caller to save. A read that fails keeps them for the next read of `org` that works.
+    /// `unsaved` for the caller to save. A read that fails, or a read of another organization, keeps them for the next
+    /// read of the drawn organization that works.
     fn take_load(&mut self, org: &str, read: Result<Groups, String>, drawn: Option<&str>) -> Option<String> {
         let first = self.org.is_none();
         if first && self.unsaved {
@@ -143,13 +144,11 @@ impl GroupsState {
         self.section_starts.clear();
         let notice = match read {
             Ok(mut groups) => {
-                match self.early.take() {
-                    Some((drawn, early)) if drawn == org => {
-                        groups.keep_picks(&early);
-                        self.unsaved = true;
-                    }
-                    Some(_) => log::info!("project picks made before the account read were another organization's"),
-                    None => {}
+                if let Some(early) = self.take_early(org) {
+                    groups.keep_picks(&early);
+                    self.unsaved = true;
+                } else if self.early.is_some() {
+                    log::info!("project picks made before the account read are another organization's: they wait");
                 }
                 self.groups = groups;
                 self.unread = false;
@@ -166,6 +165,16 @@ impl GroupsState {
         };
         self.ensure_default_section();
         notice
+    }
+
+    /// The picks made before the first read, when they are `org`'s. Another organization's stay until a read of
+    /// theirs works.
+    fn take_early(&mut self, org: &str) -> Option<Groups> {
+        if self.early.as_ref().is_some_and(|(drawn, _)| drawn == org) {
+            self.early.take().map(|(_, early)| early)
+        } else {
+            None
+        }
     }
 
     /// The sessions with no folder go to the default section, so every organization's groups have one
@@ -192,8 +201,8 @@ impl GroupsState {
             return match load(&org) {
                 Ok(mut groups) => {
                     // The picks made before the first read, which failed, are saved now.
-                    let early = self.early.take().filter(|(drawn, _)| *drawn == org);
-                    if let Some((_, early)) = &early {
+                    let early = self.take_early(&org);
+                    if let Some(early) = &early {
                         groups.keep_picks(early);
                     }
                     self.groups = groups;
@@ -1384,6 +1393,21 @@ mod tests {
         assert_eq!(state.take_load("org-b", load_at(&file, "org-b"), Some("org-a")), None);
         assert!(!state.unsaved);
         assert_eq!(state.groups.gateway_link("l-web"), None);
+        // B's read, and B's saves, leave them waiting: the person goes back to A, and A's read takes them.
+        assert_eq!(
+            state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups)),
+            None
+        );
+        assert_eq!(load_at(&file, "org-b").unwrap().gateway_link("l-web"), None);
+        assert_eq!(state.take_load("org-a", load_at(&file, "org-a"), None), None);
+        assert!(state.unsaved);
+        assert_eq!(state.groups.gateway_link("l-web"), Some("prj_web"));
+        // A's first read fails, then B's read works: the picks still wait for A.
+        let mut state = picked();
+        assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
+        assert_eq!(state.take_load("org-b", load_at(&file, "org-b"), None), None);
+        assert!(!state.unsaved);
+        assert!(state.early.is_some(), "A's picks outlast B's read");
         // A's first read fails: the picks wait. The next save reads A again, and writes them.
         let mut state = picked();
         assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
