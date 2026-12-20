@@ -10,25 +10,33 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
 
-use crate::project::{Access, Draft, NoteView, ProjectCache, SyncState, title_for};
+use crate::project::{Access, Draft, NOT_SYNCED, NoteView, ProjectCache, Seen, SyncState, title_for};
 use crate::tools::{self, NO_TEXT, NOT_FOUND, Session, optional_string};
 
 /// The project cache a session reads and queues to: an absolute path the person's app chose.
 pub const PROJECT_CACHE_ENV: &str = "NEXUS_MEMORY_PROJECT_CACHE";
 /// The project's name, for the answers.
 pub const PROJECT_NAME_ENV: &str = "NEXUS_MEMORY_PROJECT_NAME";
+/// The cache file's instance ([`ProjectCache::instance`]) when the app started the session. Without it, the session
+/// binds to the first one it opens.
+pub const PROJECT_INSTANCE_ENV: &str = "NEXUS_MEMORY_PROJECT_INSTANCE";
 
 const NO_PROJECT: &str = "This session has no project memory. Save the note without a scope.";
 const UNAVAILABLE: &str = "Project memory isn't available in this session now. The person may have signed out, or lost access to the project.";
+const BAD_VERSION: &str = "That version is not one recall gave. Recall the note again.";
 
 /// A session's synced project.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ProjectMemory {
     pub cache: PathBuf,
     pub name: String,
+    /// The cache file this session belongs to. A file made at the same path after a sign-out and a new sign-in is
+    /// another cache, and this session never reaches it.
+    bound: Arc<OnceLock<String>>,
 }
 
 impl ProjectMemory {
@@ -40,12 +48,22 @@ impl ProjectMemory {
         let name = env(PROJECT_NAME_ENV)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "this project".into());
-        Some(Self { cache, name })
+        let bound = OnceLock::new();
+        if let Some(instance) = env(PROJECT_INSTANCE_ENV).filter(|instance| !instance.is_empty()) {
+            let _ = bound.set(instance);
+        }
+        Some(Self {
+            cache,
+            name,
+            bound: Arc::new(bound),
+        })
     }
 
-    /// The cache as it is now. None when the app removed it, or never made it.
+    /// The cache as it is now. None when the app removed it, never made it, or made another one since.
     fn open(&self) -> Option<ProjectCache> {
-        ProjectCache::open_existing(&self.cache).ok().flatten()
+        let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
+        let instance = cache.instance().ok().flatten()?;
+        (*self.bound.get_or_init(|| instance.clone()) == instance).then_some(cache)
     }
 
     fn saved(&self) -> String {
@@ -62,6 +80,7 @@ impl ProjectMemory {
                 self.name
             ),
             io::ErrorKind::NotFound => NOT_FOUND.into(),
+            io::ErrorKind::WouldBlock => NOT_SYNCED.into(),
             _ => format!("Project memory failed: {error}"),
         }
     }
@@ -92,11 +111,19 @@ impl Session {
                 let id = args["id"].as_str()?;
                 let mut cache = cache?;
                 cache.note(id).ok().flatten()?;
+                let seen = match optional_string(args, "version").map(|version| version.map(parse_version)) {
+                    Ok(Some(None)) => return Some(Err(BAD_VERSION.into())),
+                    Ok(seen) => seen.flatten(),
+                    Err(error) => return Some(Err(error)),
+                };
                 Some(if name == "edit" {
-                    edit(project, &mut cache, id, args)
+                    edit(project, &mut cache, id, seen.as_ref(), args)
                 } else {
-                    cache
-                        .delete(id)
+                    let deleted = match &seen {
+                        Some(seen) => cache.delete_seen(id, seen),
+                        None => cache.delete(id),
+                    };
+                    deleted
                         .map(|_| json!({"id": id, "deleted": true, "scope": "project"}))
                         .map_err(|error| project.refusal(error))
                 })
@@ -172,7 +199,8 @@ impl Session {
                     "scope": "project",
                     "preview": crate::preview(&view.note.body),
                     "name": view.note.title,
-                    "state": state(view.state)
+                    "state": state(view.state),
+                    "version": version(&view.seen)
                 }),
             );
         }
@@ -180,7 +208,15 @@ impl Session {
     }
 }
 
-fn edit(project: &ProjectMemory, cache: &mut ProjectCache, id: &str, args: &Value) -> Result<Value, String> {
+/// Edit a project note. With the `version` an earlier recall gave, the edit is based on what that recall showed: if
+/// the note changed since, the edit waits for the person's review instead of overwriting the change.
+fn edit(
+    project: &ProjectMemory,
+    cache: &mut ProjectCache,
+    id: &str,
+    seen: Option<&Seen>,
+    args: &Value,
+) -> Result<Value, String> {
     let text = args["text"].as_str().ok_or(NO_TEXT)?;
     let view = cache.note(id).map_err(|error| error.to_string())?.ok_or(NOT_FOUND)?;
     let draft = Draft {
@@ -189,7 +225,19 @@ fn edit(project: &ProjectMemory, cache: &mut ProjectCache, id: &str, args: &Valu
         tags: view.note.tags,
         import_source: None,
     };
-    cache.edit(id, draft).map_err(|error| project.refusal(error))?;
+    let op = match seen {
+        Some(seen) => cache.edit_seen(id, seen, draft),
+        None => cache.edit(id, draft),
+    }
+    .map_err(|error| project.refusal(error))?;
+    if op.state != crate::project::OpState::Pending {
+        return Ok(json!({
+            "id": id,
+            "edited": false,
+            "scope": "project",
+            "review": "The note changed since you read it, so your edit waits for the person's review. Recall it again before editing."
+        }));
+    }
     Ok(json!({"id": id, "edited": true, "scope": "project", "saved": project.saved()}))
 }
 
@@ -201,7 +249,32 @@ fn full(view: &NoteView) -> Value {
         "text": view.note.body,
         "tags": view.note.tags,
         "updatedAt": view.note.updated_at,
-        "state": state(view.state)
+        "state": state(view.state),
+        "version": version(&view.seen)
+    })
+}
+
+/// The token an edit passes back to be based on what a recall showed: generation, revision and queued draft.
+fn version(seen: &Seen) -> String {
+    format!(
+        "{}.{}.{}",
+        seen.memory_generation
+            .map(|generation| generation.to_string())
+            .unwrap_or_default(),
+        seen.revision,
+        seen.based_on_op.as_deref().unwrap_or_default()
+    )
+}
+
+fn parse_version(version: &str) -> Option<Seen> {
+    let mut parts = version.splitn(3, '.');
+    let memory_generation = Some(parts.next()?.parse().ok()?);
+    let revision = parts.next()?.parse().ok()?;
+    let op = parts.next()?;
+    Some(Seen {
+        revision,
+        memory_generation,
+        based_on_op: (!op.is_empty()).then(|| op.to_owned()),
     })
 }
 

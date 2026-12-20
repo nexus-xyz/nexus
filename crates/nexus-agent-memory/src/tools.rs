@@ -1,6 +1,6 @@
 //! Shared tool contracts for the local Desktop and CLI MCP servers.
 
-pub use crate::project_tools::{PROJECT_CACHE_ENV, PROJECT_NAME_ENV, ProjectMemory};
+pub use crate::project_tools::{PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, ProjectMemory};
 use crate::{Entry, Repository, Scope, Sharing, Source, Store, preview, scope_label};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -185,7 +185,14 @@ pub fn definitions() -> [Value; 4] {
             "description": "Replace the text of a shared memory entry by ID.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"id": {"type": "string"}, "text": {"type": "string"}},
+                "properties": {
+                    "id": {"type": "string"},
+                    "text": {"type": "string"},
+                    "version": {
+                        "type": "string",
+                        "description": "For a project note: the version recall gave. If the note changed since, the edit waits for review instead of overwriting the change."
+                    }
+                },
                 "required": ["id", "text"]
             },
             "annotations": {"readOnlyHint": false}
@@ -194,7 +201,12 @@ pub fn definitions() -> [Value; 4] {
             "name": "forget",
             "description": "Delete a shared memory entry by ID.",
             "inputSchema": {
-                "type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "version": {"type": "string", "description": "For a project note: the version recall gave."}
+                },
+                "required": ["id"]
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true}
         }),

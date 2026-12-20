@@ -217,3 +217,62 @@ fn edit_and_forget_act_on_the_project_note_they_name() {
     );
     assert_eq!(pending(&cache), 1, "the delete took the unsent edit's place");
 }
+
+#[test]
+fn an_edit_based_on_an_earlier_recall_never_overwrites_a_later_change() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    // Someone else edits the note before the agent writes.
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    let mut theirs = note("p1", "Release steps", "Theirs.");
+    theirs.revision = 2;
+    let change = crate::project::Change::Upsert { note: Box::new(theirs) };
+    handle.apply_changes(generation, "c0", &[change], "c1").expect("feed");
+    let edited = tools
+        .call(
+            "edit",
+            &json!({"id": "p1", "text": "Mine.", "version": read["version"]}),
+        )
+        .expect("edit");
+    assert_eq!(edited["scope"], "project");
+    // It goes on the revision the recall showed, so Gateway refuses it (412) and the draft waits for review.
+    let sent = handle.claim_next().expect("claim");
+    assert_eq!(sent[0].base_revision, Some(1));
+    // Editing again on the same, now stale, recall: the queued edit stands and this one waits for review.
+    let late = tools
+        .call(
+            "edit",
+            &json!({"id": "p1", "text": "Mine, again.", "version": read["version"]}),
+        )
+        .expect("edit");
+    assert_eq!(late["edited"], false);
+    let bad = tools
+        .call("edit", &json!({"id": "p1", "text": "x", "version": "nonsense"}))
+        .expect_err("bad version");
+    assert_eq!(bad, BAD_VERSION);
+}
+
+#[test]
+fn a_session_never_reaches_the_cache_of_a_later_sign_in() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    assert_eq!(ids(&tools.call("recall", &json!({})).expect("recall")), ["project:p1"]);
+    // Sign-out removes the cache; a new sign-in makes one at the same path.
+    ProjectCache::remove_account(tmp.path(), "gateway|person|org").expect("sign out");
+    project_cache(tmp.path(), Access::Write);
+    assert!(
+        ids(&tools.call("recall", &json!({})).expect("recall")).is_empty(),
+        "the old session sees nothing of the new cache"
+    );
+    let refused = tools
+        .call("remember", &json!({"text": "x", "scope": "project"}))
+        .expect_err("not this session's cache");
+    assert_eq!(refused, UNAVAILABLE);
+    assert_eq!(pending(&cache), 0);
+}
