@@ -222,8 +222,15 @@ fn set_aside(db: Connection, path: &Path, queued: i64, now: u64) -> io::Result<(
             })
             .find(|kept| !kept.exists())
             .ok_or_else(|| io::Error::other("No name is free for the old project memory cache."))?;
-        db.execute("vacuum into ?1", [kept.to_string_lossy().as_ref()])
-            .map_err(sql)?;
+        // SQLite takes the copy's name as text. A name that is not valid UTF-8 would reach it changed, and the copy
+        // could land elsewhere: refuse, and leave the old file as it is.
+        let Some(to) = kept.to_str() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The project memory cache's folder name is not valid UTF-8, so its queued edits can't be copied aside.",
+            ));
+        };
+        db.execute("vacuum into ?1", [to]).map_err(sql)?;
         eprintln!(
             "A project memory cache from an earlier build had {queued} queued edits. It was copied aside, and a new cache starts."
         );
