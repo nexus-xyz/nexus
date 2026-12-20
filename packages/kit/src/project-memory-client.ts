@@ -29,7 +29,12 @@ export type MemoryExchange = (
   init?: { body?: unknown; idempotencyKey?: string; headers?: Record<string, string>; signal?: AbortSignal },
 ) => Promise<Response>;
 
-export type MemoryAnswer<T> = { ok: true; value: T } | { ok: false; scope: MemoryScope };
+/**
+ * A value, or a state of the whole memory. A failed `reset` also names the generation its state read saw, when it saw
+ * one: a generation other than the copy's is a purge, and the copy forgets its notes (`forgetPurged`) at once, before
+ * it waits for a snapshot.
+ */
+export type MemoryAnswer<T> = { ok: true; value: T } | { ok: false; scope: MemoryScope; generation?: number };
 
 /** Gateway's header that names the generation a write was made under. */
 export const MEMORY_GENERATION_HEADER = "nexus-memory-generation";
@@ -95,25 +100,27 @@ export function createProjectMemoryClient(exchange: MemoryExchange) {
   async function reset(projectId: string, signal?: AbortSignal): Promise<MemoryAnswer<MemoryReset>> {
     const now = await state(projectId, signal);
     if (!now.ok) return now;
-    if (!now.value.enabled) return { ok: false, scope: "paused" };
+    const { generation } = now.value;
+    const fail = (scope: MemoryScope): MemoryAnswer<MemoryReset> => ({ ok: false, scope, generation });
+    if (!now.value.enabled) return fail("paused");
     const notes: ProjectNote[] = [];
     let pageToken: string | undefined;
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
       const answer = await read(`${memoryPath(projectId)}/snapshot${query({ limit: PAGE, pageToken })}`, isSnapshotPage, signal);
-      if (!answer.ok) return answer;
-      if (answer.value.generation !== now.value.generation) return { ok: false, scope: "retry" };
+      if (!answer.ok) return fail(answer.scope);
+      if (answer.value.generation !== generation) return fail("retry");
       notes.push(...answer.value.notes.map(noteFromWire));
       // Every page of one snapshot names the same head: a page with another cursor is not part of it.
-      if (cursor !== undefined && answer.value.cursor !== cursor) return { ok: false, scope: "retry" };
+      if (cursor !== undefined && answer.value.cursor !== cursor) return fail("retry");
       cursor = answer.value.cursor;
       pageToken = answer.value.nextPageToken ?? undefined;
       if (!pageToken) break;
     }
-    if (pageToken || cursor === undefined) return { ok: false, scope: "retry" };
+    if (pageToken || cursor === undefined) return fail("retry");
     const caughtUp = await pullFrom(projectId, cursor, signal);
-    if (!caughtUp.ok) return caughtUp;
-    if (caughtUp.value.generation !== now.value.generation) return { ok: false, scope: "retry" };
+    if (!caughtUp.ok) return fail(caughtUp.scope);
+    if (caughtUp.value.generation !== generation) return fail("retry");
     return {
       ok: true,
       value: { generation: now.value.generation, canWrite: now.value.access.write, notes, cursor, changes: caughtUp.value.events, changesCursor: caughtUp.value.cursor },
@@ -138,7 +145,7 @@ export function createProjectMemoryClient(exchange: MemoryExchange) {
         ? await ask("POST", `${memoryPath(projectId)}/notes`, { body: { id: op.noteId, ...content }, idempotencyKey: op.opId, headers, signal })
         : await ask(op.kind === "edit" ? "PUT" : "DELETE", notePath, { body: content, idempotencyKey: op.opId, headers, signal });
     if (!reply) return { kind: "scope", scope: "retry" };
-    const result = writeResult(reply, op.kind === "delete");
+    const result = writeResult(reply, { kind: op.kind, noteId: op.noteId, base: op.kind === "create" ? null : op.base, projectId });
     if (result !== "mismatch") return result;
     const current = await ask("GET", notePath, { signal });
     if (!current) return { kind: "scope", scope: "retry" };

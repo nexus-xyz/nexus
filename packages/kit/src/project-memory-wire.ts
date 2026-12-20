@@ -125,22 +125,41 @@ const REFUSED_INVALID = new Set(["memory_invalid", "idempotency_key_reused", "if
 /** A revision from a receipt or refusal: a whole, safe, non-negative number, else none. */
 const num = (value: unknown): number | undefined => (isRevision(value) ? value : undefined);
 
+/** The write an answer is for: its kind, its note, the revision it was based on, and the project of its path. */
+export interface MemoryWrite {
+  kind: "create" | "edit" | "delete";
+  noteId: string;
+  base: number | null;
+  projectId: string;
+}
+
 /**
- * The answer to a write, as an outcome. A 412 needs the note read again first (`afterMismatch`), so it is not here.
- * `deleting`: the op is a delete.
+ * Whether a success body is the receipt of `write`: the same note and project, and a revision past the base. A body
+ * that is not changes nothing, like any malformed answer.
  */
-export function writeResult(reply: MemoryReply, deleting: boolean): MemorySendResult | "mismatch" {
+function isReceiptOf(body: Record<string, unknown>, write: MemoryWrite): boolean {
+  const revision = num(body.revision);
+  if (revision === undefined || body.id !== write.noteId || body.projectId !== write.projectId) return false;
+  return write.base === null ? revision >= 1 : revision > write.base;
+}
+
+/** The answer to a write, as an outcome. A 412 needs the note read again first (`afterMismatch`), so it is not here. */
+export function writeResult(reply: MemoryReply, write: MemoryWrite): MemorySendResult | "mismatch" {
   const { status, code, details, data } = reply;
   const settle = (outcome: MemoryOpOutcome, pull?: true): MemorySendResult => ({ kind: "settle", outcome, ...(pull ? { pull } : {}) });
   if (status >= 200 && status < 300) {
-    const body = (data ?? {}) as { replayed?: unknown; revision?: unknown; deleted?: unknown; note?: unknown };
-    const revision = num(body.revision);
-    if (revision === undefined) return { kind: "scope", scope: "retry" };
-    if (deleting) return settle({ kind: "deleted", revision });
-    // A replay carries only the revision; a first answer carries the whole note.
-    if (body.replayed === true) return settle(body.deleted === true ? { kind: "refused", reason: "deleted", deletedAt: revision } : { kind: "landed", revision });
-    // A first answer must be the whole note; anything else is no answer the copy can keep.
-    return isWireNote(data) ? settle({ kind: "saved", note: noteFromWire(data) }) : { kind: "scope", scope: "retry" };
+    const noAnswer: MemorySendResult = { kind: "scope", scope: "retry" };
+    if (!isObject(data) || !isReceiptOf(data, write)) return noAnswer;
+    const revision = data.revision as number;
+    // A replay carries the receipt: the note, the project, the revision and whether the write was a delete.
+    if (data.replayed === true) {
+      if (typeof data.deleted !== "boolean") return noAnswer;
+      if (write.kind === "delete") return data.deleted ? settle({ kind: "deleted", revision }) : noAnswer;
+      return settle(data.deleted ? { kind: "refused", reason: "deleted", deletedAt: revision } : { kind: "landed", revision });
+    }
+    // A first delete answers the whole tombstone; a first create or edit the whole note.
+    if (write.kind === "delete") return isText(data.deletedAt) && data.deletedAt !== "" ? settle({ kind: "deleted", revision }) : noAnswer;
+    return isWireNote(data) ? settle({ kind: "saved", note: noteFromWire(data) }) : noAnswer;
   }
   if (status === 412 && code === "version_mismatch") return "mismatch";
   if (code === "note_deleted") return settle({ kind: "refused", reason: "deleted", ...deletedAt(num(details.revision)) });

@@ -143,8 +143,29 @@ describe("a snapshot the copy cannot install", () => {
       ],
       [`GET ${P}/snapshot?limit=200&pageToken=p2`]: [{ status: 200, body: { notes: [wire("b", 1)], generation: 2, cursor: "H2", nextPageToken: null } }],
     });
-    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry" });
-    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry" });
+    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry", generation: 2 });
+    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry", generation: 2 });
+  });
+});
+
+describe("a write receipt the copy cannot settle", () => {
+  it("settles nothing on a receipt that is incomplete or names another note, project or revision", async () => {
+    const tombstone = { id: "n1", projectId: "prj_1", revision: 4, deletedAt: "2026-12-19T12:00:00.000Z" };
+    const replay = { id: "n1", projectId: "prj_1", revision: 4, deleted: true, replayed: true };
+    const bad: Reply[] = [
+      { status: 200, body: { revision: 4 } },
+      { status: 200, body: { ...tombstone, deletedAt: undefined } },
+      { status: 200, body: { ...tombstone, id: "n2" } },
+      { status: 200, body: { ...tombstone, projectId: "prj_2" } },
+      { status: 200, body: { ...tombstone, revision: 3 } },
+      { status: 200, body: { ...replay, deleted: undefined } },
+      { status: 200, body: { ...replay, deleted: false } },
+      { status: 200, body: { ...replay, projectId: "prj_2" } },
+    ];
+    const { memory } = gateway({ [`DELETE ${P}/notes/n1`]: [...bad, { status: 200, body: tombstone }], [`PUT ${P}/notes/n1`]: [{ status: 200, body: { ...replay, id: "n9", deleted: false } }] });
+    for (let i = 0; i < bad.length; i++) expect(await memory.send("prj_1", del)).toEqual({ kind: "scope", scope: "retry" });
+    expect(await memory.send("prj_1", del)).toEqual({ kind: "settle", outcome: { kind: "deleted", revision: 4 } });
+    expect(await memory.send("prj_1", edit)).toEqual({ kind: "scope", scope: "retry" });
   });
 });
 
@@ -171,8 +192,14 @@ describe("project memory reads", () => {
       [`GET ${P}`]: [state(2), OFF_405],
       [`GET ${P}/snapshot?limit=200`]: [{ status: 200, body: { notes: [], generation: 3, cursor: "H", nextPageToken: null } }],
     });
-    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry" });
+    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry", generation: 2 });
     expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "off" });
+  });
+
+  it("names the generation its state read saw when memory is paused, so a purge is forgotten at once", async () => {
+    const off = (generation: number): Reply => ({ status: 200, body: { enabled: false, memberWrite: false, generation, version: 1, access: { read: true, write: true, admin: false } } });
+    const { memory } = gateway({ [`GET ${P}`]: [off(3)] });
+    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "paused", generation: 3 });
   });
 
   it("asks for a reset when the cursor expired or the generation moved between pages, and names a purge", async () => {
