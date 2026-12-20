@@ -113,6 +113,9 @@ pub fn stable_id(parts: &[&str]) -> String {
     uuid::Uuid::new_v5(&STABLE_IDS, parts.join("\u{1f}").as_bytes()).to_string()
 }
 
+/// How long a write waits for another connection's write lock: the app and each session's tools open the same file.
+pub(crate) const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A check every write runs inside its transaction, before it changes anything: a session call's deadline and write
 /// admission. An error leaves the cache as it was.
 pub type WriteGuard = std::sync::Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
@@ -123,6 +126,8 @@ pub struct ProjectCache {
     /// Seconds since the Unix epoch. Tests set their own.
     clock: fn() -> u64,
     guard: Option<WriteGuard>,
+    /// A session call's deadline: a write waits for the lock only until then.
+    deadline: Option<std::time::Instant>,
 }
 
 const SCHEMA: &str = "
@@ -252,7 +257,7 @@ fn set_aside(db: Connection, path: &Path, queued: i64, now: u64) -> io::Result<(
 fn connect(path: &Path) -> io::Result<Connection> {
     let db = Connection::open(path).map_err(sql)?;
     // The person's app and each session's tools open the same file.
-    db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+    db.busy_timeout(BUSY).map_err(sql)?;
     db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
     // A deleted note's text is overwritten, not left in free pages.
     db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
@@ -294,6 +299,7 @@ impl ProjectCache {
             db,
             clock: now,
             guard: None,
+            deadline: None,
         })
     }
 
@@ -309,7 +315,7 @@ impl ProjectCache {
             }
             Err(error) => return Err(sql(error)),
         };
-        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+        db.busy_timeout(BUSY).map_err(sql)?;
         db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
         // A file the app has not set up yet holds no cache; nor does one of another layout, which only the app's
         // [`ProjectCache::open`] replaces. A session's tools never move or remake a file.
@@ -318,6 +324,7 @@ impl ProjectCache {
             db,
             clock: now,
             guard: None,
+            deadline: None,
         }))
     }
 
@@ -330,6 +337,13 @@ impl ProjectCache {
     /// Run `guard` in every write's transaction before it changes anything ([`WriteGuard`]).
     pub fn guarded(mut self, guard: Option<WriteGuard>) -> Self {
         self.guard = guard;
+        self
+    }
+
+    /// Wait for the write lock only until `deadline`, a session call's: a write that can't take it by then fails, and
+    /// changes nothing.
+    pub fn until(mut self, deadline: Option<std::time::Instant>) -> Self {
+        self.deadline = deadline;
         self
     }
 

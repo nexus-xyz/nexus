@@ -74,7 +74,7 @@ impl ProjectMemory {
     fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
         let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
         let instance = cache.instance().ok().flatten()?;
-        (*self.bound == *instance).then(|| cache.guarded(store.write_guard()))
+        (*self.bound == *instance).then(|| cache.guarded(store.write_guard()).until(store.deadline()))
     }
 
     fn saved(&self) -> String {
@@ -123,10 +123,11 @@ impl Session {
                     _ => None,
                 }
             }
-            "recall" => Some(self.recall_with_project(cache, args)),
+            "recall" => Some(self.recall_with_project(&project.bound, cache, args)),
             "edit" | "forget" => {
                 let id = args["id"].as_str()?;
-                let seen = match optional_string(args, "version").map(|version| version.map(parse_version)) {
+                let parse = |version| parse_version(version, &project.bound, id);
+                let seen = match optional_string(args, "version").map(|version| version.map(parse)) {
                     Ok(Some(None)) => return Some(Err(BAD_VERSION.into())),
                     Ok(seen) => seen.flatten(),
                     Err(error) => return Some(Err(error)),
@@ -177,7 +178,8 @@ impl Session {
     }
 
     /// The local notes the session may read, then the project's.
-    fn recall_with_project(&self, cache: Option<ProjectCache>, args: &Value) -> Result<Value, String> {
+    fn recall_with_project(&self, instance: &str, cache: Option<ProjectCache>, args: &Value) -> Result<Value, String> {
+        let full = |view: &NoteView| full(instance, view);
         let id = optional_string(args, "id")?;
         let query = optional_string(args, "query")?;
         tools::check_recall(id, query)?;
@@ -225,7 +227,7 @@ impl Session {
                     "preview": crate::preview(&view.note.body),
                     "name": view.note.title,
                     "state": state(view.state),
-                    "version": version(&view.seen)
+                    "version": version(instance, &view.note.id, &view.seen)
                 }),
             );
         }
@@ -300,7 +302,7 @@ fn forget(project: &ProjectMemory, cache: &mut ProjectCache, id: &str, seen: &Se
     })
 }
 
-fn full(view: &NoteView) -> Value {
+fn full(instance: &str, view: &NoteView) -> Value {
     json!({
         "id": view.note.id,
         "scope": "project",
@@ -309,26 +311,40 @@ fn full(view: &NoteView) -> Value {
         "tags": view.note.tags,
         "updatedAt": view.note.updated_at,
         "state": state(view.state),
-        "version": version(&view.seen)
+        "version": version(instance, &view.note.id, &view.seen)
     })
 }
 
-/// The token an edit passes back to be based on what a recall showed: generation, revision and queued draft.
-fn version(seen: &Seen) -> String {
+/// The token an edit passes back to be based on what a recall showed: `<generation>.<revision>.<tag>.<op>`. The tag
+/// binds it to one note of one cache ([`version_tag`]), so a token from another note, or from a cache made at
+/// another sign-in, is refused. `op` is the queued draft it showed, empty for none.
+fn version(instance: &str, id: &str, seen: &Seen) -> String {
     format!(
-        "{}.{}.{}",
+        "{}.{}.{}.{}",
         seen.memory_generation
             .map(|generation| generation.to_string())
             .unwrap_or_default(),
         seen.revision,
+        version_tag(instance, id),
         seen.based_on_op.as_deref().unwrap_or_default()
     )
 }
 
-fn parse_version(version: &str) -> Option<Seen> {
-    let mut parts = version.splitn(3, '.');
+/// The first 16 hex digits of SHA-256 over the cache's instance and the note's ID, joined by U+001F.
+fn version_tag(instance: &str, id: &str) -> String {
+    let mut tag = crate::hash(&format!("{instance}\u{1f}{id}"));
+    tag.truncate(16);
+    tag
+}
+
+/// The [`Seen`] a token names, when it was made for note `id` of this cache.
+fn parse_version(version: &str, instance: &str, id: &str) -> Option<Seen> {
+    let mut parts = version.splitn(4, '.');
     let memory_generation = Some(parts.next()?.parse().ok()?);
     let revision = parts.next()?.parse().ok()?;
+    if parts.next()? != version_tag(instance, id) {
+        return None;
+    }
     let op = parts.next()?;
     Some(Seen {
         revision,

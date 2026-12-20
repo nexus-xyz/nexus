@@ -305,6 +305,51 @@ fn revoked_write_admission_leaves_the_project_outbox_unchanged() {
     );
 }
 
+/// A bounded call waits for the cache's write lock only as long as its budget, not SQLite's own five seconds.
+#[test]
+fn a_project_write_waits_for_the_lock_only_within_its_budget() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let generation = store.enable_generation().expect("generation").expect("enabled");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let mut tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    tools.store = store.clone().for_enable_generation(generation);
+    // The app holds the write lock.
+    let app = rusqlite::Connection::open(&cache).expect("app");
+    app.execute_batch("begin immediate").expect("lock");
+    let started = std::time::Instant::now();
+    let budget = std::time::Duration::from_millis(300);
+    let saved = tools.call_bounded("remember", &json!({"text": "A project fact"}), budget, || Ok(()));
+    assert!(saved.is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    app.execute_batch("rollback").expect("unlock");
+    assert_eq!(pending(&cache), 0);
+}
+
+/// A version names one note of one cache: another note's token changes nothing.
+#[test]
+fn a_version_from_another_note_changes_nothing() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    let cache = project_cache(tmp.path(), Access::Write);
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    let other = crate::project::Change::Upsert {
+        note: Box::new(note("p2", "Rollback steps", "Revert, then publish.")),
+    };
+    handle.apply_changes(generation, "c0", &[other], "c1").expect("feed");
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    for (tool, args) in [
+        ("edit", json!({"id": "p2", "text": "x", "version": read["version"]})),
+        ("forget", json!({"id": "p2", "version": read["version"]})),
+    ] {
+        assert_eq!(tools.call(tool, &args).expect_err(tool), BAD_VERSION);
+    }
+    assert_eq!(pending(&cache), 0);
+}
+
 /// Judge item 5: recall checks its arguments once, whichever notes it reads.
 #[test]
 fn recall_checks_its_arguments_before_reading_project_notes() {

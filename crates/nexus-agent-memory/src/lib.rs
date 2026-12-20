@@ -334,6 +334,11 @@ impl Store {
         Some(std::sync::Arc::new(move || store.admit_write()))
     }
 
+    /// This call's deadline, for a write to another store in the same call.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
     fn admit_write(&self) -> io::Result<()> {
         self.check_deadline()?;
         if let Some(admit) = &self.write_admission {
