@@ -1,5 +1,33 @@
+import type { ProjectMemoryClient } from "@nexus/kit";
 import { clearProjectScope, sessionTicket } from "./project-memory-scope";
-import { forgetMissingProjects, parseProjects, saveProjects, type MemoryAccount, type ProjectEntry } from "./project-memory-store";
+import { forgetMissingProjects, loadMemoryOff, parseProjects, saveMemoryOff, saveProjects, type MemoryAccount, type ProjectEntry } from "./project-memory-store";
+import type { SyncResult } from "./project-memory-sync-task";
+
+/**
+ * Records what a sync said of the Gateway's memory routes. `off` (a 404 or 405 from them) hides each project's Memory
+ * entry on the list; any answer from the routes shows it again. `retry` says nothing either way. The copies and drafts
+ * stay as they are.
+ */
+export function recordAvailability(account: MemoryAccount | undefined, result: SyncResult | "ended"): void {
+  if (!account || result === "retry" || result === "ended") return;
+  saveMemoryOff(account, result === "off");
+}
+
+/** Whether the list offers each project's Memory entry: not after the Gateway said its memory routes are not there. */
+export const memoryOffered = (account: MemoryAccount | undefined): boolean => !account || !loadMemoryOff(account);
+
+/**
+ * While the entries are hidden, asks one project's memory state once per list read: when the routes answer anything but
+ * a 404 or 405, the entries show again. Says whether they show now.
+ */
+export async function recheckAvailability(account: MemoryAccount | undefined, projects: readonly ProjectEntry[], api: ProjectMemoryClient): Promise<boolean> {
+  if (memoryOffered(account) || !projects[0]) return memoryOffered(account);
+  const ticket = sessionTicket();
+  const answer = await api.state(projects[0].id);
+  if (!ticket.live()) return false;
+  if (answer.ok || (answer.scope !== "off" && answer.scope !== "retry")) saveMemoryOff(account!, false);
+  return memoryOffered(account);
+}
 
 /** What a read of the project list came to: the list, an answer that is not a whole list, or a scope that ended. */
 export type ProjectsRead = { kind: "list"; projects: ProjectEntry[] } | { kind: "invalid" } | { kind: "ended" };

@@ -61,12 +61,7 @@ export async function syncProject(io: SyncIo): Promise<SyncResult> {
 async function pull(io: SyncIo, forceReset: boolean): Promise<SyncResult | "reset"> {
   const state = await io.api.state(io.projectId);
   if (!state.ok) return scope(io, state.scope);
-  // A generation that moved is a purge, even while memory is off: its old notes go now, not at the next reset.
-  const known = io.load().generation;
-  if (known !== null && known !== state.value.generation) {
-    io.save(forgetPurged(io.load(), null, io.now()));
-    io.log?.("memory_purged", { project: io.projectId });
-  }
+  forgetIfPurged(io, state.value.generation);
   if (!state.value.enabled) return "paused";
   const held = io.load();
   const resetNeeded =
@@ -74,7 +69,12 @@ async function pull(io: SyncIo, forceReset: boolean): Promise<SyncResult | "rese
   if (resetNeeded) {
     const epoch = io.epoch();
     const fresh = await io.api.reset(io.projectId);
-    if (!fresh.ok) return scope(io, fresh.scope);
+    if (!fresh.ok) {
+      // The reset's own state read can see a purge that landed since the first: its old notes go now, before the sync
+      // says paused or waits for a snapshot.
+      if (fresh.generation !== undefined) forgetIfPurged(io, fresh.generation);
+      return scope(io, fresh.scope);
+    }
     if (io.epoch() !== epoch) return "retry";
     io.save(applyReset(io.load(), fresh.value, io.now()));
     io.log?.("memory_reset", { project: io.projectId, notes: fresh.value.notes.length, changes: fresh.value.changes.length });
@@ -87,6 +87,14 @@ async function pull(io: SyncIo, forceReset: boolean): Promise<SyncResult | "rese
   const now = io.now();
   io.save(applyChanges(applyGeneration(io.load(), changes.value.generation, now), changes.value.events, changes.value.cursor, now));
   return "synced";
+}
+
+/** A generation other than the copy's is a purge, even while memory is off: its old notes go now, not at a reset. */
+function forgetIfPurged(io: SyncIo, generation: number): void {
+  const known = io.load().generation;
+  if (known === null || known === generation) return;
+  io.save(forgetPurged(io.load(), null, io.now()));
+  io.log?.("memory_purged", { project: io.projectId });
 }
 
 async function drain(io: SyncIo): Promise<SyncResult | "pull"> {

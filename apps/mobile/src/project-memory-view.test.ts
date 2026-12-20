@@ -68,6 +68,18 @@ describe("a save on the phone", () => {
     expect(savedChange(before, after)).toBe("review");
   });
 
+  it("withholds Apply again while a newer change of the person's waits on the note, queued before review opened", () => {
+    let state = markAttempted(enqueueEdit(synced(note("a", 1)), { opId: "e", noteId: "a" }, draft, { revision: 1, generation: 1 }, NOW), "e");
+    state = settleOp(state, "e", { kind: "refused", reason: "changed", current: note("a", 3, "theirs") }, NOW);
+    // Before opening review, the person saves newer words on the note: review does not show them.
+    const row = visibleNotes(state).find((entry) => entry.id === "a")!;
+    state = enqueueEdit(state, { opId: "e2", noteId: "a" }, { ...draft, body: "newer words" }, seenOf(state, row), NOW);
+    const conflict = state.conflicts[0]!;
+    const basis = reviewBasis(state, conflict, visibleNotes(state));
+    expect(basis).toBeUndefined();
+    expect(reviewChoices(["discard", "save-new", "apply-again"], basis, true)).toEqual(["discard", "save-new"]);
+  });
+
   it("offers Apply again only when review shows the note now, and only discard without write access", () => {
     let state = markAttempted(enqueueEdit(synced(note("a", 1)), { opId: "e", noteId: "a" }, draft, { revision: 1, generation: 1 }, NOW), "e");
     state = settleOp(state, "e", { kind: "refused", reason: "invalid" }, NOW);

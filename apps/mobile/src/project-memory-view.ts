@@ -36,14 +36,15 @@ export function closesEditor(outcome: SavedChange | "failed" | undefined, unchan
 }
 
 /**
- * What "Apply again" is based on, taken when the review sheet opens: the note as review shows it (`conflict.current`)
- * and the person's newest waiting op on it at that moment. Undefined when review shows no current note: then "Apply
- * again" is not offered, since nothing on screen says what it would overwrite.
+ * What "Apply again" is based on: the note as review shows it (`conflict.current`). Undefined, so "Apply again" is not
+ * offered, when review shows no current note, or when a newer change of the person's waits on the note: review does
+ * not show that change, and "Apply again" would replace it or queue behind it. The page takes it when the sheet opens
+ * and asks again on each render, so a change queued meanwhile withdraws it too.
  */
 export function reviewBasis(state: ProjectMemoryState, conflict: MemoryConflict, rows: readonly ProjectNoteRow[]): MemorySeen | undefined {
   if (!conflict.current) return undefined;
-  const pendingOp = rows.find((entry) => entry.id === conflict.noteId)?.pendingOp;
-  return { revision: conflict.current.revision, generation: state.generation, ...(pendingOp ? { pendingOp } : {}) };
+  if (rows.find((entry) => entry.id === conflict.noteId)?.pendingOp) return undefined;
+  return { revision: conflict.current.revision, generation: state.generation };
 }
 
 /**

@@ -105,6 +105,26 @@ export function loadProjects(account: MemoryAccount): ProjectEntry[] | undefined
   }
 }
 
+const offKey = (account: MemoryAccount) => `memory-off:${part(account.gateway)}:${part(account.user)}:${part(account.tenant)}`;
+
+/** Whether this account's Gateway last said its memory routes are not there (404 or 405). Sign-out removes it. */
+export function loadMemoryOff(account: MemoryAccount): boolean {
+  try {
+    return Storage.getItemSync(offKey(account)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveMemoryOff(account: MemoryAccount, off: boolean): void {
+  try {
+    if (off) Storage.setItemSync(offKey(account), "1");
+    else Storage.removeItemSync(offKey(account));
+  } catch {
+    // The next answer records it again.
+  }
+}
+
 export function saveProjects(account: MemoryAccount, projects: readonly ProjectEntry[]): void {
   try {
     Storage.setItemSync(listKey(account), JSON.stringify(projects));

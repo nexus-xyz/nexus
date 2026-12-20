@@ -24,10 +24,27 @@ export function sessionTicket(): { live(): boolean } {
   return { live: () => at === session };
 }
 
-/** Call before a project's copy is forgotten because the project left the list. */
+const clearWatchers = new Map<string, Set<() => void>>();
+
+/**
+ * Call before a project's copy is forgotten because the project left the list. A view open on that copy hears of it
+ * (`watchProjectCleared`) and drops what it shows at once.
+ */
 export function clearProjectScope(key: string): void {
   cleared.set(key, (cleared.get(key) ?? 0) + 1);
   epochs.set(key, (epochs.get(key) ?? 0) + 1);
+  for (const watcher of clearWatchers.get(key) ?? []) watcher();
+}
+
+/** Calls `watcher` when copy `key` is cleared (`clearProjectScope`); the answer stops watching. */
+export function watchProjectCleared(key: string, watcher: () => void): () => void {
+  const watchers = clearWatchers.get(key) ?? new Set();
+  watchers.add(watcher);
+  clearWatchers.set(key, watchers);
+  return () => {
+    watchers.delete(watcher);
+    if (!watchers.size) clearWatchers.delete(key);
+  };
 }
 
 /** Work on one copy, and whether its scope still holds. */

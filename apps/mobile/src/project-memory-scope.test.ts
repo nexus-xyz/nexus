@@ -1,4 +1,4 @@
-import type { MemoryAnswer, MemoryReset, ProjectMemoryClient, WireMemoryState } from "@nexus/kit";
+import type { MemoryAnswer, MemoryPull, MemoryReset, ProjectMemoryClient, WireMemoryState } from "@nexus/kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const disk = vi.hoisted(() => new Map<string, string>());
@@ -13,10 +13,11 @@ vi.mock("expo-sqlite/kv-store", () => {
 });
 vi.mock("./development", () => ({ DEVELOPMENT_GATEWAY: undefined }));
 
-const { clearProjectScope, endMemorySession, keepChange, memoryTicket, startSync } = await import("./project-memory-scope");
+const { clearProjectScope, endMemorySession, keepChange, memoryTicket, startSync, watchProjectCleared } = await import("./project-memory-scope");
 const { loadMemory, loadProjects, memoryKey, saveMemory } = await import("./project-memory-store");
-const { readProjects } = await import("./project-memory-projects");
+const { memoryOffered, readProjects, recheckAvailability, recordAvailability } = await import("./project-memory-projects");
 const { applyReset, emptyMemoryState, enqueueCreate } = await import("@nexus/kit");
+const { MEMORY_POLL_MS, wakeSync } = await import("./project-memory-wake");
 
 const ACME = { gateway: "https://api.nexus.inc", user: "usr_ana", tenant: "ten_acme" };
 const KEY = memoryKey(ACME, "prj_1")!;
@@ -105,6 +106,77 @@ describe("project memory scope", () => {
     expect(await readProjects(async () => ({ data: [{ id: "prj_1", name: "One" }] }), ACME)).toEqual({ kind: "list", projects: [{ id: "prj_1", name: "One" }] });
     expect(loadProjects(ACME)).toEqual([{ id: "prj_1", name: "One" }]);
     expect(loadMemory(kept).notes).toEqual({});
+  });
+
+  it("tells an open view at once when its project leaves the list, and its sheets' tickets end", async () => {
+    const open = memoryKey(ACME, "prj_gone")!;
+    saveMemory(open, ready());
+    const sheet = memoryTicket(open);
+    const heard = vi.fn(() => expect(sheet.live()).toBe(false));
+    const stop = watchProjectCleared(open, heard);
+    const other = vi.fn();
+    const stopOther = watchProjectCleared(KEY, other);
+    await readProjects(async () => ({ data: [{ id: "prj_1", name: "One" }] }), ACME);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+    expect(loadMemory(open).notes).toEqual({});
+    stop();
+    stopOther();
+  });
+
+  it("hides each project's Memory entry after a 404 or 405 from the memory routes, keeps the copies, and shows it again when they answer", async () => {
+    saveMemory(KEY, ready());
+    const list = [{ id: "prj_1", name: "One" }];
+    const answering = (answer: MemoryAnswer<WireMemoryState>) => ({ state: async () => answer }) as unknown as ProjectMemoryClient;
+    expect(memoryOffered(ACME)).toBe(true);
+    recordAvailability(ACME, "off");
+    expect(memoryOffered(ACME)).toBe(false);
+    expect(Object.keys(loadMemory(KEY).notes)).toEqual(["a"]);
+    // A failed or unanswered sync says nothing either way.
+    recordAvailability(ACME, "retry");
+    expect(memoryOffered(ACME)).toBe(false);
+    // While hidden, a list read asks one project's state: still a 404 or 405, or no answer, keeps them hidden.
+    expect(await recheckAvailability(ACME, list, answering({ ok: false, scope: "off" }))).toBe(false);
+    expect(await recheckAvailability(ACME, list, answering({ ok: false, scope: "retry" }))).toBe(false);
+    expect(await recheckAvailability(ACME, list, answering(STATE))).toBe(true);
+    recordAvailability(ACME, "off");
+    recordAvailability(ACME, "paused");
+    expect(memoryOffered(ACME)).toBe(true);
+  });
+
+  it("removes a note deleted elsewhere from an open view within a minute, and pulls only in the foreground", async () => {
+    vi.useFakeTimers();
+    try {
+      saveMemory(KEY, ready());
+      const pulls: MemoryAnswer<MemoryPull>[] = [
+        { ok: true, value: { events: [], cursor: "s3", generation: 1 } },
+        // Desktop deleted note "a" after the view opened.
+        { ok: true, value: { events: [{ kind: "delete", id: "a", revision: 2 }], cursor: "s4", generation: 1 } },
+      ];
+      const asked: string[] = [];
+      const client = {
+        state: async () => (asked.push("state"), STATE),
+        pull: async () => (asked.push("pull"), pulls.shift()!),
+        reset: async () => RESET,
+        send: async () => ({ kind: "scope", scope: "retry" }),
+      } as unknown as ProjectMemoryClient;
+      const shown: string[][] = [];
+      let active = true;
+      const stop = wakeSync(() => void startSync(KEY, "prj_1", client, (s) => shown.push(Object.keys(s.notes))), { onForeground: () => () => undefined, onNetwork: () => () => undefined, active: () => active });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual(["state", "pull"]);
+      expect(Object.keys(loadMemory(KEY).notes)).toEqual(["a"]);
+      await vi.advanceTimersByTimeAsync(MEMORY_POLL_MS);
+      expect(Object.keys(loadMemory(KEY).notes)).toEqual([]);
+      expect(shown.at(-1)).toEqual([]);
+      // In the background, the timer pulls nothing.
+      active = false;
+      await vi.advanceTimersByTimeAsync(MEMORY_POLL_MS * 3);
+      expect(asked).toEqual(["state", "pull", "state", "pull"]);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not save a draft opened before an organization switch into the new organization", () => {

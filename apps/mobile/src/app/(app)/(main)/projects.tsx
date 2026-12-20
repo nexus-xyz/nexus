@@ -1,9 +1,10 @@
+import { createProjectMemoryClient } from "@nexus/kit";
 import { Redirect } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth, useCore } from "@/auth";
 import { Blank, Empty, Footnote, LargeTitle, Loading, Page, Row, Section } from "@/list";
 import { PROJECT_MEMORY } from "@/project-memory-flag";
-import { readProjects } from "@/project-memory-projects";
+import { memoryOffered, readProjects, recheckAvailability } from "@/project-memory-projects";
 import { loadProjects, type MemoryAccount, type ProjectEntry } from "@/project-memory-store";
 
 /**
@@ -22,13 +23,19 @@ function ProjectList({ account }: { account: MemoryAccount | undefined }) {
   const core = useCore();
   const [projects, setProjects] = useState<ProjectEntry[] | undefined>(() => (account ? loadProjects(account) : undefined));
   const [error, setError] = useState<string | null>(null);
+  // After this Gateway said its memory routes are not there (404 or 405), the rows open nothing. The copies stay.
+  const [offered, setOffered] = useState(() => memoryOffered(account));
 
   const load = useCallback(() => {
     setError(null);
+    setOffered(memoryOffered(account));
     readProjects(() => core.request<unknown>("GET", "/v1/projects"), account).then(
       (read) => {
         if (read.kind === "invalid") setError("Projects did not read as a list.");
-        else if (read.kind === "list") setProjects(read.projects);
+        else if (read.kind === "list") {
+          setProjects(read.projects);
+          void recheckAvailability(account, read.projects, createProjectMemoryClient(core.exchange)).then(setOffered, () => undefined);
+        }
       },
       (e: Error) => setError(e.message),
     );
@@ -40,11 +47,11 @@ function ProjectList({ account }: { account: MemoryAccount | undefined }) {
     <Page onRefresh={load}>
       <LargeTitle>Projects</LargeTitle>
       {error ? <Footnote>This is the last list this phone read. {error}</Footnote> : null}
-      <Section footer="Each project's memory is shared with everyone in the project.">
+      <Section footer={offered ? "Each project's memory is shared with everyone in the project." : "This Gateway does not offer project memory yet."}>
         {projects.length === 0 ? <Empty>No projects yet. Create one in Nexus for desktop.</Empty> : null}
-        {projects.map((project) => (
-          <Row key={project.id} label={project.name} href={{ pathname: "/project/[id]/memory", params: { id: project.id } }} />
-        ))}
+        {projects.map((project) =>
+          offered ? <Row key={project.id} label={project.name} href={{ pathname: "/project/[id]/memory", params: { id: project.id } }} /> : <Row key={project.id} label={project.name} />,
+        )}
       </Section>
     </Page>
   );

@@ -154,7 +154,7 @@ function MemoryPage({ projectId }: { projectId: string }) {
       {editor(false)}
       <ReviewSheet
         conflict={conflict}
-        choices={conflict && reviewing ? reviewChoices(memory.choices(conflict), reviewing.basis, memory.canWrite) : []}
+        choices={conflict && reviewing ? reviewChoices(memory.choices(conflict), reviewBasis(state, conflict, rows) && reviewing.basis, memory.canWrite) : []}
         onChoose={choose}
         onClose={() => setReviewing(undefined)}
       />

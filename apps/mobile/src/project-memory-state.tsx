@@ -5,6 +5,7 @@ import {
   enqueueCreate,
   enqueueDelete,
   enqueueEdit,
+  forgetNotes,
   resolveConflict,
   visibleNotes,
   type MemoryConflict,
@@ -18,16 +19,19 @@ import { addNetworkStateListener } from "expo-network";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AppState } from "react-native";
 import { useAuth } from "@/auth";
-import { keepChange, memoryTicket, startSync, type MemoryTicket } from "@/project-memory-scope";
+import { recordAvailability } from "@/project-memory-projects";
+import { keepChange, memoryTicket, sessionTicket, startSync, watchProjectCleared, type MemoryTicket } from "@/project-memory-scope";
 import { loadMemory, memoryKey } from "@/project-memory-store";
 import { writable, type MemoryStatus, type SavedChange } from "@/project-memory-view";
+import { wakeSync } from "@/project-memory-wake";
 
 /** What a save came to (`savedChange`), or `failed` when the phone could not store it. */
 export type SaveOutcome = SavedChange | "failed";
 
 /**
  * One project's memory on this phone: the copy, as rows, and the person's changes on it. It syncs when the view opens,
- * when the app comes back to the foreground and when the network returns. A change shows at once, as pending, and the
+ * when the app comes back to the foreground, when the network returns, and each minute while it is open in the
+ * foreground (`wakeSync`). A change shows at once, as pending, and the
  * sync sends it. Everything it shows and keeps belongs to the signed-in account and this project: after a sign-out or
  * an account switch, it shows the new scope's copy, and late work of the old one is dropped. Nothing here logs a
  * note's text.
@@ -51,26 +55,40 @@ export function useProjectMemory(projectId: string) {
   }, []);
 
   useEffect(() => {
-    if (key) setHeld({ key, state: loadMemory(key), status: "syncing" });
+    if (!key) return;
+    setHeld({ key, state: loadMemory(key), status: "syncing" });
+    // The project left the list while this view is open: its rows go now, and the sheets close with them. The copy on
+    // disk is forgotten the same way (`forgetMissingProjects`).
+    return watchProjectCleared(key, () => setHeld({ key, state: forgetNotes(loadMemory(key)), status: "forgotten" }));
   }, [key]);
 
   const sync = useCallback(() => {
     if (!key || !client) return;
+    const session = sessionTicket();
     startSync(key, projectId, client, (state) => show(key, () => ({ state }))).then(
-      (result) => result !== "ended" && show(key, () => ({ status: result })),
+      (result) => {
+        if (session.live()) recordAvailability(memoryAccount, result);
+        if (result !== "ended") show(key, () => ({ status: result }));
+      },
       () => show(key, () => ({ status: "retry" })),
     );
-  }, [key, client, projectId, show]);
+  }, [key, client, projectId, show, memoryAccount]);
 
-  useEffect(() => {
-    sync();
-    const foreground = AppState.addEventListener("change", (next) => next === "active" && sync());
-    const network = addNetworkStateListener((now) => now.isConnected !== false && sync());
-    return () => {
-      foreground.remove();
-      network.remove();
-    };
-  }, [sync]);
+  useEffect(
+    () =>
+      wakeSync(sync, {
+        onForeground: (wake) => {
+          const subscription = AppState.addEventListener("change", (next) => next === "active" && wake());
+          return () => subscription.remove();
+        },
+        onNetwork: (wake) => {
+          const subscription = addNetworkStateListener((now) => now.isConnected !== false && wake());
+          return () => subscription.remove();
+        },
+        active: () => AppState.currentState === "active",
+      }),
+    [sync],
+  );
 
   const status = useRef(current.status);
   status.current = current.status;

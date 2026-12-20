@@ -140,6 +140,18 @@ describe("a project's sync", () => {
     expect(run.state.conflicts).toMatchObject([{ noteId: "a", reason: "purged", draft: { body: "mine" } }]);
   });
 
+  it("forgets a purge the reset's own state read sees, before it says paused", async () => {
+    // The copy needs a reset (write access changed); between the sync's state read and the reset's, the memory was
+    // purged and switched off.
+    const { client, calls } = fakeClient({ state: [memoryState(1, false)], reset: [{ ok: false, scope: "paused", generation: 2 }] });
+    const start = enqueueEdit(synced([note("a", 1, "secret")]), { opId: "e", noteId: "a" }, { title: "a", body: "mine", tags: [] }, { revision: 1, generation: 1 }, NOW);
+    const run = io(client, { ...start, canWrite: true });
+    expect(await syncProject(run.io)).toBe("paused");
+    expect(calls).toEqual(["state", "reset"]);
+    expect(JSON.stringify(run.state)).not.toContain("secret");
+    expect(run.state.conflicts).toMatchObject([{ noteId: "a", reason: "purged", draft: { body: "mine" } }]);
+  });
+
   it("drops a reset read while access was lost", async () => {
     let run: ReturnType<typeof io>;
     const client: ProjectMemoryClient = {
