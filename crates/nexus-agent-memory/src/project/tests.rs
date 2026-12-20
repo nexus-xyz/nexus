@@ -312,8 +312,12 @@ fn access_revoked_clears_the_cache_and_holds_the_outbox() {
     // A session's tools opened the cache before access was lost, and keep their handle.
     let mut tools = ProjectCache::open_existing(&path(&dir)).expect("open").expect("exists");
     assert_eq!(bodies(&tools).len(), 2);
+    let instance = cache.instance().expect("instance");
     // Gateway answers 403 memory_read_forbidden.
     cache.purge_notes().expect("purge");
+    // The same cache, with its held drafts: a session bound to it still is, and reopening it makes no new one.
+    assert_eq!(cache.instance().expect("instance"), instance);
+    assert_eq!(open(&dir).instance().expect("instance"), instance);
     assert_eq!(cache.cursor().expect("cursor"), None);
     assert_eq!(cache.pending().expect("pending"), 1, "the outbox is held");
     // The running tools follow at their next call: they show nothing, held drafts included, and queue nothing.
