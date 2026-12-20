@@ -60,7 +60,7 @@ function io(client: ProjectMemoryClient, start: ProjectMemoryState) {
     get state() {
       return state;
     },
-    io: { client, projectId: "prj_1", load: () => state, save: (s: ProjectMemoryState) => void (state = s), epoch: () => epoch, bumpEpoch: () => void epoch++, now: () => NOW },
+    io: { api: client, projectId: "prj_1", load: () => state, save: (s: ProjectMemoryState) => void (state = s), epoch: () => epoch, bumpEpoch: () => void epoch++, now: () => NOW },
   };
 }
 
@@ -110,6 +110,21 @@ describe("a project's sync", () => {
     const off = io(fakeClient({ state: [{ ok: false, scope: "off" }] }).client, start);
     expect(await syncProject(off.io)).toBe("off");
     expect(off.state).toBe(start);
+  });
+
+  it("forgets a purged memory's notes at once, keeps the waiting change for review, and stays forgotten when the reset fails", async () => {
+    const { client, calls } = fakeClient({
+      state: [memoryState(1), memoryState(2)],
+      pull: [{ ok: false, scope: "purged" }],
+      reset: [{ ok: false, scope: "retry" }],
+    });
+    const run = io(client, enqueueEdit(synced([note("a", 1)]), { opId: "e", noteId: "a" }, { title: "", body: "mine", tags: [] }, { revision: 1, generation: 1 }, NOW));
+    expect(await syncProject(run.io)).toBe("retry");
+    expect(calls).toEqual(["state", "pull", "state", "reset"]);
+    expect(run.state.notes).toEqual({});
+    expect(run.state.outbox).toEqual([]);
+    expect(run.state.conflicts).toMatchObject([{ noteId: "a", reason: "purged", draft: { body: "mine" } }]);
+    expect(visibleNotes(run.state)).toEqual([]);
   });
 
   it("drops a reset read while access was lost", async () => {

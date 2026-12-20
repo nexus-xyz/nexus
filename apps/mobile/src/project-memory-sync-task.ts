@@ -3,6 +3,7 @@ import {
   applyGeneration,
   applyReset,
   forgetNotes,
+  forgetPurged,
   markAttempted,
   needsSnapshot,
   nextOp,
@@ -18,7 +19,7 @@ import {
  * meanwhile, are never lost. One account and project runs one sync at a time (`runSerial`).
  */
 export interface SyncIo {
-  client: ProjectMemoryClient;
+  api: ProjectMemoryClient;
   projectId: string;
   load(): ProjectMemoryState;
   /** Keeps the copy; it throws when storage refuses, and the sync stops. */
@@ -58,7 +59,7 @@ export async function syncProject(io: SyncIo): Promise<SyncResult> {
 }
 
 async function pull(io: SyncIo, forceReset: boolean): Promise<SyncResult | "reset"> {
-  const state = await io.client.state(io.projectId);
+  const state = await io.api.state(io.projectId);
   if (!state.ok) return scope(io, state.scope);
   if (!state.value.enabled) return "paused";
   const held = io.load();
@@ -66,7 +67,7 @@ async function pull(io: SyncIo, forceReset: boolean): Promise<SyncResult | "rese
     forceReset || held.held || needsSnapshot(held, io.now()) || held.generation !== state.value.generation || held.canWrite !== state.value.access.write;
   if (resetNeeded) {
     const epoch = io.epoch();
-    const fresh = await io.client.reset(io.projectId);
+    const fresh = await io.api.reset(io.projectId);
     if (!fresh.ok) return scope(io, fresh.scope);
     if (io.epoch() !== epoch) return "retry";
     io.save(applyReset(io.load(), fresh.value, io.now()));
@@ -74,7 +75,7 @@ async function pull(io: SyncIo, forceReset: boolean): Promise<SyncResult | "rese
     return "synced";
   }
   const epoch = io.epoch();
-  const changes = await io.client.pull(io.projectId, held.cursor!);
+  const changes = await io.api.pull(io.projectId, held.cursor!);
   if (!changes.ok) return scope(io, changes.scope);
   if (io.epoch() !== epoch) return "retry";
   const now = io.now();
@@ -91,7 +92,7 @@ async function drain(io: SyncIo): Promise<SyncResult | "pull"> {
     // Stored as tried before it goes: from now on the op never changes, and a retry sends the same request.
     io.save(markAttempted(io.load(), op.opId));
     const epoch = io.epoch();
-    const result = await io.client.send(io.projectId, op);
+    const result = await io.api.send(io.projectId, op);
     // Access was lost while it went: the copy is held. The op stays tried, and the next reset reconciles it.
     if (io.epoch() !== epoch) return "retry";
     if (result.kind === "scope") {
@@ -111,6 +112,13 @@ async function scope(io: SyncIo, kind: MemoryScope): Promise<SyncResult | "reset
     io.save(forgetNotes(io.load()));
     io.log?.("memory_forget", { project: io.projectId });
     return "forgotten";
+  }
+  if (kind === "purged") {
+    // The memory was purged: its old notes go now, and each waiting change goes to review. A reset follows; if it
+    // fails, the notes stay forgotten.
+    io.save(forgetPurged(io.load(), null, io.now()));
+    io.log?.("memory_purged", { project: io.projectId });
+    return "reset";
   }
   return kind;
 }

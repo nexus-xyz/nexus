@@ -48,7 +48,7 @@ export function useProjectMemory(projectId: string) {
     if (!key || !client) return;
     void runSerial(key, () =>
       syncProject({
-        client,
+        api: client,
         projectId,
         load: () => loadMemory(key),
         save: (next) => {
