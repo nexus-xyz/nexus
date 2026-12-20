@@ -543,8 +543,11 @@ impl Workspace {
             WindowCommand::LinkFolder {
                 project_id,
                 gateway_project_id,
-            } => super::agent_folder_link::link(self, project_id, Some(gateway_project_id), cx),
-            WindowCommand::UnlinkFolder { project_id } => super::agent_folder_link::link(self, project_id, None, cx),
+                restore,
+            } => super::agent_folder_link::link(self, project_id, Some(gateway_project_id), *restore, cx),
+            WindowCommand::UnlinkFolder { project_id } => {
+                super::agent_folder_link::link(self, project_id, None, false, cx)
+            }
             // It answers once the project is made, so it comes through `agent_create_project` (`windows/agent.rs`).
             WindowCommand::CreateProject { .. } => Err(OrchError::new(
                 OrchCode::BadInput,

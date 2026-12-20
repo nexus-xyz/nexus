@@ -473,16 +473,25 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
     read(&workspace, account("agent-links", "p1"), cx);
     answer(&backend, Ok(seeded()), cx);
     workspace.update_in(cx, |workspace, window, cx| {
+        // This fixture reads no account into the window, so its organization's groups are read here.
+        workspace.load_groups("agent-links");
         workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
         let link = |gateway: &str| WindowCommand::LinkFolder {
             project_id: "l-mine".into(),
             gateway_project_id: gateway.into(),
+            restore: false,
         };
         let first = workspace.on_window_command(&link("web"), window, cx).expect("linked");
         assert_eq!(first["was"], Value::Null);
         assert_eq!(first["changed"], true);
         assert_eq!(first["scope"], json!(scope("agent-links", "p1")));
+        assert_eq!(
+            first["repo_key"], "github.com/me/notes",
+            "the store writes the link before the answer"
+        );
         assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("web"));
+        // This window read its picks before another one linked the folder: the next change starts from the file.
+        workspace.groups.groups.remove_gateway_link("l-mine");
         let moved = workspace.on_window_command(&link("pay"), window, cx).expect("moved");
         assert_eq!(moved["was"], "web");
         let again = workspace.on_window_command(&link("pay"), window, cx).expect("the same");
@@ -498,6 +507,19 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
             (Some("pay"), Some(true))
         );
         assert_eq!(workspace.groups.groups.gateway_link("l-mine"), None);
+        // The undo of an unlink puts back a pick whose project the window no longer lists.
+        let restore = WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: "gone".into(),
+            restore: true,
+        };
+        let back = workspace.on_window_command(&restore, window, cx).expect("restored");
+        assert_eq!(back["changed"], true);
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("gone"));
+        let out = workspace
+            .on_window_command(&unlink, window, cx)
+            .expect("unlinked again");
+        assert_eq!(out["was"], "gone");
     });
     workspace.read_with(cx, |workspace, cx| {
         let gateway = workspace.gateway_view(cx).expect("Gateway mode, listed");

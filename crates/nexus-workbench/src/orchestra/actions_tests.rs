@@ -50,6 +50,13 @@ impl Host for Quiet {
             crate::app_actions::WindowCommand::UnlinkFolder { project_id } => {
                 json!({"project_id": project_id, "was": "prj_1", "changed": true, "scope": SCOPE})
             }
+            // Every folder was in no project before; the window lists each one's repository.
+            crate::app_actions::WindowCommand::LinkFolder {
+                project_id,
+                gateway_project_id,
+                ..
+            } => json!({"project_id": project_id, "gateway_project_id": gateway_project_id, "was": null,
+                "changed": true, "scope": SCOPE, "repo_key": "github.com/acme/web"}),
             _ => json!({ "ran": call.command, "for": call.caller }),
         })
     }
@@ -550,8 +557,15 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
         )
         .await;
     assert!(!failed, "{answer}");
-    let links = bench.workbench.store().project_links(SCOPE).expect("the links read");
-    assert!(links.is_empty(), "{links:?}");
+    let links = || bench.workbench.store().project_links(SCOPE).expect("the links read");
+    assert!(links().is_empty(), "{:?}", links());
+    // The window's links sent before the unlink arrive late: the pick stays out.
+    bench
+        .workbench
+        .store()
+        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .expect("written");
+    assert!(links().is_empty(), "{:?}", links());
     let token = answer["undo"].as_str().expect("an undo token").to_string();
     bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
     let last = bench
@@ -565,9 +579,22 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     assert_eq!(
         last.command,
         crate::app_actions::WindowCommand::LinkFolder {
-            project_id: project,
-            gateway_project_id: "prj_1".into()
+            project_id: project.clone(),
+            gateway_project_id: "prj_1".into(),
+            restore: true,
         }
+    );
+    // The undo's link is in the store before it answers.
+    let back = links();
+    assert_eq!(
+        back.iter()
+            .map(|link| (
+                link.gateway_project_id.as_str(),
+                link.local_project_id.as_str(),
+                link.manual
+            ))
+            .collect::<Vec<_>>(),
+        [("prj_1", project.as_str(), true)]
     );
 }
 

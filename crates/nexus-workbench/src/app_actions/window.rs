@@ -66,10 +66,14 @@ pub enum WindowCommand {
     },
     /// Put local project `project_id`, a folder on this computer, in Gateway project `gateway_project_id`, as Import's
     /// Link does: the sidebar shows it in that project's group, and it becomes that project's copy here. Answers
-    /// `{"project_id", "gateway_project_id", "was", "changed", "scope"}`: `was` is the project it was in before.
+    /// `{"project_id", "gateway_project_id", "was", "changed", "scope", "repo_key"}`: `was` is the project it was in
+    /// before, and `repo_key` the repository of the link the window sends the store, when it lists the project.
+    /// `restore` is an undo's: it puts back a pick whose project the window no longer lists.
     LinkFolder {
         project_id: String,
         gateway_project_id: String,
+        #[serde(default)]
+        restore: bool,
     },
     /// Take local project `project_id` out of the Gateway project it is in. Answers `{"project_id", "was", "changed",
     /// "scope"}`.
@@ -260,6 +264,7 @@ pub(super) fn project_link_folder_args() -> Value {
     json!({"type": "object", "properties": {
         "project": {"type": "string", "description": "A project on this computer: its id from project.list, or its folder."},
         "gateway_project": {"type": "string", "description": "The Gateway project's id (prj_…)."},
+        "restore": {"type": "boolean", "description": "Undo only: put back a pick whose Gateway project is no longer listed."},
     }, "required": ["project", "gateway_project"], "additionalProperties": false})
 }
 
@@ -276,6 +281,7 @@ pub(super) fn project_link_folder(
     Ok(WindowCommand::LinkFolder {
         project_id,
         gateway_project_id: gateway_project_id.to_string(),
+        restore: flag(args, "restore", false)?,
     })
 }
 
@@ -391,14 +397,14 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
                 args: json!({"key": key, "value": result["was"]}),
             }]
         }
-        // A link goes back to the project the folder was in before, or out of every project.
+        // A link goes back to the project the folder was in before, even one no longer listed, or out of every project.
         WindowCommand::LinkFolder { project_id, .. } | WindowCommand::UnlinkFolder { project_id }
             if result["changed"] == true =>
         {
             match result["was"].as_str() {
                 Some(was) => vec![Step {
                     id: "project.link_folder",
-                    args: json!({"project": project_id, "gateway_project": was}),
+                    args: json!({"project": project_id, "gateway_project": was, "restore": true}),
                 }],
                 None => vec![Step {
                     id: "project.unlink_folder",
@@ -410,15 +416,36 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
     }
 }
 
-/// What the store keeps of a window's change. An unlinked folder stops being its project's copy here
+/// What the store keeps of a window's change, written before the action answers. The window's own links reach the store
+/// later, through another queue, so each write carries its time and a drop wins over a link made before it
+/// ([`crate::project_links::drop_manual`]). An unlinked folder stops being its project's copy here
 /// ([`crate::project_links::own_copy`]): the window's next links leave out its pick, but the store keeps a pick until
 /// told to drop it.
 fn keep(workbench: &Workbench, command: &WindowCommand, result: &Value) -> Result<(), OrchError> {
-    if let WindowCommand::UnlinkFolder { project_id } = command
-        && result["changed"] == true
-        && let Some(scope) = result["scope"].as_str()
-    {
-        workbench.store().drop_manual_link(scope, project_id)?;
+    let Some(scope) = result["scope"].as_str().filter(|_| result["changed"] == true) else {
+        return Ok(());
+    };
+    match command {
+        WindowCommand::UnlinkFolder { project_id } => {
+            workbench.store().drop_manual_link(scope, project_id, crate::now_ms())?;
+        }
+        WindowCommand::LinkFolder {
+            project_id,
+            gateway_project_id,
+            ..
+        } => {
+            if let Some(repo_key) = result["repo_key"].as_str() {
+                let link = crate::project_links::ProjectLink {
+                    gateway_project_id: gateway_project_id.clone(),
+                    repo_key: repo_key.to_string(),
+                    local_project_id: project_id.clone(),
+                    manual: true,
+                    linked_at: crate::now_ms(),
+                };
+                workbench.store().put_manual_link(scope, &link)?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -564,10 +591,19 @@ mod tests {
         let to = |project_id: &str| WindowCommand::LinkFolder {
             project_id: project_id.into(),
             gateway_project_id: "prj_1".into(),
+            restore: false,
         };
         assert_eq!(
             link(json!({"project": "web", "gateway_project": " prj_1 "})),
             Ok(to("web"))
+        );
+        assert_eq!(
+            link(json!({"project": "web", "gateway_project": "prj_1", "restore": true})),
+            Ok(WindowCommand::LinkFolder {
+                project_id: "web".into(),
+                gateway_project_id: "prj_1".into(),
+                restore: true,
+            })
         );
         assert_eq!(
             link(json!({"project": "/src/api/", "gateway_project": "prj_1"})),
@@ -602,13 +638,14 @@ mod tests {
         let linked = WindowCommand::LinkFolder {
             project_id: "web".into(),
             gateway_project_id: "prj_2".into(),
+            restore: false,
         };
         let unlinked = WindowCommand::UnlinkFolder {
             project_id: "web".into(),
         };
         let back_to = |gateway: &str| Step {
             id: "project.link_folder",
-            args: json!({"project": "web", "gateway_project": gateway}),
+            args: json!({"project": "web", "gateway_project": gateway, "restore": true}),
         };
         let out = Step {
             id: "project.unlink_folder",
