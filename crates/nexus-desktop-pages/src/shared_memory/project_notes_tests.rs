@@ -169,7 +169,7 @@ fn a_deleted_note_hides_and_shows_again_with_the_reason_when_the_project_refuses
     let a = shown(&path, "a").expect("note a");
     assert!(a.delete);
     let said = super::project_notes::delete(&path, "a", &a.seen).expect("delete");
-    assert!(said.starts_with("Note deleted"), "{said}");
+    assert_eq!(said, None, "a delete that works says nothing");
     assert_eq!(shown(&path, "a"), None, "hidden while the delete syncs");
     assert!(shown(&path, "b").is_some());
     // The note changed elsewhere before the delete arrived: Gateway answers 412.
@@ -205,10 +205,53 @@ fn a_reader_gets_no_delete_and_a_note_never_sent_is_simply_dropped() {
     drop(cache);
     let fresh = shown(&path, &made.note_id).expect("the new note");
     assert_eq!(fresh.state, Some("Not sent yet"));
-    let said = super::project_notes::delete(&path, &made.note_id, &fresh.seen).expect("delete");
-    assert!(said.contains("never sent"), "{said}");
+    super::project_notes::delete(&path, &made.note_id, &fresh.seen).expect("delete");
     assert_eq!(shown(&path, &made.note_id), None);
     assert_eq!(ProjectCache::open(&path).expect("open").pending().expect("pending"), 0);
+}
+
+#[test]
+fn a_confirm_deletes_the_version_it_showed_not_a_newer_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = synced(dir.path(), Access::Write);
+    let confirmed = shown(&path, "a").expect("note a").seen;
+    // A newer version syncs while the confirm is open.
+    let mut cache = ProjectCache::open(&path).expect("open");
+    let generation = cache.generation().expect("generation");
+    cache
+        .apply_changes(
+            generation,
+            "c0",
+            &[nexus_agent_memory::project::Change::Upsert {
+                note: Box::new(note("a", 2, "a2")),
+            }],
+            "c1",
+        )
+        .expect("a newer change");
+    drop(cache);
+    assert_ne!(
+        shown(&path, "a").expect("note a").seen,
+        confirmed,
+        "the confirm hides on a new version"
+    );
+    super::project_notes::delete(&path, "a", &confirmed).expect("delete");
+    let sent = ProjectCache::open(&path).expect("open").claim_next().expect("claim");
+    assert!(
+        sent.iter().all(|op| op.base_revision != Some(2)),
+        "never deletes a version the person didn't confirm"
+    );
+}
+
+#[test]
+fn a_delete_waits_while_an_edit_of_the_note_is_in_review() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let a = shown(&path, "a").expect("note a");
+    let refused = super::project_notes::delete(&path, "a", &a.seen).expect_err("refused");
+    assert_eq!(refused.to_string(), nexus_agent_memory::project::IN_REVIEW);
+    assert!(shown(&path, "a").is_some(), "the note stays");
+    let cache = ProjectCache::open(&path).expect("reopen");
+    assert_eq!(cache.review().expect("review").len(), 2, "the edit still waits");
 }
 
 #[test]

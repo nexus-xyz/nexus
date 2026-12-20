@@ -234,7 +234,9 @@ impl ProjectCache {
             .ok_or_else(not_found)
     }
 
-    /// A delete confirmed on what `seen` showed, as [`ProjectCache::edit_seen`].
+    /// A delete confirmed on what `seen` showed, as [`ProjectCache::edit_seen`]. Refused ([`IN_REVIEW`]) while an edit
+    /// of the note waits for review: the person settles that first, so a confirm the page showed before it never
+    /// deletes a newer edit.
     pub fn delete_seen(&mut self, note_id: &str, seen: &Seen) -> io::Result<Option<Op>> {
         self.change(note_id, OpKind::Delete, None, None, Some(seen))
     }
@@ -250,6 +252,14 @@ impl ProjectCache {
         let now = (self.clock)();
         let tx = self.write()?;
         writable(&tx)?;
+        // A note gone since is handled below; a live one keeps an edit in review until the person settles it.
+        if kind == OpKind::Delete
+            && seen.is_some()
+            && live_revision(&tx, note_id)?.is_some()
+            && edit_in_review(&tx, note_id)?
+        {
+            return Err(io::Error::other(IN_REVIEW));
+        }
         if let Some(op_id) = fixed
             && known(&tx, op_id)?
         {
@@ -792,6 +802,20 @@ fn followers_to_review(tx: &Connection, op: &Op, revision: Option<i64>) -> io::R
     )
     .map_err(sql)?;
     Ok(())
+}
+
+/// Why a delete confirmed on the page was refused: an edit of the note waits for review.
+pub const IN_REVIEW: &str = "An edit of this note waits for you. Settle it first, then delete the note.";
+
+/// Whether an edit of `note_id` waits for review. A delete held for review doesn't count: a later delete on the
+/// version shown supersedes it.
+fn edit_in_review(tx: &Connection, note_id: &str) -> io::Result<bool> {
+    tx.query_row(
+        "select exists(select 1 from outbox where note_id = ?1 and kind = 'edit' and state != 'pending')",
+        [note_id],
+        |row| row.get(0),
+    )
+    .map_err(sql)
 }
 
 /// The note is gone: waiting edits can't apply (an edit never brings a note back), so they go to review; waiting

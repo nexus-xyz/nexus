@@ -191,24 +191,25 @@ pub(super) fn settle(cache: &std::path::Path, op_id: &str, shown: Option<i64>, c
     })
 }
 
-/// Delete note `note_id` of `cache` as the page showed it (`seen`); answers what the page says. The note hides at once
-/// and goes to Gateway with the next sync. If Gateway refuses it, or the note changed elsewhere, it shows again and
-/// waits in review with the reason. A deleted note is never brought back, so the page asks first.
-pub(super) fn delete(cache: &std::path::Path, note_id: &str, seen: &Seen) -> io::Result<String> {
+/// Delete note `note_id` of `cache` as the page showed it (`seen`). The note hides at once and goes to Gateway with the
+/// next sync; that is the whole answer, so a delete that works says nothing. If Gateway refuses it, or the note changed
+/// elsewhere, it shows again and waits in review with the reason. A deleted note is never brought back, so the page
+/// asks first. Answers a line only when nothing could happen.
+pub(super) fn delete(cache: &std::path::Path, note_id: &str, seen: &Seen) -> io::Result<Option<String>> {
     let Some(mut opened) = ProjectCache::open_existing(cache)? else {
-        return Ok("This project's memory is gone from this computer.".into());
+        return Ok(Some("This project's memory is gone from this computer.".into()));
     };
-    Ok(match opened.delete_seen(note_id, seen)? {
-        Some(_) => "Note deleted. The project gets the change shortly.".into(),
-        None => "Note deleted. It was never sent, so nothing goes to the project.".into(),
-    })
+    opened.delete_seen(note_id, seen)?;
+    Ok(None)
 }
 
 impl SharedMemory {
-    fn delete_note(&mut self, cache: PathBuf, note: &NoteRow, cx: &mut Context<Self>) {
-        self.confirming_note = None;
-        let (note_id, seen) = (note.note_id.clone(), note.seen.clone());
-        self.operate(move |_, _| delete(&cache, &note_id, &seen).map(Some), cx);
+    /// Delete the note being confirmed, as the page showed it when Delete opened.
+    fn delete_note(&mut self, cx: &mut Context<Self>) {
+        let Some((cache, note_id, seen)) = self.confirming_note.take() else {
+            return;
+        };
+        self.operate(move |_, _| delete(&cache, &note_id, &seen), cx);
     }
 
     /// A note row's Delete, and its confirm in place.
@@ -224,7 +225,8 @@ impl SharedMemory {
         if !note.delete {
             return actions;
         }
-        let target = (cache.to_path_buf(), note.note_id.clone());
+        // The version Delete opened on: the confirm shows while the row still shows it, and deletes that one.
+        let target = (cache.to_path_buf(), note.note_id.clone(), note.seen.clone());
         let button = |label: &'static str, name: &str, primary: bool| {
             let selector = format!("{key}-{name}");
             let id = SharedString::from(selector.clone());
@@ -243,7 +245,6 @@ impl SharedMemory {
                 })),
             );
         }
-        let (cache, note) = (cache.to_path_buf(), note.clone());
         actions
             .child(
                 button("Cancel", "cancel", false).on_click(cx.listener(|this, _, _, cx| {
@@ -253,7 +254,7 @@ impl SharedMemory {
             )
             .child(
                 button("Delete for everyone", "confirm", true)
-                    .on_click(cx.listener(move |this, _, _, cx| this.delete_note(cache.clone(), &note, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.delete_note(cx))),
             )
     }
 
