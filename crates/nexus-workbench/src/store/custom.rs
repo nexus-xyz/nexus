@@ -2,7 +2,7 @@
 //!
 //! Keep custom rows in `custom_threads` and `custom_events`.
 //! Session reads and writes check the installation, owner and scope through [`HistoryScope`].
-//! See the [custom ACP storage design](https://github.com/nexus-xyz/nexus/blob/main/crates/nexus-workbench/src/local_acp/README.md).
+//! See `crates/nexus-workbench/src/local_acp/README.md` for the storage design.
 
 use super::{Connection, Result, Store, Target, ThreadStatus, params, sql};
 use crate::event::WbEvent;

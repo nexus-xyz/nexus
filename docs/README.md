@@ -17,7 +17,7 @@ Start with [README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md) and 
 - [guides/machine-runner.md](guides/machine-runner.md): the machine runner.
 - [crates/nexus-agents/ADDING-AGENTS.md](../crates/nexus-agents/ADDING-AGENTS.md): add a coding agent.
 - [crates/nexus-credentials/ADDING-CREDENTIALS.md](../crates/nexus-credentials/ADDING-CREDENTIALS.md): add a credential.
-- [Custom ACP session storage](../crates/nexus-workbench/src/local_acp/README.md) explains the local history and session layer design.
+- [crates/nexus-workbench/src/local_acp/README.md](../crates/nexus-workbench/src/local_acp/README.md): custom ACP session storage.
 
 ## Desktop app
 
