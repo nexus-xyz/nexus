@@ -1,0 +1,240 @@
+use serde_json::json;
+
+use super::*;
+use crate::project_memory::fakes::{FakeCache, FakeGateway, error, note, ok, refused, replayed, upsert};
+
+const NOW: u64 = 1_797_000_000;
+
+/// A cache that pulled before, and the changes page each pull reads.
+fn synced() -> FakeCache {
+    FakeCache {
+        cursor: Some("c1".into()),
+        ..FakeCache::default()
+    }
+}
+
+fn caught_up(generation: u64) -> Sent {
+    ok(json!({ "changes": [], "cursor": "c1", "hasMore": false, "generation": generation }))
+}
+
+fn pulls(gateway: &FakeGateway, generation: u64, times: usize) {
+    FakeGateway::script(&gateway.changes, (0..times).map(|_| caught_up(generation)));
+}
+
+fn remember(text: &str) -> Value {
+    json!({ "text": text, "operationId": uuid::Uuid::now_v7().to_string() })
+}
+
+fn text(answer: &Wrote) -> Value {
+    let Wrote::Answer(answer) = answer else {
+        panic!("an answer, not {answer:?}");
+    };
+    let mut text: Value = serde_json::from_str(answer["content"][0]["text"].as_str().expect("text")).expect("json");
+    text["isError"] = answer["isError"].clone();
+    text
+}
+
+async fn call(
+    gateway: &FakeGateway,
+    cache: &mut FakeCache,
+    operations: &Operations,
+    tool: &str,
+    arguments: &Value,
+) -> Wrote {
+    let call = Call {
+        project: "prj_1",
+        thread: "t1",
+        tool,
+        arguments,
+        now_secs: uuid_secs(arguments),
+    };
+    write(gateway, cache, operations, &call)
+        .await
+        .expect("no local failure")
+}
+
+/// The operation's own time, so `fresh` holds whatever the test clock says.
+fn uuid_secs(arguments: &Value) -> u64 {
+    arguments["operationId"]
+        .as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .and_then(|id| id.get_timestamp())
+        .map_or(NOW, |stamp| stamp.to_unix().0)
+}
+
+#[tokio::test]
+async fn a_save_is_acknowledged_only_after_gateway_commits_it() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Deploys need the VPN");
+    pulls(&gateway, 1, 1);
+    let request = request::derive("remember", &arguments, "prj_1", 1, None).expect("a create");
+    FakeGateway::script(
+        &gateway.write,
+        [ok(note(
+            &request.note,
+            1,
+            "Deploys need the VPN",
+            "Deploys need the VPN",
+        ))],
+    );
+    // The pull after the commit shows the note to the next recall.
+    FakeGateway::script(
+        &gateway.changes,
+        [ok(
+            json!({ "changes": [upsert(note(&request.note, 1, "D", "Deploys need the VPN"))], "cursor": "c2", "hasMore": false, "generation": 1 }),
+        )],
+    );
+    let answer = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(answer["message"], answers::SAVED);
+    assert_eq!(
+        (answer["scope"].as_str(), answer["isError"].as_bool()),
+        (Some("project"), None)
+    );
+    assert_eq!(gateway.writes.lock().expect("writes").clone(), [request]);
+    assert_eq!(cache.texts(), ["Deploys need the VPN"]);
+}
+
+#[tokio::test]
+async fn a_transient_failure_is_not_claimed_as_saved_and_a_retry_sends_the_same_request() {
+    for failure in [
+        Err("timed out".to_string()),
+        error(503, "unavailable"),
+        error(401, "unauthorized"),
+    ] {
+        let (gateway, operations, mut cache) =
+            (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+        let arguments = remember("Rotate the keys monthly");
+        pulls(&gateway, 1, 3);
+        FakeGateway::script(&gateway.write, [failure]);
+        let first = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+        assert_eq!(first["isError"], true);
+        assert_eq!(first["retryable"], true);
+        assert_eq!(first["operationId"], arguments["operationId"]);
+        assert!(!first["message"].as_str().expect("message").starts_with("Saved"));
+
+        // Gateway committed the first send after all: the retry gets its replay.
+        FakeGateway::script(
+            &gateway.write,
+            [replayed(
+                json!({ "id": "note_x1234567", "projectId": "prj_1", "revision": 1 }),
+            )],
+        );
+        let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+        assert_eq!(retry["message"], answers::SAVED);
+        let writes = gateway.writes.lock().expect("writes").clone();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0], writes[1], "the same key, note, generation and body");
+    }
+}
+
+#[tokio::test]
+async fn a_settled_write_answers_from_its_record_and_is_never_sent_again() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Pin the toolchain");
+    pulls(&gateway, 1, 2);
+    FakeGateway::script(
+        &gateway.write,
+        [ok(note("note_abcdefgh", 1, "Pin", "Pin the toolchain"))],
+    );
+    let first = call(&gateway, &mut cache, &operations, "remember", &arguments).await;
+    let again = call(&gateway, &mut cache, &operations, "remember", &arguments).await;
+    assert_eq!(first, again);
+    assert_eq!(gateway.called("write"), 1);
+
+    // Another session's operation ID is not this one's to settle.
+    let other = Call {
+        project: "prj_1",
+        thread: "t2",
+        tool: "remember",
+        arguments: &arguments,
+        now_secs: uuid_secs(&arguments),
+    };
+    let answer = write(&gateway, &mut cache, &operations, &other)
+        .await
+        .expect("answered");
+    assert_eq!(text(&answer)["message"], answers::NOT_THIS_SESSION);
+}
+
+#[tokio::test]
+async fn a_reset_since_the_write_voids_it_and_it_is_never_sent_again() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Old generation");
+    pulls(&gateway, 1, 1);
+    FakeGateway::script(
+        &gateway.write,
+        [refused(409, "memory_generation_changed", json!({ "generation": 2 }))],
+    );
+    pulls(&gateway, 2, 2);
+    let first = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(first["message"], answers::RESET);
+    assert!(first["retryable"].is_null());
+    let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(retry["message"], answers::VOID);
+    assert_eq!(gateway.called("write"), 1);
+    assert!(operations.texts().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_that_proves_nothing_was_saved_says_so_and_one_that_proves_a_commit_says_saved() {
+    for (answer, message) in [
+        (
+            refused(412, "version_mismatch", json!({ "revision": 3 })),
+            answers::CHANGED,
+        ),
+        (
+            refused(409, "note_deleted", json!({ "revision": 4 })),
+            answers::NOTE_GONE,
+        ),
+        (error(403, "memory_write_forbidden"), answers::READ_ONLY),
+        (error(409, "project_memory_off"), answers::OFF),
+        (
+            refused(409, "note_exists", json!({ "revision": 1, "deleted": false })),
+            answers::SAVED,
+        ),
+    ] {
+        let (gateway, operations, mut cache) =
+            (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+        cache
+            .notes
+            .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
+        let edit = json!({ "id": "note_abcdefgh", "revision": 2, "text": "new", "operationId": uuid::Uuid::now_v7().to_string() });
+        let arguments = if message == answers::SAVED {
+            remember("again")
+        } else {
+            edit
+        };
+        let tool = if message == answers::SAVED { "remember" } else { "edit" };
+        pulls(&gateway, 1, 2);
+        FakeGateway::script(&gateway.write, [answer]);
+        assert_eq!(
+            text(&call(&gateway, &mut cache, &operations, tool, &arguments).await)["message"],
+            message
+        );
+    }
+}
+
+#[tokio::test]
+async fn lost_access_moves_the_project_and_no_answer_before_sending_records_nothing() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    FakeGateway::script(&gateway.changes, [error(403, "memory_read_forbidden")]);
+    let arguments = remember("x");
+    assert_eq!(
+        call(&gateway, &mut cache, &operations, "remember", &arguments).await,
+        Wrote::Moved(State::Denied)
+    );
+
+    // The pull before the write got no answer: nothing went out, so the same call later is a new change.
+    let arguments = remember("y");
+    let answer = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(
+        (answer["message"].as_str(), answer["retryable"].as_bool()),
+        (Some(answers::UNREACHABLE), Some(true))
+    );
+    assert_eq!(gateway.called("write"), 0);
+    assert!(
+        operations
+            .get(arguments["operationId"].as_str().expect("id"))
+            .expect("read")
+            .is_none()
+    );
+}

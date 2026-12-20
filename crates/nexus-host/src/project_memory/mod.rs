@@ -8,6 +8,7 @@
 //! - [`ports`]: what this module needs from Gateway and from the machine's cache.
 //! - [`sync`]: one pull of the project's notes into the cache.
 //! - [`cache`]: the shared cache behind [`ports::Cache`].
+//! - [`write`]: a write sent at once, acknowledged only after Gateway commits it.
 //! - [`answers`]: what the tools answer.
 
 // Wired into the host's memory calls in this same branch, once the Gateway contract is frozen.
@@ -22,3 +23,4 @@ pub(crate) mod ports;
 pub(crate) mod request;
 pub(crate) mod route;
 pub(crate) mod sync;
+pub(crate) mod write;

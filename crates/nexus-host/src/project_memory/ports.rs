@@ -13,6 +13,8 @@ pub(crate) struct Reply {
     pub status: u16,
     pub code: Option<String>,
     pub body: Value,
+    /// Gateway sent `Idempotent-Replayed: true`: the answer of an earlier send of the same write.
+    pub replayed: bool,
 }
 
 impl Reply {

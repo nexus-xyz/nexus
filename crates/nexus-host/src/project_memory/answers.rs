@@ -23,6 +23,20 @@ pub(crate) const UNKNOWN_NOW: &str =
 pub(crate) const GONE: &str =
     "Outcome unknown: the note this change named was deleted since. Recall the notes to see where things stand.";
 
+pub(crate) const DELETED: &str = "Deleted from this project's memory in Nexus.";
+pub(crate) const CHANGED: &str =
+    "Not saved: the note changed since you read it. Recall it, then make the change again without operationId.";
+pub(crate) const NOTE_GONE: &str =
+    "Not saved: that note is no longer in this project's memory. Recall the notes to see where things stand.";
+pub(crate) const OFF: &str =
+    "Not saved: this project's memory is off in Nexus now. Make the change again without operationId.";
+pub(crate) const READ_ONLY: &str = "Not saved: this session may read this project's memory but not change it.";
+pub(crate) const ARCHIVED: &str = "Not saved: this project is archived in Nexus.";
+pub(crate) const REFUSED: &str =
+    "Not saved: Nexus refused this change. Make it again without operationId if it is still needed.";
+pub(crate) const NOT_THIS_SESSION: &str =
+    "That operationId belongs to another session. Leave it out to make a new change.";
+
 /// The scope every answer names.
 pub(crate) fn scope(project: &str) -> Value {
     json!({ "scope": "project", "project": { "id": project } })

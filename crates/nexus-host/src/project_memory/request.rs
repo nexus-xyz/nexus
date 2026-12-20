@@ -2,6 +2,7 @@
 //! same `operationId` sends the same request: the same `Idempotency-Key`, note ID, `If-Match`, memory generation and
 //! body.
 
+use nexus_client::project_memory as routes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -46,7 +47,6 @@ pub(crate) fn derive(
     let key = arguments["operationId"]
         .as_str()
         .ok_or("This change has no operation id.")?;
-    let notes = format!("/v1/projects/{project}/memory/notes");
     let text = || {
         arguments["text"]
             .as_str()
@@ -67,9 +67,9 @@ pub(crate) fn derive(
     let request = |method: &str, note: &str, if_match, body| WriteRequest {
         method: method.into(),
         path: if method == "POST" {
-            notes.clone()
+            routes::notes(project)
         } else {
-            format!("{notes}/{note}")
+            routes::note(project, note)
         },
         note: note.into(),
         if_match,
@@ -86,8 +86,13 @@ pub(crate) fn derive(
                 }
             }
             let note = Uuid::new_v5(&NOTE_NAMESPACE, format!("{project}/{key}").as_bytes()).to_string();
-            let body = json!({ "id": note, "title": title(arguments)?, "body": text()? });
-            Ok(request("POST", &note, None, Some(body)))
+            let body = routes::CreateNoteRequest {
+                id: note.clone(),
+                title: title(arguments)?,
+                body: text()?.into(),
+                ..Default::default()
+            };
+            Ok(request("POST", &note, None, Some(json!(body))))
         }
         "edit" => {
             let (note, revision) = (note_id()?, revision()?);
@@ -102,8 +107,12 @@ pub(crate) fn derive(
                 Some(name) => cut(name),
                 None => seen.title.clone(),
             };
-            let body = json!({ "title": title, "body": text()?, "tags": seen.tags });
-            Ok(request("PUT", note, Some(revision), Some(body)))
+            let body = routes::EditNoteRequest {
+                title,
+                body: text()?.into(),
+                tags: seen.tags.clone(),
+            };
+            Ok(request("PUT", note, Some(revision), Some(json!(body))))
         }
         "forget" => Ok(request("DELETE", note_id()?, Some(revision()?), None)),
         _ => Err("Not a change to the project's notes.".into()),

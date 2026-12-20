@@ -27,6 +27,26 @@ pub(crate) fn ok(body: Value) -> Sent {
         status: 200,
         code: None,
         body,
+        replayed: false,
+    })
+}
+
+pub(crate) fn replayed(body: Value) -> Sent {
+    Ok(Reply {
+        status: 200,
+        code: None,
+        body,
+        replayed: true,
+    })
+}
+
+/// A refusal with the contract's `details`.
+pub(crate) fn refused(status: u16, code: &str, details: Value) -> Sent {
+    Ok(Reply {
+        status,
+        code: Some(code.into()),
+        body: json!({ "error": { "code": code, "details": details } }),
+        replayed: false,
     })
 }
 
@@ -35,6 +55,7 @@ pub(crate) fn error(status: u16, code: &str) -> Sent {
         status,
         code: Some(code.into()),
         body: json!({ "error": { "code": code } }),
+        replayed: false,
     })
 }
 
