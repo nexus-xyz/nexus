@@ -65,15 +65,16 @@ pub(crate) async fn pull(
     cache: &mut dyn Cache,
     operations: &Operations,
 ) -> Result<Option<u64>, Failed> {
+    let fence = cache.fence()?;
     if let Some(cursor) = cache.cursor()? {
-        match changes_after(gateway, project, &cursor).await? {
-            Some(caught_up) => {
-                operations.forget_notes(caught_up.deleted().iter().map(String::as_str))?;
-                cache.apply_changes(&caught_up.changes, &caught_up.cursor)?;
-                return Ok(caught_up.generation);
-            }
-            None => {} // A reset: read a fresh snapshot.
-        }
+        let Some(caught_up) = changes_after(gateway, project, &cursor).await? else {
+            // A reset: the held notes may be ones Gateway purged, so they go now, before the snapshot is read.
+            cache.reset()?;
+            return snapshot(gateway, project, cache, operations).await;
+        };
+        operations.forget_notes(caught_up.deleted().iter().map(String::as_str))?;
+        cache.apply_changes(fence, &cursor, &caught_up.changes, &caught_up.cursor)?;
+        return Ok(caught_up.generation);
     }
     snapshot(gateway, project, cache, operations).await
 }
@@ -127,6 +128,7 @@ async fn snapshot(
     cache: &mut dyn Cache,
     operations: &Operations,
 ) -> Result<Option<u64>, Failed> {
+    let fence = cache.fence()?;
     let (mut notes, mut cursor, mut seen_generation, mut page) = (Vec::new(), None::<String>, None, None::<String>);
     let mut done = false;
     for _ in 0..MOST_PAGES {
@@ -165,7 +167,7 @@ async fn snapshot(
     }
     live.retain(|id| !deleted.contains(id));
     operations.keep_only(live.iter().map(String::as_str))?;
-    cache.apply_snapshot_then_changes(&notes, &caught_up.changes, &caught_up.cursor)?;
+    cache.apply_snapshot_then_changes(fence, &notes, &caught_up.changes, &caught_up.cursor)?;
     Ok(caught_up.generation.or(seen_generation))
 }
 

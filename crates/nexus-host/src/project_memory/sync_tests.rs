@@ -106,6 +106,23 @@ async fn a_reset_reads_a_fresh_snapshot_and_drops_what_it_lacks() {
 }
 
 #[tokio::test]
+async fn a_reset_drops_the_held_notes_even_when_the_snapshot_fails() {
+    let gateway = FakeGateway::default();
+    let mut cache = FakeCache::default();
+    cache
+        .notes
+        .insert("note_old1".into(), note("note_old1", 1, "Old", "maybe purged"));
+    cache.cursor = Some("c-old".into());
+    FakeGateway::script(&gateway.changes, [error(410, "memory_reset_required")]);
+    // The snapshot gets no answer.
+    assert!(matches!(
+        pull(&gateway, "prj_1", &mut cache, &ops()).await,
+        Err(Failed::Unanswered(_))
+    ));
+    assert!(cache.texts().is_empty() && cache.cursor.is_none());
+}
+
+#[tokio::test]
 async fn lost_access_or_no_answer_publishes_nothing() {
     for (answer, expected) in [
         (error(403, "memory_read_forbidden"), Failed::Moved(State::Denied)),

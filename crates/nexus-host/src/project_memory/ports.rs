@@ -41,15 +41,29 @@ pub(crate) trait Gateway: Send + Sync {
 }
 
 /// The project's notes on this machine, as the last completed pull left them.
+///
+/// Every apply names the cache's fence, read when the pull began: a reset or purge since bumps it, and the apply then
+/// fails as stale (`nexus_agent_memory::project::is_stale`) and changes nothing.
 pub(crate) trait Cache: Send {
-    /// The cursor of the last completed pull. None: no pull completed (or a purge since).
+    /// The cache's fence.
+    fn fence(&self) -> std::io::Result<i64>;
+    /// The cursor of the last completed pull. None: no pull completed (or a reset or purge since).
     fn cursor(&self) -> std::io::Result<Option<String>>;
     /// The live notes, in the contract's `Note` shape.
     fn notes(&self) -> std::io::Result<Vec<Value>>;
     /// Replaces every note with `notes`, applies `changes` on top, and stores `cursor`, in one transaction.
-    fn apply_snapshot_then_changes(&mut self, notes: &[Value], changes: &[Value], cursor: &str) -> std::io::Result<()>;
-    /// Applies `changes` (`{ op, note | tombstone }`) and stores `cursor`, in one transaction.
-    fn apply_changes(&mut self, changes: &[Value], cursor: &str) -> std::io::Result<()>;
-    /// Drops every note and the cursor.
-    fn purge(&mut self) -> std::io::Result<()>;
+    fn apply_snapshot_then_changes(
+        &mut self,
+        fence: i64,
+        notes: &[Value],
+        changes: &[Value],
+        cursor: &str,
+    ) -> std::io::Result<()>;
+    /// Applies `changes` (`{ op, note | tombstone }`) and moves the cursor from `from` to `to`, in one transaction.
+    /// Stale when the stored cursor is no longer `from`.
+    fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Value], to: &str) -> std::io::Result<()>;
+    /// Gateway asked for a reset: drops every note and the cursor.
+    fn reset(&mut self) -> std::io::Result<()>;
+    /// Access is gone: drops every note and the cursor.
+    fn purge_notes(&mut self) -> std::io::Result<()>;
 }

@@ -100,9 +100,26 @@ pub(crate) struct FakeCache {
     pub notes: BTreeMap<String, Value>,
     pub gone: BTreeMap<String, u64>,
     pub cursor: Option<String>,
+    pub fence: i64,
+}
+
+fn stale() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Interrupted, "stale")
 }
 
 impl FakeCache {
+    fn current(&self, fence: i64) -> std::io::Result<()> {
+        if fence == self.fence { Ok(()) } else { Err(stale()) }
+    }
+
+    fn drop_notes(&mut self) {
+        let fence = self.fence + 1;
+        *self = Self {
+            fence,
+            ..Self::default()
+        };
+    }
+
     fn apply(&mut self, change: &Value) {
         let (id, revision, live) = match change["op"].as_str() {
             Some("upsert") => (&change["note"]["id"], &change["note"]["revision"], true),
@@ -135,6 +152,10 @@ impl FakeCache {
 }
 
 impl Cache for FakeCache {
+    fn fence(&self) -> std::io::Result<i64> {
+        Ok(self.fence)
+    }
+
     fn cursor(&self) -> std::io::Result<Option<String>> {
         Ok(self.cursor.clone())
     }
@@ -143,25 +164,46 @@ impl Cache for FakeCache {
         Ok(self.notes.values().cloned().collect())
     }
 
-    fn apply_snapshot_then_changes(&mut self, notes: &[Value], changes: &[Value], cursor: &str) -> std::io::Result<()> {
+    fn apply_snapshot_then_changes(
+        &mut self,
+        fence: i64,
+        notes: &[Value],
+        changes: &[Value],
+        cursor: &str,
+    ) -> std::io::Result<()> {
+        self.current(fence)?;
         self.notes.clear();
         self.gone.clear();
-        for note in notes {
-            self.apply(&upsert(note.clone()));
-        }
-        self.apply_changes(changes, cursor)
-    }
-
-    fn apply_changes(&mut self, changes: &[Value], cursor: &str) -> std::io::Result<()> {
-        for change in changes {
-            self.apply(change);
+        for change in notes
+            .iter()
+            .map(|note| upsert(note.clone()))
+            .chain(changes.iter().cloned())
+        {
+            self.apply(&change);
         }
         self.cursor = Some(cursor.into());
         Ok(())
     }
 
-    fn purge(&mut self) -> std::io::Result<()> {
-        *self = Self::default();
+    fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Value], to: &str) -> std::io::Result<()> {
+        self.current(fence)?;
+        if self.cursor.as_deref() != Some(from) {
+            return Err(stale());
+        }
+        for change in changes {
+            self.apply(change);
+        }
+        self.cursor = Some(to.into());
+        Ok(())
+    }
+
+    fn reset(&mut self) -> std::io::Result<()> {
+        self.drop_notes();
+        Ok(())
+    }
+
+    fn purge_notes(&mut self) -> std::io::Result<()> {
+        self.drop_notes();
         Ok(())
     }
 }
