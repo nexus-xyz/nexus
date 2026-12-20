@@ -422,6 +422,11 @@ impl Groups {
         self.gateway_links.insert(local.to_string(), gateway.to_string());
     }
 
+    /// Take local project `local` out of the Gateway project the person put it in. Answers that project, if any.
+    pub fn remove_gateway_link(&mut self, local: &str) -> Option<String> {
+        self.gateway_links.remove(local)
+    }
+
     /// Make `local` Gateway project `gateway`'s one copy here: any other folder put in it before leaves it.
     pub fn replace_gateway_link(&mut self, local: &str, gateway: &str) {
         self.gateway_links

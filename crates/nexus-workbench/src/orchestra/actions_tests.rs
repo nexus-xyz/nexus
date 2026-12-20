@@ -46,6 +46,10 @@ impl Host for Quiet {
             crate::app_actions::WindowCommand::SetSetting { key, value } => {
                 json!({"key": key, "value": value, "was": "system", "changed": true})
             }
+            // Every folder was in prj_1 before.
+            crate::app_actions::WindowCommand::UnlinkFolder { project_id } => {
+                json!({"project_id": project_id, "was": "prj_1", "changed": true, "scope": SCOPE})
+            }
             _ => json!({ "ran": call.command, "for": call.caller }),
         })
     }
@@ -517,6 +521,54 @@ async fn a_window_action_goes_to_the_host_with_its_caller_and_runs_in_plan_mode_
     assert!(failed);
     assert_eq!(answer["code"], "bad_input");
     assert_eq!(bench.host.windows.lock().expect("windows").len(), 2);
+}
+
+/// Taking a folder out of its Gateway project ends its pick in the store too, so it is no longer that project's copy
+/// here; the undo puts it back in the project it was in, through the window.
+#[tokio::test]
+async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_back() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let pick = crate::project_links::ProjectLink {
+        gateway_project_id: "prj_1".into(),
+        repo_key: "github.com/acme/web".into(),
+        local_project_id: project.clone(),
+        manual: true,
+        linked_at: 1,
+    };
+    bench
+        .workbench
+        .store()
+        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .expect("linked");
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "project.unlink_folder", "args": {"project": project}}),
+        )
+        .await;
+    assert!(!failed, "{answer}");
+    let links = bench.workbench.store().project_links(SCOPE).expect("the links read");
+    assert!(links.is_empty(), "{links:?}");
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::LinkFolder {
+            project_id: project,
+            gateway_project_id: "prj_1".into()
+        }
+    );
 }
 
 /// A fold and the side pane are changes: the person gets an Undo notice, and the undo goes back to the window. Opening

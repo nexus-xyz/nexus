@@ -131,6 +131,17 @@ pub(crate) fn replace_automatic(db: &Connection, gateway: &str, links: &[Project
     tx.commit().map_err(sql)
 }
 
+/// The person took local project `local` out of `gateway`'s project: its pick goes, and it is no longer that project's
+/// own copy. Automatic links stay: the next refresh decides those.
+pub(crate) fn drop_manual(db: &Connection, gateway: &str, local: &str) -> crate::Result<()> {
+    db.execute(
+        "delete from project_links where gateway = ?1 and local_project_id = ?2 and manual = 1",
+        params![gateway, local],
+    )
+    .map(drop)
+    .map_err(sql)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +214,22 @@ mod tests {
         assert!(found[0].manual && found[0].linked_at == 5);
         replace(&db, "g1", &[]);
         assert_eq!(links(&db, "g1").len(), 1);
+    }
+
+    #[test]
+    fn dropping_a_pick_ends_the_own_copy_in_that_gateway_only() {
+        let db = db();
+        let manual = |local: &str| ProjectLink {
+            manual: true,
+            ..link("p1", local, 5)
+        };
+        replace(&db, "g1", &[manual("l1"), link("p1", "l2", 10)]);
+        replace(&db, "g2", &[manual("l1")]);
+        drop_manual(&db, "g1", "l1").expect("dropped");
+        assert_eq!(links(&db, "g1"), vec![link("p1", "l2", 10)], "the automatic link stays");
+        assert_eq!(links(&db, "g2"), vec![manual("l1")], "another Gateway keeps its pick");
+        drop_manual(&db, "g2", "l1").expect("dropped");
+        assert!(!own_copy(&db, "l1").expect("the links read"));
     }
 
     #[test]

@@ -463,6 +463,51 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx), ["Web App", "Payments"]);
 }
 
+/// An agent's `project.link_folder` puts a folder in a listed project as Import's Link does, and its unlink takes it
+/// out; each answers the project it was in, which the undo goes back to.
+#[gpui_kit::test]
+fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppContext) {
+    use nexus_workbench::app_actions::WindowCommand;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-links", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-links", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        let link = |gateway: &str| WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: gateway.into(),
+        };
+        let first = workspace.on_window_command(&link("web"), window, cx).expect("linked");
+        assert_eq!(first["was"], Value::Null);
+        assert_eq!(first["changed"], true);
+        assert_eq!(first["scope"], json!(scope("agent-links", "p1")));
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("web"));
+        let moved = workspace.on_window_command(&link("pay"), window, cx).expect("moved");
+        assert_eq!(moved["was"], "web");
+        let again = workspace.on_window_command(&link("pay"), window, cx).expect("the same");
+        assert_eq!(again["changed"], false);
+        let refused = workspace.on_window_command(&link("nope"), window, cx);
+        assert!(refused.is_err(), "an unlisted project");
+        let unlink = WindowCommand::UnlinkFolder {
+            project_id: "l-mine".into(),
+        };
+        let out = workspace.on_window_command(&unlink, window, cx).expect("unlinked");
+        assert_eq!(
+            (out["was"].as_str(), out["changed"].as_bool()),
+            (Some("pay"), Some(true))
+        );
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), None);
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let gateway = workspace.gateway_view(cx).expect("Gateway mode, listed");
+        let leads = gateway.leads();
+        let listed: Vec<_> = workspace.projects.iter().map(|project| (project, Vec::new())).collect();
+        let (_, rest) = gateway.groups(&leads, listed);
+        assert_eq!(rest.len(), 1, "back on this computer");
+    });
+}
+
 #[gpui_kit::test]
 fn linked_folders_join_their_project_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
