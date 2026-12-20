@@ -30,6 +30,8 @@ pub(crate) const GONE: &str =
 pub(crate) const DELETED: &str = "Deleted from this project's memory in Nexus.";
 pub(crate) const CHANGED: &str =
     "Not saved: the note changed since you read it. Recall it, then make the change again without operationId.";
+/// A create whose note ID Gateway already holds: this change was not made.
+pub(crate) const NOTE_EXISTS: &str = "A note with this change's id already exists, so this change was not saved. Recall to check it, then make the change again without operationId if needed.";
 pub(crate) const NOTE_GONE: &str =
     "Not saved: that note is no longer in this project's memory. Recall the notes to see where things stand.";
 pub(crate) const OFF: &str =

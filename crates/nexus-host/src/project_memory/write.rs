@@ -222,11 +222,12 @@ async fn send(
         return Ok(answer(failed(answers::UNKNOWN_NOW, project, json!({}))));
     }
     match refused {
-        // An earlier send of this create committed: the note's ID comes from the operation.
-        Refusal::NoteExists {
-            deleted: false,
-            revision,
-        } => confirmed(operations, operation, project, saved(&request.note, revision)),
+        // The note's ID exists, but nothing says this operation made it: only Gateway's replay of this key does. A
+        // first send is refused; a retry's outcome stays unknown, and its next try may get the replay.
+        Refusal::NoteExists { deleted: false, .. } if retry => {
+            Ok(answer(failed(answers::UNKNOWN_NOW, project, json!({}))))
+        }
+        Refusal::NoteExists { deleted: false, .. } => settled(answers::NOTE_EXISTS),
         // A retry may meet its own earlier commit, deleted since: that settles nothing about this one.
         Refusal::NoteExists { deleted: true, .. } | Refusal::NoteDeleted { .. } | Refusal::NoteNotFound if retry => {
             settled(answers::GONE)

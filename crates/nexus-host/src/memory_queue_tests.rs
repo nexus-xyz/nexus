@@ -237,3 +237,48 @@ fn a_first_try_is_kept_as_today() {
     let tmp = tempfile::tempdir().expect("a folder");
     assert!(queue(tmp.path()).answer("t1", &write("op-3", true), true).is_none());
 }
+
+#[test]
+fn a_retry_gets_the_kept_answer_only_for_the_same_change_from_the_same_session() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let mut other_words = write("op-1", false);
+    other_words["params"]["arguments"]["text"] = json!("Something else");
+    let mut forget = write("op-1", false);
+    forget["params"]["name"] = json!("forget");
+    for (thread, message) in [("t2", write("op-1", false)), ("t1", other_words), ("t1", forget)] {
+        let (answer, failed) = result(&kept.answer(thread, &message, false).expect("answered here"));
+        assert!(failed);
+        assert_eq!(answer["message"], OTHER_CHANGE, "{thread} {message}");
+    }
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+}
+
+#[test]
+fn a_retry_after_a_restart_still_gets_its_answer_and_a_record_with_no_change_is_unknown() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let first = queue(tmp.path())
+        .answer("t1", &write("op-1", true), false)
+        .expect("kept here");
+    // The host restarted: a new queue on the same files.
+    let kept = queue(tmp.path());
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry), result(&first));
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+
+    // A crash after the record and before the change was queued: the retry is unknown, and nothing is kept.
+    let message = write("op-2", true);
+    let record = Operation {
+        change: nexus_agent_memory::Uuid::new_v4(),
+        answer: json!({}),
+        thread: "t1".into(),
+        tool: "remember".into(),
+        arguments: message["params"]["arguments"].clone(),
+    };
+    kept.record("op-2", record).expect("recorded");
+    let (answer, failed) = result(&kept.answer("t1", &write("op-2", false), false).expect("answered here"));
+    assert!(failed);
+    assert_eq!(answer["message"], UNKNOWN_RETRY);
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+}

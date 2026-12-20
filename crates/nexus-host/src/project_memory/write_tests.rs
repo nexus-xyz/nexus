@@ -91,15 +91,12 @@ async fn a_save_is_acknowledged_only_after_gateway_commits_it() {
 
 #[tokio::test]
 async fn every_saved_answer_names_its_version_or_says_to_recall_for_it() {
-    // An earlier send of this create committed: "saved", with the version an edit needs.
+    // Gateway commits it: "saved", with the version an edit needs.
     let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
-    let arguments = remember("Committed before");
+    let arguments = remember("Committed");
     pulls(&gateway, 1, 1);
     let request = request::derive("remember", &arguments, "prj_1", 1, None, FAKE_INSTANCE).expect("a create");
-    FakeGateway::script(
-        &gateway.write,
-        [refused(409, "note_exists", json!({ "revision": 1, "deleted": false }))],
-    );
+    FakeGateway::script(&gateway.write, [ok(note(&request.note, 1, "Committed", "Committed"))]);
     let answer = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
     assert_eq!(answer["message"], answers::SAVED);
     assert_eq!(answer["version"], request::version(1, 1, FAKE_INSTANCE, &request.note));
@@ -147,9 +144,10 @@ async fn a_retry_names_the_same_change_and_its_refusal_after_a_lost_answer_settl
     for (refusal, message) in [
         (error(409, "project_memory_off"), answers::UNKNOWN_NOW),
         (error(403, "memory_write_forbidden"), answers::UNKNOWN_NOW),
+        // The note's ID exists, but only Gateway's replay of this key proves this change made it.
         (
             refused(409, "note_exists", json!({ "revision": 1, "deleted": false })),
-            answers::SAVED,
+            answers::UNKNOWN_NOW,
         ),
     ] {
         let (gateway, operations, mut cache) =
@@ -300,7 +298,7 @@ async fn a_reset_since_the_write_voids_it_and_it_is_never_sent_again() {
 }
 
 #[tokio::test]
-async fn an_answer_that_proves_nothing_was_saved_says_so_and_one_that_proves_a_commit_says_saved() {
+async fn an_answer_that_proves_nothing_was_saved_says_so() {
     for (answer, message) in [
         (
             refused(412, "version_mismatch", json!({ "revision": 3 })),
@@ -312,9 +310,10 @@ async fn an_answer_that_proves_nothing_was_saved_says_so_and_one_that_proves_a_c
         ),
         (error(403, "memory_write_forbidden"), answers::READ_ONLY),
         (error(409, "project_memory_off"), answers::OFF),
+        // A first send that meets its note's ID already there was not made by this call.
         (
             refused(409, "note_exists", json!({ "revision": 1, "deleted": false })),
-            answers::SAVED,
+            answers::NOTE_EXISTS,
         ),
     ] {
         let (gateway, operations, mut cache) =
@@ -323,12 +322,16 @@ async fn an_answer_that_proves_nothing_was_saved_says_so_and_one_that_proves_a_c
             .notes
             .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
         let edit = json!({ "id": "note_abcdefgh", "version": request::version(1, 2, FAKE_INSTANCE, "note_abcdefgh"), "text": "new", "operationId": uuid::Uuid::now_v7().to_string() });
-        let arguments = if message == answers::SAVED {
+        let arguments = if message == answers::NOTE_EXISTS {
             remember("again")
         } else {
             edit
         };
-        let tool = if message == answers::SAVED { "remember" } else { "edit" };
+        let tool = if message == answers::NOTE_EXISTS {
+            "remember"
+        } else {
+            "edit"
+        };
         pulls(&gateway, 1, 2);
         FakeGateway::script(&gateway.write, [answer]);
         assert_eq!(

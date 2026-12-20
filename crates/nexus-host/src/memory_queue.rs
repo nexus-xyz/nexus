@@ -29,6 +29,10 @@ use crate::server::{Peer, Server};
 pub type SessionOf = Arc<dyn Fn(&str) -> Option<(String, PathBuf)> + Send + Sync>;
 
 /// What a retry of a kept change is told once that change has left the queue.
+/// What a retry is told when its operationId names another session's change, or another change.
+pub(crate) const OTHER_CHANGE: &str =
+    "That operationId names another change. Make this change again without operationId.";
+
 pub(crate) const UNKNOWN_RETRY: &str = "The outcome of that change is unknown. Recall to check whether it was saved, then make it again without operationId if needed.";
 
 pub struct MemoryQueue {
@@ -86,7 +90,10 @@ impl MemoryQueue {
         if let Some(operation) = operation
             && message["params"][OPERATION_NEW] != true
         {
-            return Some(nexus_workbench::memory::kept(message, self.retried(operation)));
+            return Some(nexus_workbench::memory::kept(
+                message,
+                self.retried(operation, thread, name, arguments),
+            ));
         }
         if connected && !self.has_waiting(arguments) {
             return None;
@@ -95,16 +102,25 @@ impl MemoryQueue {
         Some(nexus_workbench::memory::kept(message, kept))
     }
 
-    /// A retry's answer: the first one while its change waits, else [`UNKNOWN_RETRY`]. Never kept again.
-    fn retried(&self, operation: &str) -> Result<Value, String> {
+    /// A retry's answer: the first one while its change waits, else [`UNKNOWN_RETRY`]. Never kept again. The retry must
+    /// be the same change from the same session: an operationId alone names nothing another call can claim.
+    fn retried(&self, operation: &str, thread: &str, name: &str, arguments: &Value) -> Result<Value, String> {
         let known = self.operations().ok().and_then(|mut known| known.remove(operation));
-        let waiting = self.queue.changes().ok().zip(known).and_then(|(changes, known)| {
-            changes
-                .iter()
-                .any(|change| change.id == known.change)
-                .then_some(known.answer)
-        });
-        waiting.ok_or_else(|| UNKNOWN_RETRY.to_string())
+        let Some(known) = known else {
+            return Err(UNKNOWN_RETRY.to_string());
+        };
+        if known.thread != thread || known.tool != name || &known.arguments != arguments {
+            return Err(OTHER_CHANGE.to_string());
+        }
+        let waiting = self
+            .queue
+            .changes()
+            .is_ok_and(|changes| changes.iter().any(|change| change.id == known.change));
+        if waiting {
+            Ok(known.answer)
+        } else {
+            Err(UNKNOWN_RETRY.to_string())
+        }
     }
 
     fn operations(&self) -> std::io::Result<BTreeMap<String, Operation>> {
@@ -115,18 +131,13 @@ impl MemoryQueue {
         }
     }
 
-    /// Records `operation`'s change and answer, and drops the records of changes no longer waiting.
-    fn record(&self, operation: &str, change: nexus_agent_memory::Uuid, answer: &Value) -> std::io::Result<()> {
+    /// Records `operation` before its change is queued, and drops the records of changes no longer waiting. A crash in
+    /// between leaves a record with no change: its retry is refused as unknown, never kept twice.
+    fn record(&self, operation: &str, record: Operation) -> std::io::Result<()> {
         let waiting: Vec<_> = self.queue.changes()?.into_iter().map(|change| change.id).collect();
         let mut known = self.operations().unwrap_or_default();
         known.retain(|_, known| waiting.contains(&known.change));
-        known.insert(
-            operation.to_string(),
-            Operation {
-                change,
-                answer: answer.clone(),
-            },
-        );
+        known.insert(operation.to_string(), record);
         let bytes = serde_json::to_vec(&known).map_err(std::io::Error::other)?;
         let partial = self.operations.with_extension("partial");
         std::fs::write(&partial, bytes)?;
@@ -169,19 +180,28 @@ impl MemoryQueue {
         let failed = |error: std::io::Error| format!("The note was not saved: {error}");
         let shown = self.copy.copied_notes().map_err(failed)?;
         let change = QueuedChange::from_call(name, arguments, &shown.notes, repository, session)?;
-        let (note, id) = (change.note(), change.id);
-        self.queue.push(change)?;
-        let answer = json!({ "id": note, "kept": tools::QUEUED });
-        // A retry with no record is refused, never kept twice: a failure here costs only the retry's answer.
-        if let Some(operation) = operation
-            && let Err(error) = self.record(operation, id, &answer)
-        {
-            eprintln!("nexus-host: a kept change's operation was not recorded: {error}");
+        let answer = json!({ "id": change.note(), "kept": tools::QUEUED });
+        // The record first: a retry may never find its change waiting with no record of it.
+        if let Some(operation) = operation {
+            let (_, thread) = session;
+            let record = Operation {
+                change: change.id,
+                answer: answer.clone(),
+                thread: thread.to_string(),
+                tool: name.to_string(),
+                arguments: arguments.clone(),
+            };
+            self.record(operation, record).map_err(failed)?;
         }
-        // On disk from here: the change is kept even if the copy can't show it now.
-        let changes = self.queue.changes().map_err(failed)?;
-        if let Err(error) = self.show(shown, &changes) {
-            eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
+        self.queue.push(change)?;
+        // On disk from here: the change is kept, whatever the copy can show now.
+        match self.queue.changes() {
+            Ok(changes) => {
+                if let Err(error) = self.show(shown, &changes) {
+                    eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
+                }
+            }
+            Err(error) => eprintln!("nexus-host: the kept changes did not read back: {error}"),
         }
         Ok(answer)
     }
@@ -216,11 +236,15 @@ fn hosted(folder: &std::path::Path) -> Option<Repository> {
     Repository::discover(folder).filter(|repository| repository.key().starts_with("remote:"))
 }
 
-/// A waiting change's `operationId` record.
+/// A waiting change's `operationId` record: the change, the answer it got, and the call that made it. It holds the
+/// change's text as the queue does, and goes with it.
 #[derive(Serialize, Deserialize)]
 struct Operation {
     change: nexus_agent_memory::Uuid,
     answer: Value,
+    thread: String,
+    tool: String,
+    arguments: Value,
 }
 
 /// `host_memory_changes`' arguments.
