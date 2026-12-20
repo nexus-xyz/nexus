@@ -72,6 +72,8 @@ pub(super) struct GroupsState {
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
     /// write the empty groups over the organization's projects once the file reads again.
     unread: bool,
+    /// A change came before the organization's groups were read, so nothing was written yet (`save_with`).
+    unsaved: bool,
 }
 
 /// A Code session started for a section, until its runner says what it made. The store can list the session before
@@ -108,6 +110,7 @@ impl Default for GroupsState {
             link_next_added: None,
             gateway_delete: None,
             unread: false,
+            unsaved: false,
         };
         state.ensure_default_section();
         state
@@ -116,18 +119,32 @@ impl Default for GroupsState {
 
 impl GroupsState {
     /// Takes the organization's groups as read (`project_groups::load`). Answers the notice for a failed read.
+    ///
+    /// Signed in again, the window draws the Gateway projects of the account it was last in before this read arrives
+    /// (`ProjectsMode::signed_in`), so the person can already put a folder in a project or close the offer. Those
+    /// picks (`Groups::keep_picks`) join the groups read, and stay `unsaved` for the caller to save.
     fn take_load(&mut self, org: &str, read: Result<Groups, String>) -> Option<String> {
+        let first = self.org.is_none();
         self.org = Some(org.to_string());
         self.pending = None;
         self.section_pending = None;
         self.section_starts.clear();
         let notice = match read {
-            Ok(groups) => {
+            Ok(mut groups) => {
+                if first && self.unsaved {
+                    groups.keep_picks(&self.groups);
+                } else {
+                    self.unsaved = false;
+                }
                 self.groups = groups;
                 self.unread = false;
                 None
             }
             Err(error) => {
+                if self.unsaved {
+                    log::warn!("project groups changed before their organization was read, which then failed");
+                }
+                self.unsaved = false;
                 self.groups = Groups::default();
                 self.unread = true;
                 Some(tr("Couldn't read your projects: {error}").replace("{error}", &error.to_string()))
@@ -144,13 +161,19 @@ impl GroupsState {
     }
 
     /// Saves the groups with `save`. After a failed read it reads again with `load` first and writes nothing: a read
-    /// that works now takes the file's groups, and the change made over the empty ones is dropped. Answers a notice.
+    /// that works now takes the file's groups, and the change made over the empty ones is dropped. Before the groups
+    /// are read at all there is no file to write yet: the change waits (`unsaved`), and the account read keeps its
+    /// Gateway picks and saves them (`take_load`). Answers a notice.
     fn save_with(
         &mut self,
         load: impl FnOnce(&str) -> Result<Groups, String>,
         save: impl FnOnce(&str, &Groups) -> Result<(), String>,
     ) -> Option<String> {
-        let org = self.org.clone()?;
+        let Some(org) = self.org.clone() else {
+            log::info!("project groups changed before their organization was read: saved once it is");
+            self.unsaved = true;
+            return None;
+        };
         if self.unread {
             return match load(&org) {
                 Ok(groups) => {
@@ -164,7 +187,9 @@ impl GroupsState {
                 }
             };
         }
-        save(&org, &self.groups)
+        let saved = save(&org, &self.groups);
+        self.unsaved = false;
+        saved
             .err()
             .map(|error| tr("Couldn't save your projects: {error}").replace("{error}", &error))
     }
@@ -178,6 +203,10 @@ impl Workspace {
         }
         if let Some(notice) = self.groups.take_load(org, project_groups::load(org)) {
             self.notice = Some(notice.into());
+        }
+        // A pick made before this read: its first save.
+        if self.groups.unsaved {
+            self.save_groups();
         }
     }
 
@@ -1276,6 +1305,38 @@ mod tests {
         let after = load_at(&file, "org").unwrap();
         assert_eq!(after.projects.len(), 2);
         assert_eq!(after.projects[0].name, "Launch");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Signed in again, the Gateway projects draw before the account read: a folder put in a project then, and the offer
+    /// closed then, are saved once the organization's file is read. A fresh computer has no file yet.
+    #[test]
+    fn a_pick_before_the_account_read_is_saved_once_it_reads() {
+        let dir = std::env::temp_dir().join(format!("nexus-groups-early-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project-groups.json");
+        let _ = std::fs::remove_file(&file);
+        let save = |state: &mut GroupsState| {
+            state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups))
+        };
+        let mut state = GroupsState::default();
+        state.groups.dismiss_import("scope-a");
+        state.groups.set_gateway_link("l-web", "prj_web");
+        assert_eq!(save(&mut state), None, "no notice: the pick waits");
+        assert!(!file.exists(), "nothing to write to yet");
+        assert!(state.unsaved);
+        // The read: the file's groups, with the picks made before it, still to save.
+        assert_eq!(state.take_load("org", load_at(&file, "org")), None);
+        assert!(state.unsaved);
+        assert_eq!(save(&mut state), None);
+        let read = load_at(&file, "org").unwrap();
+        assert_eq!(read.gateway_link("l-web"), Some("prj_web"));
+        assert!(read.import_dismissed("scope-a"));
+        assert!(!state.unsaved);
+        // A later organization's read takes its own file only: the picks were this organization's.
+        assert_eq!(state.take_load("org-b", load_at(&file, "org-b")), None);
+        assert_eq!(state.groups.gateway_link("l-web"), None);
+        assert!(!state.unsaved);
         let _ = std::fs::remove_dir_all(&dir);
     }
     use crate::code::CodeProject;
