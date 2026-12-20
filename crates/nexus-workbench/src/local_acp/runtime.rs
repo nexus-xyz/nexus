@@ -76,9 +76,9 @@ struct Control {
     memory: Option<Arc<super::memory_tools::Access>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     group: group::Group,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     mark: crate::run_mark::RunMark,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     spawned_pid: u32,
     stop: watch::Sender<bool>,
     interrupt: watch::Sender<()>,
@@ -162,7 +162,7 @@ impl Control {
         self.stop.send_replace(true);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn force_stop(&self) {
         use crate::run_mark::{RUN_VAR, end_marked};
 
