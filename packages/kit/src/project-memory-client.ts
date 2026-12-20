@@ -95,12 +95,15 @@ export function createProjectMemoryClient(exchange: MemoryExchange) {
 
   /**
    * A fresh start: the access, every snapshot page, and the changes after its cursor until caught up, for `applyReset`
-   * to install in one write. A page from another generation starts nothing: the caller tries again.
+   * to install in one write. A page from another generation starts nothing: the caller tries again. `onGeneration`
+   * hears the generation its state read saw before any snapshot page is asked for, so a copy of another generation (a
+   * purge) forgets its notes at once, not after a snapshot that may stall.
    */
-  async function reset(projectId: string, signal?: AbortSignal): Promise<MemoryAnswer<MemoryReset>> {
+  async function reset(projectId: string, signal?: AbortSignal, onGeneration?: (generation: number) => void): Promise<MemoryAnswer<MemoryReset>> {
     const now = await state(projectId, signal);
     if (!now.ok) return now;
     const { generation } = now.value;
+    onGeneration?.(generation);
     const fail = (scope: MemoryScope): MemoryAnswer<MemoryReset> => ({ ok: false, scope, generation });
     if (!now.value.enabled) return fail("paused");
     const notes: ProjectNote[] = [];
