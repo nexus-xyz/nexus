@@ -85,9 +85,9 @@ impl ProjectMemory {
         let project = self.project.as_str();
         match self.state(held).await {
             State::Synced => {}
-            State::Absent | State::Off => return recorded(&held.operations, project, arguments),
+            legacy if legacy.legacy() => return recorded(&held.operations, project, arguments),
             State::Denied => return Handled::Answer(failed(answers::DENIED, project, json!({}))),
-            State::Unknown => return Handled::Answer(not_reached(&held.operations, project, arguments)),
+            _ => return Handled::Answer(not_reached(&held.operations, project, arguments)),
         }
         if tool == "recall" {
             return match sync::pull(self.gateway.as_ref(), project, held.cache.as_mut(), &held.operations).await {
@@ -156,7 +156,21 @@ impl ProjectMemory {
                     } else if !memory.access.read {
                         State::Denied
                     } else {
-                        State::Synced
+                        // The cache shows nothing until it knows this machine may read.
+                        let allowed = held
+                            .cache
+                            .fence()
+                            .and_then(|fence| held.cache.allow(fence, memory.access.write));
+                        match allowed {
+                            Ok(()) => State::Synced,
+                            Err(error) => {
+                                eprintln!(
+                                    "project memory: {}: the cache did not take access: {error}",
+                                    self.project
+                                );
+                                State::Unknown
+                            }
+                        }
                     }
                 }
                 other => other,

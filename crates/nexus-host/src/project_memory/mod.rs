@@ -13,9 +13,6 @@
 //! - [`http`]: Gateway's routes behind [`ports::Gateway`], with the machine's own key.
 //! - [`answers`]: what the tools answer.
 
-// Wired into the host's memory calls in this same branch, once the Gateway contract is frozen.
-#![cfg_attr(not(test), allow(dead_code))]
-
 pub(crate) mod answers;
 pub(crate) mod cache;
 #[cfg(test)]

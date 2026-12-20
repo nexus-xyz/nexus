@@ -127,8 +127,10 @@ async fn a_reset_drops_the_held_notes_even_when_the_snapshot_fails() {
 #[tokio::test]
 async fn a_change_that_does_not_read_stops_the_pull_and_its_text_stays_out_of_the_error() {
     let gateway = FakeGateway::default();
-    let mut cache = FakeCache::default();
-    cache.cursor = Some("c1".into());
+    let mut cache = FakeCache {
+        cursor: Some("c1".into()),
+        ..FakeCache::default()
+    };
     // An upsert without a revision.
     FakeGateway::script(
         &gateway.changes,

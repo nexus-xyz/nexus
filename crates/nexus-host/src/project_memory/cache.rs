@@ -48,18 +48,23 @@ impl Cache for ProjectCache {
     }
 
     fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Change], to: &str) -> io::Result<()> {
-        // The project's lock keeps every other pull out between this check and the apply.
-        if ProjectCache::cursor(self)?.as_deref() != Some(from) {
-            return Err(cached::stale());
-        }
         let changes: Vec<cached::Change> = convert(changes)?;
-        ProjectCache::apply_changes(self, fence, &changes, to).map(drop)
+        ProjectCache::apply_changes(self, fence, from, &changes, to).map(drop)
     }
 
-    /// The shared cache's own reset keeps the notes until a snapshot replaces them. Here they go at once: a reset may
-    /// follow a purge, and a purged note's text must not stay on the machine.
+    fn allow(&mut self, fence: i64, write: bool) -> io::Result<()> {
+        let access = if write {
+            cached::Access::Write
+        } else {
+            cached::Access::Read
+        };
+        self.set_access(fence, access)
+    }
+
+    /// Any reset drops the text at once, not only one for a purge: the host cannot always tell them apart before the
+    /// snapshot, and the next recall pulls first anyway. Access stays.
     fn reset(&mut self) -> io::Result<()> {
-        self.purge_notes()
+        self.reset_after_purge().map(drop)
     }
 
     fn purge_notes(&mut self) -> io::Result<()> {
@@ -83,6 +88,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let mut cache = ProjectCache::open(&dir.path().join("p.db")).expect("open");
         let fence = Cache::fence(&cache).expect("fence");
+        Cache::allow(&mut cache, fence, true).expect("access");
         let notes: Vec<Note> = typed(json!([note("note_aaaa", 1, "A", "a"), note("note_bbbb", 1, "B", "b")]));
         let changes: Vec<Change> = typed(json!([upsert(note("note_aaaa", 2, "A", "a2")), delete("note_bbbb", 2)]));
         Cache::apply_snapshot_then_changes(&mut cache, fence, &notes, &changes, "c1").expect("applied");
@@ -106,5 +112,9 @@ mod tests {
         assert_eq!(Cache::cursor(&cache).expect("cursor"), None);
         let stale = Cache::apply_snapshot_then_changes(&mut cache, fence, &notes, &[], "c3").expect_err("fenced");
         assert!(cached::is_stale(&stale));
+        // Access stays: the next snapshot shows again without another state call.
+        let fence = Cache::fence(&cache).expect("fence");
+        Cache::apply_snapshot_then_changes(&mut cache, fence, &notes, &[], "c3").expect("applied");
+        assert_eq!(Cache::notes(&cache).expect("notes").len(), 2);
     }
 }

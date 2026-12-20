@@ -10,6 +10,7 @@
 //! - Records go after [`super::request::RETRY_DAYS`].
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -63,7 +64,7 @@ pub(crate) struct Operation {
 }
 
 pub(crate) struct Operations {
-    db: Connection,
+    db: Mutex<Connection>,
 }
 
 impl Operations {
@@ -74,6 +75,12 @@ impl Operations {
     #[cfg(test)]
     pub(crate) fn in_memory() -> rusqlite::Result<Self> {
         Self::with(Connection::open_in_memory()?)
+    }
+
+    /// The connection. The project's lock already serializes every use; this lock only makes the records `Sync`, so a
+    /// pull that holds them across an await can run on any thread.
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn with(db: Connection) -> rusqlite::Result<Self> {
@@ -91,7 +98,7 @@ impl Operations {
             );
             CREATE INDEX IF NOT EXISTS operations_note ON operations (note);",
         )?;
-        Ok(Self { db })
+        Ok(Self { db: Mutex::new(db) })
     }
 
     /// Records `request` for operation `id` of `thread`, before it is sent. An operation already recorded keeps its
@@ -105,7 +112,7 @@ impl Operations {
         now_secs: u64,
     ) -> rusqlite::Result<()> {
         let request_text = serde_json::to_string(request).expect("a request is JSON");
-        self.db.execute(
+        self.db().execute(
             "INSERT OR IGNORE INTO operations (id, thread, note, generation, stage, made_at, arguments, request)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
@@ -123,7 +130,7 @@ impl Operations {
     }
 
     pub(crate) fn get(&self, id: &str) -> rusqlite::Result<Option<Operation>> {
-        self.db
+        self.db()
             .query_row(
                 "SELECT id, thread, note, generation, stage, arguments, request, answer FROM operations WHERE id = ?1",
                 params![id],
@@ -148,7 +155,7 @@ impl Operations {
 
     /// Gateway settled operation `id`: `stage` is [`Stage::Confirmed`] or [`Stage::Refused`], `answer` the tool's.
     pub(crate) fn settle(&self, id: &str, stage: Stage, answer: &Value) -> rusqlite::Result<()> {
-        self.db.execute(
+        self.db().execute(
             "UPDATE operations SET stage = ?2, answer = ?3 WHERE id = ?1 AND stage = 'pending'",
             params![id, stage.as_str(), answer.to_string()],
         )?;
@@ -157,7 +164,8 @@ impl Operations {
 
     /// The notes `notes` were deleted: their operations keep no text.
     pub(crate) fn forget_notes<'a>(&self, notes: impl IntoIterator<Item = &'a str>) -> rusqlite::Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let db = self.db();
+        let tx = db.unchecked_transaction()?;
         for note in notes {
             tx.execute(
                 "UPDATE operations SET arguments = NULL, request = NULL, answer = NULL WHERE note = ?1",
@@ -170,7 +178,8 @@ impl Operations {
     /// A snapshot holds the live notes `live`: every other note's operations keep no text, whether or not the cache
     /// ever held that note.
     pub(crate) fn keep_only<'a>(&self, live: impl IntoIterator<Item = &'a str>) -> rusqlite::Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let db = self.db();
+        let tx = db.unchecked_transaction()?;
         tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS live (note TEXT PRIMARY KEY); DELETE FROM live;")?;
         for note in live {
             tx.execute("INSERT OR IGNORE INTO live (note) VALUES (?1)", params![note])?;
@@ -186,7 +195,7 @@ impl Operations {
 
     /// The project's memory is at `generation`: every older operation is void and keeps no text.
     pub(crate) fn void_before(&self, generation: u64) -> rusqlite::Result<()> {
-        self.db.execute(
+        self.db().execute(
             "UPDATE operations SET stage = 'void', arguments = NULL, request = NULL, answer = NULL
              WHERE generation < ?1",
             params![generation as i64],
@@ -196,7 +205,7 @@ impl Operations {
 
     /// The cache was purged: no operation keeps text. The metadata stays.
     pub(crate) fn purge_text(&self) -> rusqlite::Result<()> {
-        self.db.execute(
+        self.db().execute(
             "UPDATE operations SET arguments = NULL, request = NULL, answer = NULL",
             [],
         )?;
@@ -206,7 +215,7 @@ impl Operations {
     /// Drops the operations too old to try again.
     pub(crate) fn prune(&self, now_secs: u64) -> rusqlite::Result<()> {
         let oldest = now_secs.saturating_sub(RETRY_DAYS * 24 * 60 * 60) as i64;
-        self.db
+        self.db()
             .execute("DELETE FROM operations WHERE made_at < ?1", params![oldest])?;
         Ok(())
     }
@@ -214,8 +223,8 @@ impl Operations {
     /// Every text this table holds, for tests that check none is left.
     #[cfg(test)]
     pub(crate) fn texts(&self) -> Vec<String> {
-        let mut statement = self
-            .db
+        let db = self.db();
+        let mut statement = db
             .prepare("SELECT coalesce(arguments, '') || coalesce(request, '') || coalesce(answer, '') FROM operations")
             .expect("a query");
         statement

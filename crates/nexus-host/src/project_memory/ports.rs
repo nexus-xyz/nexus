@@ -65,8 +65,10 @@ pub(crate) trait Cache: Send {
     /// Applies `changes` and moves the cursor from `from` to `to`, in one transaction. Stale when the stored cursor is
     /// no longer `from`.
     fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Change], to: &str) -> std::io::Result<()>;
-    /// Gateway asked for a reset: drops every note and the cursor.
+    /// The state route said this machine may read (and `write`): the notes show from now on.
+    fn allow(&mut self, fence: i64, write: bool) -> std::io::Result<()>;
+    /// Gateway asked for a reset: drops every note and the cursor, and keeps access.
     fn reset(&mut self) -> std::io::Result<()>;
-    /// Access is gone: drops every note and the cursor.
+    /// Access is gone: drops every note, the cursor and access.
     fn purge_notes(&mut self) -> std::io::Result<()>;
 }

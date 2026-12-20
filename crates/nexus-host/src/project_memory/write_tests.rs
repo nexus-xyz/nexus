@@ -9,6 +9,7 @@ const NOW: u64 = 1_797_000_000;
 fn synced() -> FakeCache {
     FakeCache {
         cursor: Some("c1".into()),
+        access: Some(true),
         ..FakeCache::default()
     }
 }

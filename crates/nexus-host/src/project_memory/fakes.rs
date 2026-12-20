@@ -167,6 +167,10 @@ impl Cache for SharedCache {
         self.lock().expect("cache").apply_changes(fence, from, changes, to)
     }
 
+    fn allow(&mut self, fence: i64, write: bool) -> std::io::Result<()> {
+        self.lock().expect("cache").allow(fence, write)
+    }
+
     fn reset(&mut self) -> std::io::Result<()> {
         self.lock().expect("cache").reset()
     }
@@ -183,6 +187,8 @@ pub(crate) struct FakeCache {
     pub gone: BTreeMap<String, u64>,
     pub cursor: Option<String>,
     pub fence: i64,
+    /// None: no access known. Some(write).
+    pub access: Option<bool>,
 }
 
 fn stale() -> std::io::Error {
@@ -242,7 +248,11 @@ impl Cache for FakeCache {
         Ok(self.cursor.clone())
     }
 
+    /// As the shared cache: nothing shows without access.
     fn notes(&self) -> std::io::Result<Vec<Note>> {
+        if self.access.is_none() {
+            return Ok(Vec::new());
+        }
         Ok(self
             .notes
             .values()
@@ -282,8 +292,16 @@ impl Cache for FakeCache {
         Ok(())
     }
 
+    fn allow(&mut self, fence: i64, write: bool) -> std::io::Result<()> {
+        self.current(fence)?;
+        self.access = Some(write);
+        Ok(())
+    }
+
     fn reset(&mut self) -> std::io::Result<()> {
+        let access = self.access;
         self.drop_notes();
+        self.access = access;
         Ok(())
     }
 
