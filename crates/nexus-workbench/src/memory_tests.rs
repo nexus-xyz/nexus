@@ -80,12 +80,14 @@ fn recall_goes_to_the_host_and_reads_the_copy_when_the_host_has_no_answer() {
 
     let answered = call(&tools, "recall", json!({}));
     assert!(text(&answered).contains("host"), "{answered}");
+    assert!(!text(&answered).contains(FROM_COPY), "{answered}");
 
     // The host declines (it keeps no copy): the copy here.
     *host_answer.lock().expect("answer") =
         Ok(json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "no copy"}}).to_string());
     let local = call(&tools, "recall", json!({}));
     assert!(text(&local).contains("From the copy"), "{local}");
+    assert_copy(&local);
 
     // No answer, or any other refusal (a grant the host does not accept): a retryable error, never the copy, which
     // may hold other notes than the project's.
@@ -129,11 +131,27 @@ fn without_the_hosts_socket_recall_reads_the_copy_and_writes_refuse() {
     let tmp = tempfile::tempdir().expect("a folder");
     let session = copy_session(tmp.path());
     let tools = cloud_tools(&session, None);
-    assert!(text(&call(&tools, "recall", json!({}))).contains("From the copy"));
+    let recalled = call(&tools, "recall", json!({}));
+    assert!(text(&recalled).contains("From the copy"));
+    assert_copy(&recalled);
     let refused = call(&tools, "remember", json!({"text": "x"}));
     assert_eq!(refused["isError"], true);
     let remember = tools.iter().find(|tool| tool.name == "remember").expect("remember");
     assert!(remember.input_schema["properties"]["operationId"].is_null());
     let edit = tools.iter().find(|tool| tool.name == "edit").expect("edit");
     assert!(edit.input_schema["properties"]["version"].is_null());
+}
+
+/// A `recall` read from the copy says so, and still lists its notes.
+fn assert_copy(answer: &Value) {
+    let found: Value = serde_json::from_str(&text(answer)).expect("json");
+    assert_eq!(
+        (found["source"].as_str(), found["notice"].as_str()),
+        (Some("copy"), Some(FROM_COPY)),
+        "{found}"
+    );
+    assert!(
+        found["notes"].as_array().is_some_and(|notes| !notes.is_empty()),
+        "{found}"
+    );
 }
