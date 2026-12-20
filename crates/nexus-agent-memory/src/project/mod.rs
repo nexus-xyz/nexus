@@ -204,27 +204,35 @@ fn found(db: &Connection) -> io::Result<Found> {
     Ok(Found::Earlier { queued })
 }
 
-/// Move a cache of an earlier layout out of the way: deleted when it holds no queued edit (Gateway has every note),
-/// else renamed to `<name>.pre-v1-<seconds>` and kept.
-fn set_aside(path: &Path, queued: i64, now: u64) -> io::Result<()> {
+/// Move a cache of an earlier layout out of the way. One with queued edits is first copied whole, what its WAL holds
+/// included, to a new file `<name>.pre-v1-<seconds>[-n]` that no earlier copy has; only then is the old file removed.
+/// One with no queued edit is just removed: Gateway has every note. If this stops part way, the old file is still
+/// there, and the next open copies it again.
+fn set_aside(db: Connection, path: &Path, queued: i64, now: u64) -> io::Result<()> {
+    if queued > 0 {
+        let kept = (0..)
+            .map(|n| {
+                let mut kept = path.as_os_str().to_owned();
+                kept.push(if n == 0 {
+                    format!(".pre-v1-{now}")
+                } else {
+                    format!(".pre-v1-{now}-{n}")
+                });
+                PathBuf::from(kept)
+            })
+            .find(|kept| !kept.exists())
+            .ok_or_else(|| io::Error::other("No name is free for the old project memory cache."))?;
+        db.execute("vacuum into ?1", [kept.to_string_lossy().as_ref()])
+            .map_err(sql)?;
+        eprintln!(
+            "A project memory cache from an earlier build had {queued} queued edits. It was copied aside, and a new cache starts."
+        );
+    }
+    drop(db);
     for suffix in ["", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
-        if queued == 0 {
-            crate::remove(Path::new(&file))?;
-            continue;
-        }
-        let mut kept = path.as_os_str().to_owned();
-        kept.push(format!(".pre-v1-{now}{suffix}"));
-        match fs::rename(&file, &kept) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-    }
-    if queued > 0 {
-        eprintln!(
-            "A project memory cache from an earlier build had {queued} queued edits. It was kept aside, and a new cache starts."
-        );
+        crate::remove(Path::new(&file))?;
     }
     Ok(())
 }
@@ -263,9 +271,9 @@ impl ProjectCache {
             builder.create(dir)?;
         }
         let mut db = connect(path)?;
+        // Only the person's app opens a cache this way, one project at a time, so a replacement runs alone.
         if let Found::Earlier { queued } = found(&db)? {
-            drop(db);
-            set_aside(path, queued, now())?;
+            set_aside(db, path, queued, now())?;
             db = connect(path)?;
         }
         db.execute_batch(SCHEMA).map_err(sql)?;

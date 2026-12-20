@@ -410,18 +410,73 @@ fn a_cache_of_an_earlier_layout_is_replaced_and_queued_edits_are_kept_aside() {
     drop(cache);
     ProjectCache::remove(&file).expect("remove");
 
-    // A queued edit: the old file is kept aside, never deleted, and a new cache starts.
-    earlier(true);
+    // A queued edit that is still only in the WAL of a connection that never closed: the copy kept aside has it.
+    let writer = rusqlite::Connection::open(&file).expect("raw");
+    writer.pragma_update(None, "journal_mode", "wal").expect("wal");
+    writer
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .expect("no checkpoint");
+    drop(writer.query_row("select 1", [], |_| Ok(())));
+    {
+        let db = rusqlite::Connection::open(&file).expect("raw");
+        db.execute_batch(EARLIER_LAYOUT).expect("earlier layout");
+    }
+    writer
+        .execute(
+            "insert into outbox (op_id, seq, note_id, kind, draft, created_at, attempts) \
+             values ('op', 1, 'a', 'edit', '{\"title\":\"t\",\"body\":\"mine\"}', 1, 1)",
+            [],
+        )
+        .expect("a queued edit, in the WAL");
     let mut cache = open(&dir);
     assert_eq!(cache.pending().expect("pending"), 0);
-    assert_eq!(aside(), 1);
+    let kept: Vec<_> = std::fs::read_dir(file.parent().expect("folder"))
+        .expect("list")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|kept| kept.to_string_lossy().contains(".pre-v1-"))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    let archive = rusqlite::Connection::open(&kept[0]).expect("the copy opens");
+    let draft_kept: String = archive
+        .query_row("select draft from outbox where op_id = 'op'", [], |row| row.get(0))
+        .expect("the queued edit is in the copy");
+    assert!(draft_kept.contains("mine"));
     let generation = cache.generation().expect("generation");
     cache.set_access(generation, Access::Write).expect("access");
     cache.observe_memory_generation(1).expect("generation 1");
     cache.create(draft("new")).expect("the new cache takes writes");
     drop(cache);
+    drop(writer);
     assert!(open(&dir).instance().expect("instance").is_some());
     assert_eq!(aside(), 1, "reopening keeps the new cache");
+}
+
+/// D89: two caches set aside in the same second never share a name.
+#[test]
+fn caches_set_aside_in_the_same_second_keep_their_own_copies() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = path(&dir);
+    std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+    for _ in 0..2 {
+        let db = connect(&file).expect("raw");
+        db.execute_batch(EARLIER_LAYOUT).expect("earlier layout");
+        db.execute(
+            "insert into outbox (op_id, seq, note_id, kind, created_at) values ('op', 1, 'a', 'delete', 1)",
+            [],
+        )
+        .expect("a queued delete");
+        set_aside(db, &file, 1, 42).expect("set aside");
+    }
+    let mut kept: Vec<String> = std::fs::read_dir(file.parent().expect("folder"))
+        .expect("list")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".pre-v1-"))
+        .collect();
+    kept.sort();
+    assert_eq!(kept.len(), 2);
+    assert!(kept[0].ends_with(".pre-v1-42") && kept[1].ends_with(".pre-v1-42-1"));
 }
 
 #[test]
