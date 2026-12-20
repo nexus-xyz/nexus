@@ -1,4 +1,4 @@
-//! File checks for the Desktop-owned ACP registry on Linux.
+//! File checks for the Desktop-owned ACP registry.
 
 use std::{
     fs::{Metadata, symlink_metadata},
