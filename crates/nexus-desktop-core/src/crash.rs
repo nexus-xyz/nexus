@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-const FILE: &str = "last-crash.json";
+pub const FILE: &str = "last-crash.json";
 
 /// Where the crash file is: set once, at setup.
 static DIR: OnceLock<PathBuf> = OnceLock::new();

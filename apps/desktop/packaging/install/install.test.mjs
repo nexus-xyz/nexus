@@ -390,6 +390,24 @@ function installedLinux(t) {
   return { dir, home, install, env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", NEXUS_INSTALL_DIR: install } };
 }
 
+test("Linux: an update keeps the previous folder at .<name>.old, and a second one does not replace it", (t) => {
+  const { dir, home, install, env } = installedLinux(t);
+  const aside = join(home, ".app.old");
+  const first = run(dir, { args: ["--no-launch"], env });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(readFileSync(join(aside, "marker"), "utf8"), "old contents");
+  assert.equal(existsSync(join(install, "marker")), false);
+  assert.deepEqual(readdirSync(home).sort(), [".app.old", ".local", "app"], "no staging folder is left");
+  // A launch has not moved the app's files out yet: this folder may still hold them.
+  writeFileSync(join(install, "kept"), "second previous");
+  const second = run(dir, { args: ["--no-launch"], env });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(readFileSync(join(aside, "marker"), "utf8"), "old contents");
+  assert.equal(existsSync(join(aside, "kept")), false);
+  assert.deepEqual(readdirSync(home).sort(), [".app.old", ".local", "app"]);
+  assert.deepEqual(second.leftovers, []);
+});
+
 test("Linux: a failed move restores the previous install and cleans the stage", (t) => {
   const { dir, home, install, env } = installedLinux(t);
   const r = run(dir, { args: ["--no-launch"], env: { ...env, FAKE_MV_FAIL: "install" } });

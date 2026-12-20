@@ -273,6 +273,12 @@ install_linux() {
   fi
   mv -T "$1" "$app" || die "could not move the new version into place."
   LINUX_APP=""
+  # Older builds kept the app's own files in this folder. Keep it where the app looks for an update's old folder: the
+  # next launch moves those files out and deletes it. An existing one may hold files no launch has moved yet.
+  aside="$(dirname "$app")/.$(basename "$app").old"
+  if [ -d "$STAGE/previous" ] && [ ! -e "$aside" ]; then
+    mv -T "$STAGE/previous" "$aside" || warn "Could not keep the previous folder at $aside."
+  fi
   rm -rf "$STAGE"
   STAGE=""
   # The package's own script adds the menu entry and the nexus:// link handler.

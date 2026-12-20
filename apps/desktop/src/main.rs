@@ -245,6 +245,9 @@ fn main() {
     // Before anything prints: a print to a stderr whose reader is gone panics the app (`services/stdio.rs`).
     #[cfg(unix)]
     stdio::guard();
+    // Linux: the app's own files left the install folder. Bring an older copy's over before anything reads them
+    // (`services/own_data_move.rs`).
+    services::own_data_move::run();
     // First in the app's own process: the version the core reports, and a panic anywhere after is kept for the next
     // start's crash prompt (`crash.rs`).
     crash::install();
