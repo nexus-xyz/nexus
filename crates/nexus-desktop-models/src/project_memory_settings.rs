@@ -52,7 +52,7 @@ pub fn memory_refusal(error: &nexus_client::Error) -> String {
             "This project is archived. Unarchive it to turn on project memory.".into()
         }
         nexus_client::Error::Core(core) if core.status == 412 || core.status == 428 => {
-            "Someone changed it meanwhile. Look again and retry.".into()
+            "Project memory changed meanwhile. Look again, then try again.".into()
         }
         _ => "Try again.".into(),
     }
@@ -63,21 +63,26 @@ impl ProjectsMode {
     pub fn set_memory(&mut self, id: &str, enabled: bool, member_write: Option<bool>, cx: &mut Context<Self>) {
         let body = serde_json::to_value(SetMemoryRequest { enabled, member_write }).ok();
         let path = nexus_client::project_memory::memory(id);
-        self.memory_write(id, Verb::Put, path, body, "Project memory wasn't changed.", cx);
+        self.memory_write(id, Verb::Put, path, body, None, "Project memory wasn't changed.", cx);
     }
 
-    /// Delete every note of project `id`. Gateway starts a new generation: each computer drops its copy.
-    pub fn purge_memory(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Delete every note of project `id`, as of `version`, the memory version the confirmation showed. If another
+    /// admin changed it since, Gateway answers 412 and deletes nothing. A purge starts a new generation: each computer
+    /// drops its copy.
+    pub fn purge_memory(&mut self, id: &str, version: i64, cx: &mut Context<Self>) {
         let path = nexus_client::project_memory::memory(id);
-        self.memory_write(id, Verb::Delete, path, None, "The notes weren't deleted.", cx);
+        let tag = Some(nexus_client::project_memory::if_match(version));
+        self.memory_write(id, Verb::Delete, path, None, tag, "The notes weren't deleted.", cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn memory_write(
         &mut self,
         id: &str,
         verb: Verb,
         path: String,
         body: Option<Value>,
+        if_match: Option<String>,
         failed: &'static str,
         cx: &mut Context<Self>,
     ) {
@@ -85,7 +90,7 @@ impl ProjectsMode {
             return;
         }
         let project_id = id.to_string();
-        let task = self.send(verb, path, body, new_key(), cx, move |this, answer, cx| {
+        let task = self.send_with(verb, path, body, new_key(), if_match, cx, move |this, answer, cx| {
             let page = this.page_mut(&project_id);
             page.memory_writes.task = None;
             page.memory_writes.line = answer.err().map(|error| format!("{failed} {}", memory_refusal(&error)));
@@ -123,6 +128,8 @@ mod tests {
         }
         assert!(memory_refusal(&refused(409, "project_archived")).contains("archived"));
         assert_eq!(memory_refusal(&refused(409, "project_memory_off")), "Try again.");
+        // A purge confirmed on a version another admin moved deletes nothing, and the line asks to look again.
+        assert!(memory_refusal(&refused(412, "version_mismatch")).contains("changed meanwhile"));
     }
 
     #[test]

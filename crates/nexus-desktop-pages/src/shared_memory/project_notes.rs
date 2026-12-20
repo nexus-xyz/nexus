@@ -71,6 +71,12 @@ pub(super) fn read() -> Vec<ProjectNotes> {
         .collect()
 }
 
+/// The synced projects a finished read shows. A read that started before a project's memory changed state is stale:
+/// the page keeps what it shows, and the watcher reads again. So a slow read can't bring back revoked notes.
+pub(super) fn settled(read: Vec<ProjectNotes>, started: u64, shown: Vec<ProjectNotes>, now: u64) -> Vec<ProjectNotes> {
+    if started == now { read } else { shown }
+}
+
 /// One project's page, read in one transaction. None without read access: nothing shows, drafts included, and the
 /// drafts stay in the outbox.
 pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNotes>> {
@@ -175,8 +181,13 @@ impl SharedMemory {
                 if now == seen {
                     continue;
                 }
-                seen = now;
                 let read = cx.background_executor().spawn(async { read() }).await;
+                let latest = nexus_workbench::project_memory_launch::changes();
+                if latest != now {
+                    // Another change came during the read: read again before showing anything.
+                    continue;
+                }
+                seen = now;
                 if this
                     .update(cx, |this, cx| {
                         this.snapshot.project_memory = read;

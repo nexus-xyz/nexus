@@ -31,12 +31,13 @@ impl ProjectPage {
             .update(cx, |mode, cx| mode.set_memory(&id, enabled, member_write, cx));
     }
 
-    fn purge_memory(&mut self, cx: &mut Context<Self>) {
+    /// Delete the notes as of `version`, the memory version the confirmation opened on.
+    fn purge_memory(&mut self, version: i64, cx: &mut Context<Self>) {
         let Some(id) = self.gateway_id().map(str::to_string) else {
             return;
         };
-        self.memory_purge_confirm = false;
-        self.mode.update(cx, |mode, cx| mode.purge_memory(&id, cx));
+        self.memory_purge_confirm = None;
+        self.mode.update(cx, |mode, cx| mode.purge_memory(&id, version, cx));
         cx.notify();
     }
 
@@ -139,8 +140,17 @@ impl ProjectPage {
             body = body.child(failure("project-memory-refused", line, "", None, palette));
         }
         body = body.child(list(vec![row.into_any_element()], palette));
-        if state.access.admin {
-            body = body.child(self.render_purge(can, palette, cx));
+        // Gateway deletes the notes only while memory is off.
+        if state.access.admin && !state.enabled {
+            body = body.child(self.render_purge(state.version, can, palette, cx));
+        } else if state.access.admin {
+            body = body.child(
+                div()
+                    .debug_selector(|| "project-memory-purge-off-first".into())
+                    .text_size(px(12.))
+                    .text_color(palette.faint)
+                    .child("To delete all notes, turn project memory off first."),
+            );
         }
         Some(section(
             head,
@@ -150,8 +160,8 @@ impl ProjectPage {
         ))
     }
 
-    fn render_purge(&self, can: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        if self.memory_purge_confirm {
+    fn render_purge(&self, version: i64, can: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(shown) = self.memory_purge_confirm {
             return h_flex()
                 .debug_selector(|| "project-memory-purge-confirm".into())
                 .gap(px(8.))
@@ -166,13 +176,13 @@ impl ProjectPage {
                     small_button("project-memory-purge-yes", None, "Delete notes", false, can, palette)
                         .text_color(palette.destructive)
                         .when(can, |button| {
-                            button.on_click(cx.listener(|this, _, _, cx| this.purge_memory(cx)))
+                            button.on_click(cx.listener(move |this, _, _, cx| this.purge_memory(shown, cx)))
                         }),
                 )
                 .child(
                     small_button("project-memory-purge-no", None, "Cancel", true, true, palette).on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.memory_purge_confirm = false;
+                            this.memory_purge_confirm = None;
                             cx.notify();
                         },
                     )),
@@ -184,8 +194,8 @@ impl ProjectPage {
                 small_button("project-memory-purge", None, "Delete all notes…", true, can, palette).when(
                     can,
                     |button| {
-                        button.on_click(cx.listener(|this, _, _, cx| {
-                            this.memory_purge_confirm = true;
+                        button.on_click(cx.listener(move |this, _, _, cx| {
+                            this.memory_purge_confirm = Some(version);
                             cx.notify();
                         }))
                     },

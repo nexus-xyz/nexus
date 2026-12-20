@@ -86,6 +86,11 @@ pub fn changes() -> u64 {
     CHANGES.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// A project's notes may have changed (a synced pass): a page that lists [`ready`] reads them again.
+pub fn touch() {
+    CHANGES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
 /// Where local project `project`'s memory stands now. None: it has no project memory (off, not linked, no access).
 pub fn set_project(project: &str, state: Option<ProjectMemoryLaunch>) {
     let mut projects = PROJECTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

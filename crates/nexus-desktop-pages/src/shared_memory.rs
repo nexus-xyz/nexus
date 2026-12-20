@@ -282,6 +282,7 @@ impl SharedMemory {
         let selection_file = self.selection_file.clone();
         let read_projects = self.read_projects.clone();
         let mut selection = self.snapshot.selection.clone();
+        let started = nexus_workbench::project_memory_launch::changes();
         off_thread(
             cx,
             move || {
@@ -320,13 +321,19 @@ impl SharedMemory {
                             Update::Finished(notice) => notice,
                             Update::ConfirmDisable | Update::ConfirmForgetAll => None,
                         };
-                        let snapshot = match snapshot {
+                        let mut snapshot = match snapshot {
                             Ok(snapshot) => snapshot,
                             Err(error) => {
                                 this.error = Some(error.to_string());
                                 return;
                             }
                         };
+                        snapshot.project_memory = project_notes::settled(
+                            std::mem::take(&mut snapshot.project_memory),
+                            started,
+                            std::mem::take(&mut this.snapshot.project_memory),
+                            nexus_workbench::project_memory_launch::changes(),
+                        );
                         this.confirming_off = snapshot.enabled && confirm_disable;
                         let filter = snapshot.selection.filter.clone();
                         this.snapshot = snapshot;

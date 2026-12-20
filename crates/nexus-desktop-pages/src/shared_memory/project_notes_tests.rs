@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use nexus_agent_memory::project::{Access, Draft, OpState, Outcome, ProjectCache, ProjectNote};
 
-use super::project_notes::{ReviewRow, Settle, load, settle};
+use super::project_notes::{ReviewRow, Settle, load, settle, settled};
 
 fn note(id: &str, revision: i64, body: &str) -> ProjectNote {
     ProjectNote {
@@ -157,4 +157,16 @@ fn without_write_access_only_discard_is_offered_and_without_read_access_nothing_
     assert_eq!(load("Atlas".into(), path).expect("read"), None);
     // The drafts stay in the outbox for when access comes back.
     assert_eq!(cache.review().expect("review").len(), 2);
+}
+
+#[test]
+fn a_read_that_started_before_access_went_does_not_bring_the_notes_back() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    // A page action read the notes at change 4; access went (change 5) and the watcher cleared the page.
+    let before = load("Atlas".into(), path).expect("read").expect("a cache");
+    let shown = settled(vec![before.clone()], 4, Vec::new(), 5);
+    assert!(shown.is_empty(), "a stale read keeps what the page shows");
+    // A read with no change since it started is shown.
+    assert_eq!(settled(vec![before.clone()], 5, Vec::new(), 5), vec![before]);
 }

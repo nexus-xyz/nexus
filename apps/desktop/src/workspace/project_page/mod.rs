@@ -152,8 +152,8 @@ pub(super) struct ProjectPage {
     pub editor: Option<Entity<TextareaState>>,
     /// The project's instructions, being edited.
     pub instructions_editor: Option<Entity<TextareaState>>,
-    /// Delete all notes asked for its confirmation.
-    memory_purge_confirm: bool,
+    /// Delete all notes asks for its confirmation, holding the memory version shown when it opened.
+    memory_purge_confirm: Option<i64>,
     /// This computer's setup script for the project's own copy here.
     here_setup: computer_setup::HereSetup,
     /// When This computer's folder arrived while the tab showed: its sections rise then.
@@ -229,7 +229,7 @@ impl ProjectPage {
             dialog: None,
             editor: None,
             instructions_editor: None,
-            memory_purge_confirm: false,
+            memory_purge_confirm: None,
             here_setup: computer_setup::HereSetup::default(),
             arrival: computer_choices::FolderArrival::default(),
             choices_back: computer_choices::FolderArrival::default(),
