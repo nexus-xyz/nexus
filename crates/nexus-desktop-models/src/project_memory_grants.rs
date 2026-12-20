@@ -80,8 +80,19 @@ impl MemoryGrants {
             .map_or_else(|| bot.to_string(), |known| known.name.clone())
     }
 
-    /// The organization's bots with no grant on the project and no write on its way: what Add bot offers.
+    /// Add bot may offer bots: the rows are the newest read's, it succeeded, and no grants read is on its way (as after
+    /// a write). Otherwise a bot with a grant the rows don't show yet could be offered, and its add would overwrite
+    /// that grant.
+    pub fn can_add(&self) -> bool {
+        self.rows.is_some() && self.read.is_none() && self.error.is_none()
+    }
+
+    /// The organization's bots with no grant on the project and no write on its way: what Add bot offers. Nothing
+    /// unless [`Self::can_add`].
     pub fn addable(&self) -> Vec<GrantBot> {
+        if !self.can_add() {
+            return Vec::new();
+        }
         let granted = |id: &str| {
             self.rows
                 .as_deref()
@@ -183,12 +194,14 @@ impl ProjectsMode {
                 this.grants_read(&scope, &project, epoch, generation, answer, cx)
             });
         }));
-        self.load_grant_bots(id, cx);
+        if self.page_mut(id).grants.bots.is_none() {
+            self.refresh_grant_bots(id, cx);
+        }
         cx.notify();
     }
 
     /// A grants read answered. It lands only in its own epoch and while it is the newest read.
-    fn grants_read(
+    pub(super) fn grants_read(
         &mut self,
         scope: &str,
         id: &str,
@@ -222,14 +235,18 @@ impl ProjectsMode {
         cx.notify();
     }
 
-    /// Read the organization's bots once for project `id`'s grants: their names, and what Add bot offers. A failed
-    /// read is tried again with the next grants read.
-    fn load_grant_bots(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Read the organization's bots for project `id`'s grants: their names, and what Add bot offers. The first grants
+    /// read asks for them, and Add bot asks again each time it opens, so a bot made since shows. While a read is on its
+    /// way, no second one starts; the bots read last stay meanwhile. A failed read keeps them too.
+    pub fn refresh_grant_bots(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.mode.gateway() {
+            return;
+        }
         let (Some(gateway), Some(scope)) = (self.gateway.clone(), self.scope.clone()) else {
             return;
         };
         let grants = &mut self.page_mut(id).grants;
-        if grants.bots.is_some() || grants.bots_reading() {
+        if grants.bots_reading() {
             return;
         }
         let request = gateway.read(nexus_client::bots::BOTS);

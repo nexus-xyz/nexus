@@ -38,6 +38,8 @@ struct Shown {
     bots_known: bool,
     bots_reading: bool,
     can: bool,
+    /// The rows are a current, good read: Add bot may offer bots (`MemoryGrants::can_add`).
+    can_add: bool,
 }
 
 /// A row's quiet line: its access, then who granted it and when.
@@ -76,6 +78,16 @@ impl ProjectPage {
             self.mode.update(cx, |mode, cx| mode.set_grant(&id, &bot, write, cx));
         }
         cx.notify();
+    }
+
+    /// Open or close Add bot; opening reads the organization's bots again, unless a read is already out.
+    fn toggle_add_bot(&mut self, cx: &mut Context<Self>) {
+        if self.menu != Some(Menu::AddBot)
+            && let Some(id) = self.gateway_id().map(str::to_string)
+        {
+            self.mode.update(cx, |mode, cx| mode.refresh_grant_bots(&id, cx));
+        }
+        self.toggle_menu(Menu::AddBot, cx);
     }
 
     /// Take `bot`'s access away, with no confirmation.
@@ -138,6 +150,7 @@ impl ProjectPage {
             bots_known: grants.bots.is_some(),
             bots_reading: grants.bots_reading(),
             can: mode.writes_on(),
+            can_add: grants.can_add(),
         })
     }
 
@@ -167,28 +180,24 @@ impl ProjectPage {
                     palette,
                 )));
             };
-            let retry = small_button(
-                "project-memory-grants-retry",
-                Some(Lucide::RefreshCw),
-                "Retry",
-                false,
-                true,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(id) = this.gateway_id().map(str::to_string) {
-                    this.mode.update(cx, |mode, cx| mode.load_part(&id, Which::Grants, cx));
-                }
-            }))
-            .into_any_element();
             return Some(column.child(failure(
                 "project-memory-grants-error",
                 "Bot access didn't load.",
                 error,
-                Some(retry),
+                Some(self.grants_retry(palette, cx)),
                 palette,
             )));
         };
+        // A failed refresh keeps the rows read last, under the line that says so.
+        if let Some(error) = shown.error {
+            column = column.child(failure(
+                "project-memory-grants-error",
+                "Bot access didn't refresh.",
+                error,
+                Some(self.grants_retry(palette, cx)),
+                palette,
+            ));
+        }
         let mut cells: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
@@ -219,6 +228,24 @@ impl ProjectPage {
             column = column.child(row_line(line, palette));
         }
         Some(column)
+    }
+
+    /// Retry: a fresh grants read.
+    fn grants_retry(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        small_button(
+            "project-memory-grants-retry",
+            Some(Lucide::RefreshCw),
+            "Retry",
+            false,
+            true,
+            palette,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(id) = this.gateway_id().map(str::to_string) {
+                this.mode.update(cx, |mode, cx| mode.load_part(&id, Which::Grants, cx));
+            }
+        }))
+        .into_any_element()
     }
 
     fn render_grant_row(&self, ix: usize, row: Row, can: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -332,20 +359,24 @@ impl ProjectPage {
         popover(menu, 28.)
     }
 
-    /// Add bot, opening the organization's bots with no grant yet.
+    /// Add bot, opening the organization's bots with no grant yet. It stays disabled until the list is a current,
+    /// good read, so it never offers a bot whose grant it can't see.
     fn render_add_bot(&self, shown: &Shown, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.menu == Some(Menu::AddBot);
+        let enabled = shown.can_add;
+        let open = enabled && self.menu == Some(Menu::AddBot);
         small_button(
             "project-memory-grants-add",
             Some(Lucide::Plus),
             "Add bot",
             false,
-            true,
+            enabled,
             palette,
         )
         .relative()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::AddBot, cx)))
+        .when(enabled, |button| {
+            button.on_click(cx.listener(|this, _, _, cx| this.toggle_add_bot(cx)))
+        })
         .when(open, |button| button.child(self.add_bot_menu(shown, palette, cx)))
         .into_any_element()
     }

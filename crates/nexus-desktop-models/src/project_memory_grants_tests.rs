@@ -589,3 +589,8 @@ fn a_write_from_before_a_demotion_cannot_free_a_newer_write(cx: &mut TestAppCont
     assert!(!f.busy("bot_a", cx));
     assert_eq!(f.grant_reads(), 3);
 }
+
+/// When Add bot may offer bots, what a write's unknown outcome reads, Retry, the bots' refresh, and each answer guard
+/// called directly.
+#[path = "project_memory_grants_more_tests.rs"]
+mod more;

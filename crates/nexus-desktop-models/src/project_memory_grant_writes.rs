@@ -2,8 +2,10 @@
 //! project admin gives a bot read, or read and write, access to the project's notes, and removes it. Each write is a
 //! `PUT` or `DELETE` of `/v1/projects/{id}/memory/grants/{botId}` with its own idempotency key and no `If-Match`:
 //! grants have no version. The row is busy until the Gateway answers, and nothing on screen changes before it. A
-//! write that saved reads the grants again; one that did not leaves the row usable with one line on why. A 403
-//! demotes: the list goes. A write's answer from an older epoch changes nothing.
+//! write that saved reads the grants again. One that did not leaves the row usable with one line on why; when its
+//! outcome is unknown (no answer, a timeout, a 5xx), it reads the grants again too. A 403 demotes: the list goes. A
+//! write's answer from an older epoch changes nothing. Adding a bot waits for a current grants list
+//! ([`MemoryGrants::can_add`](super::project_memory_grants::MemoryGrants::can_add)).
 
 use gpui_kit::Context;
 use nexus_client::project_memory::{SetGrantRequest, grant};
@@ -36,13 +38,19 @@ pub fn grant_refusal(error: &nexus_client::Error) -> (String, bool) {
 impl ProjectsMode {
     /// Give bot `bot` access to project `id`'s notes: read, or read and write (`write`, which implies read). It adds
     /// the bot's grant, or changes the one it has.
+    /// An add (a bot with no row) waits for a current grants list: a bot whose grant the rows don't show yet would lose
+    /// it.
     pub fn set_grant(&mut self, id: &str, bot: &str, write: bool, cx: &mut Context<Self>) {
-        let granted = self.page(id).is_some_and(|page| {
-            page.grants
-                .rows
-                .as_deref()
-                .is_some_and(|rows| rows.iter().any(|row| row.bot_id == bot))
-        });
+        let Some(grants) = self.page(id).map(|page| &page.grants) else {
+            return;
+        };
+        let granted = grants
+            .rows
+            .as_deref()
+            .is_some_and(|rows| rows.iter().any(|row| row.bot_id == bot));
+        if !granted && !grants.can_add() {
+            return;
+        }
         let failed = if granted {
             "Access wasn't changed."
         } else {
@@ -91,7 +99,7 @@ impl ProjectsMode {
     /// Write number `write` on bot `bot`'s row of project `id` answered. It changes nothing unless its epoch is still
     /// the current one and the row's write is still this one.
     #[allow(clippy::too_many_arguments)]
-    fn grant_written(
+    pub(super) fn grant_written(
         &mut self,
         id: &str,
         bot: &str,
@@ -120,8 +128,19 @@ impl ProjectsMode {
             self.demote_memory(id);
             // The list goes with the demotion: the section's own line says why.
             self.page_mut(id).memory_writes.line = Some(format!("{failed} {line}"));
-        } else {
-            grants.lines.insert(bot.to_string(), format!("{failed} {line}"));
+            return;
+        }
+        grants.lines.insert(bot.to_string(), format!("{failed} {line}"));
+        // No definite refusal (no answer, a timeout, a 5xx): the write may have landed. The list is read again to show
+        // what the Gateway holds.
+        if !definite_refusal(&error) {
+            self.load_grants(id, cx);
         }
     }
+}
+
+/// Whether a write's failure says for sure that nothing changed: a 4xx answer. Anything else (no answer, a timeout, a
+/// 5xx) leaves the outcome unknown.
+pub fn definite_refusal(error: &nexus_client::Error) -> bool {
+    matches!(error, nexus_client::Error::Core(core) if (400..500).contains(&core.status))
 }

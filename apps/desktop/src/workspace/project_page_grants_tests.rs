@@ -66,6 +66,44 @@ fn an_admin_sees_the_bots_with_access_and_their_controls(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_failed_refresh_shows_why_and_retry_beside_the_rows(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let page = general_with_memory(&workspace, &backend, seeded(), cx);
+    let grants = nexus_client::project_memory::grants("web");
+    let one = json!({ "grants": [{ "botId": "bot_a", "projectId": "web", "read": true, "write": false }] });
+    answer(
+        &backend,
+        &nexus_client::project_memory::memory("web"),
+        memory_state(true),
+        cx,
+    );
+    // The bots come first: Add bot draws, but stays shut until the grants are read.
+    answer(&backend, nexus_client::bots::BOTS, Ok(json!({ "bots": [] })), cx);
+    let shut = |page: &Entity<ProjectPage>, cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, cx| !page.mode.read(cx).page("web").unwrap().grants.can_add())
+    };
+    assert!(shut(&page, cx));
+    answer(&backend, &grants, Ok(one.clone()), cx);
+    assert!(!shut(&page, cx));
+    let mode = page.read_with(cx, |page, _| page.mode.clone());
+    mode.update(cx, |mode, cx| {
+        mode.load_part("web", crate::models::project_parts::Which::Grants, cx)
+    });
+    cx.run_until_parked();
+    answer(&backend, &grants, refused(500, "internal"), cx);
+    assert!(drawn(cx, "project-memory-grant-0"), "the rows read last stay");
+    assert!(drawn(cx, "project-memory-grants-error"));
+    assert!(shut(&page, cx));
+    let retry = cx.debug_bounds("project-memory-grants-retry").expect("Retry");
+    cx.simulate_click(retry.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(waits(&backend, &grants), "Retry reads the grants again");
+    answer(&backend, &grants, Ok(one), cx);
+    assert!(!drawn(cx, "project-memory-grants-error"));
+    assert!(!shut(&page, cx));
+}
+
+#[gpui_kit::test]
 fn a_member_sees_no_bot_list_and_reads_no_grants(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     let list = json!({"data": [{"id": "web", "name": "Web App", "role": "member", "ownerKind": "org"}]});
