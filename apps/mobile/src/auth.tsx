@@ -34,6 +34,7 @@ import { consentAccount } from "./remote-control-consent";
 import { remoteControlConsent } from "./remote-control-consent-store";
 import { withdrawConsent } from "./server-consent";
 import { accountKey, shareInbox } from "./share-inbox-native";
+import { endMemorySession } from "./project-memory-scope";
 import type { MemoryAccount } from "./project-memory-store";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
 import { tokenWatch } from "./token-watch";
@@ -180,6 +181,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch(() => setSaved(null));
   }, [keep]);
   const forget = useCallback(async (why: string | null) => {
+    // Project memory work still running for this sign-in never stores what it reads from now on.
+    endMemorySession();
     await SecureStore.deleteItemAsync(KEY, STORE);
     // What the app kept (caches, drafts, reading places, images read, what was shared to Nexus) is the person's: it
     // goes with the sign-in.

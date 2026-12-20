@@ -18,52 +18,49 @@ import { addNetworkStateListener } from "expo-network";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AppState } from "react-native";
 import { useAuth } from "@/auth";
+import { memoryTicket, startSync } from "@/project-memory-scope";
 import { loadMemory, memoryKey, saveMemory } from "@/project-memory-store";
-import { runSerial, syncProject, type SyncResult } from "@/project-memory-sync-task";
+import { savedChange, writable, type MemoryStatus } from "@/project-memory-view";
 
-const epochs = new Map<string, number>();
+/** What a save came to (`savedChange`), or `failed` when the phone could not store it. */
+export type SaveOutcome = ReturnType<typeof savedChange> | "failed";
 
 /**
  * One project's memory on this phone: the copy, as rows, and the person's changes on it. It syncs when the view opens,
  * when the app comes back to the foreground and when the network returns. A change shows at once, as pending, and the
- * sync sends it. Nothing here logs a note's text.
+ * sync sends it. Everything it shows and keeps belongs to the signed-in account and this project: after a sign-out or
+ * an account switch, it shows the new scope's copy, and late work of the old one is dropped. Nothing here logs a
+ * note's text.
  */
 export function useProjectMemory(projectId: string) {
   const { core, memoryAccount } = useAuth();
   const key = memoryAccount ? memoryKey(memoryAccount, projectId) : undefined;
-  const [state, setState] = useState<ProjectMemoryState>(() => (key ? loadMemory(key) : emptyMemoryState()));
-  const [status, setStatus] = useState<SyncResult | "syncing">("syncing");
+  const [held, setHeld] = useState<{ key?: string; state: ProjectMemoryState; status: MemoryStatus }>(() => ({ key, state: key ? loadMemory(key) : emptyMemoryState(), status: "syncing" }));
+  const current = held.key === key ? held : { key, state: key ? loadMemory(key) : emptyMemoryState(), status: "syncing" as MemoryStatus };
   const client = useMemo(() => (core ? createProjectMemoryClient(core.exchange) : undefined), [core]);
-  const alive = useRef(true);
+  const scope = useRef(key);
+  scope.current = key;
+
+  // Shows a copy only while it is still the view's scope.
+  const show = useCallback((of: string, update: (now: typeof current) => Partial<typeof current>) => {
+    if (scope.current !== of) return;
+    setHeld((now) => {
+      const base = now.key === of ? now : { key: of, state: loadMemory(of), status: "syncing" as MemoryStatus };
+      return { ...base, ...update(base), key: of };
+    });
+  }, []);
 
   useEffect(() => {
-    alive.current = true;
-    if (key) setState(loadMemory(key));
-    return () => {
-      alive.current = false;
-    };
+    if (key) setHeld({ key, state: loadMemory(key), status: "syncing" });
   }, [key]);
 
   const sync = useCallback(() => {
     if (!key || !client) return;
-    void runSerial(key, () =>
-      syncProject({
-        api: client,
-        projectId,
-        load: () => loadMemory(key),
-        save: (next) => {
-          saveMemory(key, next);
-          if (alive.current) setState(next);
-        },
-        epoch: () => epochs.get(key) ?? 0,
-        bumpEpoch: () => epochs.set(key, (epochs.get(key) ?? 0) + 1),
-        now: Date.now,
-      }),
-    ).then(
-      (result) => alive.current && setStatus(result),
-      () => alive.current && setStatus("retry"),
+    startSync(key, projectId, client, (state) => show(key, () => ({ state }))).then(
+      (result) => result !== "ended" && show(key, () => ({ status: result })),
+      () => show(key, () => ({ status: "retry" })),
     );
-  }, [key, client, projectId]);
+  }, [key, client, projectId, show]);
 
   useEffect(() => {
     sync();
@@ -75,30 +72,34 @@ export function useProjectMemory(projectId: string) {
     };
   }, [sync]);
 
-  /** A change of the person's, stored before it shows, then sent. False when storage refused it. */
+  /** A change of the person's, stored before it shows, then sent: what came of it. */
   const change = useCallback(
-    (apply: (current: ProjectMemoryState) => ProjectMemoryState): boolean => {
-      if (!key) return false;
+    (apply: (stored: ProjectMemoryState) => ProjectMemoryState): SaveOutcome => {
+      if (!key || !memoryTicket(key).live()) return "refused";
       try {
-        const next = apply(loadMemory(key));
+        const before = loadMemory(key);
+        const next = apply(before);
+        const outcome = savedChange(before, next);
+        if (outcome === "refused") return outcome;
         saveMemory(key, next);
-        setState(next);
+        show(key, () => ({ state: next }));
+        sync();
+        return outcome;
       } catch {
         Alert.alert("The change was not kept", "This phone could not store it. Try again.");
-        return false;
+        return "failed";
       }
-      sync();
-      return true;
     },
-    [key, sync],
+    [key, show, sync],
   );
 
   const ids = (noteId?: string) => ({ opId: randomUUID(), noteId: noteId ?? randomUUID() });
+  const { state, status } = current;
   return {
     state,
     status,
     rows: useMemo(() => visibleNotes(state), [state]),
-    canWrite: state.canWrite && !state.held,
+    canWrite: writable(state, status),
     refresh: sync,
     create: (draft: ProjectNoteDraft) => change((s) => enqueueCreate(s, ids(), draft, Date.now())),
     edit: (noteId: string, draft: ProjectNoteDraft, seen: MemorySeen) => change((s) => enqueueEdit(s, ids(noteId), draft, seen, Date.now())),

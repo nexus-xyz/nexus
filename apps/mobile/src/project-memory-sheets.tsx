@@ -1,7 +1,8 @@
-import type { ProjectNoteDraft, ProjectNoteRow } from "@nexus/kit";
+import type { MemoryConflict, MemoryConflictChoice, ProjectNoteDraft, ProjectNoteRow } from "@nexus/kit";
 import { ScrollView, StyleSheet, Text } from "react-native";
 import { TextInput } from "@/controls";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
+import { CHOICE_LABELS, conflictLabel } from "@/project-memory-words";
 import { font, text, useTheme } from "@/theme";
 
 /** The longest body Gateway keeps: 64 KiB of UTF-8, so at most this many characters. */
@@ -28,7 +29,7 @@ export function NoteReader(props: { row: ProjectNoteRow | undefined; canWrite: b
 }
 
 /** A note's title and text in a sheet. `draft` undefined closes it. The title may stay empty: the first line names it. */
-export function NoteEditor(props: { heading: string; draft: ProjectNoteDraft | undefined; onDraft: (draft: ProjectNoteDraft) => void; onSave: () => void; onClose: () => void }) {
+export function NoteEditor(props: { heading: string; draft: ProjectNoteDraft | undefined; notice?: string; onDraft: (draft: ProjectNoteDraft) => void; onSave: () => void; onClose: () => void }) {
   const theme = useTheme();
   const draft = props.draft;
   const input = [styles.input, { color: theme.foreground, backgroundColor: theme.screen, borderColor: theme.border }];
@@ -56,8 +57,38 @@ export function NoteEditor(props: { heading: string; draft: ProjectNoteDraft | u
         autoFocus
         accessibilityLabel="Note"
       />
+      {props.notice ? <Text style={[styles.hint, styles.notice, { color: theme.muted }]}>{props.notice}</Text> : null}
       <SheetRow label="Save" tone={empty ? "muted" : "primary"} onPress={() => !empty && props.onSave()} />
       <SheetRow label="Cancel" tone="muted" onPress={props.onClose} />
+    </Sheet>
+  );
+}
+
+/** A change that waits for review: why, the person's whole words, and the note as it is now, with the choices. */
+export function ReviewSheet(props: { conflict: MemoryConflict | undefined; choices: MemoryConflictChoice[]; onChoose: (choice: MemoryConflictChoice) => void; onClose: () => void }) {
+  const theme = useTheme();
+  const { conflict } = props;
+  const label = [styles.label, { color: theme.muted }];
+  const body = [styles.body, { color: theme.foreground }];
+  return (
+    <Sheet visible={!!conflict} onClose={props.onClose}>
+      <SheetTitle>{conflict ? conflictLabel(conflict) : ""}</SheetTitle>
+      <ScrollView style={styles.review}>
+        <Text style={label}>Your change</Text>
+        <Text style={body} selectable>
+          {conflict?.draft ? `${conflict.draft.title}\n\n${conflict.draft.body}` : "A delete"}
+        </Text>
+        {conflict?.current ? (
+          <>
+            <Text style={[label, styles.gap]}>The note now</Text>
+            <Text style={body} selectable>{`${conflict.current.title}\n\n${conflict.current.body}`}</Text>
+          </>
+        ) : null}
+      </ScrollView>
+      {props.choices.map((choice) => (
+        <SheetRow key={choice} label={CHOICE_LABELS[choice]} tone={choice === "discard" ? "danger" : "primary"} onPress={() => props.onChoose(choice)} />
+      ))}
+      <SheetRow label="Later" tone="muted" onPress={props.onClose} />
     </Sheet>
   );
 }
@@ -66,6 +97,10 @@ const styles = StyleSheet.create({
   read: { maxHeight: 320, marginHorizontal: 20 },
   body: { ...text.base, fontFamily: font.regular },
   hint: { ...text.xs, fontFamily: font.regular, marginTop: 8 },
+  notice: { marginHorizontal: 20, marginBottom: 8 },
+  review: { maxHeight: 420, marginHorizontal: 20 },
+  label: { ...text.xs, fontFamily: font.regular, marginBottom: 4 },
+  gap: { marginTop: 16 },
   input: { ...text.base, fontFamily: font.regular, borderRadius: 14, borderWidth: 1, marginHorizontal: 16, paddingHorizontal: 14, paddingVertical: 12 },
   title: { marginBottom: 8 },
   text: { minHeight: 120, maxHeight: 240, textAlignVertical: "top" },

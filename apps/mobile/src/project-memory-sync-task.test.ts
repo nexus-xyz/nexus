@@ -27,6 +27,7 @@ vi.mock("expo-sqlite/kv-store", () => {
 vi.mock("./development", () => ({ DEVELOPMENT_GATEWAY: undefined }));
 
 const { syncProject, runSerial } = await import("./project-memory-sync-task");
+const { startSync } = await import("./project-memory-scope");
 const { loadMemory, memoryKey, saveMemory } = await import("./project-memory-store");
 const { projectMemoryOn } = await import("./project-memory-flag");
 
@@ -166,6 +167,58 @@ describe("a project's sync", () => {
   });
 });
 
+describe("the spec rows, on the phone's sync", () => {
+  const words = (body: string) => ({ title: "Mine", body, tags: [] });
+  const pulled = (cursor: string): MemoryAnswer<MemoryPull> => ({ ok: true, value: { events: [], cursor, generation: 1 } });
+
+  it("Mobile edits offline while Desktop deletes: the note goes, and the words wait in review", async () => {
+    const offline = enqueueEdit(synced([note("n", 3)]), { opId: "op1", noteId: "n" }, words("my words"), { revision: 3, generation: 1 }, NOW);
+    const { client } = fakeClient({ state: [memoryState()], pull: [pulled("c2")], send: [{ kind: "settle", outcome: { kind: "refused", reason: "deleted", deletedAt: 4 } }] });
+    const run = io(client, offline);
+    expect(await syncProject(run.io)).toBe("synced");
+    expect(run.state.notes.n).toBeUndefined();
+    expect(visibleNotes(run.state)).toEqual([]);
+    expect(run.state.conflicts).toMatchObject([{ noteId: "n", reason: "deleted", draft: { body: "my words" } }]);
+  });
+
+  it("a lost answer: the next sync sends the same op, and its replay lands once", async () => {
+    const queued = enqueueEdit(synced([note("n", 3)]), { opId: "op1", noteId: "n" }, words("my words"), { revision: 3, generation: 1 }, NOW);
+    const { client, calls } = fakeClient({
+      state: [memoryState(), memoryState()],
+      pull: [pulled("c2"), pulled("c3")],
+      send: [{ kind: "scope", scope: "retry" }, { kind: "settle", outcome: { kind: "landed", revision: 4 } }],
+    });
+    const run = io(client, queued);
+    expect(await syncProject(run.io)).toBe("retry");
+    expect(run.state.outbox).toMatchObject([{ opId: "op1", attempted: true }]);
+    expect(await syncProject(run.io)).toBe("synced");
+    expect(calls.filter((call) => call.startsWith("send"))).toEqual(["send:op1", "send:op1"]);
+    expect(run.state.outbox).toEqual([]);
+    expect(visibleNotes(run.state)).toMatchObject([{ id: "n", body: "my words", revision: 4 }]);
+  });
+
+  it("a retention reset: an expired cursor installs the snapshot and its catch-up together", async () => {
+    const catchUp: MemoryAnswer<MemoryReset> = { ok: true, value: { generation: 1, canWrite: true, notes: [note("kept", 5)], cursor: "s1", changes: [{ kind: "upsert", note: note("moved", 2) }], changesCursor: "s2" } };
+    const { client, calls } = fakeClient({ state: [memoryState(), memoryState()], pull: [{ ok: false, scope: "reset" }], reset: [catchUp] });
+    const run = io(client, synced([note("kept", 2), note("stale", 1)]));
+    expect(await syncProject(run.io)).toBe("synced");
+    expect(calls).toEqual(["state", "pull", "state", "reset"]);
+    expect(Object.keys(run.state.notes).sort()).toEqual(["kept", "moved"]);
+    expect(run.state.cursor).toBe("s2");
+  });
+
+  it("access revoked: the notes go from the phone, and the person's change is held", async () => {
+    const waiting = enqueueEdit(synced([note("a", 1, "secret")]), { opId: "e", noteId: "a" }, words("mine"), { revision: 1, generation: 1 }, NOW);
+    const { client } = fakeClient({ state: [memoryState()], pull: [{ ok: false, scope: "forget" }] });
+    const run = io(client, waiting);
+    expect(await syncProject(run.io)).toBe("forgotten");
+    expect(run.state.notes).toEqual({});
+    expect(JSON.stringify(run.state)).not.toContain("secret");
+    expect(run.state.outbox).toMatchObject([{ opId: "e", body: "mine" }]);
+    expect(visibleNotes(run.state)).toEqual([]);
+  });
+});
+
 describe("upgrade", () => {
   beforeEach(() => disk.clear());
 
@@ -185,11 +238,13 @@ describe("upgrade", () => {
     expect(loadMemory(key)).toEqual(emptyMemoryState());
     saveMemory(key, emptyMemoryState());
     expect(new Map(disk)).toEqual(before);
-    // Turning project memory on uploads nothing: the first sync reads the project's notes and sends no write.
+    // Turning project memory on uploads nothing: the first sync the view starts (`startSync`, as `useProjectMemory` does)
+    // reads the project's notes, sends no write, and leaves every other key as it was.
     const { client, calls } = fakeClient({ state: [memoryState()], reset: [resetOf([note("shared", 1)])] });
-    const run = io(client, emptyMemoryState());
-    expect(await syncProject(run.io)).toBe("synced");
+    expect(await startSync(key, "prj_1", client, () => undefined)).toBe("synced");
     expect(calls).toEqual(["state", "reset"]);
-    expect(run.state.outbox).toEqual([]);
+    expect(loadMemory(key).outbox).toEqual([]);
+    expect(Object.keys(loadMemory(key).notes)).toEqual(["shared"]);
+    for (const [stored, value] of before) expect(disk.get(stored)).toBe(value);
   });
 });
