@@ -69,10 +69,11 @@ export async function readReply(response: Response): Promise<MemoryReply> {
  * - `off`: memory is not on here (the flag, or projects off): hide it, keep the copy and the outbox;
  * - `forget`: the person may no longer read this project: forget its notes, hold the outbox;
  * - `paused`: memory is switched off, archived, or not ready: keep everything, send nothing;
+ * - `purged`: a 410 for a purge: forget the notes now (`forgetPurged`), then read a fresh snapshot;
  * - `reset`: the cursor or page no longer works: read a fresh snapshot;
  * - `retry`: no usable answer (the network, a 5xx, an uncoded answer): try again later with the same keys.
  */
-export type MemoryScope = "off" | "forget" | "paused" | "reset" | "retry";
+export type MemoryScope = "off" | "forget" | "paused" | "purged" | "reset" | "retry";
 
 export function scopeOf(reply: MemoryReply): MemoryScope | undefined {
   const { status, code } = reply;
@@ -80,7 +81,7 @@ export function scopeOf(reply: MemoryReply): MemoryScope | undefined {
   if ((status === 404 && code === "not_found") || (status === 405 && code === "method_not_allowed")) return "off";
   if (code === "project_not_found" || code === "memory_read_forbidden" || code === "memory_project_scope") return "forget";
   if (code === "project_memory_off" || code === "project_archived" || code === "project_memory_unavailable") return "paused";
-  if (status === 410) return "reset";
+  if (status === 410) return reply.details.reason === "purged" ? "purged" : "reset";
   // An answer without a code is no answer from the memory routes: a proxy, an outage, or a cut connection.
   if (status >= 500 || status === 408 || status === 429 || code === "idempotency_in_progress" || !code) return "retry";
   return undefined;
