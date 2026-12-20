@@ -115,7 +115,8 @@ pub fn update(account: Option<String>, links: Vec<Link>, current_client: fn() ->
     cx.set_global(syncs);
 }
 
-/// The person signed out: every sync stops, and every cache on this computer is removed with its unsent changes.
+/// The person signed out: every sync stops, and every cache on this computer is removed with its unsent changes and
+/// any copy set aside at a layout upgrade.
 /// The app has one sign-in, so a cache any earlier account or organization left behind goes too.
 pub fn sign_out(cx: &mut App) {
     let mut syncs = std::mem::take(cx.default_global::<Syncs>());
@@ -147,7 +148,16 @@ fn remove_all(root: &Path) -> std::io::Result<()> {
                 ProjectCache::remove(&path)?;
             }
         }
-        // A folder that still holds a set-aside file stays; the file is never deleted.
+        // A copy set aside at a layout upgrade holds this account's notes too, so it leaves with them (D120).
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().contains(".pre-v1-"))
+            {
+                std::fs::remove_file(&path)?;
+            }
+        }
         let _ = std::fs::remove_dir(&dir);
     }
     Ok(())
@@ -280,7 +290,12 @@ mod tests {
         for path in &caches {
             ProjectCache::open(path).expect("open");
         }
+        let mut aside = caches[0].as_os_str().to_owned();
+        aside.push(".pre-v1-1700000000");
+        std::fs::write(&aside, b"old layout").expect("set aside");
         remove_all(tmp.path()).expect("remove");
         assert!(caches.iter().all(|path| !path.exists()));
+        assert!(!Path::new(&aside).exists());
+        assert!(!ProjectCache::account_dir(tmp.path(), "gw|person|org-a").exists());
     }
 }

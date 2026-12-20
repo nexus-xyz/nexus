@@ -114,11 +114,7 @@ pub fn start(
         loop {
             let (status, instance) = match client_for(current_client, &target) {
                 Some(client) => {
-                    let gateway = Fenced {
-                        client: client.clone(),
-                        current_client,
-                        credential: target.credential.clone(),
-                    };
+                    let gateway = Fenced::new(client.clone(), current_client, target.credential.clone());
                     let pass = crate::runtime::runtime().spawn_boxed(once(gateway, target.clone()));
                     Running::hold(&held.pass, pass.abort_handle());
                     let (status, instance) = pass.await.unwrap_or((Status::Retry, None));
@@ -160,11 +156,7 @@ pub fn confirm_removal(target: Target, current_client: fn() -> Option<Client>) {
     let Some(client) = client_for(current_client, &target) else {
         return;
     };
-    let gateway = Fenced {
-        client,
-        current_client,
-        credential: target.credential.clone(),
-    };
+    let gateway = Fenced::new(client, current_client, target.credential.clone());
     crate::runtime::runtime().spawn_boxed(async move {
         let Ok(Some(mut cache)) = ProjectCache::open_existing(&target.cache) else {
             return;
@@ -187,25 +179,35 @@ fn restored(path: &std::path::Path) -> Option<String> {
 
 /// The client, refusing each request once the app's client is another sign-in: a pass that began before a switch
 /// sends nothing after it.
-struct Fenced {
-    client: Client,
-    current_client: fn() -> Option<Client>,
+struct Fenced<G> {
+    inner: G,
+    /// The app's sign-in now ([`credential`]), None when signed out.
+    current: Box<dyn Fn() -> Option<String> + Send + Sync>,
     credential: String,
 }
 
-impl Gateway for Fenced {
+impl Fenced<Client> {
+    fn new(client: Client, current_client: fn() -> Option<Client>, credential: String) -> Self {
+        Fenced {
+            inner: client,
+            current: Box::new(move || current_client().map(|client| self::credential(&client))),
+            credential,
+        }
+    }
+}
+
+impl<G: Gateway> Gateway for Fenced<G> {
     fn call(&self, call: Call) -> BoxFuture<'_, Result<Reply, String>> {
-        let current = (self.current_client)().map(|client| credential(&client));
-        if current.as_deref() != Some(self.credential.as_str()) {
+        if (self.current)().as_deref() != Some(self.credential.as_str()) {
             return Box::pin(async { Err("the sign-in changed".to_owned()) });
         }
-        Gateway::call(&self.client, call)
+        Gateway::call(&self.inner, call)
     }
 }
 
 /// One pass on a freshly opened cache, so a removed or replaced file is followed at once. A synced pass also gives
 /// the cache's instance, which binds the sessions launched on it.
-async fn once(gateway: Fenced, target: Target) -> (Status, Option<String>) {
+async fn once(gateway: Fenced<Client>, target: Target) -> (Status, Option<String>) {
     let mut cache = match ProjectCache::open(&target.cache) {
         Ok(cache) => cache,
         Err(error) => {
@@ -287,6 +289,10 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use futures::executor::block_on;
+
+    use super::super::Verb;
+    use super::super::fake_gateway::{Fake, PROJECT};
     use super::*;
 
     #[test]
@@ -294,6 +300,53 @@ mod tests {
         assert_eq!(next_wait(Status::Retry, 1), Duration::from_secs(5));
         assert_eq!(next_wait(Status::Retry, 3), Duration::from_secs(20));
         assert_eq!(next_wait(Status::Retry, 40), MOST);
+    }
+
+    /// Judge item 1: a pass that began under one sign-in sends nothing once the app is signed in otherwise, or out.
+    #[test]
+    fn a_fenced_gateway_sends_nothing_once_the_sign_in_changes() {
+        let signed_in = Arc::new(Mutex::new(Some("alice".to_owned())));
+        let now = signed_in.clone();
+        let fenced = Fenced {
+            inner: Fake::new(),
+            current: Box::new(move || now.lock().expect("sign-in").clone()),
+            credential: "alice".into(),
+        };
+        let call = || Call {
+            verb: Verb::Get,
+            path: nexus_client::project_memory::memory(PROJECT),
+            headers: Vec::new(),
+            body: None,
+        };
+        assert!(block_on(fenced.call(call())).is_ok());
+        *signed_in.lock().expect("sign-in") = Some("bob".into());
+        assert!(block_on(fenced.call(call())).is_err());
+        *signed_in.lock().expect("sign-in") = None;
+        assert!(block_on(fenced.call(call())).is_err());
+        assert_eq!(fenced.inner.calls.lock().expect("calls").len(), 1);
+    }
+
+    /// Judge item 5: after a restart, a cache that finished a sync is ready at once; a first sync, or a cache whose
+    /// access was taken away, is not.
+    #[test]
+    fn only_a_cache_that_finished_a_sync_is_ready_at_start() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let path = ProjectCache::path(tmp.path(), "gw|person|org", PROJECT);
+        assert_eq!(restored(&path), None);
+        let mut cache = ProjectCache::open(&path).expect("open");
+        assert_eq!(restored(&path), None);
+        let gateway = Fake::new();
+        let pass = |cache: &mut ProjectCache| block_on(sync_once(cache, &gateway, PROJECT, now)).expect("pass");
+        assert_eq!(pass(&mut cache), Status::Synced);
+        let instance = cache.instance().expect("instance");
+        assert!(instance.is_some());
+        assert_eq!(restored(&path), instance);
+        gateway.with(|state| {
+            state.read = false;
+            state.write = false;
+        });
+        assert_eq!(pass(&mut cache), Status::NoAccess);
+        assert_eq!(restored(&path), None);
     }
 
     #[test]
