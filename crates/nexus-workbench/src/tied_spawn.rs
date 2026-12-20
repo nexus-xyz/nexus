@@ -38,7 +38,7 @@ pub(crate) fn spawn_protected<T: Send + 'static>(
 }
 
 /// Start the prepared command directly. macOS has no parent-death signal.
-/// Before enabling custom ACP, mark each run so the startup sweep can end orphaned peers.
+/// The run mark lets the startup sweep end orphaned peers.
 #[cfg(target_os = "macos")]
 pub(crate) fn spawn_protected<T>(
     spec: &Spawn,
