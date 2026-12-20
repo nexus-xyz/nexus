@@ -244,6 +244,8 @@ pub struct Session {
 
 impl Session {
     /// Set a deadline for a call on a store pinned to an enable generation. An in-progress filesystem operation can finish.
+    /// A session with local memory off touches no local note, so its store needs no pin: it carries the deadline and
+    /// the write guard to the project's notes.
     pub fn call_bounded(
         &self,
         name: &str,
@@ -251,7 +253,7 @@ impl Session {
         budget: std::time::Duration,
         admit_write: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
     ) -> Result<Value, String> {
-        if self.store.generation.is_none() {
+        if self.store.generation.is_none() && self.sharing != Sharing::Off {
             return Err("Bounded memory calls require a pinned enable generation.".into());
         }
         let mut scoped = self.clone();

@@ -58,6 +58,9 @@ pub(crate) struct Access {
     run: Arc<Run>,
     stopping: watch::Receiver<bool>,
     store: Option<Store>,
+    /// The person's store, unpinned: it carries the call's deadline and write guard to the project's notes while
+    /// local memory is off.
+    base: Option<Store>,
     project: MemoryProject,
     /// The synced project's memory as it stood when the run started (`project_memory_launch.rs`).
     project_memory: Option<tools::ProjectMemory>,
@@ -84,6 +87,7 @@ impl Access {
         let project_id = run.project_id(history)?;
         let project_memory = crate::project_memory_launch::current(&project_id).and_then(|launch| launch.memory());
         let project = MemoryProject::resolve(history, project_id, &spawn.cwd, &config)?;
+        let base = config.memory.clone();
         let store = config.memory.and_then(|store| {
             let generation = store.enable_generation().ok().flatten()?;
             store
@@ -102,6 +106,7 @@ impl Access {
             run,
             stopping,
             store,
+            base,
             project,
             project_memory,
             source,
@@ -182,18 +187,24 @@ impl Access {
     }
 
     fn call_memory(&self, sharing: Result<nexus_agent_memory::Sharing>, name: &str, args: &Value) -> Result<Value> {
-        let store = self
-            .store
-            .as_ref()
-            .filter(|store| matches!(store.enabled(), Ok(true)))
-            .ok_or(MEMORY_UNAVAILABLE)?;
+        let local = self.store.as_ref().filter(|store| matches!(store.enabled(), Ok(true)));
+        // Project memory doesn't follow the person's local switch: with local memory off, the tools reach only the
+        // project's notes, as the MCP server's do (`tools::Session::from_mcp_env`).
+        let (store, sharing) = match (local, &self.project_memory) {
+            (Some(store), _) => (store.clone(), sharing?),
+            (None, Some(_)) => (
+                self.base.clone().ok_or(MEMORY_UNAVAILABLE)?,
+                nexus_agent_memory::Sharing::Off,
+            ),
+            (None, None) => return Err(MEMORY_UNAVAILABLE.into()),
+        };
         let stopping = self.stopping.clone();
         let approval = self.approval.clone();
         tools::Session {
-            store: store.clone(),
+            store,
             repository: self.project.repository.clone(),
             source: self.source.clone(),
-            sharing: sharing?,
+            sharing,
             copy: false,
             project: self.project_memory.clone(),
         }
