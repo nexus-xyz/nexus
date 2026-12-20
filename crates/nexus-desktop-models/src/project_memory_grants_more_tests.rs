@@ -72,7 +72,7 @@ fn add_offers_nothing_while_the_bots_are_read_and_the_grants_are_not(cx: &mut Te
     assert!(!f.can_add(cx));
     assert!(f.addable(cx).is_empty(), "no bot is offered before the grants");
     // An add sent anyway sends nothing: bot_a reads already, and a PUT would overwrite it.
-    f.set_grant("bot_a", true, cx);
+    f.add_grant("bot_a", cx);
     assert_eq!(f.gateway.count(Verb::Put, &grant("bot_a")), 0);
     f.answer(Verb::Get, &grants(), rows(), cx);
     assert!(f.can_add(cx));
@@ -89,7 +89,7 @@ fn add_offers_nothing_while_a_write_reads_the_grants_again(cx: &mut TestAppConte
     assert!(f.gateway.waits(Verb::Get, &grants()), "the refresh is on its way");
     assert!(!f.can_add(cx));
     assert!(f.addable(cx).is_empty());
-    f.set_grant("bot_b", false, cx);
+    f.add_grant("bot_b", cx);
     assert_eq!(f.gateway.count(Verb::Put, &grant("bot_b")), 0);
     f.answer(Verb::Get, &grants(), rows(), cx);
     assert_eq!(f.addable(cx), ["bot_b"]);
@@ -243,7 +243,16 @@ fn a_write_answer_with_an_older_write_number_is_ignored(cx: &mut TestAppContext)
     let write = f.write_number("bot_a", cx);
     for answer in [Ok(json!({ "botId": "bot_a" })), refused(500, "internal")] {
         f.mode.update(cx, |mode, cx| {
-            mode.grant_written(PROJECT, "bot_a", epoch, write - 1, "Access wasn't changed.", answer, cx)
+            mode.grant_written(
+                PROJECT,
+                "bot_a",
+                epoch,
+                write - 1,
+                Some(true),
+                "Access wasn't changed.",
+                answer,
+                cx,
+            )
         });
         cx.run_until_parked();
         assert!(f.busy("bot_a", cx), "the newer write still saves");
@@ -264,7 +273,16 @@ fn a_write_answer_from_an_older_epoch_is_ignored(cx: &mut TestAppContext) {
     // The same write number, from before the demotion.
     f.mode.update(cx, |mode, cx| {
         let answer = Ok(json!({ "botId": "bot_a" }));
-        mode.grant_written(PROJECT, "bot_a", old, write, "Access wasn't changed.", answer, cx)
+        mode.grant_written(
+            PROJECT,
+            "bot_a",
+            old,
+            write,
+            Some(true),
+            "Access wasn't changed.",
+            answer,
+            cx,
+        )
     });
     cx.run_until_parked();
     assert!(f.busy("bot_a", cx));

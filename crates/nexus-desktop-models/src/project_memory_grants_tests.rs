@@ -228,6 +228,11 @@ impl Fixture {
         cx.run_until_parked();
     }
 
+    fn add_grant(&self, bot: &str, cx: &mut TestAppContext) {
+        self.mode.update(cx, |mode, cx| mode.add_grant(PROJECT, bot, cx));
+        cx.run_until_parked();
+    }
+
     fn remove_grant(&self, bot: &str, cx: &mut TestAppContext) {
         self.mode.update(cx, |mode, cx| mode.remove_grant(PROJECT, bot, cx));
         cx.run_until_parked();
@@ -274,7 +279,7 @@ fn a_member_never_reads_the_grants(cx: &mut TestAppContext) {
     assert!(!f.gateway.waits(Verb::Get, nexus_client::bots::BOTS));
     assert_eq!(f.rows(cx), None);
     // Nor can a member write one: nothing is sent.
-    f.set_grant("bot_b", false, cx);
+    f.add_grant("bot_b", cx);
     assert_eq!(f.gateway.count(Verb::Put, &grant("bot_b")), 0);
 }
 
@@ -333,7 +338,7 @@ fn a_put_sends_a_fresh_key_the_access_and_no_if_match_then_reads_again(cx: &mut 
 
     // Each write has its own key.
     f.answer(Verb::Get, &grants(), rows(), cx);
-    f.set_grant("bot_b", false, cx);
+    f.add_grant("bot_b", cx);
     let add = f.gateway.last();
     assert_eq!(add.body, Some(json!({ "read": true, "write": false })));
     assert_ne!(add.key, put.key);
@@ -422,7 +427,7 @@ fn a_failed_write_says_why_on_its_row_and_leaves_it_usable(cx: &mut TestAppConte
     assert_eq!(f.gateway.count(Verb::Put, &grant("bot_a")), 2);
     assert_eq!(f.line("bot_a", cx), None);
     // A refused add says the bot wasn't added.
-    f.set_grant("bot_b", false, cx);
+    f.add_grant("bot_b", cx);
     f.answer(Verb::Put, &grant("bot_b"), refused(404, "bot_not_found"), cx);
     assert!(
         f.line("bot_b", cx)
@@ -594,3 +599,7 @@ fn a_write_from_before_a_demotion_cannot_free_a_newer_write(cx: &mut TestAppCont
 /// called directly.
 #[path = "project_memory_grants_more_tests.rs"]
 mod more;
+
+/// Add bot's own action, and a write whose outcome is unknown checking the list.
+#[path = "project_memory_grants_add_tests.rs"]
+mod add;

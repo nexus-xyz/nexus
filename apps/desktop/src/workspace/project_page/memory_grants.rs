@@ -80,6 +80,16 @@ impl ProjectPage {
         cx.notify();
     }
 
+    /// Add bot's pick: read access for `bot`, only if it still has no grant (`ProjectsMode::add_grant`). The picker
+    /// closes either way.
+    fn add_grant(&mut self, bot: String, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(id) = self.gateway_id().map(str::to_string) {
+            self.mode.update(cx, |mode, cx| mode.add_grant(&id, &bot, cx));
+        }
+        cx.notify();
+    }
+
     /// Open or close Add bot; opening reads the organization's bots again, unless a read is already out.
     fn toggle_add_bot(&mut self, cx: &mut Context<Self>) {
         if self.menu != Some(Menu::AddBot)
@@ -401,7 +411,7 @@ impl ProjectPage {
                 div().id(("project-memory-bot-pick", ix)).child(
                     super::super::sidebar::menu_row("project-memory-bot-pick", Lucide::Bot, bot.name.clone(), palette)
                         .debug_selector(move || format!("project-memory-bot-pick-{ix}"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_grant(id.clone(), false, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.add_grant(id.clone(), cx))),
                 ),
             );
         }

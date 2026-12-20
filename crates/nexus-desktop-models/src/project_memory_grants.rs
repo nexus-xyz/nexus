@@ -16,6 +16,7 @@ use gpui_kit::{Context, Task};
 use nexus_client::project_memory::{BotGrant, MemoryState, read_grants};
 use serde_json::Value;
 
+use super::project_memory_grant_writes::Check;
 use super::project_parts::read_error;
 use super::projects_mode::ProjectsMode;
 
@@ -47,8 +48,10 @@ pub struct MemoryGrants {
     pub(super) writes: HashMap<String, (u64, Task<()>)>,
     /// The number the next write takes.
     pub(super) next_write: u64,
-    /// Why a row's last write did not save, by bot id.
+    /// Why a row's last write did not save, or that it is being checked, by bot id.
     pub lines: HashMap<String, String>,
+    /// The writes whose outcome is unknown, by bot id, until a grants read settles them.
+    pub(super) checks: HashMap<String, Check>,
 }
 
 impl MemoryGrants {
@@ -223,14 +226,19 @@ impl ProjectsMode {
                 grants.rows = Some(read_grants(&value));
                 grants.unavailable = false;
                 grants.error = None;
+                grants.settle_checks();
             }
             Err(nexus_client::Error::Core(core)) if core.status == 404 || core.status == 405 => {
                 grants.rows = None;
                 grants.unavailable = true;
                 grants.error = None;
+                grants.checks.clear();
             }
             Err(nexus_client::Error::Core(core)) if core.status == 403 => self.demote_memory(id),
-            Err(error) => grants.error = Some(read_error(&error)),
+            Err(error) => {
+                grants.error = Some(read_error(&error));
+                grants.checks_unread();
+            }
         }
         cx.notify();
     }
@@ -289,6 +297,7 @@ impl ProjectsMode {
         grants.read = None;
         grants.writes.clear();
         grants.lines.clear();
+        grants.checks.clear();
         page.memory.task = None;
         if let Some(Some(state)) = &mut page.memory.value {
             state.access.admin = false;
