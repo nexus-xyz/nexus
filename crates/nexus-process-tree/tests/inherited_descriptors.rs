@@ -40,6 +40,8 @@ fn inherited_descriptors_close_on_exec() {
     assert!(inherited.contains(&extra.as_raw_fd()), "descriptors: {inherited:?}");
 
     let fds = list_fds(true);
-    // The open directory used by ls can appear as fd 3 in its own listing.
-    assert!(fds == [0, 1, 2] || fds == [0, 1, 2, 3], "descriptors: {fds:?}");
+    // ls can open descriptors below 10 while listing /dev/fd.
+    assert!(fds.starts_with(&[0, 1, 2]), "descriptors: {fds:?}");
+    assert!(!fds.contains(&extra.as_raw_fd()), "descriptors: {fds:?}");
+    assert!(fds.iter().all(|&fd| fd < 10), "descriptors: {fds:?}");
 }

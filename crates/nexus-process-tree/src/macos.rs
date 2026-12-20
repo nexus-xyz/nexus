@@ -6,25 +6,30 @@
 use std::ffi::c_int;
 use std::os::unix::process::CommandExt;
 
-/// Mark inherited descriptors from 3 up to the soft limit close-on-exec.
-/// The scan stops before descriptor 65,536, even if the limit is higher or unlimited.
+/// Mark inherited descriptors from 3 up to the hard limit close-on-exec.
+/// The scan can make about 65,000 fcntl calls per launch. Descriptors at or above 65,536 stay inheritable.
 /// A failure other than an unopened descriptor aborts the launch.
 pub fn close_inherited_on_exec(command: &mut std::process::Command) {
     const FD_SCAN_LIMIT: libc::rlim_t = 65_536;
 
-    // SAFETY: macOS getrlimit forwards to the kernel without allocation or locking. fcntl is
-    // async-signal-safe, and failure only reads errno. CLOEXEC keeps Rust's error pipe open until exec.
-    unsafe {
-        command.pre_exec(|| {
-            let mut limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: limit is a writable rlimit for getrlimit to fill.
+    let end = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+        // An fd already open when the soft limit drops can sit above that limit.
+        Ok(limit.rlim_max.max(limit.rlim_cur).min(FD_SCAN_LIMIT) as c_int)
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
+    };
 
-            let end = limit.rlim_cur.min(FD_SCAN_LIMIT) as c_int;
+    // SAFETY: fcntl is async-signal-safe. last_os_error and from_raw_os_error build code-only
+    // errors without allocating a message, and raw_os_error reads the code. CLOEXEC keeps
+    // Rust's error pipe open until exec.
+    unsafe {
+        command.pre_exec(move || {
+            let end = end.map_err(std::io::Error::from_raw_os_error)?;
             for fd in 3..end {
                 if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
                     let error = std::io::Error::last_os_error();
