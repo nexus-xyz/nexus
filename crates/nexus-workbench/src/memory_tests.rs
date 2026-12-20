@@ -102,7 +102,12 @@ fn recall_goes_to_the_host_and_reads_the_copy_when_the_host_has_no_answer() {
     assert!(remember.input_schema["properties"]["operationId"].is_object());
     // The host may answer from the project's shared memory: its scope and the revision an edit or delete names.
     let scopes = &remember.input_schema["properties"]["scope"]["enum"];
-    assert!(scopes.as_array().is_some_and(|scopes| scopes.contains(&json!("project"))), "{scopes}");
+    assert!(
+        scopes
+            .as_array()
+            .is_some_and(|scopes| scopes.contains(&json!("project"))),
+        "{scopes}"
+    );
     for name in ["edit", "forget"] {
         let tool = tools.iter().find(|tool| tool.name == name).expect("the tool");
         assert_eq!(tool.input_schema["properties"]["revision"]["type"], "integer", "{name}");

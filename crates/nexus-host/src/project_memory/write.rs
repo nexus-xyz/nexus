@@ -9,7 +9,7 @@ use nexus_client::project_memory::{Refusal, Written, read_written, refusal};
 use serde_json::{Value, json};
 
 use super::answers::{self, failed, unconfirmed};
-use super::operations::{Operations, Stage};
+use super::operations::{Operation, Operations, Stage};
 use super::ports::{Cache, Gateway, Sent};
 use super::request::{self, Seen, WriteRequest};
 use super::route::{self, State};
@@ -52,18 +52,36 @@ pub(crate) async fn write(
         if record.thread != call.thread {
             return Ok(answer(failed(answers::NOT_THIS_SESSION, project, json!({}))));
         }
+        if !same_change(&record, call) {
+            return Ok(answer(failed(answers::OTHER_CHANGE, project, json!({}))));
+        }
+        if record.stage == Stage::Void {
+            return Ok(answer(failed(answers::VOID, project, json!({}))));
+        }
+        // A pull first, even for a settled write: it checks this machine may still read, and learns the generation,
+        // so an answer from before a purge or a lost access is never given again.
+        let generation = match pulled(gateway, project, cache, operations).await? {
+            Ok(generation) => generation,
+            Err(moved) => {
+                let unanswered = match record.stage {
+                    Stage::Pending => unconfirmed(operation, project),
+                    _ => failed(answers::UNCHECKED, project, json!({ "retryable": true })),
+                };
+                return Ok(moved.unwrap_or(answer(unanswered)));
+            }
+        };
+        // The pull may have voided the record or cleared its text: read it again.
+        let Some(record) = operations.get(operation)? else {
+            return Ok(answer(failed(answers::GONE, project, json!({}))));
+        };
         return match (record.stage, record.request, record.answer) {
             (Stage::Void, ..) => Ok(answer(failed(answers::VOID, project, json!({})))),
             (Stage::Confirmed | Stage::Refused, _, Some(stored)) => Ok(answer(stored)),
+            // A write made for an older generation is never sent again.
+            (Stage::Pending, Some(_), _) if record.generation != generation => {
+                Ok(answer(failed(answers::VOID, project, json!({}))))
+            }
             (Stage::Pending, Some(request), _) => {
-                // Learn the current generation first: a write made for an older one is never sent again.
-                let generation = match pulled(gateway, project, cache, operations).await? {
-                    Ok(generation) => generation,
-                    Err(moved) => return Ok(moved.unwrap_or_else(|| answer(unconfirmed(operation, project)))),
-                };
-                if generation != record.generation {
-                    return Ok(answer(failed(answers::VOID, project, json!({}))));
-                }
                 send(gateway, cache, operations, call, operation, &request, true).await
             }
             // Its text went with a delete or a purge.
@@ -92,6 +110,17 @@ const REFUSED_NO_ID: &str = "This change has no operation id.";
 
 fn answer(value: Value) -> Wrote {
     Wrote::Answer(value)
+}
+
+/// A retry names the change its operation recorded: the same tool and the same arguments. A record whose text went
+/// cannot be compared; its answer then says only that the change is gone.
+fn same_change(record: &Operation, call: &Call<'_>) -> bool {
+    let tool = record
+        .request
+        .as_ref()
+        .is_none_or(|request| request::method_of(call.tool) == Some(request.method.as_str()));
+    let arguments = record.arguments.as_ref().is_none_or(|arguments| arguments == call.arguments);
+    tool && arguments
 }
 
 /// A pull before a write. `Ok(Err(Some(..)))`: the project moved; `Ok(Err(None))`: no answer. Every older record is
@@ -152,10 +181,10 @@ async fn send(
             Some(Written::Replayed(replay)) => {
                 json!({ "message": answers::SAVED, "id": replay.id, "revision": replay.revision })
             }
-            // Committed, but the answer does not say what: the note is in the next pull.
-            None => json!({ "message": answers::SAVED, "id": request.note }),
+            // A success the host cannot read proves nothing it can repeat: the retry gets Gateway's replay.
+            None => return Ok(answer(unconfirmed(operation, project))),
         };
-        return confirmed(gateway, cache, operations, operation, project, saved).await;
+        return confirmed(operations, operation, project, saved);
     }
     let settled = |message: &str| -> Result<Wrote, Failed> {
         let value = failed(message, project, json!({}));
@@ -163,18 +192,25 @@ async fn send(
         Ok(answer(value))
     };
     match route::state(reply.status, reply.code()) {
+        // A first send proves the change was not made. A retry's first send may have committed before memory went off.
+        State::Absent | State::Off if retry => return Ok(answer(failed(answers::UNKNOWN_NOW, project, json!({})))),
         State::Absent | State::Off => return settled(answers::OFF),
         State::Denied => return Ok(Wrote::Moved(State::Denied)),
         State::Synced | State::Unknown => {}
     }
-    match refusal(reply.status, &reply.body) {
+    let refused = refusal(reply.status, &reply.body);
+    if retry && !settles_a_retry(&refused) {
+        // Gateway checks access and the project before it replays: this refusal says nothing of the first send.
+        return Ok(answer(failed(answers::UNKNOWN_NOW, project, json!({}))));
+    }
+    match refused {
         // An earlier send of this create committed: the note's ID comes from the operation.
         Refusal::NoteExists {
             deleted: false,
             revision,
         } => {
             let saved = json!({ "message": answers::SAVED, "id": request.note, "revision": revision });
-            confirmed(gateway, cache, operations, operation, project, saved).await
+            confirmed(operations, operation, project, saved)
         }
         // A retry may meet its own earlier commit, deleted since: that settles nothing about this one.
         Refusal::NoteExists { deleted: true, .. } | Refusal::NoteDeleted { .. } | Refusal::NoteNotFound if retry => {
@@ -190,9 +226,8 @@ async fn send(
                 .unwrap_or(request.generation + 1);
             let newer = newer.max(request.generation + 1);
             operations.void_before(newer)?;
-            // The old generation's notes leave the cache now, even if the pull after it fails.
+            // The old generation's notes leave the cache now; the caller's next pull reads the new ones.
             cache.observe_generation(newer)?;
-            let _ = sync::pull(gateway, project, cache, operations).await;
             Ok(answer(failed(answers::RESET, project, json!({}))))
         }
         Refusal::WriteForbidden => settled(answers::READ_ONLY),
@@ -204,19 +239,22 @@ async fn send(
     }
 }
 
-/// Gateway committed the write: record its answer, then pull so the next recall shows it. The answer stands even when
-/// that pull fails.
-async fn confirmed(
-    gateway: &dyn Gateway,
-    cache: &mut dyn Cache,
-    operations: &Operations,
-    operation: &str,
-    project: &str,
-    saved: Value,
-) -> Result<Wrote, Failed> {
+/// The refusals that settle a retry: they speak of the note, or of the first send's own commit.
+fn settles_a_retry(refused: &Refusal) -> bool {
+    matches!(
+        refused,
+        Refusal::NoteExists { .. }
+            | Refusal::NoteDeleted { .. }
+            | Refusal::NoteNotFound
+            | Refusal::VersionMismatch { .. }
+            | Refusal::GenerationChanged { .. }
+    )
+}
+
+/// Gateway committed the write: record its answer. The caller pulls after it, so the next recall shows it.
+fn confirmed(operations: &Operations, operation: &str, project: &str, saved: Value) -> Result<Wrote, Failed> {
     let value = answers::done(saved, project);
     operations.settle(operation, Stage::Confirmed, &value)?;
-    let _ = sync::pull(gateway, project, cache, operations).await;
     Ok(answer(value))
 }
 

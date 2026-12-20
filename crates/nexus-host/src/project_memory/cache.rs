@@ -111,8 +111,12 @@ mod tests {
         assert!(cached::is_stale(&stale));
         assert_eq!(Cache::notes(&cache).expect("notes").len(), 1);
 
-        // A reset takes the text off the machine and fences out a pull that began before it.
+        // A reset takes the text off the machine and fences out a pull that began before it. The file keeps its
+        // instance, so a tool bound to it still binds.
+        let instance = cache.instance().expect("instance");
+        assert!(instance.is_some());
         Cache::reset(&mut cache).expect("reset");
+        assert_eq!(cache.instance().expect("instance"), instance);
         assert!(Cache::notes(&cache).expect("notes").is_empty());
         assert_eq!(Cache::cursor(&cache).expect("cursor"), None);
         let stale = Cache::apply_snapshot_then_changes(&mut cache, fence, &notes, &[], "c3").expect_err("fenced");

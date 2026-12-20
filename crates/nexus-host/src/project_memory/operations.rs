@@ -72,7 +72,8 @@ impl Operations {
         Self::with(Connection::open(path)?)
     }
 
-    #[cfg(test)]
+    /// Records that last only while the host runs: the host uses them when the file cannot open, so its calls stay on
+    /// the project's memory and never fall back to the legacy path.
     pub(crate) fn in_memory() -> rusqlite::Result<Self> {
         Self::with(Connection::open_in_memory()?)
     }
@@ -84,8 +85,10 @@ impl Operations {
     }
 
     fn with(db: Connection) -> rusqlite::Result<Self> {
+        // Cleared text is overwritten in the file, not only unlinked from the table, as in the project cache.
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS operations (
+            "PRAGMA secure_delete = ON;
+            CREATE TABLE IF NOT EXISTS operations (
                 id TEXT PRIMARY KEY,
                 thread TEXT NOT NULL,
                 note TEXT NOT NULL,

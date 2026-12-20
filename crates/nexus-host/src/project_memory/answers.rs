@@ -36,6 +36,11 @@ pub(crate) const REFUSED: &str =
     "Not saved: Nexus refused this change. Make it again without operationId if it is still needed.";
 pub(crate) const NOT_THIS_SESSION: &str =
     "That operationId belongs to another session. Leave it out to make a new change.";
+pub(crate) const OTHER_CHANGE: &str = "That operationId was used for another change. Leave it out to make a new change.";
+pub(crate) const UNCHECKED: &str =
+    "Could not reach Nexus to check this change's outcome. Try again in a moment with the same operationId.";
+pub(crate) const NOT_RECORDED: &str =
+    "This machine could not read its record of that operationId. Nothing was sent. Try again in a moment.";
 
 /// The scope every answer names.
 pub(crate) fn scope(project: &str) -> Value {

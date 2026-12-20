@@ -80,7 +80,10 @@ fn with_project_memory(name: &str, schema: &mut Value) {
             if let Some(scopes) = properties["scope"]["enum"].as_array_mut() {
                 scopes.push("project".into());
             }
-            let said = properties["scope"]["description"].as_str().unwrap_or_default().to_string();
+            let said = properties["scope"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             properties["scope"]["description"] = format!(
                 "{said} project: the project's shared memory in Nexus, when this machine's project has it on; there, every note takes this scope."
             )
@@ -160,7 +163,10 @@ fn read(reply: Result<String, String>) -> Option<Value> {
     match parsed(reply) {
         Ok(reply) if reply["result"].is_object() => Some(reply["result"].clone()),
         Ok(reply) if reply["error"].is_object() => None,
-        _ => Some(tool_result(&json!({"message": RECALL_UNREACHED, "retryable": true}), true)),
+        _ => Some(tool_result(
+            &json!({"message": RECALL_UNREACHED, "retryable": true}),
+            true,
+        )),
     }
 }
 

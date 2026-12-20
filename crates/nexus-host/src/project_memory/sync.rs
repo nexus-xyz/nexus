@@ -81,7 +81,9 @@ pub(crate) async fn pull(
     let fence = cache.fence()?;
     if let Some(cursor) = cache.cursor()? {
         let Some(caught_up) = changes_after(gateway, project, &cursor).await? else {
-            // A reset: the held notes may be ones Gateway purged, so they go now, before the snapshot is read.
+            // A reset: the held notes may be ones Gateway purged, so they go now, before the snapshot is read. So does
+            // every recorded write's text, first: a crash in between leaves less text, never more.
+            operations.purge_text()?;
             cache.reset()?;
             return snapshot(gateway, project, cache, operations).await;
         };

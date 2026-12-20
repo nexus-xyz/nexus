@@ -91,7 +91,9 @@ async fn a_project_without_synced_memory_keeps_todays_path_and_no_answer_never_t
             ok(json!({ "projectId": "prj_1", "enabled": false })),
             Some(Handled::Legacy),
         ),
-        // A proxy's bare 404, or no answer at all, settles nothing.
+        // A proxy's bare 404, a success that does not read, or no answer at all, settles nothing.
+        (ok(json!({ "projectId": "prj_1" })), None),
+        (ok(json!({ "enabled": true, "access": {} , "generation": 1 })), None),
         (
             Ok(crate::project_memory::ports::Reply {
                 status: 404,
@@ -118,6 +120,46 @@ async fn a_project_without_synced_memory_keeps_todays_path_and_no_answer_never_t
         }
         assert_eq!(gateway.called("write"), 0);
     }
+}
+
+#[tokio::test]
+async fn a_cache_that_did_not_open_keeps_a_synced_project_off_todays_path() {
+    for (state, legacy) in [(on(1), false), (ok(json!({ "projectId": "prj_1", "enabled": false })), true)] {
+        let gateway = Arc::new(FakeGateway::default());
+        let memory = ProjectMemory::new(
+            "prj_1",
+            Box::new(gateway.clone()),
+            Box::new(Unavailable),
+            Operations::in_memory().expect("open"),
+        );
+        FakeGateway::script(&gateway.state, [state]);
+        let handled = memory.call("t1", "remember", &json!({ "text": "x" }), 0).await;
+        if legacy {
+            assert_eq!(handled, Handled::Legacy);
+        } else {
+            assert_eq!(text(&handled)["retryable"], true);
+        }
+        assert_eq!(gateway.called("write"), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_out_of_time_answers_without_waiting_for_another_call() {
+    let (memory, _, _) = memory();
+    let busy = memory.held.lock().await;
+    let operation = uuid::Uuid::now_v7().to_string();
+    let answer = text(
+        &memory
+            .call("t1", "remember", &json!({ "text": "x", "operationId": operation }), 0)
+            .await,
+    );
+    assert_eq!(
+        (answer["operationId"].as_str(), answer["retryable"].as_bool()),
+        (Some(operation.as_str()), Some(true))
+    );
+    let recall = text(&memory.call("t1", "recall", &json!({}), 0).await);
+    assert_eq!(recall["message"], answers::UNREACHABLE);
+    drop(busy);
 }
 
 #[tokio::test]
@@ -167,6 +209,9 @@ async fn a_write_sent_to_gateway_is_never_sent_on_todays_path_after_memory_goes_
     // The retry finds memory off: it is answered here, not queued for the app.
     let retry = memory.call("t1", "remember", &arguments, now).await;
     assert_eq!(text(&retry)["message"], answers::UNKNOWN_NOW);
+    // Another session's retry of it is refused, not sent on today's path either.
+    let other = memory.call("t2", "remember", &arguments, now).await;
+    assert_eq!(text(&other)["message"], answers::NOT_THIS_SESSION);
     // A new change takes today's path.
     let new = json!({ "text": "y", "operationId": uuid::Uuid::now_v7().to_string() });
     assert_eq!(memory.call("t1", "remember", &new, now).await, Handled::Legacy);

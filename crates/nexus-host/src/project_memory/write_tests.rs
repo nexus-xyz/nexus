@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::project_memory::fakes::{FakeCache, FakeGateway, error, note, ok, refused, replayed, upsert};
+use crate::project_memory::fakes::{FakeCache, FakeGateway, error, note, ok, refused, replayed};
 
 const NOW: u64 = 1_797_000_000;
 
@@ -79,13 +79,6 @@ async fn a_save_is_acknowledged_only_after_gateway_commits_it() {
             "Deploys need the VPN",
         ))],
     );
-    // The pull after the commit shows the note to the next recall.
-    FakeGateway::script(
-        &gateway.changes,
-        [ok(
-            json!({ "changes": [upsert(note(&request.note, 1, "D", "Deploys need the VPN"))], "cursor": "c2", "hasMore": false, "generation": 1 }),
-        )],
-    );
     let answer = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
     assert_eq!(answer["message"], answers::SAVED);
     assert_eq!(
@@ -93,7 +86,89 @@ async fn a_save_is_acknowledged_only_after_gateway_commits_it() {
         (Some("project"), None)
     );
     assert_eq!(gateway.writes.lock().expect("writes").clone(), [request]);
-    assert_eq!(cache.texts(), ["Deploys need the VPN"]);
+}
+
+#[tokio::test]
+async fn a_success_the_host_cannot_read_is_not_claimed_as_saved() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Unreadable");
+    pulls(&gateway, 1, 1);
+    FakeGateway::script(&gateway.write, [ok(json!({ "unexpected": true }))]);
+    let answer = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(
+        (answer["retryable"].as_bool(), &answer["operationId"]),
+        (Some(true), &arguments["operationId"])
+    );
+    let record = operations
+        .get(arguments["operationId"].as_str().expect("id"))
+        .expect("read")
+        .expect("recorded");
+    assert_eq!(record.stage, Stage::Pending);
+}
+
+#[tokio::test]
+async fn a_retry_names_the_same_change_and_its_refusal_after_a_lost_answer_settles_nothing() {
+    for (refusal, message) in [
+        (error(409, "project_memory_off"), answers::UNKNOWN_NOW),
+        (error(403, "memory_write_forbidden"), answers::UNKNOWN_NOW),
+        (
+            refused(409, "note_exists", json!({ "revision": 1, "deleted": false })),
+            answers::SAVED,
+        ),
+    ] {
+        let (gateway, operations, mut cache) =
+            (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+        let arguments = remember("Lost answer");
+        pulls(&gateway, 1, 3);
+        FakeGateway::script(&gateway.write, [Err("connection reset".into()), refusal]);
+        text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+
+        // The same operationId with other words is another change: refused, and nothing is sent.
+        let mut other = arguments.clone();
+        other["text"] = json!("Other words");
+        let answer = text(&call(&gateway, &mut cache, &operations, "remember", &other).await);
+        assert_eq!(answer["message"], answers::OTHER_CHANGE);
+        assert_eq!(gateway.called("write"), 1);
+
+        // Memory went off, or writing was taken away, between the first send and the retry: the first send may
+        // have committed.
+        let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+        assert_eq!(retry["message"], message);
+    }
+}
+
+#[tokio::test]
+async fn a_settled_write_is_not_answered_again_once_access_is_gone() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Settled");
+    pulls(&gateway, 1, 1);
+    FakeGateway::script(&gateway.write, [ok(note("note_abcdefgh", 1, "S", "Settled"))]);
+    text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    FakeGateway::script(&gateway.changes, [error(403, "memory_read_forbidden")]);
+    assert_eq!(
+        call(&gateway, &mut cache, &operations, "remember", &arguments).await,
+        Wrote::Moved(State::Denied)
+    );
+}
+
+#[tokio::test]
+async fn a_reset_takes_every_recorded_text_before_the_snapshot_is_read() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Purged secret");
+    pulls(&gateway, 1, 1);
+    FakeGateway::script(&gateway.write, [Err("connection reset".into())]);
+    text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert!(!operations.texts().is_empty());
+
+    // The retry's pull meets a reset, and the snapshot after it gets no answer.
+    FakeGateway::script(
+        &gateway.changes,
+        [refused(410, "memory_reset_required", json!({ "reason": "purged" }))],
+    );
+    FakeGateway::script(&gateway.snapshot, [Err("timed out".into())]);
+    text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert!(operations.texts().is_empty());
+    assert_eq!(gateway.called("write"), 1);
 }
 
 #[tokio::test]
@@ -169,7 +244,7 @@ async fn a_reset_since_the_write_voids_it_and_it_is_never_sent_again() {
         &gateway.write,
         [refused(409, "memory_generation_changed", json!({ "generation": 2 }))],
     );
-    // The cache dropped its cursor with the old notes: the pull after the refusal reads a snapshot.
+    // The cache dropped its cursor with the old notes: the retry's pull reads a snapshot.
     FakeGateway::script(
         &gateway.snapshot,
         [ok(

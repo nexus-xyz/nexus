@@ -37,6 +37,16 @@ pub(crate) struct Seen {
 
 /// The request for tool `name` with `arguments`, on `project` at memory `generation`. `seen` is the cached note an
 /// edit names, at the revision it passes. `Err`: what the agent is told.
+/// The method tool `tool`'s writes use.
+pub(crate) fn method_of(tool: &str) -> Option<&'static str> {
+    match tool {
+        "remember" => Some("POST"),
+        "edit" => Some("PUT"),
+        "forget" => Some("DELETE"),
+        _ => None,
+    }
+}
+
 pub(crate) fn derive(
     name: &str,
     arguments: &Value,

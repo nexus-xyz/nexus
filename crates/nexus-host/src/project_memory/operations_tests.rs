@@ -96,6 +96,25 @@ fn a_new_generation_voids_older_writes_and_a_purge_keeps_only_metadata() {
 }
 
 #[test]
+fn cleared_text_leaves_the_file_on_disk() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let path = tmp.path().join("operations.sqlite");
+    let operations = Operations::open(&path).expect("open");
+    let (_, deleted) = recorded(&operations, "Deleted-note-marker", 1);
+    recorded(&operations, "Purged-note-marker", 1);
+    operations.forget_notes([deleted.note.as_str()]).expect("forgot");
+    operations.purge_text().expect("purged");
+    drop(operations);
+    let bytes = std::fs::read(&path).expect("the file");
+    for marker in ["Deleted-note-marker", "Purged-note-marker"] {
+        assert!(
+            !bytes.windows(marker.len()).any(|window| window == marker.as_bytes()),
+            "{marker} is still in the file"
+        );
+    }
+}
+
+#[test]
 fn records_go_after_the_retry_window() {
     let operations = Operations::in_memory().expect("open");
     let (id, _) = recorded(&operations, "x", 1);
