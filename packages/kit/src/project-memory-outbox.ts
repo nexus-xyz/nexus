@@ -26,6 +26,8 @@ import {
   type ProjectNote,
   type ProjectNoteDraft,
   type ProjectNoteEvent,
+  forgetNotes,
+  own,
 } from "./project-memory-sync";
 
 const draftOf = (op: MemoryOp): ProjectNoteDraft | undefined => (op.kind === "delete" ? undefined : { title: op.title, body: op.body, tags: op.tags });
@@ -33,7 +35,7 @@ const opsOf = (state: ProjectMemoryState, noteId: string) => state.outbox.filter
 /** Whether the person can queue a change, and the outbox may drain: the copy knows its generation, is not held, and may write. */
 export const canQueue = (state: ProjectMemoryState): state is ProjectMemoryState & { generation: number } => state.generation !== null && !state.held && state.canWrite;
 /** Whether note `id` is there to edit or delete: live, or landed and not yet in the feed, and not deleted. */
-const editable = (state: ProjectMemoryState, id: string) => state.gone[id] === undefined && (!!state.notes[id] || !!state.landed[id]);
+const editable = (state: ProjectMemoryState, id: string) => own(state.gone, id) === undefined && (!!own(state.notes, id) || !!own(state.landed, id));
 
 /** A new note, queued. `noteId` and `opId` are fresh ids the caller made (UUIDs). */
 export function enqueueCreate(state: ProjectMemoryState, ids: { opId: string; noteId: string }, draft: ProjectNoteDraft, now: number): ProjectMemoryState {
@@ -50,8 +52,9 @@ function toReview(state: ProjectMemoryState, id: string, noteId: string, reason:
  * Why a save made on `seen` cannot go as it is: the memory was purged since the view opened, or the note moved on (a
  * newer waiting op of the person's, or one that settled since). Undefined: it can go.
  */
-function staleSave(state: ProjectMemoryState & { generation: number }, noteId: string, seen: MemorySeen): MemoryConflictReason | undefined {
+function staleSave(state: ProjectMemoryState, noteId: string, seen: MemorySeen): MemoryConflictReason | undefined {
   if (seen.generation !== state.generation) return "purged";
+  if (state.held) return "forbidden";
   const last = opsOf(state, noteId).at(-1);
   if ((last?.opId ?? undefined) !== seen.pendingOp) return "changed";
   return undefined;
@@ -63,13 +66,16 @@ function staleSave(state: ProjectMemoryState & { generation: number }, noteId: s
  * note is not loaded or a delete of it waits.
  */
 export function enqueueEdit(state: ProjectMemoryState, ids: { opId: string; noteId: string }, draft: ProjectNoteDraft, seen: MemorySeen, now: number): ProjectMemoryState {
-  if (!canQueue(state)) return state;
+  // Words typed on a view that a purge or a hold has since taken away are kept in review, not dropped.
+  if (seen.generation === null) return state;
   const stale = staleSave(state, ids.noteId, seen);
   if (stale) return toReview(state, ids.opId, ids.noteId, stale, draft, now);
-  if (state.gone[ids.noteId] !== undefined) return toReview(state, ids.opId, ids.noteId, "deleted", draft, now);
+  if (!canQueue(state)) return state;
+  if (own(state.gone, ids.noteId) !== undefined) return toReview(state, ids.opId, ids.noteId, "deleted", draft, now);
   const last = opsOf(state, ids.noteId).at(-1);
   if (last?.kind === "delete" || (!last && !editable(state, ids.noteId))) return state;
-  if (last && !last.attempted) return { ...state, outbox: state.outbox.map((op) => (op === last ? { ...op, ...draft } : op)) };
+  // The merged op takes the new op's ID (it was never sent): an editor opened on the older words no longer matches it.
+  if (last && !last.attempted) return { ...state, outbox: state.outbox.map((op) => (op === last ? { ...op, ...draft, opId: ids.opId } : op)) };
   const base = last ? null : seen.revision;
   return { ...state, outbox: [...state.outbox, { kind: "edit", ...ids, base, generation: state.generation, ...draft, createdAt: now, attempted: false }] };
 }
@@ -98,7 +104,7 @@ export function expireOps(state: ProjectMemoryState, now: number): ProjectMemory
   for (const op of state.outbox) {
     if (now - op.createdAt <= MEMORY_OP_MAX_AGE_MS || !next.outbox.includes(op)) continue;
     // A tried create whose note is here landed: what waits behind it starts from its revision 1.
-    if (op.kind === "create" && op.attempted && next.notes[op.noteId]) next = dropAndAdvance(next, op, 1);
+    if (op.kind === "create" && op.attempted && own(next.notes, op.noteId)) next = dropAndAdvance(next, op, 1);
     else next = refuseNote(next, op.noteId, "expired", now);
   }
   return next;
@@ -154,9 +160,9 @@ export function applyReset(state: ProjectMemoryState, reset: MemoryReset, now: n
   const generation = applyGeneration(state, reset.generation, now);
   const caughtUp = applyChanges(replaceWithSnapshot(generation, reset.notes, reset.cursor, now), reset.changes, reset.changesCursor, now);
   // A replay's words stay only while the caught-up note is older than them; a note gone by now takes them with it.
-  const landed = Object.fromEntries(Object.entries(caughtUp.landed).filter(([id, entry]) => (caughtUp.notes[id]?.revision ?? Infinity) < entry.revision));
+  const landed = Object.fromEntries(Object.entries(caughtUp.landed).filter(([id, entry]) => (own(caughtUp.notes, id)?.revision ?? Infinity) < entry.revision));
   // Review shows the note as it is now, or nothing when it is no longer there.
-  const conflicts = caughtUp.conflicts.map((c) => (c.current && caughtUp.notes[c.noteId] ? { ...c, current: caughtUp.notes[c.noteId]! } : withoutCurrent(c)));
+  const conflicts = caughtUp.conflicts.map((c) => (c.current && own(caughtUp.notes, c.noteId) ? { ...c, current: own(caughtUp.notes, c.noteId)! } : withoutCurrent(c)));
   let next: ProjectMemoryState = { ...caughtUp, landed, conflicts, held: false, canWrite: reset.canWrite };
   if (!reset.canWrite) {
     // Read only now: the held changes wait in review, never sent.
@@ -187,7 +193,7 @@ export function settleOp(state: ProjectMemoryState, opId: string, outcome: Memor
   if (outcome.kind === "landed") {
     // Not a canonical note: the feed brings the note at this revision, with its provenance and times.
     const words = draftOf(op);
-    const landed = words && state.gone[op.noteId] === undefined ? { ...state.landed, [op.noteId]: { ...words, revision: outcome.revision } } : state.landed;
+    const landed = words && own(state.gone, op.noteId) === undefined ? { ...state.landed, [op.noteId]: { ...words, revision: outcome.revision } } : state.landed;
     return dropAndAdvance({ ...state, landed }, op, outcome.revision);
   }
   if (outcome.kind === "deleted") {
@@ -198,9 +204,11 @@ export function settleOp(state: ProjectMemoryState, opId: string, outcome: Memor
   if (outcome.current) next = applyEvent(next, { kind: "upsert", note: outcome.current });
   if (outcome.deletedAt !== undefined) next = applyEvent(next, { kind: "delete", id: op.noteId, revision: outcome.deletedAt });
   if (outcome.reason === "purged") {
-    // The generation moved under this op: no op made under it, or before, may be sent. The next pull learns the new one.
+    // The generation moved under this op: no op made under it, or before, may be sent. The notes of that generation are
+    // gone too, and nothing queues or shows until a reset (the next pull) brings the new generation.
     const stale = [...new Set(next.outbox.filter((entry) => entry.generation <= op.generation).map((entry) => entry.noteId))];
-    return stale.reduce<ProjectMemoryState>((acc, noteId) => refuseNote(acc, noteId, "purged", now), next);
+    const voided = stale.reduce<ProjectMemoryState>((acc, noteId) => refuseNote(acc, noteId, "purged", now), next);
+    return { ...forgetNotes(voided), generation: null };
   }
   if (outcome.reason !== "forbidden") return refuseNote(next, op.noteId, outcome.reason, now, outcome.current);
   // No write of this person's can land here now: every waiting change goes to review, and the view turns read-only.
@@ -248,7 +256,7 @@ export function reconcileOutbox(state: ProjectMemoryState, now: number): Project
   let next = state;
   for (const noteId of [...new Set(state.outbox.map((op) => op.noteId))]) {
     const first = opsOf(next, noteId)[0];
-    if (first?.kind === "create" && first.attempted && next.notes[noteId]) next = dropAndAdvance(next, first, 1);
+    if (first?.kind === "create" && first.attempted && own(next.notes, noteId)) next = dropAndAdvance(next, first, 1);
   }
   return expireOps(next, now);
 }

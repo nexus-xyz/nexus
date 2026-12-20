@@ -206,9 +206,9 @@ describe("outbox", () => {
     let state = withNotes(note("a", 1));
     state = enqueueEdit(state, { opId: "e1", noteId: "a" }, draft("one"), at(1), NOW);
     state = enqueueEdit(state, { opId: "e2", noteId: "a" }, draft("two"), at(1, "e1"), NOW);
-    expect(state.outbox).toMatchObject([{ opId: "e1", body: "two", base: 1 }]);
+    expect(state.outbox).toMatchObject([{ opId: "e2", body: "two", base: 1 }]);
     const unsent = enqueueDelete(enqueueCreate(state, { opId: "c", noteId: "n" }, draft("x"), NOW), { opId: "d", noteId: "n" }, at(0, "c"), NOW);
-    expect(unsent.outbox.map((op) => op.opId)).toEqual(["e1"]);
+    expect(unsent.outbox.map((op) => op.opId)).toEqual(["e2"]);
   });
 
   it("queues nothing before the first snapshot, and nothing for a note it does not have", () => {
@@ -250,6 +250,16 @@ describe("an editor opened on an older view", () => {
     expect(stale.conflicts).toMatchObject([{ id: "e2", reason: "changed", draft: { body: "older" } }]);
     expect(enqueueDelete(first, { opId: "d", noteId: "a" }, at(1), NOW).outbox).toMatchObject([{ opId: "e1" }]);
   });
+
+  it("keeps the newer of two saves made on the same waiting change", () => {
+    const queued = enqueueEdit(withNotes(note("a", 1)), { opId: "e1", noteId: "a" }, draft("first"), at(1), NOW);
+    // Two editors open on e1's words; the first saves, then the second.
+    const one = enqueueEdit(queued, { opId: "e2", noteId: "a" }, draft("editor one"), at(1, "e1"), NOW);
+    const two = enqueueEdit(one, { opId: "e3", noteId: "a" }, draft("editor two"), at(1, "e1"), NOW);
+    expect(two.outbox).toMatchObject([{ opId: "e2", body: "editor one" }]);
+    expect(two.conflicts).toMatchObject([{ id: "e3", reason: "changed", draft: { body: "editor two" } }]);
+    expect(enqueueDelete(one, { opId: "d", noteId: "a" }, at(1, "e1"), NOW).outbox).toMatchObject([{ opId: "e2" }]);
+  });
 });
 
 describe("words that left the feed", () => {
@@ -276,6 +286,39 @@ describe("read only after access comes back", () => {
     expect(back.conflicts).toMatchObject([{ noteId: "a", reason: "forbidden", draft: { body: "mine" } }]);
     expect(conflictChoices(back, back.conflicts[0]!)).toEqual(["discard"]);
     expect(enqueueCreate(back, { opId: "c", noteId: "c" }, draft("x"), NOW).outbox).toEqual([]);
+  });
+});
+
+describe("a write refused for a purge, then a reset that fails", () => {
+  it("shows no old note and queues nothing until a reset brings the new generation", () => {
+    let state = markAttempted(enqueueEdit(withNotes(note("a", 1), note("b", 1)), { opId: "e", noteId: "a" }, draft("mine"), at(1), NOW), "e");
+    state = settleOp(state, "e", { kind: "refused", reason: "purged" }, NOW);
+    // The pull after the refusal fails: this state stays.
+    expect(visibleNotes(state)).toEqual([]);
+    expect(needsSnapshot(state, NOW)).toBe(true);
+    expect(nextOp(state, NOW).op).toBeUndefined();
+    expect(enqueueCreate(state, { opId: "c", noteId: "c" }, draft("x"), NOW).outbox).toEqual([]);
+    // An editor still open on "b" keeps its words in review.
+    const late = enqueueEdit(state, { opId: "e2", noteId: "b" }, draft("late"), at(1), NOW);
+    expect(late.outbox).toEqual([]);
+    expect(late.conflicts.map((c) => [c.noteId, c.reason])).toEqual([["a", "purged"], ["b", "purged"]]);
+    const back = applyReset(late, reset([note("x", 1)], { generation: 2 }), NOW);
+    expect(visibleNotes(back).map((row) => row.id)).toEqual(["x"]);
+  });
+});
+
+describe("note IDs that name object properties", () => {
+  it("keeps them through snapshot, feed, deletion and reload", () => {
+    const ids = ["constructor", "__proto__", "toString"];
+    let state = applyReset(start(), reset(ids.map((id) => note(id, 1))), NOW);
+    state = JSON.parse(JSON.stringify(state)) as ProjectMemoryState;
+    expect(visibleNotes(state).map((row) => row.id).sort()).toEqual([...ids].sort());
+    state = applyChanges(state, [{ kind: "upsert", note: note("constructor", 2, "new") }, { kind: "delete", id: "__proto__", revision: 2 }], "c2", NOW);
+    state = JSON.parse(JSON.stringify(state)) as ProjectMemoryState;
+    expect(visibleNotes(state).map((row) => [row.id, row.revision]).sort()).toEqual([["constructor", 2], ["toString", 1]]);
+    expect(applyChanges(state, [{ kind: "upsert", note: note("__proto__", 3) }], "c3", NOW).notes).not.toHaveProperty("__proto__", expect.anything());
+    expect(Object.getPrototypeOf(state.notes)).toBe(Object.prototype);
+    expect(enqueueEdit(state, { opId: "e", noteId: "valueOf" }, draft("x"), at(1), NOW).outbox).toEqual([]);
   });
 });
 

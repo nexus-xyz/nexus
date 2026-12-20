@@ -112,6 +112,17 @@ export const MEMORY_OFFLINE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
  */
 export const MEMORY_OP_MAX_AGE_MS = 29 * 24 * 60 * 60 * 1000;
 
+/**
+ * Note `id` of a record keyed by note ID, only when the record holds it itself: a Gateway note ID such as `constructor`
+ * or `__proto__` must never read what every object inherits.
+ */
+export const own = <T>(record: Readonly<Record<string, T>>, id: string): T | undefined => (Object.prototype.hasOwnProperty.call(record, id) ? record[id] : undefined);
+
+/** Sets note `id` of a record as its own key, whatever the ID (`record[id] = …` with `__proto__` would set the prototype). */
+const put = <T>(record: Record<string, T>, id: string, value: T): void => {
+  Object.defineProperty(record, id, { value, enumerable: true, writable: true, configurable: true });
+};
+
 export const emptyMemoryState = (): ProjectMemoryState => ({ v: 1, generation: null, cursor: null, syncedAt: null, notes: {}, gone: {}, outbox: [], conflicts: [], canWrite: true, held: false, landed: {} });
 
 /** Whether the copy must start from a snapshot: it never read one, or it was away longer than Gateway remembers. */
@@ -121,7 +132,7 @@ export function needsSnapshot(state: ProjectMemoryState, now: number): boolean {
 
 /** The newest revision the copy knows of note `id`, live or deleted; 0 when it knows none. */
 export function knownRevision(state: Pick<ProjectMemoryState, "notes" | "gone">, id: string): number {
-  return Math.max(state.notes[id]?.revision ?? 0, state.gone[id] ?? 0);
+  return Math.max(own(state.notes, id)?.revision ?? 0, own(state.gone, id) ?? 0);
 }
 
 /**
@@ -131,17 +142,17 @@ export function knownRevision(state: Pick<ProjectMemoryState, "notes" | "gone">,
 export function applyEvent(state: ProjectMemoryState, event: ProjectNoteEvent): ProjectMemoryState {
   const id = event.kind === "upsert" ? event.note.id : event.id;
   const revision = event.kind === "upsert" ? event.note.revision : event.revision;
-  if (revision <= knownRevision(state, id) || (event.kind === "upsert" && state.gone[id] !== undefined)) return state;
+  if (revision <= knownRevision(state, id) || (event.kind === "upsert" && own(state.gone, id) !== undefined)) return state;
   const notes = { ...state.notes };
   const gone = { ...state.gone };
   const landed = { ...state.landed };
-  if ((landed[id]?.revision ?? Infinity) <= revision) delete landed[id];
+  if ((own(landed, id)?.revision ?? Infinity) <= revision) delete landed[id];
   let conflicts = state.conflicts;
-  if (event.kind === "upsert") notes[id] = event.note;
+  if (event.kind === "upsert") put(notes, id, event.note);
   else {
     delete notes[id];
     delete landed[id];
-    gone[id] = revision;
+    put(gone, id, revision);
     // A deleted note's text goes from review too: the person's own draft stays.
     if (conflicts.some((c) => c.noteId === id && c.current)) conflicts = conflicts.map((c) => (c.noteId === id ? withoutCurrent(c) : c));
   }
@@ -161,7 +172,7 @@ export function applyChanges(state: ProjectMemoryState, events: readonly Project
  */
 export function replaceWithSnapshot(state: ProjectMemoryState, notes: readonly ProjectNote[], cursor: string, now: number): ProjectMemoryState {
   const fresh: Record<string, ProjectNote> = {};
-  for (const note of notes) if (state.gone[note.id] === undefined) fresh[note.id] = note;
+  for (const note of notes) if (own(state.gone, note.id) === undefined) put(fresh, note.id, note);
   return { ...state, notes: fresh, cursor, syncedAt: now };
 }
 
@@ -205,12 +216,12 @@ export function visibleNotes(state: ProjectMemoryState): ProjectNoteRow[] {
     seen.add(note.id);
     const op = latest.get(note.id);
     if (op?.kind === "delete") continue;
-    const landed = state.landed[note.id];
+    const landed = own(state.landed, note.id);
     const shown = landed && landed.revision > note.revision ? { ...note, ...landed } : note;
     rows.push(op ? { ...shown, title: op.title, body: op.body, tags: op.tags, pending: true, pendingOp: op.opId } : { ...shown, pending: false });
   }
   for (const [id, landed] of Object.entries(state.landed)) {
-    if (seen.has(id) || state.gone[id] !== undefined || latest.get(id)?.kind === "delete") continue;
+    if (seen.has(id) || own(state.gone, id) !== undefined || latest.get(id)?.kind === "delete") continue;
     seen.add(id);
     const op = latest.get(id);
     const words = op && op.kind !== "delete" ? { title: op.title, body: op.body, tags: op.tags } : landed;
@@ -218,7 +229,7 @@ export function visibleNotes(state: ProjectMemoryState): ProjectNoteRow[] {
   }
   for (const op of latest.values()) {
     // A deleted note's ID never shows again: words refused for it live in review only.
-    if (op.kind === "delete" || seen.has(op.noteId) || state.gone[op.noteId] !== undefined) continue;
+    if (op.kind === "delete" || seen.has(op.noteId) || own(state.gone, op.noteId) !== undefined) continue;
     // A create not answered yet; an edit of a note the copy no longer has stays in the outbox until it is refused.
     if (op.kind === "create") rows.push({ id: op.noteId, title: op.title, body: op.body, tags: op.tags, revision: 0, updatedAt: new Date(op.createdAt).toISOString(), pending: true, pendingOp: op.opId });
   }
