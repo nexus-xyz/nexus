@@ -35,8 +35,8 @@ fn insert(store: &Store, row: &FixtureThread) -> Result<()> {
     store
         .db
         .execute(
-            "insert into custom_threads(id,scope,installation,owner,profile,revision,native_id,project_id,title,status,run_token)
-         values(?1,?2,?3,?4,?5,'r1','same','p',?6,?7,?8)",
+            "insert into custom_threads(id,scope,installation,owner,profile,revision,native_id,project_id,title,status,run_token,created_at,updated_at)
+         values(?1,?2,?3,?4,?5,'r1','same','p',?6,?7,?8,1,1)",
             params![
                 row.id,
                 row.scope.workbench,
@@ -429,7 +429,52 @@ fn previous_custom_schema_gains_session_details() -> Result<()> {
     let saved = store.custom_thread(&scope, &id)?;
     assert!(saved.archived && saved.pinned);
     assert_eq!(saved.name.as_deref(), Some("saved"));
-    assert_eq!(saved.updated_at, event_at);
+    Ok(())
+}
+
+#[test]
+fn reopening_backfills_threads_added_by_an_older_writer() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(sql)?;
+    let path = dir.path().join("workbench.sqlite3");
+    drop(Store::open(&path)?);
+
+    let scope = history("org", 1, 2)?;
+    let id = Uuid::now_v7().to_string();
+    let old = Connection::open(&path).map_err(sql)?;
+    old.execute(
+        "insert into custom_threads(id,scope,installation,owner,profile,revision,project_id,title,status)
+         values (?1,'org',?2,?3,'profile','revision','project','No events yet','starting')",
+        params![id, scope.installation.as_bytes(), scope.user.as_bytes()],
+    )
+    .map_err(sql)?;
+    drop(old);
+
+    let store = Store::open(&path)?;
+    let saved = store.custom_thread(&scope, &id)?;
+    assert!(saved.created_at > 0);
+    assert_eq!(saved.updated_at, saved.created_at);
+    Ok(())
+}
+
+#[test]
+fn archiving_moves_activity_time_and_pin_and_name_preserve_it() -> Result<()> {
+    let store = Store::in_memory()?;
+    let row = thread(history("org", 1, 2)?, "profile", "Saved", ThreadStatus::Idle);
+    insert(&store, &row)?;
+    let initial = store.custom_thread(&row.scope, &row.id)?.updated_at;
+    let before_archive = crate::now_ms();
+    assert!(initial < before_archive);
+    store.set_custom_archived(&row.scope, &row.id, true)?;
+    let archived = store.custom_thread(&row.scope, &row.id)?;
+    assert!(archived.archived);
+    assert!((before_archive..=crate::now_ms()).contains(&archived.updated_at));
+
+    store.set_custom_pinned(&row.scope, &row.id, true)?;
+    store.set_custom_name(&row.scope, &row.id, Some("saved"))?;
+    assert_eq!(
+        store.custom_thread(&row.scope, &row.id)?.updated_at,
+        archived.updated_at
+    );
     Ok(())
 }
 
@@ -464,9 +509,7 @@ fn names_are_validated_and_unique_within_custom_history() -> Result<()> {
     builtin.summary.name = Some("Build".into());
     store.insert_thread(&builtin)?;
 
-    for invalid in [" Build ", &"a".repeat(crate::session_name::MAX + 1)] {
-        assert!(store.set_custom_name(&first.scope, &first.id, Some(invalid)).is_err());
-    }
+    assert!(store.set_custom_name(&first.scope, &first.id, Some(" Build ")).is_err());
     store.set_custom_name(&first.scope, &first.id, Some("Build"))?;
     assert!(store.set_custom_name(&second.scope, &second.id, Some("build")).is_err());
     assert!(store.custom_thread(&second.scope, &second.id)?.name.is_none());

@@ -641,6 +641,7 @@ mod unix {
         assert!(history.fail_start(&resumed).is_err());
         Ok(())
     }
+
     #[tokio::test]
     async fn session_details_require_the_trusted_history_owner() -> Result<()> {
         let dir = tempfile::tempdir().map_err(crate::store::sql)?;

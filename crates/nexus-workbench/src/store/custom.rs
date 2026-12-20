@@ -59,14 +59,29 @@ fn schema_state(db: &Connection) -> Result<(bool, bool, bool)> {
 }
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
-    if schema_state(db)? == (false, true, true) {
+    let current = (false, true, true);
+    if schema_state(db)? == current
+        && !db
+            .query_row(
+                "select exists(select 1 from custom_threads where created_at=0)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(sql)?
+    {
         return Ok(());
     }
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(sql)?;
-    let (requires_native_id, has_run_tokens, has_details) = schema_state(&tx)?;
-    if !requires_native_id && has_run_tokens && has_details {
-        return Ok(());
+    let state = schema_state(&tx)?;
+    if state != current {
+        migrate_schema(&tx, state.0)?;
     }
+    // Older writers can still insert threads using the column defaults.
+    backfill_timestamps(&tx)?;
+    tx.commit().map_err(sql)
+}
+
+fn migrate_schema(tx: &Transaction<'_>, requires_native_id: bool) -> Result<()> {
     if requires_native_id {
         tx.execute_batch("alter table custom_threads rename to custom_threads_previous;")
             .map_err(sql)?;
@@ -102,21 +117,18 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             }
         }
     }
-    if !has_details || requires_native_id {
-        backfill_timestamps(&tx)?;
-    }
     tx.execute_batch(
         "create unique index if not exists custom_threads_name on custom_threads(lower(name)) where name is not null;",
     )
-    .map_err(sql)?;
-    tx.commit().map_err(sql)
+    .map_err(sql)
 }
 
 fn backfill_timestamps(db: &Connection) -> Result<()> {
     let mut statement = db
         .prepare(
             "select id, min(at), max(at) from custom_threads
-             left join custom_events on thread_id=id and typeof(at)='integer' group by id",
+             left join custom_events on thread_id=id and typeof(at)='integer'
+             where created_at=0 group by id",
         )
         .map_err(sql)?;
     let rows = statement
@@ -131,7 +143,7 @@ fn backfill_timestamps(db: &Connection) -> Result<()> {
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sql)?;
     let mut update = db
-        .prepare("update custom_threads set created_at=?2, updated_at=?3 where id=?1")
+        .prepare("update custom_threads set created_at=?2, updated_at=max(updated_at,?2,?3) where id=?1")
         .map_err(sql)?;
     for (id, first, last) in rows {
         // The session ID records creation even for a thread with no events.
@@ -146,7 +158,7 @@ fn backfill_timestamps(db: &Connection) -> Result<()> {
             .or(first)
             .unwrap_or_default();
         update
-            .execute(params![id, created, last.unwrap_or(created).max(created)])
+            .execute(params![id, created, last.unwrap_or(created)])
             .map_err(sql)?;
     }
     Ok(())
@@ -383,7 +395,19 @@ impl Store {
     }
 
     pub(crate) fn set_custom_archived(&self, scope: &HistoryScope, id: &str, archived: bool) -> Result<()> {
-        self.set_custom_detail(scope, id, "archived", archived)
+        let (workbench, installation, owner, id) = scope.params(id);
+        let changed = self
+            .db
+            .execute(
+                "update custom_threads set archived=?5, updated_at=max(updated_at,?6)
+                 where scope=?1 and installation=?2 and owner=?3 and id=?4",
+                params![workbench, installation, owner, id, archived, crate::now_ms()],
+            )
+            .map_err(sql)?;
+        if changed != 1 {
+            return Err("Unknown custom session.".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn set_custom_pinned(&self, scope: &HistoryScope, id: &str, pinned: bool) -> Result<()> {

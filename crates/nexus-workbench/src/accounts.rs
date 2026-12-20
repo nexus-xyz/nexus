@@ -339,8 +339,7 @@ pub(crate) fn missing_login(agent: SessionAgent, dir: &Path) -> bool {
 /// A new account of `agent` in `root`, sharing what `home` (the agent's own folder) has. It is signed out until the
 /// agent's login runs with its folder.
 pub fn add(root: &Path, agent: SessionAgent, home: &Path) -> Result<String> {
-    // Built-in agents without account folders still get an empty directory.
-    if harness(agent).accounts().is_none() && agent == SessionAgent::Acp {
+    if !harness(agent).creates_account_dirs() {
         return Err("Account folders are unavailable for this agent.".into());
     }
     let id = format!("a_{}", crate::now_ms());

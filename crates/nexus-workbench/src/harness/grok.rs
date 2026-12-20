@@ -385,6 +385,10 @@ impl Harness for Grok {
         None
     }
 
+    fn creates_account_dirs(&self) -> bool {
+        true
+    }
+
     fn plan_payer(&self) -> Option<&'static str> {
         Some(self.entry().identity.plan)
     }

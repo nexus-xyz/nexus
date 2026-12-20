@@ -102,7 +102,6 @@ impl Harness for Nexus {
         id.to_string()
     }
 
-    /// Nexus's own agent asks the workbench, which answers in Auto and Full access. Its asks are Nexus's own tools'.
     fn reads_model_catalog(&self) -> bool {
         true
     }
@@ -111,6 +110,7 @@ impl Harness for Nexus {
         true
     }
 
+    /// Nexus's own agent asks the workbench, which answers in Auto and Full access. Its asks are Nexus's own tools'.
     fn answers_asks(&self) -> bool {
         true
     }
@@ -215,6 +215,10 @@ impl Harness for Nexus {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

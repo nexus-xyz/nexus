@@ -210,6 +210,10 @@ impl Harness for Acp {
         None
     }
 
+    fn creates_account_dirs(&self) -> bool {
+        false
+    }
+
     fn plan_payer(&self) -> Option<&'static str> {
         None
     }

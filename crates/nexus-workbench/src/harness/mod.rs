@@ -378,6 +378,8 @@ pub trait Harness: Sync {
     fn instructions(&self) -> Instructions;
     /// Extra subscription accounts and how they rotate.
     fn accounts(&self) -> Option<AccountFolders>;
+    /// Whether account creation may make a directory, including an empty one for built-in agents without sharing.
+    fn creates_account_dirs(&self) -> bool;
     /// The plan payer name shown in the composer.
     fn plan_payer(&self) -> Option<&'static str>;
     /// The cursor this agent can use to rewind its native conversation.
