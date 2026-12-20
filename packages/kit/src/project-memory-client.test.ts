@@ -122,10 +122,29 @@ describe("answers the copy cannot keep", () => {
       ],
       [`GET ${P}`]: [{ status: 200, body: { enabled: true, generation: "2" } }],
       [`POST ${P}/notes`]: [{ status: 201, body: { id: "n1" } }],
+      // A replay whose revision is not a whole number.
+      [`PUT ${P}/notes/n1`]: [{ status: 200, body: { id: "n1", projectId: "prj_1", revision: 2.5, deleted: false, replayed: true } }],
     });
     for (let i = 0; i < 3; i++) expect(await memory.pull("prj_1", "c")).toEqual({ ok: false, scope: "retry" });
+    expect(await memory.send("prj_1", edit)).toEqual({ kind: "scope", scope: "retry" });
     expect(await memory.state("prj_1")).toEqual({ ok: false, scope: "retry" });
     expect(await memory.send("prj_1", create)).toEqual({ kind: "scope", scope: "retry" });
+  });
+});
+
+describe("a snapshot the copy cannot install", () => {
+  const ready: Reply = { status: 200, body: { enabled: true, memberWrite: false, generation: 2, version: 1, access: { read: true, write: true, admin: false } } };
+  it("refuses a page with no explicit end, and pages that name different heads", async () => {
+    const { memory } = gateway({
+      [`GET ${P}`]: [ready, ready],
+      [`GET ${P}/snapshot?limit=200`]: [
+        { status: 200, body: { notes: [wire("a", 1)], generation: 2, cursor: "H" } },
+        { status: 200, body: { notes: [wire("a", 1)], generation: 2, cursor: "H", nextPageToken: "p2" } },
+      ],
+      [`GET ${P}/snapshot?limit=200&pageToken=p2`]: [{ status: 200, body: { notes: [wire("b", 1)], generation: 2, cursor: "H2", nextPageToken: null } }],
+    });
+    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry" });
+    expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "retry" });
   });
 });
 
