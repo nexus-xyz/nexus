@@ -288,7 +288,7 @@ impl History<'_> {
         let (scope, id, token) = (run.scope.clone(), run.id.clone(), run.token);
         // The reply reached the peer. Commit it against that claim even if the owner withdrew.
         // SQLite can wait for another writer. Keep that wait off the actor's async worker.
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let seq = wb
                 .store()
                 .append_custom(&scope, &id, token, crate::now_ms(), &event, status)?;

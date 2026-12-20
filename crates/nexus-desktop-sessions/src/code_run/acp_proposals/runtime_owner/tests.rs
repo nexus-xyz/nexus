@@ -116,7 +116,7 @@ impl Fixture {
                 self.wb.request_stop_local_acp();
             })
             .expect("replace the account");
-        tokio::spawn(adapter.clone().transition(self.wb.clone(), epoch))
+        nexus_task::spawn(adapter.clone().transition(self.wb.clone(), epoch))
     }
 
     fn admitted(&self) -> Admitted {
@@ -287,7 +287,7 @@ async fn panicking_callbacks_do_not_skip_the_next_account_drain() {
     assert!(result.is_err());
 
     let host = fixture.host.clone();
-    let panic = tokio::task::spawn_blocking(move || {
+    let panic = nexus_task::spawn_blocking(move || {
         host.local_acp_owner(|_, _| -> () { panic!("synthetic launch callback panic") })
     })
     .await

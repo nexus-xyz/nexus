@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use nexus_task::SpawnBoxed;
 #[cfg(all(test, target_os = "linux"))]
 use nexus_workbench::acp_profile::{Profile, ProfileId, Profiles};
 use nexus_workbench::{
@@ -81,7 +82,7 @@ impl Adapter {
         #[cfg(all(test, target_os = "linux"))]
         self.runtime_owner.draining.notify_one();
         let adapter = self.clone();
-        tokio::task::spawn_blocking(move || adapter.runtime_owner.wait_for_admissions())
+        nexus_task::spawn_blocking(move || adapter.runtime_owner.wait_for_admissions())
             .await
             .map_err(|_| UNAVAILABLE)?;
         wb.drain_local_acp().await;
@@ -106,7 +107,7 @@ impl Adapter {
             .is_ok_and(|control| control.account_at(epoch).is_ok())
         {
             let adapter = self.clone();
-            tokio::task::spawn_blocking(move || {
+            nexus_task::spawn_blocking(move || {
                 let result = adapter.activate(&wb, epoch);
                 if let Err(error) = &result
                     && adapter
@@ -201,7 +202,7 @@ impl Adapter {
         let epoch = self.admission(installation)?.epoch;
         let adapter = self.clone();
         let result = runtime
-            .spawn_blocking(move || {
+            .spawn_blocking_boxed(move || {
                 let installation = adapter.checked_installation()?;
                 let _profiles = adapter.runtime_owner.profile_work.read().map_err(|_| LOCAL_ONLY)?;
                 let ready = adapter.require_epoch(epoch, installation)?;
@@ -256,7 +257,7 @@ impl CodeRunner {
             return;
         };
         let (wb, adapter) = (wb.clone(), adapter.clone());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             if let Err(error) = adapter.transition(wb, epoch).await {
                 log::debug!("local ACP account transition: {error}");
             }
