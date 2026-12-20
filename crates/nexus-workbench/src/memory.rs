@@ -112,16 +112,19 @@ fn local(session: &Session, name: &str, arguments: &Value) -> Value {
 /// What a `recall` answered from the machine's copy says about where its notes come from.
 pub const FROM_COPY: &str = "These notes come from this machine's copy of the person's notes. They are not a project's shared memory in Nexus, and they may be out of date.";
 
-/// `answer`, read from the copy, marked as such: `"source": "copy"` and [`FROM_COPY`].
+/// `answer`, read from the copy, marked as such: `"source": "copy"` and [`FROM_COPY`]. A list or a search (an object
+/// with `notes`) takes the mark beside its notes. A single note keeps its own fields, its `source` too, under `note`.
 fn from_copy(answer: Value) -> Value {
-    let mut marked = match answer {
-        Value::Object(found) => found,
-        notes => {
-            let mut wrapped = serde_json::Map::new();
-            wrapped.insert("notes".into(), notes);
-            wrapped
+    let mut marked = serde_json::Map::new();
+    match answer {
+        Value::Object(found) if found.contains_key("notes") => marked = found,
+        Value::Object(note) => {
+            marked.insert("note".into(), Value::Object(note));
         }
-    };
+        notes => {
+            marked.insert("notes".into(), notes);
+        }
+    }
     marked.insert("source".into(), "copy".into());
     marked.insert("notice".into(), FROM_COPY.into());
     Value::Object(marked)
