@@ -1753,7 +1753,14 @@ impl Workspace {
                     idle,
                     launch || self.org_scope.had_account(cx),
                 );
-                self.load_groups(&account.org);
+                // The organization drawn before this account read, from the account the window was last in.
+                let drawn = self
+                    .org_scope
+                    .projects_mode
+                    .read(cx)
+                    .scope()
+                    .map(|scope| crate::models::projects_mode::scope_org(scope).to_string());
+                self.load_groups(&account.org, drawn.as_deref());
                 if before.as_deref() != Some(account.org.as_str()) {
                     self.enter_org_accounts(&account.org, cx);
                 }

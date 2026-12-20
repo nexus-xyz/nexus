@@ -727,8 +727,18 @@ impl Workspace {
             None => (None, Vec::new()),
         };
         crate::services::project_memory::linked::update(account, memory, sign_in, cx);
-        // Links found before the runner held the store (the window was read-only then) are written once it does.
-        let runner = self.runner.clone();
+        let runner = self.runner.clone().map(|runner| runner as Rc<dyn LinkSink>);
+        self.send_links(changed, runner, cx);
+    }
+
+    /// Send the window's `changed` links to the store through `runner`. Links found before the runner held the store
+    /// (the window was read-only then) are written once it does: the next call with a runner sends them, once.
+    pub(super) fn send_links(
+        &mut self,
+        changed: Option<(String, Vec<crate::models::project_store::AutoLink>)>,
+        runner: Option<Rc<dyn LinkSink>>,
+        cx: &mut Context<Self>,
+    ) {
         let changed = self
             .org_scope
             .projects_mode
@@ -879,6 +889,17 @@ impl Workspace {
             _ => {}
         }
         hasher.finish()
+    }
+}
+
+/// Where the window's links go: the runner, which writes them to the store (`project_links`).
+pub(super) trait LinkSink {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>);
+}
+
+impl LinkSink for crate::code_run::CodeRunner {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>) {
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows);
     }
 }
 

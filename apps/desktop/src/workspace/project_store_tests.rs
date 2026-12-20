@@ -478,13 +478,14 @@ fn links_found_before_the_runner_are_written_once_it_holds_the_store(cx: &mut Te
         workspace.link_project_folders(cx);
         // A list read again finds the same links: nothing new, and they still wait.
         workspace.link_project_folders(cx);
-        let waiting = workspace
-            .org_scope
-            .projects_mode
-            .update(cx, |mode, _| mode.take_unwritten())
-            .expect("kept for the runner");
-        assert_eq!(waiting.0, scope("unwritten", "p1"));
-        let manual: Vec<_> = waiting
+        // The runner arrives (`adopt_runner` sends with it): the links are written, once.
+        let sink = std::rc::Rc::new(Sink::default());
+        workspace.send_links(None, Some(sink.clone()), cx);
+        workspace.send_links(None, Some(sink.clone()), cx);
+        let writes = sink.writes.borrow();
+        assert_eq!(writes.len(), 1, "written once");
+        assert_eq!(writes[0].0, scope("unwritten", "p1"));
+        let manual: Vec<_> = writes[0]
             .1
             .iter()
             .map(|link| {
@@ -496,12 +497,19 @@ fn links_found_before_the_runner_are_written_once_it_holds_the_store(cx: &mut Te
             })
             .collect();
         assert_eq!(manual, [("l-mine", "web", true)]);
-        let again = workspace
-            .org_scope
-            .projects_mode
-            .update(cx, |mode, _| mode.take_unwritten());
-        assert!(again.is_none(), "given once");
     });
+}
+
+/// The runner's side of the window's links, for a test.
+#[derive(Default)]
+struct Sink {
+    writes: std::cell::RefCell<Vec<(String, Vec<nexus_workbench::project_links::ProjectLink>)>>,
+}
+
+impl super::LinkSink for Sink {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>) {
+        self.writes.borrow_mut().push((scope, rows));
+    }
 }
 
 #[gpui_kit::test]
