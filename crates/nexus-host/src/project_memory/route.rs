@@ -31,16 +31,18 @@ impl State {
 }
 
 /// The error codes of a 404 that means "no such route", as Gateway answers an unknown path and as projects that are
-/// off for the organization answer. A memory route answers `project_not_found` for a project this caller can't see.
-const ABSENT_404: [&str; 1] = ["not_found"];
+/// off for the organization answer: `{"error":{"type":"not_found","code":"not_found",...}}`. A memory route answers
+/// `project_not_found` for a project this caller can't see.
+const ABSENT_404: &str = "not_found";
+/// The error code of the 405 the module route answers for the state route's path when no memory route is mounted.
+const ABSENT_405: &str = "method_not_allowed";
 
-/// The state route's answer, from its status and its error code.
+/// The state route's answer, from its status and its error code. Only Gateway's own bodies for a missing route count:
+/// a bare 404 or 405 (a proxy's, say) settles nothing.
 pub(crate) fn state(status: u16, code: Option<&str>) -> State {
     match (status, code) {
         (200, _) => State::Synced,
-        (405, _) => State::Absent,
-        (404, None) => State::Absent,
-        (404, Some(code)) if ABSENT_404.contains(&code) => State::Absent,
+        (405, Some(ABSENT_405)) | (404, Some(ABSENT_404)) => State::Absent,
         (409, Some("project_memory_off")) => State::Off,
         _ => denied(status, code).unwrap_or(State::Unknown),
     }
@@ -63,9 +65,11 @@ mod tests {
     #[test]
     fn only_a_missing_route_or_an_off_switch_takes_todays_path() {
         // An older Gateway, or its flag off: the module route's 405 and the unknown path's 404.
-        assert!(state(405, None).legacy());
+        assert!(state(405, Some("method_not_allowed")).legacy());
         assert!(state(404, Some("not_found")).legacy());
-        assert!(state(404, None).legacy());
+        // A bare 404 or 405, with no Gateway body, settles nothing.
+        assert_eq!(state(404, None), State::Unknown);
+        assert_eq!(state(405, None), State::Unknown);
         // The project's switch is off: today's path, and the cache goes.
         assert_eq!(state(409, Some("project_memory_off")), State::Off);
         assert!(State::Off.legacy() && State::Off.purges());
