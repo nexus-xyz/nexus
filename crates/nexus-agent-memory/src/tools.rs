@@ -190,7 +190,7 @@ pub fn definitions() -> [Value; 4] {
                     "text": {"type": "string"},
                     "version": {
                         "type": "string",
-                        "description": "For a project note: the version recall gave. If the note changed since, the edit waits for review instead of overwriting the change."
+                        "description": "Required for a project note (scope \"project\"): the version recall gave. If the note changed since, the edit waits for review instead of overwriting the change. Leave it out for your own notes."
                     }
                 },
                 "required": ["id", "text"]
@@ -204,13 +204,27 @@ pub fn definitions() -> [Value; 4] {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string"},
-                    "version": {"type": "string", "description": "For a project note: the version recall gave."}
+                    "version": {
+                        "type": "string",
+                        "description": "Required for a project note (scope \"project\"): the version recall gave. Leave it out for your own notes."
+                    }
                 },
                 "required": ["id"]
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true}
         }),
     ]
+}
+
+/// The arguments every `recall` checks first, whichever notes it reads.
+pub(crate) fn check_recall(id: Option<&str>, query: Option<&str>) -> Result<(), String> {
+    if id.is_some() && query.is_some() {
+        return Err("Use either an ID or a text query for recall.".into());
+    }
+    if query.is_some_and(|query| query.trim().is_empty()) {
+        return Err("Enter text to search shared memory.".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -455,12 +469,7 @@ impl Session {
     fn recall(&self, args: &Value) -> Result<Value, String> {
         let id = optional_string(args, "id")?;
         let query = optional_string(args, "query")?;
-        if id.is_some() && query.is_some() {
-            return Err("Use either an ID or a text query for recall.".into());
-        }
-        if query.is_some_and(|query| query.trim().is_empty()) {
-            return Err("Enter text to search shared memory.".into());
-        }
+        check_recall(id, query)?;
         let id = id
             .map(|id| Uuid::parse_str(id).map_err(|_| "Enter a shared memory entry ID."))
             .transpose()?;

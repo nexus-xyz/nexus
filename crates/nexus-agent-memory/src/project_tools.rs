@@ -28,6 +28,9 @@ pub const PROJECT_INSTANCE_ENV: &str = "NEXUS_MEMORY_PROJECT_INSTANCE";
 const NO_PROJECT: &str = "This session has no project memory. Save the note without a scope.";
 const UNAVAILABLE: &str = "Project memory isn't available in this session now. The person may have signed out, or lost access to the project.";
 const BAD_VERSION: &str = "That version is not one recall gave. Recall the note again.";
+const NEEDS_VERSION: &str = "This note is in the project's shared memory. Recall it first and pass its version, so you don't overwrite a newer change.";
+const NO_PROJECT_FOR_VERSION: &str =
+    "That version names a project note, and this session has no project memory. Nothing changed.";
 
 /// A session's synced project.
 #[derive(Clone, Debug)]
@@ -66,11 +69,12 @@ impl ProjectMemory {
         })
     }
 
-    /// The cache as it is now. None when the app removed it, never made it, or made another one since.
-    fn open(&self) -> Option<ProjectCache> {
+    /// The cache as it is now. None when the app removed it, never made it, or made another one since. Its writes
+    /// pass the same deadline and write admission as the session's local notes (`store`), inside their transaction.
+    fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
         let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
         let instance = cache.instance().ok().flatten()?;
-        (*self.bound == *instance).then_some(cache)
+        (*self.bound == *instance).then(|| cache.guarded(store.write_guard()))
     }
 
     fn saved(&self) -> String {
@@ -100,10 +104,16 @@ impl Session {
             Ok(scope) => scope,
             Err(error) => return Some(Err(error)),
         };
+        let mutation = matches!(name, "edit" | "forget");
+        let versioned = mutation && args.get("version").is_some_and(|version| !version.is_null());
         let Some(project) = &self.project else {
+            // A version names a project note: with no project here, it never reaches a local note of the same ID.
+            if versioned {
+                return Some(Err(NO_PROJECT_FOR_VERSION.into()));
+            }
             return (name == "remember" && scope == Some("project")).then(|| Err(NO_PROJECT.into()));
         };
-        let cache = project.open();
+        let cache = project.open(&self.store);
         match name {
             "remember" => {
                 let writable = cache.as_ref().and_then(|cache| cache.access().ok()) == Some(Access::Write);
@@ -122,20 +132,23 @@ impl Session {
                     Err(error) => return Some(Err(error)),
                 };
                 // A version names a project note: such a call never reaches the local notes, even when the note
-                // is gone. Without one, the call is the project's only when the project has the note.
-                let mut cache = match (cache, &seen) {
-                    (Some(cache), Some(_)) => cache,
+                // is gone. Without one, a call on a local note stays local, and one on a project note is refused:
+                // the agent may not have seen the newest version.
+                let (mut cache, seen) = match (cache, seen) {
+                    (Some(cache), Some(seen)) => (cache, seen),
                     (None, Some(_)) => return Some(Err(UNAVAILABLE.into())),
                     (cache, None) => {
-                        let cache = cache?;
-                        cache.note(id).ok().flatten()?;
-                        cache
+                        cache?.note(id).ok().flatten()?;
+                        let done = if name == "edit" { "edited" } else { "deleted" };
+                        return Some(Ok(
+                            json!({"id": id, (done): false, "scope": "project", "message": NEEDS_VERSION}),
+                        ));
                     }
                 };
                 Some(if name == "edit" {
-                    edit(project, &mut cache, id, seen.as_ref(), args)
+                    edit(project, &mut cache, id, &seen, args)
                 } else {
-                    forget(project, &mut cache, id, seen.as_ref())
+                    forget(project, &mut cache, id, &seen)
                 })
             }
             _ => None,
@@ -165,12 +178,13 @@ impl Session {
 
     /// The local notes the session may read, then the project's.
     fn recall_with_project(&self, cache: Option<ProjectCache>, args: &Value) -> Result<Value, String> {
+        let id = optional_string(args, "id")?;
+        let query = optional_string(args, "query")?;
+        tools::check_recall(id, query)?;
         let notes = match cache {
             Some(cache) => cache.notes().map_err(|error| error.to_string())?,
             None => Vec::new(),
         };
-        let id = optional_string(args, "id")?;
-        let query = optional_string(args, "query")?;
         if let Some(id) = id
             && let Some(view) = notes.iter().find(|view| view.note.id == id)
         {
@@ -190,7 +204,8 @@ impl Session {
             for view in found.iter().take(room) {
                 push(&mut answer["notes"], full(view));
             }
-            for view in found.iter().skip(room).take(tools::RECALL_MORE_LIMIT) {
+            let more_room = tools::RECALL_MORE_LIMIT.saturating_sub(answer["more"].as_array().map_or(0, Vec::len));
+            for view in found.iter().skip(room).take(more_room) {
                 push(
                     &mut answer["more"],
                     json!({"id": view.note.id, "name": view.note.title}),
@@ -224,7 +239,7 @@ fn edit(
     project: &ProjectMemory,
     cache: &mut ProjectCache,
     id: &str,
-    seen: Option<&Seen>,
+    seen: &Seen,
     args: &Value,
 ) -> Result<Value, String> {
     let text = args["text"].as_str().ok_or(NO_TEXT)?;
@@ -237,18 +252,15 @@ fn edit(
             tags: view.note.tags,
             import_source: None,
         },
-        None if seen.is_some() => Draft {
+        None => Draft {
             title: title_for(None, None, text),
             body: text.into(),
             ..Draft::default()
         },
-        None => return Err(NOT_FOUND.into()),
     };
-    let op = match seen {
-        Some(seen) => cache.edit_seen(id, seen, draft),
-        None => cache.edit(id, draft),
-    }
-    .map_err(|error| project.refusal(error))?;
+    let op = cache
+        .edit_seen(id, seen, draft)
+        .map_err(|error| project.refusal(error))?;
     let review = match op.state {
         OpState::Pending => {
             return Ok(json!({"id": id, "edited": true, "scope": "project", "saved": project.saved()}));
@@ -263,21 +275,29 @@ fn edit(
     Ok(json!({"id": id, "edited": false, "scope": "project", "review": review}))
 }
 
-fn forget(project: &ProjectMemory, cache: &mut ProjectCache, id: &str, seen: Option<&Seen>) -> Result<Value, String> {
-    let deleted = match seen {
-        Some(seen) => cache.delete_seen(id, seen),
-        None => cache.delete(id),
-    };
-    match deleted {
-        Ok(_) => Ok(json!({"id": id, "deleted": true, "scope": "project"})),
-        Err(error) if seen.is_some() && error.kind() == io::ErrorKind::NotFound => Ok(json!({
-            "id": id,
-            "deleted": false,
-            "scope": "project",
-            "gone": "The note is already gone."
-        })),
-        Err(error) => Err(project.refusal(error)),
-    }
+/// Delete a project note as the recall that gave `seen` showed it. The answer says what happened: queued, cancelled
+/// (it was only queued here), already gone, or held for review because the note changed since the recall.
+fn forget(project: &ProjectMemory, cache: &mut ProjectCache, id: &str, seen: &Seen) -> Result<Value, String> {
+    let answer = |deleted: bool, outcome: &str, message: &str| json!({"id": id, "deleted": deleted, "scope": "project", "outcome": outcome, "message": message});
+    Ok(match cache.delete_seen(id, seen) {
+        Ok(None) => answer(
+            true,
+            "cancelled",
+            "The note was only queued on this computer, so nothing reaches the project.",
+        ),
+        Ok(Some(op)) if op.state == OpState::Pending => answer(
+            true,
+            "queued",
+            "The note is hidden now, and its delete reaches the project when this computer syncs.",
+        ),
+        Ok(Some(_)) => answer(
+            false,
+            "review",
+            "The note changed since you read it, so it stays, and your delete waits for the person's review.",
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => answer(false, "gone", "The note is already gone."),
+        Err(error) => return Err(project.refusal(error)),
+    })
 }
 
 fn full(view: &NoteView) -> Value {

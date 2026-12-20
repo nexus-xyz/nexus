@@ -113,11 +113,16 @@ pub fn stable_id(parts: &[&str]) -> String {
     uuid::Uuid::new_v5(&STABLE_IDS, parts.join("\u{1f}").as_bytes()).to_string()
 }
 
+/// A check every write runs inside its transaction, before it changes anything: a session call's deadline and write
+/// admission. An error leaves the cache as it was.
+pub type WriteGuard = std::sync::Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
+
 /// One account's cache of one project, with its outbox.
 pub struct ProjectCache {
     db: Connection,
     /// Seconds since the Unix epoch. Tests set their own.
     clock: fn() -> u64,
+    guard: Option<WriteGuard>,
 }
 
 const SCHEMA: &str = "
@@ -285,7 +290,11 @@ impl ProjectCache {
         }
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.pragma_update(None, "user_version", LAYOUT).map_err(sql)?;
-        Ok(Self { db, clock: now })
+        Ok(Self {
+            db,
+            clock: now,
+            guard: None,
+        })
     }
 
     /// Open the cache at `path` only if it exists: a session's tools never create one, even when the app removes it
@@ -305,13 +314,23 @@ impl ProjectCache {
         // A file the app has not set up yet holds no cache; nor does one of another layout, which only the app's
         // [`ProjectCache::open`] replaces. A session's tools never move or remake a file.
         let ready = matches!(found(&db)?, Found::Current);
-        Ok(ready.then_some(Self { db, clock: now }))
+        Ok(ready.then_some(Self {
+            db,
+            clock: now,
+            guard: None,
+        }))
     }
 
     /// This cache file's own ID, made when the file is made. A session's tools bind to it, so after a sign-out and a
     /// new sign-in they never reach the new file by its old path. None once the file was emptied for removal.
     pub fn instance(&self) -> io::Result<Option<String>> {
         cache::meta(&self.db, "instance")
+    }
+
+    /// Run `guard` in every write's transaction before it changes anything ([`WriteGuard`]).
+    pub fn guarded(mut self, guard: Option<WriteGuard>) -> Self {
+        self.guard = guard;
+        self
     }
 
     #[cfg(test)]

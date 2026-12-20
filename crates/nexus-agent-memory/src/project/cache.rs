@@ -361,9 +361,15 @@ impl ProjectCache {
 
     /// A write transaction that takes the lock at once, so a session's tools and the app queue in turn.
     pub(super) fn write(&mut self) -> io::Result<Transaction<'_>> {
-        self.db
+        let tx = self
+            .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)
+            .map_err(sql)?;
+        // The caller's deadline and write admission, under the write lock: an error drops the transaction unchanged.
+        if let Some(guard) = &self.guard {
+            guard()?;
+        }
+        Ok(tx)
     }
 }
 

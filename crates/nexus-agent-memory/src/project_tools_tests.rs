@@ -197,10 +197,27 @@ fn edit_and_forget_act_on_the_project_note_they_name() {
     store.set_enabled(true).expect("enable");
     let cache = project_cache(tmp.path(), Access::Write);
     let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    // D90: without the version recall gave, a project note is left as it is.
+    for (tool, args) in [
+        ("edit", json!({"id": "p1", "text": "x"})),
+        ("forget", json!({"id": "p1"})),
+    ] {
+        let refused = tools.call(tool, &args).expect("answer");
+        assert_eq!(refused["message"], NEEDS_VERSION);
+    }
+    assert_eq!(pending(&cache), 0);
+
+    let first = tools.call("recall", &json!({"id": "p1"})).expect("read");
     let edited = tools
-        .call("edit", &json!({"id": "p1", "text": "Tag, publish, then announce."}))
+        .call(
+            "edit",
+            &json!({"id": "p1", "text": "Tag, publish, then announce.", "version": first["version"]}),
+        )
         .expect("edit");
-    assert_eq!(edited["scope"], "project");
+    assert_eq!(
+        (edited["scope"].as_str(), edited["edited"].as_bool()),
+        (Some("project"), Some(true))
+    );
     let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
     assert_eq!(
         (read["text"].as_str(), read["name"].as_str(), read["state"].as_str()),
@@ -210,12 +227,93 @@ fn edit_and_forget_act_on_the_project_note_they_name() {
             Some("pending")
         )
     );
-    tools.call("forget", &json!({"id": "p1"})).expect("forget");
+    // A forget on what the first recall showed, before the edit, is held for review: the note stays.
+    let held = tools
+        .call("forget", &json!({"id": "p1", "version": first["version"]}))
+        .expect("forget");
+    assert_eq!(
+        (held["deleted"].as_bool(), held["outcome"].as_str()),
+        (Some(false), Some("review"))
+    );
+    assert!(
+        tools.call("recall", &json!({"id": "p1"})).is_ok(),
+        "the note stays visible"
+    );
+    // On what the latest recall showed, it is queued and hides the note.
+    let queued = tools
+        .call("forget", &json!({"id": "p1", "version": read["version"]}))
+        .expect("forget");
+    assert_eq!(
+        (queued["deleted"].as_bool(), queued["outcome"].as_str()),
+        (Some(true), Some("queued"))
+    );
     assert!(
         tools.call("recall", &json!({"id": "p1"})).is_err(),
         "a queued delete hides the note"
     );
     assert_eq!(pending(&cache), 1, "the delete took the unsent edit's place");
+}
+
+/// Judge item 2: a versioned call in a session with no project never touches a local note with the same ID.
+#[test]
+fn a_versioned_call_without_a_project_changes_no_local_note() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let tools = session(&store, tmp.path(), None).expect("local tools");
+    let saved = tools.call("remember", &json!({"text": "Local"})).expect("save");
+    for (tool, args) in [
+        ("edit", json!({"id": saved["id"], "text": "x", "version": "1.1."})),
+        ("forget", json!({"id": saved["id"], "version": "1.1."})),
+    ] {
+        assert_eq!(tools.call(tool, &args).expect_err("refused"), NO_PROJECT_FOR_VERSION);
+    }
+    let entries = store.entries_with_issues(None).expect("entries").entries;
+    assert_eq!(
+        entries.iter().map(|entry| entry.text.as_str()).collect::<Vec<_>>(),
+        ["Local"]
+    );
+}
+
+/// Judge item 4: a bounded call's revoked write admission leaves the project outbox as it was.
+#[test]
+fn revoked_write_admission_leaves_the_project_outbox_unchanged() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let generation = store.enable_generation().expect("generation").expect("enabled");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let mut tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    tools.store = store.clone().for_enable_generation(generation);
+    let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    let revoked = || Err(io::Error::new(io::ErrorKind::PermissionDenied, "revoked"));
+    let budget = std::time::Duration::from_secs(5);
+    for (tool, args) in [
+        ("remember", json!({"text": "A project fact"})),
+        ("edit", json!({"id": "p1", "text": "x", "version": read["version"]})),
+        ("forget", json!({"id": "p1", "version": read["version"]})),
+    ] {
+        assert!(tools.call_bounded(tool, &args, budget, revoked).is_err(), "{tool}");
+    }
+    assert_eq!(pending(&cache), 0);
+    assert!(
+        ProjectCache::open(&cache)
+            .expect("open")
+            .review()
+            .expect("review")
+            .is_empty()
+    );
+}
+
+/// Judge item 5: recall checks its arguments once, whichever notes it reads.
+#[test]
+fn recall_checks_its_arguments_before_reading_project_notes() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("project tools");
+    assert!(tools.call("recall", &json!({"id": "p1", "query": "publish"})).is_err());
+    assert!(tools.call("recall", &json!({"query": "   "})).is_err());
 }
 
 #[test]

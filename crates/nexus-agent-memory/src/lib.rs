@@ -324,6 +324,16 @@ impl Store {
         Ok(())
     }
 
+    /// This store's deadline and write admission, for a write to another store in the same call (a project's cache).
+    /// None when the call has neither.
+    pub(crate) fn write_guard(&self) -> Option<project::WriteGuard> {
+        if self.deadline.is_none() && self.write_admission.is_none() {
+            return None;
+        }
+        let store = self.clone();
+        Some(std::sync::Arc::new(move || store.admit_write()))
+    }
+
     fn admit_write(&self) -> io::Result<()> {
         self.check_deadline()?;
         if let Some(admit) = &self.write_admission {
