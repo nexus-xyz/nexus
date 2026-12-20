@@ -5,10 +5,18 @@
 //! - [`route`]: what Gateway's answers mean for the path a call takes.
 //! - [`request`]: a write as one Gateway request, from its arguments alone.
 //! - [`operations`]: the record that makes a retry send the same request.
+//! - [`ports`]: what this module needs from Gateway and from the machine's cache.
+//! - [`sync`]: one pull of the project's notes into the cache.
+//! - [`answers`]: what the tools answer.
 
 // Wired into the host's memory calls in this same branch, once the Gateway contract is frozen.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub(crate) mod answers;
+#[cfg(test)]
+pub(crate) mod fakes;
 pub(crate) mod operations;
+pub(crate) mod ports;
 pub(crate) mod request;
 pub(crate) mod route;
+pub(crate) mod sync;

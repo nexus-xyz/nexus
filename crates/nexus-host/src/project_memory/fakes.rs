@@ -1,0 +1,167 @@
+//! A scripted Gateway and an in-memory cache with the contract's rules, for project memory's tests.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
+
+use futures::future::BoxFuture;
+use serde_json::{Value, json};
+
+use super::ports::{Cache, Gateway, Reply, Sent};
+use super::request::WriteRequest;
+
+/// Each route answers from its own script, in order. An empty script answers no answer.
+#[derive(Default)]
+pub(crate) struct FakeGateway {
+    pub state: Mutex<VecDeque<Sent>>,
+    pub snapshot: Mutex<VecDeque<Sent>>,
+    pub changes: Mutex<VecDeque<Sent>>,
+    pub write: Mutex<VecDeque<Sent>>,
+    /// Every call: the route and its argument (page token, cursor, or the write's key).
+    pub calls: Mutex<Vec<(&'static str, Option<String>)>>,
+    pub writes: Mutex<Vec<WriteRequest>>,
+}
+
+pub(crate) fn ok(body: Value) -> Sent {
+    Ok(Reply {
+        status: 200,
+        code: None,
+        body,
+    })
+}
+
+pub(crate) fn error(status: u16, code: &str) -> Sent {
+    Ok(Reply {
+        status,
+        code: Some(code.into()),
+        body: json!({ "error": { "code": code } }),
+    })
+}
+
+pub(crate) fn note(id: &str, revision: u64, title: &str, body: &str) -> Value {
+    json!({ "id": id, "projectId": "prj_1", "revision": revision, "title": title, "body": body, "tags": [] })
+}
+
+pub(crate) fn upsert(note: Value) -> Value {
+    json!({ "op": "upsert", "note": note })
+}
+
+pub(crate) fn delete(id: &str, revision: u64) -> Value {
+    json!({ "op": "delete", "tombstone": { "id": id, "revision": revision } })
+}
+
+impl FakeGateway {
+    pub(crate) fn script(queue: &Mutex<VecDeque<Sent>>, answers: impl IntoIterator<Item = Sent>) {
+        queue.lock().expect("script").extend(answers);
+    }
+
+    fn next(&self, queue: &Mutex<VecDeque<Sent>>, route: &'static str, argument: Option<String>) -> Sent {
+        self.calls.lock().expect("calls").push((route, argument));
+        queue
+            .lock()
+            .expect("script")
+            .pop_front()
+            .unwrap_or_else(|| Err("no answer scripted".into()))
+    }
+
+    pub(crate) fn called(&self, route: &str) -> usize {
+        self.calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|(name, _)| *name == route)
+            .count()
+    }
+}
+
+impl Gateway for FakeGateway {
+    fn state<'a>(&'a self, _project: &'a str) -> BoxFuture<'a, Sent> {
+        Box::pin(async move { self.next(&self.state, "state", None) })
+    }
+
+    fn snapshot<'a>(&'a self, _project: &'a str, page: Option<&'a str>) -> BoxFuture<'a, Sent> {
+        Box::pin(async move { self.next(&self.snapshot, "snapshot", page.map(String::from)) })
+    }
+
+    fn changes<'a>(&'a self, _project: &'a str, cursor: &'a str) -> BoxFuture<'a, Sent> {
+        Box::pin(async move { self.next(&self.changes, "changes", Some(cursor.to_string())) })
+    }
+
+    fn write<'a>(&'a self, request: &'a WriteRequest) -> BoxFuture<'a, Sent> {
+        Box::pin(async move {
+            self.writes.lock().expect("writes").push(request.clone());
+            self.next(&self.write, "write", Some(request.key.clone()))
+        })
+    }
+}
+
+/// Notes by ID, with the contract's rule: a change applies only with a higher revision.
+#[derive(Default)]
+pub(crate) struct FakeCache {
+    pub notes: BTreeMap<String, Value>,
+    pub gone: BTreeMap<String, u64>,
+    pub cursor: Option<String>,
+}
+
+impl FakeCache {
+    fn apply(&mut self, change: &Value) {
+        let (id, revision, live) = match change["op"].as_str() {
+            Some("upsert") => (&change["note"]["id"], &change["note"]["revision"], true),
+            _ => (&change["tombstone"]["id"], &change["tombstone"]["revision"], false),
+        };
+        let (Some(id), Some(revision)) = (id.as_str(), revision.as_u64()) else {
+            return;
+        };
+        let held = self.notes.get(id).and_then(|note| note["revision"].as_u64());
+        if held
+            .max(self.gone.get(id).copied())
+            .is_some_and(|held| held >= revision)
+        {
+            return;
+        }
+        if live {
+            self.notes.insert(id.into(), change["note"].clone());
+        } else {
+            self.notes.remove(id);
+            self.gone.insert(id.into(), revision);
+        }
+    }
+
+    pub(crate) fn texts(&self) -> Vec<String> {
+        self.notes
+            .values()
+            .filter_map(|note| note["body"].as_str().map(String::from))
+            .collect()
+    }
+}
+
+impl Cache for FakeCache {
+    fn cursor(&self) -> std::io::Result<Option<String>> {
+        Ok(self.cursor.clone())
+    }
+
+    fn notes(&self) -> std::io::Result<Vec<Value>> {
+        Ok(self.notes.values().cloned().collect())
+    }
+
+    fn apply_snapshot_then_changes(&mut self, notes: &[Value], changes: &[Value], cursor: &str) -> std::io::Result<()> {
+        self.notes.clear();
+        self.gone.clear();
+        for note in notes {
+            self.apply(&upsert(note.clone()));
+        }
+        self.apply_changes(changes, cursor)
+    }
+
+    fn apply_changes(&mut self, changes: &[Value], cursor: &str) -> std::io::Result<()> {
+        for change in changes {
+            self.apply(change);
+        }
+        self.cursor = Some(cursor.into());
+        Ok(())
+    }
+
+    fn purge(&mut self) -> std::io::Result<()> {
+        *self = Self::default();
+        Ok(())
+    }
+}
