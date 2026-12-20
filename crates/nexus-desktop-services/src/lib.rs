@@ -63,6 +63,7 @@ pub mod model;
 pub mod notify;
 pub mod org_rename;
 pub mod outbox;
+pub mod own_data_move;
 pub mod owner;
 pub mod paths;
 pub mod phone_presence;

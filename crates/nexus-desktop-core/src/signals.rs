@@ -32,8 +32,8 @@ pub const ERRORS_EVERY: Duration = Duration::from_secs(60);
 pub const MAX_QUEUED: usize = 100;
 /// How often the loop looks.
 const TICK: Duration = Duration::from_secs(10);
-const QUEUE_FILE: &str = "client-errors.jsonl";
-const COUNTED_CRASH_FILE: &str = "last-crash.counted";
+pub const QUEUE_FILE: &str = "client-errors.jsonl";
+pub const COUNTED_CRASH_FILE: &str = "last-crash.counted";
 /// The most of the queue file read: [`MAX_QUEUED`] entries are far under it.
 const MAX_QUEUE_BYTES: u64 = 256 * 1024;
 

@@ -36,7 +36,7 @@ impl Relaunch {
 }
 
 /// The binary's name in every package.
-const BIN: &str = if cfg!(windows) {
+pub(crate) const BIN: &str = if cfg!(windows) {
     "nexus-desktop-gpui.exe"
 } else {
     "nexus-desktop-gpui"
@@ -118,10 +118,24 @@ fn siblings(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     ))
 }
 
+/// The folder an earlier update replaced, beside this copy's folder.
+pub fn aside(exe: &Path) -> Option<PathBuf> {
+    exe.parent().and_then(siblings).map(|(_, old)| old)
+}
+
 /// Remove the folder an earlier update replaced. Called at launch; nothing else runs from it then.
+/// The app's own files that it still holds move out first. If that fails, the folder stays for the next launch.
 pub fn clean_up(exe: &Path) {
     if let Some((staging, old)) = exe.parent().and_then(siblings) {
         let _ = std::fs::remove_dir_all(staging);
+        // Linux only: the other systems keep the app's files apart from the package already.
+        if cfg!(target_os = "linux")
+            && let Some(own) = crate::paths::own_data_dir()
+            && let Err(error) = crate::own_data_move::move_files(&old, &own)
+        {
+            log::warn!("keeping {}: its files did not move: {error}", old.display());
+            return;
+        }
         let _ = std::fs::remove_dir_all(old);
     }
 }
@@ -301,6 +315,26 @@ mod tests {
         clean_up(&exe);
         assert!(!old.exists());
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+    }
+
+    /// The bug: the app's files shared the install folder, so `clean_up` deleted them with the `.old` folder.
+    /// The name is one only this test uses, so no other test in the process reads or writes it.
+    #[test]
+    fn clean_up_keeps_the_apps_files_an_update_set_aside() {
+        const KEPT: &str = "keychain-moves-install-test.json";
+        let folder = Install::new("keeps");
+        let dir = folder.package("Nexus", "old");
+        let exe = dir.join(BIN);
+        std::fs::write(dir.join(KEPT), "kept").unwrap();
+        install(&exe, &folder.tarball("new"), "9.9.9").expect("installed");
+
+        clean_up(&exe);
+
+        let own = crate::paths::own_data_dir().unwrap().join(KEPT);
+        let kept = std::fs::read_to_string(&own);
+        std::fs::remove_file(&own).ok();
+        assert!(!folder.root.join(".Nexus.old").exists());
+        assert_eq!(kept.unwrap(), "kept");
     }
 
     #[test]
