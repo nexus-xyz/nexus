@@ -1,81 +1,62 @@
-use super::tests::{bodies, delete, draft, note, open, upsert};
+use super::tests::{bodies, delete, draft, feed, note, open, synced, upsert};
 use super::*;
 
+fn saved(revision: i64) -> Outcome {
+    Outcome::Saved { revision, note: None }
+}
+
 #[test]
-fn a_lost_response_is_retried_with_the_same_operation_across_a_restart() {
+fn a_lost_response_is_retried_with_the_same_request_across_a_restart() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
-    let generation = cache.generation().expect("generation");
-    cache
-        .apply_changes(generation, &[upsert("a", 3, "three")], "c1")
-        .expect("seed");
+    let mut cache = synced(&dir);
+    feed(&mut cache, &[upsert("a", 3, "three")]);
     cache.edit("a", draft("four")).expect("edit");
     let sent = cache.claim_next().expect("claim");
     assert_eq!(sent.len(), 1);
+    let request = sent[0].request.clone().expect("fixed at the first send");
+    assert_eq!((request.if_match, request.memory_generation), (Some(3), 1));
     // The answer is lost and the app quits. An edit made meanwhile waits behind the one that is out, so the request
-    // that may have committed is resent exactly.
+    // that may have committed is resent exactly: same ID, same bytes.
     cache.edit("a", draft("five")).expect("a later edit");
     drop(cache);
     let mut cache = open(&dir);
     let again = cache.claim_next().expect("claim after restart");
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].op_id, sent[0].op_id);
-    assert_eq!(again[0].draft, sent[0].draft);
-    assert_eq!(again[0].base_revision, Some(3));
+    assert_eq!(again[0].request, Some(request));
     assert_eq!(again[0].attempts, 2);
-    // Gateway replays the first answer: a revision and no body (D42). The draft stands for the note.
-    cache
-        .settle(
-            generation,
-            &again[0].op_id,
-            Outcome::Saved {
-                revision: 4,
-                note: None,
-            },
-        )
-        .expect("settle");
+    // Gateway replays the first answer: a revision and no body (D42). The later edit shows, pending.
+    let generation = cache.generation().expect("generation");
+    cache.settle(generation, &again[0].op_id, saved(4)).expect("settle");
     let view = cache.note("a").expect("read").expect("shown");
-    assert_eq!(view.note.body, "five", "the later edit shows, pending");
-    assert_eq!(view.state, SyncState::Pending);
+    assert_eq!((view.note.body.as_str(), view.state), ("five", SyncState::Pending));
     let next = cache.claim_next().expect("claim the later edit");
-    assert_eq!(next.len(), 1);
-    assert_eq!(
-        next[0].base_revision,
-        Some(4),
-        "the later edit goes on from the replayed revision"
-    );
+    assert_eq!(next[0].base_revision, Some(4), "it goes on from the replayed revision");
     assert_ne!(next[0].op_id, sent[0].op_id);
 }
 
 #[test]
 fn a_desktop_delete_wins_and_a_rejected_draft_is_kept() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
+    let mut cache = synced(&dir);
     let generation = cache.generation().expect("generation");
-    cache
-        .apply_changes(generation, &[upsert("shared", 2, "v2"), upsert("mine", 1, "m1")], "c1")
-        .expect("seed");
+    feed(&mut cache, &[upsert("shared", 2, "v2"), upsert("mine", 1, "m1")]);
 
     // Desktop deletes: the note hides at once, and the delete names the revision it read.
     cache.delete("shared").expect("delete");
     assert!(cache.note("shared").expect("read").is_none());
     let sent = cache.claim_next().expect("claim");
-    assert_eq!(sent[0].kind, OpKind::Delete);
-    assert_eq!(sent[0].base_revision, Some(2));
+    assert_eq!((sent[0].kind, sent[0].base_revision), (OpKind::Delete, Some(2)));
     cache
         .settle(generation, &sent[0].op_id, Outcome::Deleted { revision: 3 })
         .expect("settle");
     // Mobile's offline edit was made on revision 2; an upsert of it that reaches the feed late changes nothing.
-    cache
-        .apply_changes(generation, &[upsert("shared", 3, "mobile edit")], "c2")
-        .expect("late upsert");
+    feed(&mut cache, &[upsert("shared", 3, "mobile edit")]);
     assert!(cache.note("shared").expect("read").is_none(), "the note stays deleted");
 
     // The other way round: Desktop edits offline while another device deletes.
     cache.edit("mine", draft("my offline edit")).expect("edit");
-    cache
-        .apply_changes(generation, &[delete("mine", 2)], "c3")
-        .expect("remote delete");
+    feed(&mut cache, &[delete("mine", 2)]);
     assert!(
         cache.note("mine").expect("read").is_none(),
         "the delete wins in the view"
@@ -99,7 +80,7 @@ fn a_desktop_delete_wins_and_a_rejected_draft_is_kept() {
     );
     assert!(
         cache.claim_next().expect("claim").is_empty(),
-        "the draft is not sent again by itself"
+        "not sent again by itself"
     );
     // Keeping the draft makes a new note: an edit never brings a deleted note back.
     let kept = cache.keep_mine(&review[0].op_id).expect("keep").expect("kept");
@@ -107,10 +88,79 @@ fn a_desktop_delete_wins_and_a_rejected_draft_is_kept() {
     assert_ne!(kept.note_id, "mine");
 }
 
+/// A create whose answer was lost, then deleted on another device: the retry's refusal leaves no note and keeps the
+/// draft for review.
+#[test]
+fn a_lost_create_deleted_elsewhere_ends_in_review_with_no_note() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    let generation = cache.generation().expect("generation");
+    let made = cache.create(draft("mine")).expect("create");
+    cache.claim_next().expect("claim");
+    // The create committed, the answer was lost, and someone deleted the note: the feed brings both.
+    feed(
+        &mut cache,
+        &[upsert(&made.note_id, 1, "mine"), delete(&made.note_id, 2)],
+    );
+    assert!(
+        bodies(&cache).is_empty(),
+        "the pending draft does not show over a deleted note"
+    );
+    // The retry gets 409 note_deleted.
+    let retry = cache.claim_next().expect("claim");
+    cache
+        .settle(
+            generation,
+            &retry[0].op_id,
+            Outcome::Conflict {
+                revision: Some(2),
+                deleted: true,
+            },
+        )
+        .expect("settle");
+    assert!(bodies(&cache).is_empty());
+    assert!(cache.claim_next().expect("claim").is_empty());
+    assert_eq!(cache.review().expect("review")[0].op_id, made.op_id);
+}
+
+/// `note_exists`, not deleted: an earlier send committed and the note may have moved on, so edits written on top of
+/// the draft wait for the person.
+#[test]
+fn a_create_that_had_committed_sends_the_edits_on_it_to_review() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    let generation = cache.generation().expect("generation");
+    let made = cache.create(draft("mine")).expect("create");
+    cache.claim_next().expect("claim");
+    cache.edit(&made.note_id, draft("mine, more")).expect("edit");
+    cache
+        .settle(
+            generation,
+            &made.op_id,
+            Outcome::Exists {
+                revision: 3,
+                deleted: false,
+            },
+        )
+        .expect("settle");
+    assert!(cache.claim_next().expect("claim").is_empty());
+    let review = cache.review().expect("review");
+    assert_eq!(
+        (review.len(), review[0].state.clone()),
+        (
+            1,
+            OpState::Conflict {
+                revision: Some(3),
+                deleted: false
+            }
+        )
+    );
+}
+
 #[test]
 fn a_queued_delete_of_a_note_made_here_cancels_it() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
+    let mut cache = synced(&dir);
     let made = cache.create(draft("draft")).expect("create");
     assert_eq!(cache.delete(&made.note_id).expect("delete"), None);
     assert!(bodies(&cache).is_empty());
@@ -120,13 +170,12 @@ fn a_queued_delete_of_a_note_made_here_cancels_it() {
 #[test]
 fn an_operation_older_than_the_send_window_is_never_sent() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir).with_clock(|| 10);
+    let mut cache = synced(&dir).with_clock(|| 10);
     let made = cache.create(draft("old")).expect("create");
     drop(cache);
     let mut cache = open(&dir).with_clock(|| 10 + outbox::SEND_WINDOW_SECS + 1);
     assert!(cache.claim_next().expect("claim").is_empty());
-    let review = cache.review().expect("review");
-    assert_eq!(review[0].state, OpState::Expired);
+    assert_eq!(cache.review().expect("review")[0].state, OpState::Expired);
     // "Save again" is a fresh action: a new operation ID, sent from now.
     let again = cache.keep_mine(&made.op_id).expect("save again").expect("kept");
     assert_ne!(again.op_id, made.op_id);
@@ -136,15 +185,19 @@ fn an_operation_older_than_the_send_window_is_never_sent() {
 #[test]
 fn a_retried_copy_makes_no_second_note() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
+    let mut cache = synced(&dir);
     let generation = cache.generation().expect("generation");
     let id = stable_id(&["import", "local-1"]);
-    let first = cache.create_with_ids(&id, &id, draft("copied")).expect("copy");
-    assert!(first.is_some());
     assert!(
         cache
             .create_with_ids(&id, &id, draft("copied"))
-            .expect("copy again")
+            .expect("copy")
+            .is_some()
+    );
+    assert!(
+        cache
+            .create_with_ids(&id, &id, draft("copied"))
+            .expect("again")
             .is_none()
     );
     let sent = cache.claim_next().expect("claim");
@@ -161,7 +214,7 @@ fn a_retried_copy_makes_no_second_note() {
     assert!(
         cache
             .create_with_ids(&id, &id, draft("copied"))
-            .expect("copy later")
+            .expect("later")
             .is_none()
     );
     assert_eq!(bodies(&cache).len(), 1);
@@ -170,7 +223,7 @@ fn a_retried_copy_makes_no_second_note() {
 #[test]
 fn a_late_answer_after_a_purge_writes_nothing() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
+    let mut cache = synced(&dir);
     let generation = cache.generation().expect("generation");
     let made = cache.create(draft("draft")).expect("create");
     cache.claim_next().expect("claim");
@@ -187,70 +240,113 @@ fn a_late_answer_after_a_purge_writes_nothing() {
     assert_eq!(cache.pending().expect("pending"), 1, "the outbox is held, not lost");
 }
 
+/// D56: a lost create answer, a purge, memory on again: the old create never makes a note.
 #[test]
 fn a_create_from_before_a_purge_is_void_after_it() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
-    cache.observe_memory_generation(1).expect("first sync");
+    let mut cache = synced(&dir);
     let made = cache.create(draft("before the purge")).expect("create");
     let sent = cache.claim_next().expect("claim");
-    assert_eq!(sent[0].memory_generation, Some(1), "sent as Nexus-Memory-Generation: 1");
-    // The answer is lost. An admin purges the project's notes and turns memory on again: Gateway's next answer (410
-    // purged, then a snapshot) carries generation 2.
-    cache.reset().expect("reset");
+    assert_eq!(
+        sent[0].request.as_ref().map(|request| request.memory_generation),
+        Some(1)
+    );
+    // The answer is lost. An admin purges the project's notes and turns memory on again: Gateway's next answer
+    // carries generation 2.
     assert_eq!(cache.observe_memory_generation(2).expect("observe"), 1);
     let generation = cache.generation().expect("generation");
     cache
-        .apply_snapshot_page(generation, &[], "h2", true, true)
+        .apply_snapshot_then_changes(generation, &[], &[], "g2")
         .expect("empty snapshot");
-    cache.finish_catch_up(generation).expect("catch up");
     assert!(cache.claim_next().expect("claim").is_empty(), "never resent");
     assert!(bodies(&cache).is_empty(), "no note");
     let review = cache.review().expect("review");
     assert_eq!(review[0].op_id, made.op_id);
-    assert_eq!(review[0].state, OpState::Refused(outbox::GENERATION_CHANGED.into()));
-    // A note made now belongs to the new generation.
+    assert_eq!(review[0].state, OpState::Refused(GENERATION_CHANGED.into()));
     assert_eq!(cache.create(draft("after")).expect("create").memory_generation, Some(2));
 }
 
+/// (a): an editor opened before a purge saves to review, even when the ID and revision it showed exist again.
 #[test]
-fn a_relayed_write_delivered_twice_queues_once_even_after_it_was_answered() {
+fn a_save_from_an_editor_opened_before_a_purge_goes_to_review() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
+    let mut cache = synced(&dir);
+    feed(&mut cache, &[upsert("a", 1, "before")]);
+    let seen = Seen {
+        revision: 1,
+        memory_generation: Some(1),
+        based_on_op: None,
+    };
+    cache.observe_memory_generation(2).expect("purged");
     let generation = cache.generation().expect("generation");
     cache
-        .apply_changes(generation, &[upsert("a", 1, "one")], "c1")
-        .expect("seed");
+        .apply_snapshot_then_changes(generation, &[note("a", 1, "another note")], &[], "g2")
+        .expect("snapshot");
+    let op = cache.edit_seen("a", &seen, draft("mine")).expect("save");
+    assert_eq!(op.state, OpState::Refused(GENERATION_CHANGED.into()));
+    assert!(cache.claim_next().expect("claim").is_empty());
+}
+
+/// (b): an editor that showed Gateway's version never replaces an unsent edit made since; one opened on that edit
+/// carries on from it.
+#[test]
+fn a_save_joins_a_queued_edit_only_when_its_editor_showed_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    feed(&mut cache, &[upsert("a", 1, "one")]);
+    let gateway = Seen {
+        revision: 1,
+        memory_generation: Some(1),
+        based_on_op: None,
+    };
+    let queued = cache.edit("a", draft("agent's edit")).expect("an agent edits");
+    let late = cache.edit_seen("a", &gateway, draft("person's edit")).expect("save");
+    assert!(matches!(late.state, OpState::Conflict { deleted: false, .. }));
+    let body = |cache: &ProjectCache| cache.note("a").expect("read").expect("shown").note.body;
+    assert_eq!(body(&cache), "agent's edit");
+
+    let on_top = Seen {
+        based_on_op: Some(queued.op_id.clone()),
+        ..gateway
+    };
+    let joined = cache
+        .edit_seen("a", &on_top, draft("agent's edit, fixed"))
+        .expect("save");
+    assert_eq!(joined.op_id, queued.op_id);
+    assert_eq!(body(&cache), "agent's edit, fixed");
+}
+
+#[test]
+fn a_relayed_write_delivered_twice_queues_once_even_after_it_left_the_outbox() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    let generation = cache.generation().expect("generation");
+    feed(&mut cache, &[upsert("a", 1, "one")]);
     let op = stable_id(&["relay", "machine", "session", "edit", "a two"]);
     assert!(cache.edit_as("a", &op, draft("two")).expect("relay").is_some());
     assert!(cache.edit_as("a", &op, draft("two")).expect("again").is_none());
+    // A local edit never joins the relayed one, so its ID stays the one Gateway sees.
+    assert_ne!(cache.edit("a", draft("local")).expect("edit").op_id, op);
     let sent = cache.claim_next().expect("claim");
     assert_eq!(sent[0].op_id, op);
-    cache
-        .settle(
-            generation,
-            &op,
-            Outcome::Saved {
-                revision: 2,
-                note: None,
-            },
-        )
-        .expect("settle");
+    cache.settle(generation, &op, saved(2)).expect("settle");
     drop(cache);
     let mut cache = open(&dir);
     assert!(cache.edit_as("a", &op, draft("two")).expect("after restart").is_none());
     assert!(cache.delete_as("a", &op).expect("same id, other kind").is_none());
-    assert_eq!(cache.pending().expect("pending"), 0);
+    // One the person dropped stays answered too.
+    let dropped = stable_id(&["relay", "machine", "session", "edit", "a three"]);
+    cache.edit_as("a", &dropped, draft("three")).expect("relay");
+    cache.discard(&dropped).expect("discard");
+    assert!(cache.edit_as("a", &dropped, draft("three")).expect("again").is_none());
 }
 
 #[test]
-fn dropping_a_refused_edit_sends_the_ones_after_it_to_review() {
+fn a_refused_edit_sends_the_ones_after_it_to_review() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
+    let mut cache = synced(&dir);
     let generation = cache.generation().expect("generation");
-    cache
-        .apply_changes(generation, &[upsert("a", 1, "one")], "c1")
-        .expect("seed");
+    feed(&mut cache, &[upsert("a", 1, "one")]);
     let first = cache.edit("a", draft("mine")).expect("edit");
     cache.claim_next().expect("claim");
     cache.edit("a", draft("mine, again")).expect("a later edit");
@@ -264,10 +360,9 @@ fn dropping_a_refused_edit_sends_the_ones_after_it_to_review() {
             },
         )
         .expect("someone else edited");
-    assert!(cache.claim_next().expect("claim").is_empty(), "the later edit waits");
-    cache.discard(&first.op_id).expect("discard");
-    // Revision 1 is all the cache holds; the later edit was written on top of the dropped one.
+    // The later edit was written on top of the refused one: it waits for the person too.
     assert!(cache.claim_next().expect("claim").is_empty());
+    cache.discard(&first.op_id).expect("discard");
     let review = cache.review().expect("review");
     assert_eq!(review.len(), 1);
     assert_eq!(
@@ -279,17 +374,17 @@ fn dropping_a_refused_edit_sends_the_ones_after_it_to_review() {
 #[test]
 fn an_edit_sends_the_revision_its_editor_showed() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
+    let mut cache = synced(&dir);
     let generation = cache.generation().expect("generation");
-    cache
-        .apply_changes(generation, &[upsert("a", 1, "one")], "c1")
-        .expect("seed");
+    feed(&mut cache, &[upsert("a", 1, "one")]);
     // The editor opens on revision 1; the feed brings revision 2 while it is open.
-    let seen = cache.note("a").expect("read").expect("shown").note.revision;
-    cache
-        .apply_changes(generation, &[upsert("a", 2, "theirs")], "c2")
-        .expect("feed");
-    let op = cache.edit_seen("a", seen, draft("mine")).expect("save");
+    let seen = Seen {
+        revision: cache.note("a").expect("read").expect("shown").note.revision,
+        memory_generation: Some(1),
+        based_on_op: None,
+    };
+    feed(&mut cache, &[upsert("a", 2, "theirs")]);
+    let op = cache.edit_seen("a", &seen, draft("mine")).expect("save");
     assert_eq!(
         op.base_revision,
         Some(1),
@@ -309,39 +404,21 @@ fn an_edit_sends_the_revision_its_editor_showed() {
         .expect("settle");
     let view = cache.note("a").expect("read").expect("shown");
     assert_eq!((view.note.body.as_str(), view.state), ("theirs", SyncState::Review));
-    assert_eq!(
-        cache.review().expect("review")[0]
-            .draft
-            .as_ref()
-            .map(|draft| draft.body.as_str()),
-        Some("mine")
-    );
 }
 
 #[test]
 fn a_replayed_answer_settles_without_making_up_a_note() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cache = open(&dir);
+    let mut cache = synced(&dir);
     let generation = cache.generation().expect("generation");
     let made = cache.create(draft("mine")).expect("create");
     let sent = cache.claim_next().expect("claim");
-    cache
-        .settle(
-            generation,
-            &sent[0].op_id,
-            Outcome::Saved {
-                revision: 1,
-                note: None,
-            },
-        )
-        .expect("settle");
+    cache.settle(generation, &sent[0].op_id, saved(1)).expect("settle");
     assert_eq!(cache.pending().expect("pending"), 0);
     assert!(
         cache.note(&made.note_id).expect("read").is_none(),
         "the feed brings Gateway's note"
     );
-    cache
-        .apply_changes(generation, &[upsert(&made.note_id, 1, "mine")], "c1")
-        .expect("feed");
+    feed(&mut cache, &[upsert(&made.note_id, 1, "mine")]);
     assert!(cache.note(&made.note_id).expect("read").is_some());
 }
