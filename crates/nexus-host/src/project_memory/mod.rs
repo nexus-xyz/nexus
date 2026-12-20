@@ -1,0 +1,14 @@
+//! A cloud machine's shared project memory, read and written at Gateway with the machine's own token. Only for a
+//! machine made for a project whose memory Gateway has on; otherwise the notes' copy and the queue
+//! (`crate::memory_queue`) answer, as before.
+//!
+//! - [`route`]: what Gateway's answers mean for the path a call takes.
+//! - [`request`]: a write as one Gateway request, from its arguments alone.
+//! - [`operations`]: the record that makes a retry send the same request.
+
+// Wired into the host's memory calls in this same branch, once the Gateway contract is frozen.
+#![cfg_attr(not(test), allow(dead_code))]
+
+pub(crate) mod operations;
+pub(crate) mod request;
+pub(crate) mod route;

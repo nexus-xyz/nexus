@@ -39,6 +39,7 @@ pub mod outputs;
 mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
+mod project_memory;
 pub mod project_secrets;
 pub mod provision;
 pub mod relay;
