@@ -9,7 +9,7 @@ use nexus_client::project_memory::{Refusal, Written, read_written, refusal};
 use serde_json::{Value, json};
 
 use super::answers::{self, failed, unconfirmed};
-use super::operations::{Operation, Operations, Stage};
+use super::operations::{Operation, Operations, Stage, kept_arguments};
 use super::ports::{Cache, Gateway, Sent};
 use super::request::{self, Seen, WriteRequest};
 use super::route::{self, State};
@@ -103,13 +103,19 @@ pub(crate) async fn write(
     }
     // The version an edit or a delete passed is checked before anything is read: the pull, then the cached note.
     let binding = cache.instance()?;
-    match request::checked_version(call.tool, call.arguments, &binding) {
+    let read_at = match request::checked_version(call.tool, call.arguments, &binding) {
         Err(message) => return Ok(answer(failed(&message, project, json!({})))),
-        // A version from before a generation Gateway already named is refused before the pull reads anything.
-        Ok(Some((read_at, _))) if operations.generation()?.is_some_and(|known| read_at < known) => {
-            return Ok(answer(failed(request::OLD_VERSION, project, json!({}))));
-        }
-        Ok(_) => {}
+        Ok(version) => version.map(|(read_at, _)| read_at),
+    };
+    // A version from before a generation Gateway already named is refused before the pull reads anything.
+    if read_at.is_some_and(|read_at| {
+        operations
+            .generation()
+            .ok()
+            .flatten()
+            .is_some_and(|known| read_at < known)
+    }) {
+        return Ok(answer(failed(request::OLD_VERSION, project, json!({}))));
     }
     let generation = match pulled(gateway, project, cache, operations).await? {
         Ok(generation) => generation,
@@ -120,6 +126,10 @@ pub(crate) async fn write(
             );
         }
     };
+    // A reset this pull learned makes the version old too: refused before the cached note is read.
+    if read_at.is_some_and(|read_at| read_at != generation) {
+        return Ok(answer(failed(request::OLD_VERSION, project, json!({}))));
+    }
     let seen = seen(cache, call.arguments)?;
     let request = match request::derive(call.tool, call.arguments, project, generation, seen.as_ref(), &binding) {
         Ok(request) => request,
@@ -142,7 +152,10 @@ pub(crate) fn same_change(record: &Operation, tool: &str, arguments: &Value) -> 
         .request
         .as_ref()
         .is_none_or(|request| request::method_of(tool) == Some(request.method.as_str()));
-    let same_arguments = record.arguments.as_ref().is_none_or(|recorded| recorded == arguments);
+    let same_arguments = record
+        .arguments
+        .as_ref()
+        .is_none_or(|recorded| *recorded == kept_arguments(request::method_of(tool), arguments));
     same_tool && same_arguments
 }
 
@@ -205,8 +218,8 @@ async fn send(
         return Ok(answer(unconfirmed(operation, project)));
     };
     if reply.ok() {
-        let written =
-            read_written(&reply.body, reply.replayed).filter(|written| answers_request(written, request, project));
+        let written = read_written(&reply.body, reply.replayed)
+            .filter(|written| complete(written, &reply.body) && answers_request(written, request, project));
         let saved = match written {
             Some(Written::Note(note)) => saved(&note.id, Some(note.revision)),
             Some(Written::Deleted(tombstone)) => {
@@ -283,14 +296,25 @@ async fn send(
     }
 }
 
+/// Whether a success carries every field the contract gives it. The shared reader fills a replay's missing `deleted`
+/// and `projectId` with defaults, so they are checked on the body.
+fn complete(written: &Written, body: &Value) -> bool {
+    match written {
+        Written::Replayed(_) => body["deleted"].is_boolean() && body["projectId"].is_string(),
+        Written::Note(_) | Written::Deleted(_) => body["projectId"].is_string(),
+    }
+}
+
 /// Whether Gateway's success answers `request`: the same note in this project (the contract names it in every
-/// answer), written as asked (a delete for a delete, a note for a create or an edit), at a revision newer than the one
-/// it named (a create's first revision is 1).
+/// answer), written as asked (a delete for a delete, a note for a create or an edit), at the revision the contract
+/// gives this change: 1 for a create, one more than the revision it named for an edit or a delete.
 fn answers_request(written: &Written, request: &WriteRequest, project: &str) -> bool {
     let deleting = request.method == "DELETE";
-    let named = request.if_match.unwrap_or(0);
+    let assigned = request.if_match.unwrap_or(0) + 1;
     let ours = |id: &str, project_id: &str, revision: i64| {
-        id == request.note && project_id == project && u64::try_from(revision).is_ok_and(|revision| revision > named)
+        id == request.note
+            && project_id == project
+            && u64::try_from(revision).is_ok_and(|revision| revision == assigned)
     };
     match written {
         Written::Note(note) => !deleting && ours(&note.id, &note.project_id, note.revision),

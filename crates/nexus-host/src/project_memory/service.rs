@@ -363,7 +363,7 @@ impl ProjectMemory {
 
 /// Opens the records that did not open before. They hold the text a purge must clear, so until they open every purge
 /// stays pending. Pulls meanwhile cleared deleted notes from the stand-in only: the records keep text only for the notes
-/// the cache still holds before they are used.
+/// the cache still holds before they are used, and none at all when the cache does not read.
 fn reopen(held: &mut Held) {
     let Some(path) = held.records.as_ref() else {
         return;
@@ -371,10 +371,11 @@ fn reopen(held: &mut Held) {
     let Ok(operations) = Operations::open(path) else {
         return;
     };
-    let Ok(live) = held.cache.notes() else {
-        return;
+    let cleared = match held.cache.notes() {
+        Ok(live) => operations.keep_only(live.iter().map(|note| note.id.as_str())),
+        Err(_) => operations.purge_text(),
     };
-    if operations.keep_only(live.iter().map(|note| note.id.as_str())).is_err() {
+    if cleared.is_err() {
         return;
     }
     held.operations = operations;

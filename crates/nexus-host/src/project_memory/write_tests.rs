@@ -227,7 +227,9 @@ async fn a_transient_failure_is_not_claimed_as_saved_and_a_retry_sends_the_same_
         let id = gateway.writes.lock().expect("writes")[0].note.clone();
         FakeGateway::script(
             &gateway.write,
-            [replayed(json!({ "id": id, "projectId": "prj_1", "revision": 1 }))],
+            [replayed(
+                json!({ "id": id, "projectId": "prj_1", "revision": 1, "deleted": false }),
+            )],
         );
         let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
         assert_eq!(retry["message"], answers::SAVED);
@@ -429,7 +431,7 @@ async fn a_retry_that_meets_a_passing_failure_can_still_be_settled_by_the_replay
             &gateway.write,
             [
                 passing,
-                replayed(json!({ "id": id, "projectId": "prj_1", "revision": 1 })),
+                replayed(json!({ "id": id, "projectId": "prj_1", "revision": 1, "deleted": false })),
             ],
         );
         let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
@@ -606,4 +608,76 @@ async fn a_retry_refused_with_412_says_the_note_changed_not_that_it_went() {
     call(&gateway, &mut cache, &operations, "edit", &arguments).await;
     let retry = text(&call(&gateway, &mut cache, &operations, "edit", &arguments).await);
     assert_eq!(retry["message"], answers::CHANGED);
+}
+
+#[tokio::test]
+async fn a_success_must_carry_the_contracts_fields_and_its_exact_revision() {
+    let edit_cases = [
+        // A replay without `deleted` (the shared reader would take it for false).
+        replayed(json!({ "id": "note_abcdefgh", "projectId": "prj_1", "revision": 3 })),
+        // An edit at If-Match 2 makes revision 3, not 4.
+        ok(note("note_abcdefgh", 4, "T", "b")),
+    ];
+    for answer in edit_cases {
+        let (gateway, operations, mut cache) =
+            (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+        cache
+            .notes
+            .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
+        pulls(&gateway, 1, 1);
+        FakeGateway::script(&gateway.write, [answer]);
+        let answer = text(&call(&gateway, &mut cache, &operations, "edit", &edit_of("note_abcdefgh")).await);
+        assert_eq!(answer["retryable"], true, "{answer}");
+    }
+    // A create makes revision 1, never 2.
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("x");
+    pulls(&gateway, 1, 2);
+    FakeGateway::script(&gateway.write, [Err("timed out".into())]);
+    call(&gateway, &mut cache, &operations, "remember", &arguments).await;
+    let id = gateway.writes.lock().expect("writes")[0].note.clone();
+    FakeGateway::script(&gateway.write, [ok(note(&id, 2, "T", "x"))]);
+    let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
+    assert_eq!(retry["retryable"], true, "{retry}");
+}
+
+#[tokio::test]
+async fn a_reset_this_pull_learns_makes_the_version_old_before_the_note_is_read() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    cache
+        .notes
+        .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
+    pulls(&gateway, 2, 1);
+    let answer = text(&call(&gateway, &mut cache, &operations, "edit", &edit_of("note_abcdefgh")).await);
+    assert_eq!(answer["message"], request::OLD_VERSION);
+    assert_eq!(cache.note_reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(gateway.called("write"), 0);
+}
+
+#[tokio::test]
+async fn a_forgets_record_keeps_only_what_names_it() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    cache.notes.insert(
+        "note_abcdefgh".into(),
+        note("note_abcdefgh", 2, "T", "the deleted text"),
+    );
+    let mut arguments = forget();
+    arguments["text"] = json!("the deleted text");
+    pulls(&gateway, 1, 2);
+    FakeGateway::script(
+        &gateway.write,
+        [
+            Err("timed out".into()),
+            replayed(json!({ "id": "note_abcdefgh", "projectId": "prj_1", "revision": 3, "deleted": true })),
+        ],
+    );
+    call(&gateway, &mut cache, &operations, "forget", &arguments).await;
+    assert!(
+        operations.texts().iter().all(|text| !text.contains("the deleted text")),
+        "{:?}",
+        operations.texts()
+    );
+    // The same call is still the same change.
+    let retry = text(&call(&gateway, &mut cache, &operations, "forget", &arguments).await);
+    assert_eq!(retry["message"], answers::DELETED, "{retry}");
 }

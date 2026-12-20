@@ -17,6 +17,21 @@ use serde_json::Value;
 
 use super::request::{RETRY_DAYS, WriteRequest};
 
+/// What a record keeps of a call's arguments. A delete keeps only the fields that name it (the note, its version and
+/// the operation), so its record holds no note text even when the call carried more.
+pub(crate) fn kept_arguments(method: Option<&str>, arguments: &Value) -> Value {
+    if method != Some("DELETE") {
+        return arguments.clone();
+    }
+    let mut kept = serde_json::Map::new();
+    for field in ["id", "version", nexus_workbench::memory::OPERATION_ID] {
+        if let Some(value) = arguments.get(field) {
+            kept.insert(field.to_string(), value.clone());
+        }
+    }
+    Value::Object(kept)
+}
+
 /// The records whose text a delete clears: every one but a delete's, which holds no note text.
 const HOLDS_TEXT: &str = "(request IS NULL OR json_extract(request, '$.method') IS NOT 'DELETE')";
 
@@ -119,6 +134,7 @@ impl Operations {
         now_secs: u64,
     ) -> rusqlite::Result<()> {
         let request_text = serde_json::to_string(request).expect("a request is JSON");
+        let arguments = kept_arguments(Some(request.method.as_str()), arguments);
         self.db().execute(
             "INSERT OR IGNORE INTO operations (id, thread, note, generation, stage, made_at, arguments, request)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

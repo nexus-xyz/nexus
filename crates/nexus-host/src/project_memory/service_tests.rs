@@ -640,3 +640,37 @@ async fn a_delete_pulled_while_the_records_did_not_open_leaves_no_text_once_they
     memory.call("t1", "recall", &json!({}), 0, true).await;
     assert!(Operations::open(&path).expect("open").texts().is_empty());
 }
+
+#[tokio::test]
+async fn records_that_reopen_while_the_cache_does_not_read_keep_no_text_and_a_lost_access_finishes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("operations.sqlite");
+    let request = crate::project_memory::request::WriteRequest {
+        method: "POST".into(),
+        path: "/notes".into(),
+        note: "note_aaaa".into(),
+        if_match: None,
+        key: "k".into(),
+        generation: 1,
+        body: Some(json!({ "body": "the text" })),
+    };
+    Operations::open(&path)
+        .expect("open")
+        .begin("op_1", "t1", &json!({ "text": "the text" }), &request, 0)
+        .expect("begin");
+    let gateway = Arc::new(FakeGateway::default());
+    let denied = ok(json!({ "projectId": "prj_1", "enabled": true, "generation": 1, "access": { "read": false } }));
+    FakeGateway::script(&gateway.state, [denied]);
+    // Neither file opened at the start; the records open now, the cache still does not.
+    let mut memory = ProjectMemory::with(
+        "prj_1",
+        Box::new(gateway.clone()),
+        Box::new(crate::project_memory::cache::Unavailable),
+        Operations::in_memory().expect("open"),
+        false,
+    );
+    memory.held.get_mut().records = Some(path.clone());
+    memory.call("t1", "recall", &json!({}), 0, true).await;
+    assert!(Operations::open(&path).expect("open").texts().is_empty());
+    assert!(memory.held.get_mut().durable);
+}

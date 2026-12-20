@@ -206,6 +206,8 @@ pub(crate) struct FakeCache {
     pub purges_failing: usize,
     /// The cache file cannot be named.
     pub no_instance: bool,
+    /// How many times the notes were read.
+    pub note_reads: std::sync::atomic::AtomicUsize,
 }
 
 fn stale() -> std::io::Error {
@@ -269,6 +271,7 @@ impl Cache for FakeCache {
 
     /// As the shared cache: nothing shows without access.
     fn notes(&self) -> std::io::Result<Vec<Note>> {
+        self.note_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.access.is_none() {
             return Ok(Vec::new());
         }
