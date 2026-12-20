@@ -35,7 +35,7 @@ const KEY_CHECK: Duration = Duration::from_secs(10);
 const MAX_BYTES: usize = 64 * 1024;
 /// The most notices kept from one answer.
 const MAX_NOTICES: usize = 20;
-const FILE: &str = "client-notices.json";
+pub(crate) const FILE: &str = "client-notices.json";
 
 /// How serious a notice is. The order is the order of severity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

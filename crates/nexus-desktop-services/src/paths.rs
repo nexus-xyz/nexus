@@ -65,10 +65,19 @@ pub fn data_dir() -> Option<PathBuf> {
     })
 }
 
+/// The folder name this build's own files have kept. On Linux the install command and the updater use the same
+/// folder for the app itself (`own_data_move.rs`).
+const LEGACY_OWN_NAME: &str = "nexus-desktop-gpui";
+
 /// This build's own data folder, apart from the shared one: its crash file (`crash.rs`), so neither app takes the
 /// other's crash.
 pub fn own_data_dir() -> Option<PathBuf> {
-    data_dir().and_then(|dir| dir.parent().map(|base| base.join("nexus-desktop-gpui")))
+    data_dir().and_then(|dir| dir.parent().map(|base| base.join(LEGACY_OWN_NAME)))
+}
+
+/// Where the app's own files were before [`own_data_move`](crate::own_data_move) moves them.
+pub fn legacy_own_data_dir() -> Option<PathBuf> {
+    data_dir().and_then(|dir| dir.parent().map(|base| base.join(LEGACY_OWN_NAME)))
 }
 
 /// The Desktop agents' empty CLI config folder.

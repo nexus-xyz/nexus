@@ -36,7 +36,7 @@ impl Relaunch {
 }
 
 /// The binary's name in every package.
-const BIN: &str = if cfg!(windows) {
+pub(crate) const BIN: &str = if cfg!(windows) {
     "nexus-desktop-gpui.exe"
 } else {
     "nexus-desktop-gpui"
@@ -116,6 +116,11 @@ fn siblings(dir: &Path) -> Option<(PathBuf, PathBuf)> {
         parent.join(format!(".{name}.update")),
         parent.join(format!(".{name}.old")),
     ))
+}
+
+/// The folder an earlier update replaced, beside this copy's folder.
+pub fn aside(exe: &Path) -> Option<PathBuf> {
+    exe.parent().and_then(siblings).map(|(_, old)| old)
 }
 
 /// Remove the folder an earlier update replaced. Called at launch; nothing else runs from it then.

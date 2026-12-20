@@ -22,10 +22,10 @@ use serde_json::Value;
 use sha2::Digest;
 
 /// The file that maps `<gateway>|<organization id>` to the handle last read for it.
-const HANDLES_FILE: &str = "org-handles.json";
-const GROUPS_FILE: &str = "project-groups.json";
-const MODES_FILE: &str = "projects-mode.json";
-const ACCOUNTS_FILE: &str = "projects-accounts.json";
+pub(crate) const HANDLES_FILE: &str = "org-handles.json";
+pub(crate) const GROUPS_FILE: &str = "project-groups.json";
+pub(crate) const MODES_FILE: &str = "projects-mode.json";
+pub(crate) const ACCOUNTS_FILE: &str = "projects-accounts.json";
 /// Gateway asked for at most this many old handles per sign-in.
 pub const MAX_LOOKUPS: usize = 12;
 
