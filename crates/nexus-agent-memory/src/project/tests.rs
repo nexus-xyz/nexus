@@ -345,6 +345,85 @@ fn read_only_access_sends_waiting_edits_to_review() {
     assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
 }
 
+/// The outbox of the first development layout (a7e6e6bd), verbatim.
+const EARLIER_LAYOUT: &str = "
+create table if not exists meta (key text primary key, value text not null);
+create table if not exists notes (id text primary key, revision integer not null, note text not null);
+create table if not exists tombstones (id text primary key, revision integer not null);
+create table if not exists snapshot_stage (id text primary key, revision integer not null, note text not null);
+create table if not exists outbox (
+    op_id text primary key,
+    seq integer not null,
+    note_id text not null,
+    kind text not null,
+    base_revision integer,
+    draft text,
+    state text not null default 'pending',
+    conflict_revision integer,
+    conflict_deleted integer not null default 0,
+    refused text,
+    created_at integer not null,
+    attempts integer not null default 0,
+    memory_generation integer
+);
+create index if not exists outbox_note on outbox (note_id, seq);
+create table if not exists settled (op_id text primary key, at integer not null);
+create table if not exists generation (id integer primary key check (id = 1), value integer not null);
+insert or ignore into generation (id, value) values (1, 0);
+";
+
+/// D89: a cache a development build left in an earlier layout is replaced; one with queued edits is kept aside.
+#[test]
+fn a_cache_of_an_earlier_layout_is_replaced_and_queued_edits_are_kept_aside() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = path(&dir);
+    std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+    let earlier = |queued: bool| {
+        let db = rusqlite::Connection::open(&file).expect("raw");
+        db.execute_batch(EARLIER_LAYOUT).expect("earlier layout");
+        db.execute("insert into notes (id, revision, note) values ('a', 1, '{}')", [])
+            .expect("a note");
+        if queued {
+            db.execute(
+                "insert into outbox (op_id, seq, note_id, kind, draft, created_at, attempts) \
+                 values ('op', 1, 'a', 'edit', '{\"title\":\"t\",\"body\":\"mine\"}', 1, 1)",
+                [],
+            )
+            .expect("a queued edit");
+        }
+    };
+    let aside = || {
+        std::fs::read_dir(file.parent().expect("folder"))
+            .expect("list")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".pre-v1-"))
+            .count()
+    };
+
+    // Nothing queued: the file is replaced, and a session's tools never see the old one.
+    earlier(false);
+    assert!(ProjectCache::open_existing(&file).expect("open").is_none());
+    let cache = open(&dir);
+    assert!(bodies(&cache).is_empty());
+    assert_eq!(cache.cursor().expect("cursor"), None, "the next read is a snapshot");
+    assert_eq!(aside(), 0);
+    drop(cache);
+    ProjectCache::remove(&file).expect("remove");
+
+    // A queued edit: the old file is kept aside, never deleted, and a new cache starts.
+    earlier(true);
+    let mut cache = open(&dir);
+    assert_eq!(cache.pending().expect("pending"), 0);
+    assert_eq!(aside(), 1);
+    let generation = cache.generation().expect("generation");
+    cache.set_access(generation, Access::Write).expect("access");
+    cache.observe_memory_generation(1).expect("generation 1");
+    cache.create(draft("new")).expect("the new cache takes writes");
+    drop(cache);
+    assert!(open(&dir).instance().expect("instance").is_some());
+    assert_eq!(aside(), 1, "reopening keeps the new cache");
+}
+
 #[test]
 fn signing_out_removes_every_project_cache_of_the_account() {
     let dir = tempfile::tempdir().expect("temp dir");
