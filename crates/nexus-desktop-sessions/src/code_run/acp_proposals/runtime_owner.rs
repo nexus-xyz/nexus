@@ -258,6 +258,7 @@ impl Adapter {
             if control.epoch != epoch {
                 return Err(LOCAL_ONLY.into());
             }
+            control.runs.retain(|_, process| !process.is_finished());
             action(&mut control.runs)
         })?
     }

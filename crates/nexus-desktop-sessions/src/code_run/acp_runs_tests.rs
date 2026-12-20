@@ -136,9 +136,7 @@ impl SessionFixture {
             self.runner
                 .adapter
                 .run_operation(&self.runner.runtime, move |adapter, epoch, _| {
-                    adapter.with_runs(epoch, |runs| {
-                        Ok(runs.get(&id).is_some_and(LocalProcess::is_finished).then_some(()))
-                    })
+                    adapter.with_runs(epoch, |runs| Ok((!runs.contains_key(&id)).then_some(())))
                 })
                 .await
                 .expect("check process cleanup")
@@ -318,24 +316,21 @@ async fn lists_approved_profiles_with_environment_as_unlaunchable() {
     let blocked = fixture.approve("fresh", true).await;
     let ready = fixture.approve("fresh", false).await;
     let listed = fixture.runner.profiles().await.expect("list approved profiles");
-    assert!(
-        listed
-            .iter()
-            .any(|entry| entry.id == ready && entry.launchable && entry.reason.is_none())
-    );
-    assert!(listed.iter().any(|entry| {
-        entry.id == blocked
-            && !entry.launchable
-            && entry
-                .reason
-                .is_some_and(|reason| reason.contains("environment variables"))
-    }));
-    assert!(
+    assert!(listed.iter().any(|entry| entry.id == ready && entry.launchable()));
+    let listed = listed
+        .iter()
+        .find(|entry| entry.id == blocked)
+        .expect("list the approved profile");
+    assert!(!listed.launchable());
+    let reason = "Desktop cannot supply this profile's environment variables.";
+    assert_eq!(listed.reason, Some(reason));
+    assert_eq!(
         fixture
             .runner
             .start(blocked, fixture.project, "session-id".into())
             .await
-            .is_err()
+            .expect_err("refuse missing values"),
+        reason,
     );
 }
 
@@ -364,11 +359,18 @@ async fn the_custom_peer_receives_the_id_that_outside_access_refuses() {
         local_plans: Default::default(),
         changed: Arc::new(|| {}),
     };
-    nexus_task::spawn_blocking(move || {
+    let outside = nexus_task::spawn_blocking(move || {
         assert!(outside.is_session(&sent));
+        assert!(!outside.is_session(&Uuid::now_v7().to_string()));
+        assert!(!outside.is_session(&format!("urn:uuid:{sent}")));
         assert!(!outside.is_session("a standalone caller"));
+        outside
     })
     .await
     .expect("check the outside caller");
-    fixture.runner.wb.drain_local_acp().await;
+
+    fixture.switch("account B").await;
+    nexus_task::spawn_blocking(move || assert!(outside.is_session(&id)))
+        .await
+        .expect("the app still recognizes its session across account changes");
 }

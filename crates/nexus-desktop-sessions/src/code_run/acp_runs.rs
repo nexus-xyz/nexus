@@ -22,13 +22,19 @@ use crate::services::model::title_from;
 pub(super) type Runs = HashMap<String, LocalProcess>;
 
 const NO_PROCESS: &str = "This custom session has no live process.";
+const ENV_UNAVAILABLE: &str = "Desktop cannot supply this profile's environment variables.";
 
 #[derive(Debug)]
 pub struct AcpProfileStatus {
     pub id: ProfileId,
     pub name: String,
-    pub launchable: bool,
     pub reason: Option<&'static str>,
+}
+
+impl AcpProfileStatus {
+    pub fn launchable(&self) -> bool {
+        self.reason.is_none()
+    }
 }
 
 #[derive(Clone)]
@@ -63,7 +69,7 @@ impl AcpRunner {
                         .into_iter()
                         .map(|(id, name, needs_env)| {
                             let reason = if needs_env {
-                                Some("Desktop cannot supply this profile's environment variables.")
+                                Some(ENV_UNAVAILABLE)
                             } else if !launch_configured() {
                                 Some(UNAVAILABLE)
                             } else if profiles.resolve(id, owner).is_none() {
@@ -71,12 +77,7 @@ impl AcpRunner {
                             } else {
                                 None
                             };
-                            AcpProfileStatus {
-                                id,
-                                name,
-                                launchable: reason.is_none(),
-                                reason,
-                            }
+                            AcpProfileStatus { id, name, reason }
                         })
                         .collect())
                 },
@@ -90,7 +91,13 @@ impl AcpRunner {
             .use_profiles(
                 &self.runtime,
                 |_, _| BTreeMap::new(),
-                move |_, epoch, _, profiles| {
+                move |_, epoch, owner, profiles| {
+                    if profiles
+                        .get(profile, owner)
+                        .is_some_and(|saved| !saved.profile().environment_names().is_empty())
+                    {
+                        return Err(ENV_UNAVAILABLE.into());
+                    }
                     let project = runner.wb.project(&project)?;
                     let selection = runner
                         .wb
@@ -117,15 +124,12 @@ impl AcpRunner {
         let runner = self.clone();
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, installation| {
-                let pending = adapter.with_runs(epoch, |runs| {
-                    runs.retain(|_, process| !process.is_finished());
-                    match runs.get(&id) {
-                        Some(process) => {
-                            process.prompt(text)?;
-                            Ok(None)
-                        }
-                        None => Ok(Some(text)),
+                let pending = adapter.with_runs(epoch, |runs| match runs.get(&id) {
+                    Some(process) => {
+                        process.prompt(text)?;
+                        Ok(None)
                     }
+                    None => Ok(Some(text)),
                 })?;
                 if let Some(text) = pending {
                     let thread = runner
@@ -204,7 +208,6 @@ impl AcpRunner {
             let result = self.adapter.with_runs(epoch, |runs| {
                 let process = pending.as_ref().expect("pending launch");
                 process.prompt(prompt)?;
-                runs.retain(|_, process| !process.is_finished());
                 runs.insert(id.clone(), pending.take().expect("admitted launch"));
                 Ok(id)
             });
