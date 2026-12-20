@@ -256,23 +256,83 @@ fn an_edit_based_on_an_earlier_recall_never_overwrites_a_later_change() {
     assert_eq!(bad, BAD_VERSION);
 }
 
+/// D87: an edit or forget with a version names a project note, so it never falls through to the local notes, even
+/// when the note was deleted since the recall.
+#[test]
+fn an_edit_on_a_project_note_deleted_since_recall_keeps_the_text_for_review() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let local = tools
+        .call("remember", &json!({"text": "A local fact", "scope": "shared"}))
+        .expect("save locally");
+    let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    // Someone deletes the note elsewhere.
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    let gone = crate::project::Change::Delete {
+        tombstone: crate::project::Tombstone {
+            id: "p1".into(),
+            revision: 2,
+        },
+    };
+    handle.apply_changes(generation, "c0", &[gone], "c1").expect("feed");
+
+    let edited = tools
+        .call(
+            "edit",
+            &json!({"id": "p1", "text": "Tag, then publish.", "version": read["version"]}),
+        )
+        .expect("edit");
+    assert_eq!(
+        (edited["edited"].as_bool(), edited["scope"].as_str()),
+        (Some(false), Some("project"))
+    );
+    assert!(
+        edited["review"]
+            .as_str()
+            .is_some_and(|text| text.contains("deleted elsewhere"))
+    );
+    let review = handle.review().expect("review");
+    assert_eq!(
+        review[0].draft.as_ref().map(|draft| draft.body.as_str()),
+        Some("Tag, then publish.")
+    );
+    let forgot = tools
+        .call("forget", &json!({"id": "p1", "version": read["version"]}))
+        .expect("forget");
+    assert_eq!(forgot["deleted"], false);
+    // No local note was touched.
+    let entries = store.entries_with_issues(None).expect("entries").entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(Some(entries[0].id.to_string()), local["id"].as_str().map(str::to_owned));
+    assert_eq!(entries[0].text, "A local fact");
+}
+
 #[test]
 fn a_session_never_reaches_the_cache_of_a_later_sign_in() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let store = Store::new(tmp.path().join("memory"));
     let cache = project_cache(tmp.path(), Access::Write);
+    // The session binds at launch, before it ever opens its project's notes.
     let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
-    assert_eq!(ids(&tools.call("recall", &json!({})).expect("recall")), ["project:p1"]);
     // Sign-out removes the cache; a new sign-in makes one at the same path.
     ProjectCache::remove_account(tmp.path(), "gateway|person|org").expect("sign out");
+    let unbound = session(&store, tmp.path(), Some(&cache)).expect("a session started with no cache");
     project_cache(tmp.path(), Access::Write);
-    assert!(
-        ids(&tools.call("recall", &json!({})).expect("recall")).is_empty(),
-        "the old session sees nothing of the new cache"
-    );
-    let refused = tools
-        .call("remember", &json!({"text": "x", "scope": "project"}))
-        .expect_err("not this session's cache");
-    assert_eq!(refused, UNAVAILABLE);
+    for old in [&tools, &unbound] {
+        assert!(
+            ids(&old.call("recall", &json!({})).expect("recall")).is_empty(),
+            "an old session sees nothing of the new cache"
+        );
+        let refused = old
+            .call("remember", &json!({"text": "x", "scope": "project"}))
+            .expect_err("not this session's cache");
+        assert_eq!(refused, UNAVAILABLE);
+    }
     assert_eq!(pending(&cache), 0);
+    let fresh = session(&store, tmp.path(), Some(&cache)).expect("a new session");
+    assert_eq!(ids(&fresh.call("recall", &json!({})).expect("recall")), ["project:p1"]);
 }

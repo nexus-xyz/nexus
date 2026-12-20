@@ -10,11 +10,11 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::project::{Access, Draft, NOT_SYNCED, NoteView, ProjectCache, Seen, SyncState, title_for};
+use crate::project::{Access, Draft, NOT_SYNCED, NoteView, OpState, ProjectCache, Seen, SyncState, title_for};
 use crate::tools::{self, NO_TEXT, NOT_FOUND, Session, optional_string};
 
 /// The project cache a session reads and queues to: an absolute path the person's app chose.
@@ -36,7 +36,7 @@ pub struct ProjectMemory {
     pub name: String,
     /// The cache file this session belongs to. A file made at the same path after a sign-out and a new sign-in is
     /// another cache, and this session never reaches it.
-    bound: Arc<OnceLock<String>>,
+    bound: Arc<str>,
 }
 
 impl ProjectMemory {
@@ -48,14 +48,21 @@ impl ProjectMemory {
         let name = env(PROJECT_NAME_ENV)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "this project".into());
-        let bound = OnceLock::new();
-        if let Some(instance) = env(PROJECT_INSTANCE_ENV).filter(|instance| !instance.is_empty()) {
-            let _ = bound.set(instance);
-        }
+        // Bound at launch: the instance the app named, else the one there now. With neither, no cache made later is
+        // this session's.
+        let bound = env(PROJECT_INSTANCE_ENV)
+            .filter(|instance| !instance.is_empty())
+            .or_else(|| {
+                ProjectCache::open_existing(&cache)
+                    .ok()
+                    .flatten()
+                    .and_then(|cache| cache.instance().ok().flatten())
+            })
+            .unwrap_or_default();
         Some(Self {
             cache,
             name,
-            bound: Arc::new(bound),
+            bound: Arc::from(bound),
         })
     }
 
@@ -63,7 +70,7 @@ impl ProjectMemory {
     fn open(&self) -> Option<ProjectCache> {
         let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
         let instance = cache.instance().ok().flatten()?;
-        (*self.bound.get_or_init(|| instance.clone()) == instance).then_some(cache)
+        (*self.bound == *instance).then_some(cache)
     }
 
     fn saved(&self) -> String {
@@ -109,23 +116,26 @@ impl Session {
             "recall" => Some(self.recall_with_project(cache, args)),
             "edit" | "forget" => {
                 let id = args["id"].as_str()?;
-                let mut cache = cache?;
-                cache.note(id).ok().flatten()?;
                 let seen = match optional_string(args, "version").map(|version| version.map(parse_version)) {
                     Ok(Some(None)) => return Some(Err(BAD_VERSION.into())),
                     Ok(seen) => seen.flatten(),
                     Err(error) => return Some(Err(error)),
                 };
+                // A version names a project note: such a call never reaches the local notes, even when the note
+                // is gone. Without one, the call is the project's only when the project has the note.
+                let mut cache = match (cache, &seen) {
+                    (Some(cache), Some(_)) => cache,
+                    (None, Some(_)) => return Some(Err(UNAVAILABLE.into())),
+                    (cache, None) => {
+                        let cache = cache?;
+                        cache.note(id).ok().flatten()?;
+                        cache
+                    }
+                };
                 Some(if name == "edit" {
                     edit(project, &mut cache, id, seen.as_ref(), args)
                 } else {
-                    let deleted = match &seen {
-                        Some(seen) => cache.delete_seen(id, seen),
-                        None => cache.delete(id),
-                    };
-                    deleted
-                        .map(|_| json!({"id": id, "deleted": true, "scope": "project"}))
-                        .map_err(|error| project.refusal(error))
+                    forget(project, &mut cache, id, seen.as_ref())
                 })
             }
             _ => None,
@@ -218,27 +228,56 @@ fn edit(
     args: &Value,
 ) -> Result<Value, String> {
     let text = args["text"].as_str().ok_or(NO_TEXT)?;
-    let view = cache.note(id).map_err(|error| error.to_string())?.ok_or(NOT_FOUND)?;
-    let draft = Draft {
-        title: view.note.title,
-        body: text.into(),
-        tags: view.note.tags,
-        import_source: None,
+    let view = cache.note(id).map_err(|error| error.to_string())?;
+    // A note deleted since the recall keeps the agent's text for review, under a title made from it.
+    let draft = match view {
+        Some(view) => Draft {
+            title: view.note.title,
+            body: text.into(),
+            tags: view.note.tags,
+            import_source: None,
+        },
+        None if seen.is_some() => Draft {
+            title: title_for(None, None, text),
+            body: text.into(),
+            ..Draft::default()
+        },
+        None => return Err(NOT_FOUND.into()),
     };
     let op = match seen {
         Some(seen) => cache.edit_seen(id, seen, draft),
         None => cache.edit(id, draft),
     }
     .map_err(|error| project.refusal(error))?;
-    if op.state != crate::project::OpState::Pending {
-        return Ok(json!({
+    let review = match op.state {
+        OpState::Pending => {
+            return Ok(json!({"id": id, "edited": true, "scope": "project", "saved": project.saved()}));
+        }
+        OpState::Conflict { deleted: true, .. } => {
+            "The note was deleted elsewhere since you read it. Your text is kept for the person's review."
+        }
+        _ => {
+            "The note changed since you read it, so your edit waits for the person's review. Recall it again before editing."
+        }
+    };
+    Ok(json!({"id": id, "edited": false, "scope": "project", "review": review}))
+}
+
+fn forget(project: &ProjectMemory, cache: &mut ProjectCache, id: &str, seen: Option<&Seen>) -> Result<Value, String> {
+    let deleted = match seen {
+        Some(seen) => cache.delete_seen(id, seen),
+        None => cache.delete(id),
+    };
+    match deleted {
+        Ok(_) => Ok(json!({"id": id, "deleted": true, "scope": "project"})),
+        Err(error) if seen.is_some() && error.kind() == io::ErrorKind::NotFound => Ok(json!({
             "id": id,
-            "edited": false,
+            "deleted": false,
             "scope": "project",
-            "review": "The note changed since you read it, so your edit waits for the person's review. Recall it again before editing."
-        }));
+            "gone": "The note is already gone."
+        })),
+        Err(error) => Err(project.refusal(error)),
     }
-    Ok(json!({"id": id, "edited": true, "scope": "project", "saved": project.saved()}))
 }
 
 fn full(view: &NoteView) -> Value {
