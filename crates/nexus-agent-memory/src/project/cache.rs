@@ -65,6 +65,11 @@ impl ProjectCache {
         generation(&self.db)
     }
 
+    /// The project memory generation Gateway last named. None before the first sync.
+    pub fn memory_generation(&self) -> io::Result<Option<i64>> {
+        Ok(meta(&self.db, "memory_generation")?.and_then(|value| value.parse().ok()))
+    }
+
     /// The cursor of the cached notes. None while a snapshot is due or staged.
     pub fn cursor(&self) -> io::Result<Option<String>> {
         meta(&self.db, "cursor")
