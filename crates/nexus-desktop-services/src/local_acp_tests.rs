@@ -23,8 +23,8 @@ fn the_registry_stays_closed_on_every_sandbox_plan() {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod storage {
     use super::super::{current_installation, existing_profile_database, installation, profile_database, storage::*};
     use crate::paths::local_acp_dir;
     use std::{
@@ -41,6 +41,7 @@ mod linux {
     impl Store {
         fn new() -> Self {
             let home = tempfile::tempdir().expect("home");
+            prepare_test_nexus(home.path());
             let data = home.path().join("data");
             fs::create_dir(&data).expect("data directory");
             Self { home, data }
@@ -53,6 +54,15 @@ mod linux {
         fn open_installation(&self, create: bool) -> PathBuf {
             installation_directory(self.home(), &self.data, create).expect("open installation directory")
         }
+    }
+
+    fn prepare_test_nexus(home: &Path) {
+        use std::os::unix::fs::DirBuilderExt;
+
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(home.join(".nexus"))
+            .expect("create the sandbox parent");
     }
 
     #[test]
@@ -115,16 +125,34 @@ mod linux {
 
     #[test]
     fn registry_creation_makes_private_directories() {
+        use nexus_workbench::acp_profile::{LocalScope, Profiles};
+        use uuid::Uuid;
+
         let home = tempfile::tempdir().expect("home");
         let dir = local_acp_dir(home.path());
         assert!(profile_database_path(home.path(), false).is_err());
         assert!(!dir.parent().unwrap().exists());
 
+        #[cfg(target_os = "macos")]
+        prepare_test_nexus(home.path());
         let path = profile_database_path(home.path(), true).expect("create registry");
+        let owner = LocalScope {
+            installation: Uuid::new_v4(),
+            user: Uuid::new_v4(),
+        };
+        Profiles::open(&path, "test", owner, |_, _| Default::default()).expect("open the registry with SQLite");
         assert_eq!(profile_database_path(home.path(), false).expect("read registry"), path);
         for folder in [&dir, dir.parent().unwrap()] {
             assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_creation_requires_an_existing_nexus_directory() {
+        let home = tempfile::tempdir().expect("home");
+        assert!(profile_database_path(home.path(), true).is_err());
+        assert!(!home.path().join(".nexus").exists());
     }
 
     #[test]
@@ -152,6 +180,7 @@ mod linux {
     #[test]
     fn registry_open_refuses_symlinked_sqlite_files() {
         let home = tempfile::tempdir().expect("home");
+        prepare_test_nexus(home.path());
         let path = profile_database_path(home.path(), true).expect("private registry");
         let outside = home.path().join("outside");
         fs::remove_file(&path).expect("remove the fixture database");
@@ -166,9 +195,69 @@ mod linux {
     }
 
     #[test]
+    fn registry_open_refuses_a_public_registry_directory() {
+        let home = tempfile::tempdir().expect("home");
+        prepare_test_nexus(home.path());
+        let path = profile_database_path(home.path(), true).expect("private registry");
+        let registry = path.parent().expect("registry directory");
+        fs::set_permissions(registry, fs::Permissions::from_mode(0o755)).expect("make the registry public");
+        assert!(profile_database_path(home.path(), false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_a_directory_with_an_extended_acl() {
+        let home = tempfile::tempdir().expect("home");
+        prepare_test_nexus(home.path());
+        let path = profile_database_path(home.path(), true).expect("private registry");
+        let registry = path.parent().expect("registry directory");
+        let output = nexus_workbench::process::command("/bin/chmod")
+            .args(["+a", "everyone allow list"])
+            .arg(registry)
+            .output()
+            .expect("set an extended ACL");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(fs::metadata(registry).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(profile_database_path(home.path(), false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_symlinked_sandbox_exceptions() {
+        for name in ["pages", "bin", "lib"] {
+            let home = tempfile::tempdir().expect("home");
+            prepare_test_nexus(home.path());
+            profile_database_path(home.path(), true).expect("private registry");
+            let link = home.path().join(".nexus").join(name);
+            symlink("local-acp", &link).expect("link a sandbox exception to the registry");
+            assert!(profile_database_path(home.path(), false).is_err(), "{name}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_permissions_refuse_a_directory_owned_by_another_user() {
+        use nexus_workbench::acp_profile::registry_files::check_owner_permissions;
+        use std::{io::ErrorKind, os::unix::fs::MetadataExt};
+
+        let home = tempfile::tempdir().expect("home");
+        let owned = fs::metadata(home.path()).expect("owner of the fixture directory");
+        let root = Path::new("/");
+        let foreign = fs::metadata(root).expect("owner of the root directory");
+        assert_ne!(owned.uid(), foreign.uid(), "run this test as an unprivileged user");
+        // Test ownership without requiring write access to a root-owned directory.
+        assert!(check_owner_permissions(home.path(), &owned, 0).is_ok());
+        assert_eq!(
+            check_owner_permissions(root, &foreign, 0).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
     fn data_stores_keep_separate_identities_in_one_registry() {
         let home = crate::paths::test_root().join("home");
         fs::create_dir_all(&home).expect("test home");
+        prepare_test_nexus(&home);
         let stores = tempfile::tempdir_in(&home).expect("data store parent");
         let first = stores.path().join("first");
         let second = stores.path().join("second");
@@ -186,7 +275,7 @@ mod linux {
         assert_eq!(current_installation(&second).expect("second identity"), second_id);
         assert_eq!(existing_profile_database().expect("shared database"), db);
 
-        let ancestor = home.join("store-alias");
+        let ancestor = stores.path().join("store-alias");
         symlink(stores.path(), &ancestor).expect("alias for the parent of both stores");
         assert!(installation(&ancestor.join("first")).is_err());
         assert!(current_installation(&ancestor.join("second")).is_err());
@@ -197,6 +286,16 @@ mod linux {
             assert_eq!(installation.parent(), db.parent());
             assert!(!data.join("local-acp").exists());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installation_refuses_a_case_alias_for_the_data_folder() {
+        let store = Store::new();
+        store.open_installation(true);
+        let alias = store.home().join("DATA");
+        assert!(installation_directory(store.home(), &alias, true).is_err());
+        assert!(installation_directory(store.home(), &alias, false).is_err());
     }
 
     #[test]
