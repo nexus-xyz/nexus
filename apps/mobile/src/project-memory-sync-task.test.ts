@@ -169,7 +169,7 @@ describe("a project's sync", () => {
 describe("upgrade", () => {
   beforeEach(() => disk.clear());
 
-  it("An existing local or Assistant user upgrades", () => {
+  it("An existing local or Assistant user upgrades", async () => {
     // What an existing install keeps: device preferences, screen caches (the Assistant's memory page reads the agent
     // API and keeps no notes on the phone), drafts.
     const before = new Map([
@@ -185,5 +185,11 @@ describe("upgrade", () => {
     expect(loadMemory(key)).toEqual(emptyMemoryState());
     saveMemory(key, emptyMemoryState());
     expect(new Map(disk)).toEqual(before);
+    // Turning project memory on uploads nothing: the first sync reads the project's notes and sends no write.
+    const { client, calls } = fakeClient({ state: [memoryState()], reset: [resetOf([note("shared", 1)])] });
+    const run = io(client, emptyMemoryState());
+    expect(await syncProject(run.io)).toBe("synced");
+    expect(calls).toEqual(["state", "reset"]);
+    expect(run.state.outbox).toEqual([]);
   });
 });
