@@ -2,6 +2,9 @@ mod bulk;
 mod exchange_view;
 mod filter;
 mod moving;
+mod project_notes;
+#[cfg(test)]
+mod project_notes_tests;
 mod projects;
 mod selection;
 #[cfg(test)]
@@ -109,6 +112,8 @@ struct Snapshot {
     skipped: usize,
     /// The Code projects on this computer and their Memory choice.
     projects: Vec<ProjectSharing>,
+    /// Each synced project's notes and review, whether or not local memory is on.
+    project_memory: Vec<project_notes::ProjectNotes>,
 }
 
 struct MemoryRow {
@@ -151,6 +156,7 @@ impl Snapshot {
             counts,
             skipped: notes.skipped,
             projects: if enabled { read_projects() } else { Vec::new() },
+            project_memory: project_notes::read(),
         })
     }
 }

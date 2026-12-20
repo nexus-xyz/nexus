@@ -58,6 +58,21 @@ pub fn current(project: &str) -> Option<ProjectMemoryLaunch> {
         .cloned()
 }
 
+/// Every synced project's name and cache file, once each, by name: what the person's Memory page lists.
+pub fn ready() -> Vec<(String, PathBuf)> {
+    let projects = PROJECTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut ready: Vec<(String, PathBuf)> = projects
+        .values()
+        .filter_map(|state| match state {
+            ProjectMemoryLaunch::Ready { cache, name, .. } => Some((name.clone(), cache.clone())),
+            ProjectMemoryLaunch::Pending { .. } => None,
+        })
+        .collect();
+    ready.sort();
+    ready.dedup_by(|a, b| a.1 == b.1);
+    ready
+}
+
 /// By local project ID, as the app last said.
 static PROJECTS: LazyLock<Mutex<HashMap<String, ProjectMemoryLaunch>>> = LazyLock::new(Default::default);
 /// By session ID, as each session launched.
