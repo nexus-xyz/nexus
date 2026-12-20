@@ -26,6 +26,10 @@ use crate::{Result, ThreadPatch, Workbench, git};
 /// One merge at a time on this computer: two into one folder at once would trip over each other's index.
 static MERGING: Mutex<()> = Mutex::new(());
 
+/// One "Keep this one" at a time on this computer. A Keep merges one attempt and discards its siblings as one step, so
+/// two Keeps on one fan-out cannot both merge: the second finds its attempt discarded.
+static KEEPING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// What a merge did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -121,8 +125,12 @@ impl Workbench {
 
     /// "Keep this one": merges attempt `child_id` into its parent, then discards its siblings of the same fan-out
     /// (same parent, `group_id` and task, [`siblings`]) that are not archived yet. After a conflict nothing is
-    /// discarded.
+    /// discarded. An attempt already discarded is refused: a fan-out keeps one.
     pub async fn keep_subsession(&self, child_id: &str) -> Result<Kept> {
+        let _one = KEEPING.lock().await;
+        if self.record(child_id)?.summary.archived {
+            return Err("This attempt was discarded, so another one was kept. Restore it before you keep it.".into());
+        }
         let merge = self.merge_subsession(child_id).await?;
         if matches!(merge, MergeOutcome::Conflict { .. }) {
             return Ok(Kept {
