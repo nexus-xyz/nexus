@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::project_memory::fakes::{FakeCache, FakeGateway, error, note, ok, refused, replayed};
+use crate::project_memory::fakes::{FAKE_INSTANCE, FakeCache, FakeGateway, error, note, ok, refused, replayed};
 
 const NOW: u64 = 1_797_000_000;
 
@@ -49,6 +49,7 @@ async fn call(
         tool,
         arguments,
         now_secs: uuid_secs(arguments),
+        fresh: true,
     };
     write(gateway, cache, operations, &call)
         .await
@@ -69,7 +70,7 @@ async fn a_save_is_acknowledged_only_after_gateway_commits_it() {
     let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
     let arguments = remember("Deploys need the VPN");
     pulls(&gateway, 1, 1);
-    let request = request::derive("remember", &arguments, "prj_1", 1, None).expect("a create");
+    let request = request::derive("remember", &arguments, "prj_1", 1, None, "test-instance").expect("a create");
     FakeGateway::script(
         &gateway.write,
         [ok(note(
@@ -225,6 +226,7 @@ async fn a_settled_write_answers_from_its_record_and_is_never_sent_again() {
         tool: "remember",
         arguments: &arguments,
         now_secs: uuid_secs(&arguments),
+        fresh: true,
     };
     let answer = write(&gateway, &mut cache, &operations, &other)
         .await
@@ -285,7 +287,7 @@ async fn an_answer_that_proves_nothing_was_saved_says_so_and_one_that_proves_a_c
         cache
             .notes
             .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
-        let edit = json!({ "id": "note_abcdefgh", "version": "1.2.", "text": "new", "operationId": uuid::Uuid::now_v7().to_string() });
+        let edit = json!({ "id": "note_abcdefgh", "version": request::version(1, 2, FAKE_INSTANCE, "note_abcdefgh"), "text": "new", "operationId": uuid::Uuid::now_v7().to_string() });
         let arguments = if message == answers::SAVED {
             remember("again")
         } else {

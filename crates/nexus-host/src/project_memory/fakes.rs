@@ -182,7 +182,14 @@ impl Cache for SharedCache {
     fn purge_notes(&mut self) -> std::io::Result<()> {
         self.lock().expect("cache").purge_notes()
     }
+
+    fn instance(&self) -> std::io::Result<String> {
+        Ok(FAKE_INSTANCE.into())
+    }
 }
+
+/// The fake cache's instance, which its versions name.
+pub(crate) const FAKE_INSTANCE: &str = "fake-instance";
 
 /// Notes by ID, with the contract's rule: a change applies only with a higher revision.
 #[derive(Default)]
@@ -195,7 +202,7 @@ pub(crate) struct FakeCache {
     pub access: Option<bool>,
     /// The memory generation observed last.
     pub generation: Option<u64>,
-    /// How many purges fail before one succeeds.
+    /// How many purges (and drops of an old generation's notes) fail before one succeeds.
     pub purges_failing: usize,
 }
 
@@ -307,6 +314,11 @@ impl Cache for FakeCache {
             return Ok(());
         }
         if self.generation.is_some() {
+            // Dropping the old generation's notes is a purge: it fails as one does.
+            if self.purges_failing > 0 {
+                self.purges_failing -= 1;
+                return Err(std::io::Error::other("the disk refused"));
+            }
             let access = self.access;
             self.drop_notes();
             self.access = access;
@@ -326,6 +338,10 @@ impl Cache for FakeCache {
         self.drop_notes();
         self.access = access;
         Ok(())
+    }
+
+    fn instance(&self) -> std::io::Result<String> {
+        Ok(FAKE_INSTANCE.into())
     }
 
     fn purge_notes(&mut self) -> std::io::Result<()> {

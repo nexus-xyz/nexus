@@ -33,6 +33,9 @@ pub(crate) struct Call<'a> {
     pub tool: &'a str,
     pub arguments: &'a Value,
     pub now_secs: u64,
+    /// The session's tools made the `operationId` for this call (the relayed params' `operationNew`). Otherwise the
+    /// agent passed it: a retry, which is never rebuilt as a new change when its record is missing.
+    pub fresh: bool,
 }
 
 pub(crate) async fn write(
@@ -88,6 +91,10 @@ pub(crate) async fn write(
             _ => Ok(answer(failed(answers::GONE, project, json!({})))),
         };
     }
+    if !call.fresh {
+        // A retry of a change this machine has no record of: its first send's destination and generation are unknown.
+        return Ok(answer(failed(answers::NO_RECORD, project, json!({}))));
+    }
     let generation = match pulled(gateway, project, cache, operations).await? {
         Ok(generation) => generation,
         // Nothing was recorded or sent: a new call is a new change.
@@ -98,7 +105,8 @@ pub(crate) async fn write(
         }
     };
     let seen = seen(cache, call.arguments)?;
-    let request = match request::derive(call.tool, call.arguments, project, generation, seen.as_ref()) {
+    let binding = cache.instance()?;
+    let request = match request::derive(call.tool, call.arguments, project, generation, seen.as_ref(), &binding) {
         Ok(request) => request,
         Err(message) => return Ok(answer(failed(&message, project, json!({})))),
     };
@@ -164,6 +172,8 @@ async fn send(
     retry: bool,
 ) -> Result<Wrote, Failed> {
     let project = call.project;
+    let binding = cache.instance().unwrap_or_default();
+    let version = |id: &str, revision: i64| request::version(request.generation, revision, &binding, id);
     let sent: Sent = gateway.write(request).await;
     let Ok(reply) = sent else {
         return Ok(answer(unconfirmed(operation, project)));
@@ -171,7 +181,7 @@ async fn send(
     if reply.ok() {
         let saved = match read_written(&reply.body, reply.replayed) {
             Some(Written::Note(note)) => {
-                json!({ "message": answers::SAVED, "id": note.id, "version": request::version(request.generation, note.revision) })
+                json!({ "message": answers::SAVED, "id": note.id, "version": version(&note.id, note.revision) })
             }
             Some(Written::Deleted(tombstone)) => {
                 json!({ "message": answers::DELETED, "id": tombstone.id, "revision": tombstone.revision })
@@ -180,7 +190,7 @@ async fn send(
                 json!({ "message": answers::DELETED, "id": replay.id, "revision": replay.revision })
             }
             Some(Written::Replayed(replay)) => {
-                json!({ "message": answers::SAVED, "id": replay.id, "version": request::version(request.generation, replay.revision) })
+                json!({ "message": answers::SAVED, "id": replay.id, "version": version(&replay.id, replay.revision) })
             }
             // A success the host cannot read proves nothing it can repeat: the retry gets Gateway's replay.
             None => return Ok(answer(unconfirmed(operation, project))),

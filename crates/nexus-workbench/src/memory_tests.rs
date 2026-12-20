@@ -36,9 +36,12 @@ fn a_write_gets_an_operation_id_before_it_leaves_and_keeps_the_callers() {
     let id = fresh["operationId"].as_str().expect("an id");
     assert_eq!(uuid::Uuid::parse_str(id).expect("a uuid").get_version_num(), 7);
     assert_eq!(fresh["text"], "x");
+    assert_eq!(fresh[OPERATION_NEW], true, "a new id is marked as a first try");
 
-    let again = with_operation(&json!({"text": "x", "operationId": "op-1"}));
+    // A retry's id is the caller's, and a caller cannot pass the mark off as its own.
+    let again = with_operation(&json!({"text": "x", "operationId": "op-1", "operationNew": true}));
     assert_eq!(again["operationId"], "op-1");
+    assert!(again.get(OPERATION_NEW).is_none(), "{again}");
 }
 
 /// A cloud session's copy with one note, and its tools on it.

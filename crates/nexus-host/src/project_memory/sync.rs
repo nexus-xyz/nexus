@@ -72,6 +72,9 @@ fn page<T: DeserializeOwned>(sent: Sent) -> Result<Option<T>, Failed> {
 }
 
 /// Pulls the project's notes into `cache`. Answers the memory generation Gateway reported.
+///
+/// Each page of changes is applied as soon as it is read, its deletions' recorded text first: a later page that fails
+/// keeps what the earlier ones took off the machine, and the cursor stays at the last page applied.
 pub(crate) async fn pull(
     gateway: &dyn Gateway,
     project: &str,
@@ -79,38 +82,44 @@ pub(crate) async fn pull(
     operations: &Operations,
 ) -> Result<u64, Failed> {
     let fence = cache.fence()?;
-    if let Some(cursor) = cache.cursor()? {
-        let Some(caught_up) = changes_after(gateway, project, &cursor).await? else {
+    let Some(mut cursor) = cache.cursor()? else {
+        return snapshot(gateway, project, cache, operations).await;
+    };
+    for _ in 0..MOST_PAGES {
+        let Some(answer) = page::<ChangesPage>(gateway.changes(project, &cursor).await)? else {
             // A reset: the held notes may be ones Gateway purged, so they go now, before the snapshot is read. So does
             // every recorded write's text, first: a crash in between leaves less text, never more.
             operations.purge_text()?;
             cache.reset()?;
             return snapshot(gateway, project, cache, operations).await;
         };
-        operations.forget_notes(caught_up.deleted().iter().map(String::as_str))?;
-        cache.apply_changes(fence, &cursor, &caught_up.changes, &caught_up.cursor)?;
-        return Ok(caught_up.generation);
+        let generation = generation(answer.generation)?;
+        operations.forget_notes(deleted(&answer.changes).iter().map(String::as_str))?;
+        cache.apply_changes(fence, &cursor, &answer.changes, &answer.cursor)?;
+        cursor = answer.cursor;
+        if !answer.has_more {
+            return Ok(generation);
+        }
     }
-    snapshot(gateway, project, cache, operations).await
+    Err(Failed::Unanswered("the changes did not end".into()))
 }
 
-/// The changes after a cursor, read until Gateway says there are no more.
+/// The IDs `changes` delete.
+fn deleted(changes: &[Change]) -> Vec<String> {
+    changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Delete { tombstone } => Some(tombstone.id.clone()),
+            Change::Upsert { .. } => None,
+        })
+        .collect()
+}
+
+/// The changes after a snapshot's cursor, read until Gateway says there are no more, applied with the snapshot.
 struct CaughtUp {
     changes: Vec<Change>,
     cursor: String,
     generation: u64,
-}
-
-impl CaughtUp {
-    fn deleted(&self) -> Vec<String> {
-        self.changes
-            .iter()
-            .filter_map(|change| match change {
-                Change::Delete { tombstone } => Some(tombstone.id.clone()),
-                Change::Upsert { .. } => None,
-            })
-            .collect()
-    }
 }
 
 fn generation(value: i64) -> Result<u64, Failed> {
@@ -168,7 +177,7 @@ async fn snapshot(
     let caught_up = changes_after(gateway, project, &cursor)
         .await?
         .ok_or_else(|| Failed::Unanswered("the snapshot was reset while it was read".into()))?;
-    let deleted: BTreeSet<String> = caught_up.deleted().into_iter().collect();
+    let deleted: BTreeSet<String> = deleted(&caught_up.changes).into_iter().collect();
     let mut live: BTreeSet<String> = notes.iter().map(|note| note.id.clone()).collect();
     for change in &caught_up.changes {
         if let Change::Upsert { note } = change {

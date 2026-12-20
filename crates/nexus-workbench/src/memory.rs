@@ -107,22 +107,38 @@ fn local(session: &Session, name: &str, arguments: &Value) -> Value {
     }
 }
 
-/// `arguments` with an [`OPERATION_ID`]: the caller's, or a new one (UUIDv7, so its age is known).
+/// `arguments` with an [`OPERATION_ID`]: the caller's, or a new one (UUIDv7, so its age is known) marked
+/// [`OPERATION_NEW`].
 fn with_operation(arguments: &Value) -> Value {
     let mut arguments = arguments.clone();
-    if let Some(object) = arguments.as_object_mut()
-        && !object.get(OPERATION_ID).is_some_and(Value::is_string)
-    {
-        object.insert(OPERATION_ID.into(), uuid::Uuid::now_v7().to_string().into());
+    if let Some(object) = arguments.as_object_mut() {
+        object.remove(OPERATION_NEW);
+        if !object.get(OPERATION_ID).is_some_and(Value::is_string) {
+            object.insert(OPERATION_ID.into(), uuid::Uuid::now_v7().to_string().into());
+            object.insert(OPERATION_NEW.into(), true.into());
+        }
     }
     arguments
 }
 
+/// Marks a relayed call whose [`OPERATION_ID`] was made here, for this call: the host then knows it is a first try, not
+/// a retry whose record it lost. [`relay_call`] moves it from the arguments to the call's params, so the tool and the
+/// person's app never see it; a host that does not know it ignores it.
+pub const OPERATION_NEW: &str = "operationNew";
+
 /// One call of a cloud session, relayed to the machine's host on the run's socket (`address`, `token`): the host's raw
 /// reply.
 pub fn relay_call(address: &SocketAddr, token: &str, name: &str, arguments: &Value) -> Result<String, String> {
-    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                         "params": {"name": name, "arguments": arguments}});
+    let mut arguments = arguments.clone();
+    let new = arguments
+        .as_object_mut()
+        .and_then(|object| object.remove(OPERATION_NEW))
+        .is_some_and(|new| new == true);
+    let mut params = json!({"name": name, "arguments": arguments});
+    if new {
+        params[OPERATION_NEW] = true.into();
+    }
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
     let request = json!({"token": token, "tools": MEMORY_TOOLS, "message": message});
     crate::app_socket::relay(address, &request, MEMORY_WAIT + Duration::from_secs(5))
 }

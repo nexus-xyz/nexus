@@ -303,7 +303,10 @@ impl AppRelay {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |now| now.as_secs());
-            if let Handled::Answer(answer) = runtime.block_on(project.call(&grant.thread, tool, arguments, now)) {
+            // A first try's operationId was made for it by the session; any other is a retry (D94).
+            let fresh = message["params"][nexus_workbench::memory::OPERATION_NEW] == true;
+            if let Handled::Answer(answer) = runtime.block_on(project.call(&grant.thread, tool, arguments, now, fresh))
+            {
                 return json!({"jsonrpc": "2.0", "id": message["id"], "result": answer});
             }
         }

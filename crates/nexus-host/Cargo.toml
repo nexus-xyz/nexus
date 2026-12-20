@@ -69,10 +69,10 @@ tempfile = "=3.27.0"
 # Project memory (src/project_memory): the record of each write sent, and its note IDs. The workbench's versions.
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 uuid = { version = "=1.28.0", features = ["v5", "v7"] }
+# A project note's version names its note and its cache (src/project_memory/request.rs), as Desktop's does.
+sha2.workspace = true
 
 [dev-dependencies]
-# tests/remote.rs: a file attached in pieces is checked by its SHA-256.
-sha2 = "=0.11.1"
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.
 tokio = { version = "=1.53.3", features = ["test-util"] }
 

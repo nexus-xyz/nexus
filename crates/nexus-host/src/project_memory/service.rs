@@ -103,20 +103,42 @@ impl ProjectMemory {
         Ok(Self::with(project, gateway, cache, operations, durable))
     }
 
-    /// A session's memory call `tool` with `arguments`, from session `thread`.
-    pub(crate) async fn call(&self, thread: &str, tool: &str, arguments: &Value, now_secs: u64) -> Handled {
-        if let Ok(handled) = tokio::time::timeout(BOUND, self.unbounded(thread, tool, arguments, now_secs)).await {
+    /// A session's memory call `tool` with `arguments`, from session `thread`. `fresh`: the session's tools made its
+    /// `operationId` (see [`Call::fresh`]).
+    pub(crate) async fn call(
+        &self,
+        thread: &str,
+        tool: &str,
+        arguments: &Value,
+        now_secs: u64,
+        fresh: bool,
+    ) -> Handled {
+        // An answer Gateway gave this call, kept even if the bound ends during the pull after it.
+        let settled = std::sync::Mutex::new(None);
+        let call = Call {
+            project: &self.project,
+            thread,
+            tool,
+            arguments,
+            now_secs,
+            fresh,
+        };
+        if let Ok(handled) = tokio::time::timeout(BOUND, self.unbounded(&call, &settled)).await {
             return handled;
+        }
+        if let Some(answer) = settled.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            return Handled::Answer(answer);
         }
         // Out of time. The lock went with the call, but another call may hold it now: never wait for it again.
         let answer = match self.held.try_lock() {
-            Ok(held) => not_reached(&held.operations, &self.project, arguments),
+            Ok(held) => not_reached(&held.operations, &call),
             Err(_) => unsure(tool, &self.project, arguments),
         };
         Handled::Answer(answer)
     }
 
-    async fn unbounded(&self, thread: &str, tool: &str, arguments: &Value, now_secs: u64) -> Handled {
+    async fn unbounded(&self, call: &Call<'_>, settled: &std::sync::Mutex<Option<Value>>) -> Handled {
+        let (thread, tool, arguments, now_secs) = (call.thread, call.tool, call.arguments, call.now_secs);
         let mut held = self.held.lock().await;
         let held = &mut *held;
         let project = self.project.as_str();
@@ -125,36 +147,31 @@ impl ProjectMemory {
             return Handled::Answer(failed(answers::NOT_RECORDED, project, json!({ "retryable": true })));
         }
         if !self.clean(held) {
-            return Handled::Answer(not_reached(&held.operations, project, arguments));
+            return Handled::Answer(not_reached(&held.operations, call));
         }
         match self.state(held, write).await {
             State::Synced => {}
             legacy if legacy.legacy() => return recorded(&held.operations, project, thread, tool, arguments, now_secs),
             State::Denied => return Handled::Answer(denied(&held.operations, project, arguments)),
-            _ => return Handled::Answer(not_reached(&held.operations, project, arguments)),
+            _ => return Handled::Answer(not_reached(&held.operations, call)),
         }
         if !write {
             return match sync::pull(self.gateway.as_ref(), project, held.cache.as_mut(), &held.operations).await {
                 Ok(generation) if self.void(held, generation) => {
                     Handled::Answer(recall(held.cache.as_ref(), arguments, project, generation))
                 }
-                Ok(_) => Handled::Answer(not_reached(&held.operations, project, arguments)),
-                Err(Failed::Moved(moved)) => self.moved(held, moved, thread, tool, arguments, now_secs).await,
+                Ok(_) => Handled::Answer(not_reached(&held.operations, call)),
+                Err(Failed::Moved(moved)) => self.moved(held, moved, call).await,
                 Err(failure) => {
+                    self.failed_here(held, &failure);
                     eprintln!("project memory: {project}: a pull failed: {}", why(&failure));
-                    Handled::Answer(not_reached(&held.operations, project, arguments))
+                    Handled::Answer(not_reached(&held.operations, call))
                 }
             };
         }
-        let call = Call {
-            project,
-            thread,
-            tool,
-            arguments,
-            now_secs,
-        };
-        match write::write(self.gateway.as_ref(), held.cache.as_mut(), &held.operations, &call).await {
+        match write::write(self.gateway.as_ref(), held.cache.as_mut(), &held.operations, call).await {
             Ok(Wrote::Answer(answer)) => {
+                *settled.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer.clone());
                 // A pull after it, so the next recall shows the change. The answer stands whatever this pull finds,
                 // but a lost access or a purge it finds is applied now.
                 if let Err(Failed::Moved(moved)) =
@@ -164,10 +181,11 @@ impl ProjectMemory {
                 }
                 Handled::Answer(answer)
             }
-            Ok(Wrote::Moved(moved)) => self.moved(held, moved, thread, tool, arguments, now_secs).await,
+            Ok(Wrote::Moved(moved)) => self.moved(held, moved, call).await,
             Err(failure) => {
+                self.failed_here(held, &failure);
                 eprintln!("project memory: {project}: a write failed here: {}", why(&failure));
-                Handled::Answer(not_reached(&held.operations, project, arguments))
+                Handled::Answer(not_reached(&held.operations, call))
             }
         }
     }
@@ -205,6 +223,14 @@ impl ProjectMemory {
         held.dirty = false;
         held.known = None;
         true
+    }
+
+    /// A failure on this machine (the records or the cache) may have left a cleanup half done, such as the one after
+    /// a generation refusal: the full purge runs before the next call is served.
+    fn failed_here(&self, held: &mut Held, failure: &Failed) {
+        if matches!(failure, Failed::Local(_)) {
+            held.dirty = true;
+        }
     }
 
     /// Every record older than `generation` is void and keeps no text. False, with the cleanup left for the next call,
@@ -304,15 +330,8 @@ impl ProjectMemory {
 
     /// A pull or a write found the project moved. Today's path is taken only once the state route itself says so: a
     /// missing route on a pull may be a proxy's.
-    async fn moved(
-        &self,
-        held: &mut Held,
-        moved: State,
-        thread: &str,
-        tool: &str,
-        arguments: &Value,
-        now_secs: u64,
-    ) -> Handled {
+    async fn moved(&self, held: &mut Held, moved: State, call: &Call<'_>) -> Handled {
+        let (thread, tool, arguments, now_secs) = (call.thread, call.tool, call.arguments, call.now_secs);
         let mut standing = self.settle(held, moved);
         if standing.legacy() {
             held.known = None;
@@ -322,7 +341,7 @@ impl ProjectMemory {
         match standing {
             legacy if legacy.legacy() => recorded(&held.operations, project, thread, tool, arguments, now_secs),
             State::Denied => Handled::Answer(denied(&held.operations, project, arguments)),
-            _ => Handled::Answer(not_reached(&held.operations, project, arguments)),
+            _ => Handled::Answer(not_reached(&held.operations, call)),
         }
     }
 }
@@ -335,8 +354,8 @@ fn purge(held: &mut Held) -> Result<(), String> {
 
 /// `recall` on the cache as the pull left it.
 fn recall(cache: &dyn Cache, arguments: &Value, project: &str, generation: u64) -> Value {
-    match cache.notes() {
-        Ok(notes) => match answers::recall(&notes, arguments, project, generation) {
+    match cache.notes().and_then(|notes| Ok((notes, cache.instance()?))) {
+        Ok((notes, binding)) => match answers::recall(&notes, arguments, project, generation, &binding) {
             Ok(found) => answers::done(found, project),
             Err(message) => failed(&message, project, json!({})),
         },
@@ -386,19 +405,19 @@ fn recorded(
     })
 }
 
-/// No answer settled the call. A write Gateway settled keeps its answer; one sent and not settled may have committed,
-/// so a retry with its `operationId` is safe; anything else was not sent, and a new call is a new change.
-fn not_reached(operations: &Operations, project: &str, arguments: &Value) -> Value {
-    let record = arguments[nexus_workbench::memory::OPERATION_ID]
+/// No answer settled the call. A write sent and not settled may have committed, so a retry with its `operationId` is
+/// safe. An answer stored before is not repeated: this call could not check access or the generation again. Anything
+/// else was not sent, and a new call is a new change.
+fn not_reached(operations: &Operations, call: &Call<'_>) -> Value {
+    let project = call.project;
+    let record = call.arguments[nexus_workbench::memory::OPERATION_ID]
         .as_str()
-        .and_then(|operation| operations.get(operation).ok().flatten());
-    match record {
-        Some(record) => match (record.stage, record.answer) {
-            (Stage::Confirmed | Stage::Refused, Some(answer)) => answer,
-            (Stage::Pending, _) => unconfirmed(&record.id, project),
-            (Stage::Void, _) => failed(answers::VOID, project, json!({})),
-            _ => failed(answers::UNCHECKED, project, json!({ "retryable": true })),
-        },
+        .and_then(|operation| operations.get(operation).ok().flatten())
+        .filter(|record| record.thread == call.thread && write::same_change(record, call.tool, call.arguments));
+    match record.map(|record| (record.stage, record.id)) {
+        Some((Stage::Pending, id)) => unconfirmed(&id, project),
+        Some((Stage::Void, _)) => failed(answers::VOID, project, json!({})),
+        Some(_) => failed(answers::UNCHECKED, project, json!({ "retryable": true })),
         None => failed(answers::UNREACHABLE, project, json!({ "retryable": true })),
     }
 }

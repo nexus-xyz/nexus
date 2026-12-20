@@ -74,4 +74,6 @@ pub(crate) trait Cache: Send {
     fn reset(&mut self) -> std::io::Result<()>;
     /// Access is gone: drops every note, the cursor and access.
     fn purge_notes(&mut self) -> std::io::Result<()>;
+    /// The cache file's own ID, which each version recall gives names, so a token from another store never matches.
+    fn instance(&self) -> std::io::Result<String>;
 }

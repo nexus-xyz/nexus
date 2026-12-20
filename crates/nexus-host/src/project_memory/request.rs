@@ -36,22 +36,35 @@ pub(crate) struct Seen {
 
 /// What an edit or a delete without the version its recall gave is told.
 pub(crate) const NO_VERSION: &str = "This note is in the project's shared memory. Recall it first and pass its version, so you don't overwrite a newer change.";
-const OLD_VERSION: &str =
+pub(crate) const OLD_VERSION: &str =
     "This project's memory was reset since that recall. Recall the note again and pass its new version.";
 
-/// The version `recall` gives for a note: `generation.revision.`, the token Desktop's tools give too (the last part
-/// names a draft queued on Desktop, and is empty here).
-pub(crate) fn version(generation: u64, revision: i64) -> String {
-    format!("{generation}.{revision}.")
+/// What an edit or a delete with a version recall did not give for that note is told.
+pub(crate) const BAD_VERSION: &str = "That version is not one recall gave. Recall the note again.";
+
+/// The version `recall` gives for note `note`: `generation.revision.tag.`, the token Desktop's tools give too. The tag
+/// binds it to the note and to the store it was read from (`binding`, the host cache's instance), so a token for one
+/// note never authorizes a change to another at the same revision. The last part names a draft queued on Desktop, and
+/// is empty here.
+pub(crate) fn version(generation: u64, revision: i64, binding: &str, note: &str) -> String {
+    format!("{generation}.{revision}.{}.", tag(binding, note))
 }
 
-/// A version's memory generation and revision.
-fn parse_version(version: &str) -> Option<(u64, u64)> {
-    let mut parts = version.splitn(3, '.');
+/// The first 16 hex characters of SHA-256 over `binding`, U+001F and the note's ID.
+fn tag(binding: &str, note: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{binding}\u{1f}{note}").as_bytes());
+    digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A version's memory generation, revision and tag. None: not one recall gave.
+fn parse_version(version: &str) -> Option<(u64, u64, &str)> {
+    let mut parts = version.splitn(4, '.');
     let generation = parts.next()?.parse().ok()?;
     let revision = parts.next()?.parse().ok()?;
+    let tag = parts.next()?;
     parts.next()?;
-    Some((generation, revision))
+    Some((generation, revision, tag))
 }
 
 /// The method tool `tool`'s writes use.
@@ -65,7 +78,7 @@ pub(crate) fn method_of(tool: &str) -> Option<&'static str> {
 }
 
 /// The request for tool `name` with `arguments`, on `project` at memory `generation`. `seen` is the cached note an
-/// edit names, as the pull before it left it. `If-Match` is always the revision of the version the agent passed, never
+/// edit names, as the pull before it left it. `binding` is the cache's instance, which the version's tag names. `If-Match` is always the revision of the version the agent passed, never
 /// the cache's: a newer change is refused by Gateway (412), not overwritten. `Err`: what the agent is told.
 pub(crate) fn derive(
     name: &str,
@@ -73,6 +86,7 @@ pub(crate) fn derive(
     project: &str,
     generation: u64,
     seen: Option<&Seen>,
+    binding: &str,
 ) -> Result<WriteRequest, String> {
     let key = arguments["operationId"]
         .as_str()
@@ -89,11 +103,13 @@ pub(crate) fn derive(
             .filter(|id| valid_note_id(id))
             .ok_or("Enter the note's ID, as recall gave it.")
     };
-    let revision = || -> Result<u64, &'static str> {
-        let (read_at, revision) = arguments["version"]
-            .as_str()
-            .and_then(parse_version)
-            .ok_or(NO_VERSION)?;
+    // The revision of the version the agent passed for `note`, checked before anything is read or sent.
+    let revision = |note: &str| -> Result<u64, &'static str> {
+        let version = arguments["version"].as_str().ok_or(NO_VERSION)?;
+        let (read_at, revision, given) = parse_version(version).ok_or(BAD_VERSION)?;
+        if given != tag(binding, note) {
+            return Err(BAD_VERSION);
+        }
         if read_at != generation {
             return Err(OLD_VERSION);
         }
@@ -130,7 +146,8 @@ pub(crate) fn derive(
             Ok(request("POST", &note, None, Some(json!(body))))
         }
         "edit" => {
-            let (note, revision) = (note_id()?, revision()?);
+            let note = note_id()?;
+            let revision = revision(note)?;
             // The title and tags the edit keeps. A newer revision than the agent's is sent anyway: Gateway refuses it.
             let seen = seen.ok_or("That note is not in this project's memory. It may have been deleted.")?;
             let name = arguments["name"]
@@ -148,7 +165,10 @@ pub(crate) fn derive(
             };
             Ok(request("PUT", note, Some(revision), Some(json!(body))))
         }
-        "forget" => Ok(request("DELETE", note_id()?, Some(revision()?), None)),
+        "forget" => {
+            let note = note_id()?;
+            Ok(request("DELETE", note, Some(revision(note)?), None))
+        }
         _ => Err("Not a change to the project's notes.".into()),
     }
 }

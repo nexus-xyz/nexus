@@ -51,7 +51,8 @@ async fn a_delete_from_another_device_leaves_the_cache_and_the_operation_records
     let operations = ops();
     let id = uuid::Uuid::now_v7().to_string();
     let arguments = json!({"text": "Secret", "operationId": id});
-    let request = super::super::request::derive("remember", &arguments, "prj_1", 1, None).expect("a create");
+    let request =
+        super::super::request::derive("remember", &arguments, "prj_1", 1, None, "test-instance").expect("a create");
     operations.begin(&id, "t1", &arguments, &request, 0).expect("recorded");
 
     let mut cache = FakeCache::default();
@@ -74,13 +75,42 @@ async fn a_delete_from_another_device_leaves_the_cache_and_the_operation_records
 }
 
 #[tokio::test]
+async fn a_delete_on_one_page_leaves_the_machine_even_when_the_next_page_fails() {
+    let gateway = FakeGateway::default();
+    let operations = ops();
+    let id = uuid::Uuid::now_v7().to_string();
+    let arguments = json!({"text": "Secret", "operationId": id});
+    let request =
+        super::super::request::derive("remember", &arguments, "prj_1", 1, None, "test-instance").expect("a create");
+    operations.begin(&id, "t1", &arguments, &request, 0).expect("recorded");
+    let mut cache = FakeCache::default();
+    cache
+        .notes
+        .insert(request.note.clone(), note(&request.note, 1, "Secret", "Secret"));
+    cache.cursor = Some("c1".into());
+    FakeGateway::script(
+        &gateway.changes,
+        [
+            ok(json!({"changes": [delete(&request.note, 2)], "cursor": "c2", "hasMore": true, "generation": 1})),
+            Err("timed out".into()),
+        ],
+    );
+    assert!(pull(&gateway, "prj_1", &mut cache, &operations).await.is_err());
+    assert!(cache.notes.is_empty());
+    assert!(operations.texts().is_empty());
+    // The next pull starts after the page applied, not before it.
+    assert_eq!(cache.cursor.as_deref(), Some("c2"));
+}
+
+#[tokio::test]
 async fn a_reset_reads_a_fresh_snapshot_and_drops_what_it_lacks() {
     let gateway = FakeGateway::default();
     let operations = ops();
     // A create whose answer was lost, then deleted elsewhere: the cache never held it.
     let id = uuid::Uuid::now_v7().to_string();
     let arguments = json!({"text": "Lost then deleted", "operationId": id});
-    let request = super::super::request::derive("remember", &arguments, "prj_1", 1, None).expect("a create");
+    let request =
+        super::super::request::derive("remember", &arguments, "prj_1", 1, None, "test-instance").expect("a create");
     operations.begin(&id, "t1", &arguments, &request, 0).expect("recorded");
 
     let mut cache = FakeCache::default();

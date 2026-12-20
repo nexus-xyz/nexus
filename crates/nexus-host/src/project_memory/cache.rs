@@ -72,6 +72,10 @@ impl Cache for ProjectCache {
         self.reset_after_purge().map(drop)
     }
 
+    fn instance(&self) -> io::Result<String> {
+        ProjectCache::instance(self)?.ok_or_else(|| io::Error::other("the project cache is being removed"))
+    }
+
     fn purge_notes(&mut self) -> io::Result<()> {
         ProjectCache::purge_notes(self)
     }
@@ -109,6 +113,9 @@ impl Cache for Unavailable {
         Self::error()
     }
     fn reset(&mut self) -> io::Result<()> {
+        Self::error()
+    }
+    fn instance(&self) -> io::Result<String> {
         Self::error()
     }
     // Nothing is held: nothing is left to purge.

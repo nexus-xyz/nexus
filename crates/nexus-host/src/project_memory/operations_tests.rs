@@ -8,7 +8,7 @@ const NOW: u64 = 2_000_000_000;
 fn recorded(operations: &Operations, text: &str, generation: u64) -> (String, WriteRequest) {
     let id = uuid::Uuid::now_v7().to_string();
     let arguments = json!({"text": text, "operationId": id});
-    let request = derive("remember", &arguments, "prj_1", generation, None).expect("a create");
+    let request = derive("remember", &arguments, "prj_1", generation, None, "test-instance").expect("a create");
     operations
         .begin(&id, "t1", &arguments, &request, NOW)
         .expect("recorded");
@@ -33,6 +33,7 @@ fn a_retry_reads_the_exact_request_after_a_restart() {
         "prj_1",
         1,
         None,
+        "test-instance",
     )
     .expect("a create");
     again.begin(&id, "t1", &json!({}), &other, NOW).expect("ignored");
