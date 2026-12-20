@@ -52,8 +52,8 @@ pub struct Check {
 }
 
 impl MemoryGrants {
-    /// Whether the rows already give bot `bot` what `want` asks: a row with that write access (read implied), or no
-    /// row with any access.
+    /// Whether the rows already give bot `bot` what `want` asks: a row with that write access (read implied), or, for
+    /// a remove, no row at all. A remove deletes the row, so a row with no access still there means it did not land.
     pub fn holds(&self, bot: &str, want: Want) -> bool {
         let row = self
             .rows
@@ -62,7 +62,7 @@ impl MemoryGrants {
         match (want, row) {
             (Some(write), Some(row)) => row.write == write && (row.read || row.write),
             (Some(_), None) => false,
-            (None, row) => row.is_none_or(|row| !row.read && !row.write),
+            (None, row) => row.is_none(),
         }
     }
 
@@ -84,6 +84,14 @@ impl MemoryGrants {
     pub(super) fn checks_unread(&mut self) {
         for bot in self.checks.keys() {
             self.lines.remove(bot);
+        }
+    }
+
+    /// The writes being checked will never be settled (the grants went, or the person was demoted): they go, and so
+    /// do their checking lines, so no line is left that no read will clear.
+    pub(super) fn drop_checks(&mut self) {
+        for (bot, _) in self.checks.drain() {
+            self.lines.remove(&bot);
         }
     }
 }

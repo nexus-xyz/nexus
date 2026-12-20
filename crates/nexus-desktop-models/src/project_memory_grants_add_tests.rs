@@ -137,3 +137,40 @@ fn a_failed_check_shows_the_refresh_error_and_retry_settles_it(cx: &mut TestAppC
     let line = f.line("bot_a", cx).expect("the retry settles it");
     assert!(line.starts_with("Access wasn't changed."), "{line}");
 }
+
+#[gpui_kit::test]
+fn a_dropped_check_leaves_no_checking_line(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.admin_with_rows(cx);
+    f.set_grant("bot_a", true, cx);
+    f.answer(Verb::Put, &grant("bot_a"), timed_out(), cx);
+    assert_eq!(f.line("bot_a", cx).as_deref(), Some(CHECKING));
+    // The grants route goes away: the check can never settle.
+    f.answer(Verb::Get, &grants(), refused(404, "not_found"), cx);
+    f.mode.update(cx, |mode, cx| mode.load_part(PROJECT, Which::Grants, cx));
+    cx.run_until_parked();
+    f.answer(Verb::Get, &grants(), rows(), cx);
+    for bot in ["bot_a", "bot_gone", "bot_z"] {
+        assert_eq!(f.line(bot, cx), None, "{bot}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_remove_settles_only_when_the_row_is_gone(cx: &mut TestAppContext) {
+    // Zed's row has no access; a remove deletes it, so the row still there means the remove did not land.
+    let f = fixture(cx);
+    f.admin_with_rows(cx);
+    f.remove_grant("bot_z", cx);
+    f.answer(Verb::Delete, &grant("bot_z"), timed_out(), cx);
+    f.answer(Verb::Get, &grants(), rows(), cx);
+    let line = f.line("bot_z", cx).expect("the row is still there");
+    assert!(line.starts_with("Access wasn't removed."), "{line}");
+
+    let f = fixture(cx);
+    f.admin_with_rows(cx);
+    f.remove_grant("bot_z", cx);
+    f.answer(Verb::Delete, &grant("bot_z"), timed_out(), cx);
+    let without = json!({ "grants": [{ "botId": "bot_a", "projectId": PROJECT, "read": true, "write": false }] });
+    f.answer(Verb::Get, &grants(), Ok(without), cx);
+    assert_eq!(f.line("bot_z", cx), None, "the row is gone: it saved");
+}

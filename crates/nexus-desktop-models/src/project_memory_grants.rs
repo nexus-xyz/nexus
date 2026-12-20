@@ -232,7 +232,7 @@ impl ProjectsMode {
                 grants.rows = None;
                 grants.unavailable = true;
                 grants.error = None;
-                grants.checks.clear();
+                grants.drop_checks();
             }
             Err(nexus_client::Error::Core(core)) if core.status == 403 => self.demote_memory(id),
             Err(error) => {
@@ -296,8 +296,8 @@ impl ProjectsMode {
         grants.error = None;
         grants.read = None;
         grants.writes.clear();
+        grants.drop_checks();
         grants.lines.clear();
-        grants.checks.clear();
         page.memory.task = None;
         if let Some(Some(state)) = &mut page.memory.value {
             state.access.admin = false;
