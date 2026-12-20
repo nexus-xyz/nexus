@@ -52,6 +52,11 @@ impl Cache for ProjectCache {
         ProjectCache::apply_changes(self, fence, from, &changes, to).map(drop)
     }
 
+    fn observe_generation(&mut self, generation: u64) -> io::Result<()> {
+        let generation = i64::try_from(generation).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        self.observe_memory_generation(generation).map(drop)
+    }
+
     fn allow(&mut self, fence: i64, write: bool) -> io::Result<()> {
         let access = if write {
             cached::Access::Write

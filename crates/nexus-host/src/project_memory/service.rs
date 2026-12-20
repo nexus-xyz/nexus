@@ -156,10 +156,14 @@ impl ProjectMemory {
                     } else if !memory.access.read {
                         State::Denied
                     } else {
-                        // The cache shows nothing until it knows this machine may read.
+                        // The cache learns the generation first (a purge since drops its notes), then shows nothing
+                        // until it knows this machine may read.
+                        let generation = u64::try_from(memory.generation).unwrap_or_default();
+                        let _ = held.operations.void_before(generation);
                         let allowed = held
                             .cache
-                            .fence()
+                            .observe_generation(generation)
+                            .and_then(|()| held.cache.fence())
                             .and_then(|fence| held.cache.allow(fence, memory.access.write));
                         match allowed {
                             Ok(()) => State::Synced,

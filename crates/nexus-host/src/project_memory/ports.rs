@@ -65,6 +65,9 @@ pub(crate) trait Cache: Send {
     /// Applies `changes` and moves the cursor from `from` to `to`, in one transaction. Stale when the stored cursor is
     /// no longer `from`.
     fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Change], to: &str) -> std::io::Result<()>;
+    /// Gateway named memory generation `generation`. A higher one than the cache knew means a purge: the cached notes
+    /// and cursor go, so the next pull reads a snapshot.
+    fn observe_generation(&mut self, generation: u64) -> std::io::Result<()>;
     /// The state route said this machine may read (and `write`): the notes show from now on.
     fn allow(&mut self, fence: i64, write: bool) -> std::io::Result<()>;
     /// Gateway asked for a reset: drops every note and the cursor, and keeps access.

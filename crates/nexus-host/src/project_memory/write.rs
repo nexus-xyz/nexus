@@ -188,7 +188,10 @@ async fn send(
             let newer = generation
                 .and_then(|generation| u64::try_from(generation).ok())
                 .unwrap_or(request.generation + 1);
-            operations.void_before(newer.max(request.generation + 1))?;
+            let newer = newer.max(request.generation + 1);
+            operations.void_before(newer)?;
+            // The old generation's notes leave the cache now, even if the pull after it fails.
+            cache.observe_generation(newer)?;
             let _ = sync::pull(gateway, project, cache, operations).await;
             Ok(answer(failed(answers::RESET, project, json!({}))))
         }

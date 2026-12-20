@@ -167,6 +167,10 @@ impl Cache for SharedCache {
         self.lock().expect("cache").apply_changes(fence, from, changes, to)
     }
 
+    fn observe_generation(&mut self, generation: u64) -> std::io::Result<()> {
+        self.lock().expect("cache").observe_generation(generation)
+    }
+
     fn allow(&mut self, fence: i64, write: bool) -> std::io::Result<()> {
         self.lock().expect("cache").allow(fence, write)
     }
@@ -189,6 +193,8 @@ pub(crate) struct FakeCache {
     pub fence: i64,
     /// None: no access known. Some(write).
     pub access: Option<bool>,
+    /// The memory generation observed last.
+    pub generation: Option<u64>,
 }
 
 fn stale() -> std::io::Error {
@@ -201,9 +207,11 @@ impl FakeCache {
     }
 
     fn drop_notes(&mut self) {
-        let fence = self.fence + 1;
+        // The generation stays, as in the shared cache.
+        let (fence, generation) = (self.fence + 1, self.generation);
         *self = Self {
             fence,
+            generation,
             ..Self::default()
         };
     }
@@ -289,6 +297,19 @@ impl Cache for FakeCache {
             self.apply(&json!(change));
         }
         self.cursor = Some(to.into());
+        Ok(())
+    }
+
+    fn observe_generation(&mut self, generation: u64) -> std::io::Result<()> {
+        if self.generation.is_some_and(|known| known >= generation) {
+            return Ok(());
+        }
+        if self.generation.is_some() {
+            let access = self.access;
+            self.drop_notes();
+            self.access = access;
+        }
+        self.generation = Some(generation);
         Ok(())
     }
 

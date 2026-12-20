@@ -10,6 +10,7 @@ fn synced() -> FakeCache {
     FakeCache {
         cursor: Some("c1".into()),
         access: Some(true),
+        generation: Some(1),
         ..FakeCache::default()
     }
 }
@@ -159,16 +160,27 @@ async fn a_settled_write_answers_from_its_record_and_is_never_sent_again() {
 #[tokio::test]
 async fn a_reset_since_the_write_voids_it_and_it_is_never_sent_again() {
     let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    cache
+        .notes
+        .insert("note_old1".into(), note("note_old1", 1, "Old", "purged text"));
     let arguments = remember("Old generation");
     pulls(&gateway, 1, 1);
     FakeGateway::script(
         &gateway.write,
         [refused(409, "memory_generation_changed", json!({ "generation": 2 }))],
     );
+    // The cache dropped its cursor with the old notes: the pull after the refusal reads a snapshot.
+    FakeGateway::script(
+        &gateway.snapshot,
+        [ok(
+            json!({ "notes": [], "cursor": "c1", "nextPageToken": null, "generation": 2 }),
+        )],
+    );
     pulls(&gateway, 2, 2);
     let first = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
     assert_eq!(first["message"], answers::RESET);
     assert!(first["retryable"].is_null());
+    assert!(cache.texts().is_empty(), "the old generation's text left the cache");
     let retry = text(&call(&gateway, &mut cache, &operations, "remember", &arguments).await);
     assert_eq!(retry["message"], answers::VOID);
     assert_eq!(gateway.called("write"), 1);
