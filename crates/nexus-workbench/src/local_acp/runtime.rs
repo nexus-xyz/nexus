@@ -182,6 +182,14 @@ impl Control {
         self.stop.send_replace(true);
     }
 
+    #[cfg(target_os = "linux")]
+    fn force_stop(&self) {
+        use crate::run_mark::{RUN_VAR, end_marked};
+
+        self.group.kill();
+        end_marked(RUN_VAR, self.mark.as_str(), None);
+    }
+
     async fn wait(&self) -> Result<()> {
         let mut done = self.done.clone();
         loop {
@@ -274,18 +282,13 @@ impl Workbench {
     pub fn force_stop_local_acp(&self) {
         #[cfg(target_os = "linux")]
         {
-            use crate::run_mark::{RUN_VAR, end_marked};
-
             let controls: Vec<_> = {
                 let mut state = self.inner.custom_processes.state();
                 state.force_stopped = true;
                 state.running.values().cloned().collect()
             };
-            for control in &controls {
-                control.group.kill();
-            }
             for control in controls {
-                end_marked(RUN_VAR, control.mark.as_str(), None);
+                control.force_stop();
             }
         }
     }

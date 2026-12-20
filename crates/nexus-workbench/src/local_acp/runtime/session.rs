@@ -72,11 +72,8 @@ pub(super) async fn launch(
             let mut driver = local_driver(start, cwd)?;
 
             let (child, mut state) = start.profile.while_approved(|| {
-                // Keep the new process visible to forced shutdown from the moment it spawns.
+                // Forced shutdown must see every peer that has already spawned.
                 let state = wb.inner.custom_processes.state();
-                if state.force_stopped {
-                    return Err("The local ACP runtime is shutting down.".into());
-                }
                 Ok((spawn::spawn(&protected, check_policy)?, state))
             })?;
             let id = run.id().to_owned();
@@ -101,6 +98,9 @@ pub(super) async fn launch(
                 interrupt,
                 done,
             };
+            if state.force_stopped {
+                control.force_stop();
+            }
             if state.epoch != epoch {
                 control.request_stop();
             }
