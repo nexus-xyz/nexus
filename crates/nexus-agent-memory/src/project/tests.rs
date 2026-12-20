@@ -479,6 +479,38 @@ fn caches_set_aside_in_the_same_second_keep_their_own_copies() {
     assert!(kept[0].ends_with(".pre-v1-42") && kept[1].ends_with(".pre-v1-42-1"));
 }
 
+/// A cache whose path is not valid UTF-8 can't name its copy exactly: it is refused, and its queued edits stay.
+#[cfg(unix)]
+#[test]
+fn a_cache_that_cant_be_copied_aside_exactly_keeps_its_queued_edits() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let folder = dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let file = folder.join("project.sqlite");
+    let db = connect(&file).expect("raw");
+    db.execute_batch(EARLIER_LAYOUT).expect("earlier layout");
+    db.execute(
+        "insert into outbox (op_id, seq, note_id, kind, created_at) values ('op', 1, 'a', 'delete', 1)",
+        [],
+    )
+    .expect("a queued delete");
+    drop(db);
+
+    assert!(ProjectCache::open(&file).is_err());
+    let db = connect(&file).expect("the old file is still there");
+    let queued: i64 = db
+        .query_row("select count(*) from outbox", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(queued, 1);
+    let copies = std::fs::read_dir(&folder)
+        .expect("list")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().as_bytes().windows(8).any(|w| w == b".pre-v1-"))
+        .count();
+    assert_eq!(copies, 0);
+}
+
 #[test]
 fn signing_out_removes_every_project_cache_of_the_account() {
     let dir = tempfile::tempdir().expect("temp dir");
