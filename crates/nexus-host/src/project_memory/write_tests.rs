@@ -285,7 +285,7 @@ async fn an_answer_that_proves_nothing_was_saved_says_so_and_one_that_proves_a_c
         cache
             .notes
             .insert("note_abcdefgh".into(), note("note_abcdefgh", 2, "T", "old"));
-        let edit = json!({ "id": "note_abcdefgh", "revision": 2, "text": "new", "operationId": uuid::Uuid::now_v7().to_string() });
+        let edit = json!({ "id": "note_abcdefgh", "version": "1.2.", "text": "new", "operationId": uuid::Uuid::now_v7().to_string() });
         let arguments = if message == answers::SAVED {
             remember("again")
         } else {

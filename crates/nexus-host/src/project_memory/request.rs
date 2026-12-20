@@ -27,16 +27,33 @@ pub(crate) struct WriteRequest {
     pub body: Option<Value>,
 }
 
-/// What the session read of the note an edit changes: its revision, title and tags.
+/// What the session's pull holds of the note an edit changes: its title and tags, which the edit keeps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
-    pub revision: u64,
     pub title: String,
     pub tags: Vec<String>,
 }
 
-/// The request for tool `name` with `arguments`, on `project` at memory `generation`. `seen` is the cached note an
-/// edit names, at the revision it passes. `Err`: what the agent is told.
+/// What an edit or a delete without the version its recall gave is told.
+pub(crate) const NO_VERSION: &str = "This note is in the project's shared memory. Recall it first and pass its version, so you don't overwrite a newer change.";
+const OLD_VERSION: &str =
+    "This project's memory was reset since that recall. Recall the note again and pass its new version.";
+
+/// The version `recall` gives for a note: `generation.revision.`, the token Desktop's tools give too (the last part
+/// names a draft queued on Desktop, and is empty here).
+pub(crate) fn version(generation: u64, revision: i64) -> String {
+    format!("{generation}.{revision}.")
+}
+
+/// A version's memory generation and revision.
+fn parse_version(version: &str) -> Option<(u64, u64)> {
+    let mut parts = version.splitn(3, '.');
+    let generation = parts.next()?.parse().ok()?;
+    let revision = parts.next()?.parse().ok()?;
+    parts.next()?;
+    Some((generation, revision))
+}
+
 /// The method tool `tool`'s writes use.
 pub(crate) fn method_of(tool: &str) -> Option<&'static str> {
     match tool {
@@ -47,6 +64,9 @@ pub(crate) fn method_of(tool: &str) -> Option<&'static str> {
     }
 }
 
+/// The request for tool `name` with `arguments`, on `project` at memory `generation`. `seen` is the cached note an
+/// edit names, as the pull before it left it. `If-Match` is always the revision of the version the agent passed, never
+/// the cache's: a newer change is refused by Gateway (412), not overwritten. `Err`: what the agent is told.
 pub(crate) fn derive(
     name: &str,
     arguments: &Value,
@@ -69,10 +89,15 @@ pub(crate) fn derive(
             .filter(|id| valid_note_id(id))
             .ok_or("Enter the note's ID, as recall gave it.")
     };
-    let revision = || {
-        arguments["revision"]
-            .as_u64()
-            .ok_or("Pass the note's revision, as recall gave it, so a newer change is not overwritten.")
+    let revision = || -> Result<u64, &'static str> {
+        let (read_at, revision) = arguments["version"]
+            .as_str()
+            .and_then(parse_version)
+            .ok_or(NO_VERSION)?;
+        if read_at != generation {
+            return Err(OLD_VERSION);
+        }
+        Ok(revision)
     };
     let request = |method: &str, note: &str, if_match, body| WriteRequest {
         method: method.into(),
@@ -106,9 +131,8 @@ pub(crate) fn derive(
         }
         "edit" => {
             let (note, revision) = (note_id()?, revision()?);
-            let seen = seen
-                .filter(|seen| seen.revision == revision)
-                .ok_or("That revision is not the note's current one. Recall the note, then edit it again.")?;
+            // The title and tags the edit keeps. A newer revision than the agent's is sent anyway: Gateway refuses it.
+            let seen = seen.ok_or("That note is not in this project's memory. It may have been deleted.")?;
             let name = arguments["name"]
                 .as_str()
                 .map(str::trim)

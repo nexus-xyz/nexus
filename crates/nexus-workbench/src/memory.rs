@@ -72,27 +72,28 @@ fn tools<'a>(session: &'a Session, relay: Option<Relay<'a>>) -> Vec<LocalTool<'a
 }
 
 /// A relayed write's schema also covers a project's shared memory in Nexus, which the machine's host may answer from:
-/// `remember` saves to the `project` scope there, and `edit` and `forget` name the revision `recall` gave.
+/// `remember` saves to the `project` scope there, and `edit` and `forget` pass the `version` `recall` gave, as on
+/// Desktop. Each is added only where the shared schema does not have it yet.
 fn with_project_memory(name: &str, schema: &mut Value) {
     let properties = &mut schema["properties"];
     match name {
         "remember" => {
-            if let Some(scopes) = properties["scope"]["enum"].as_array_mut() {
+            if let Some(scopes) = properties["scope"]["enum"].as_array_mut()
+                && !scopes.contains(&json!("project"))
+            {
                 scopes.push("project".into());
+                let said = properties["scope"]["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                properties["scope"]["description"] =
+                    format!("{said} project: for everyone in this project, when project memory is on.").into();
             }
-            let said = properties["scope"]["description"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            properties["scope"]["description"] = format!(
-                "{said} project: the project's shared memory in Nexus, when this machine's project has it on; there, every note takes this scope."
-            )
-            .into();
         }
-        "edit" | "forget" => {
-            properties["revision"] = json!({
-                "type": "integer",
-                "description": "The note's revision, as recall gave it. Required in a project's shared memory in Nexus, so a newer change is not overwritten."
+        "edit" | "forget" if properties.get("version").is_none() => {
+            properties["version"] = json!({
+                "type": "string",
+                "description": "For a project note: the version recall gave. Required there, so a newer change is not overwritten."
             });
         }
         _ => {}

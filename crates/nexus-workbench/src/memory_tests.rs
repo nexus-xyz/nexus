@@ -100,17 +100,18 @@ fn recall_goes_to_the_host_and_reads_the_copy_when_the_host_has_no_answer() {
     assert!(arguments["operationId"].is_string(), "{arguments}");
     let remember = tools.iter().find(|tool| tool.name == "remember").expect("remember");
     assert!(remember.input_schema["properties"]["operationId"].is_object());
-    // The host may answer from the project's shared memory: its scope and the revision an edit or delete names.
-    let scopes = &remember.input_schema["properties"]["scope"]["enum"];
-    assert!(
-        scopes
-            .as_array()
-            .is_some_and(|scopes| scopes.contains(&json!("project"))),
-        "{scopes}"
+    // The host may answer from the project's shared memory: its scope, once, and the version an edit or delete names.
+    let scopes = remember.input_schema["properties"]["scope"]["enum"]
+        .as_array()
+        .expect("scopes");
+    assert_eq!(
+        scopes.iter().filter(|scope| *scope == "project").count(),
+        1,
+        "{scopes:?}"
     );
     for name in ["edit", "forget"] {
         let tool = tools.iter().find(|tool| tool.name == name).expect("the tool");
-        assert_eq!(tool.input_schema["properties"]["revision"]["type"], "integer", "{name}");
+        assert_eq!(tool.input_schema["properties"]["version"]["type"], "string", "{name}");
     }
 }
 
@@ -125,5 +126,5 @@ fn without_the_hosts_socket_recall_reads_the_copy_and_writes_refuse() {
     let remember = tools.iter().find(|tool| tool.name == "remember").expect("remember");
     assert!(remember.input_schema["properties"]["operationId"].is_null());
     let edit = tools.iter().find(|tool| tool.name == "edit").expect("edit");
-    assert!(edit.input_schema["properties"]["revision"].is_null());
+    assert!(edit.input_schema["properties"]["version"].is_null());
 }

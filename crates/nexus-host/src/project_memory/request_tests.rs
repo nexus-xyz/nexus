@@ -69,28 +69,35 @@ fn remember_saves_to_the_project_and_refuses_another_scope() {
 #[test]
 fn an_edit_names_the_revision_read_and_keeps_the_title_and_tags_seen() {
     let seen = Seen {
-        revision: 4,
         title: "Release".into(),
         tags: vec!["ops".into()],
     };
     let edit = |arguments: Value| derive("edit", &arguments, PROJECT, 1, Some(&seen));
-    let sent = edit(json!({"id": "note_1234", "revision": 4, "text": "New", "operationId": op()})).expect("an edit");
+    let sent =
+        edit(json!({"id": "note_1234", "version": "1.4.", "text": "New", "operationId": op()})).expect("an edit");
     assert_eq!((sent.method.as_str(), sent.if_match), ("PUT", Some(4)));
     assert_eq!(sent.path, "/v1/projects/prj_1/memory/notes/note_1234");
     assert_eq!(
         sent.body,
         Some(json!({"title": "Release", "body": "New", "tags": ["ops"]}))
     );
-    let renamed = edit(json!({"id": "note_1234", "revision": 4, "text": "New", "name": "Ship", "operationId": op()}));
+    let renamed =
+        edit(json!({"id": "note_1234", "version": "1.4.", "text": "New", "name": "Ship", "operationId": op()}));
     assert_eq!(renamed.expect("an edit").body.expect("a body")["title"], "Ship");
 
-    // No revision, or one the session has not read: nothing goes, so no newer change is overwritten.
-    assert!(edit(json!({"id": "note_1234", "text": "New", "operationId": op()})).is_err());
-    assert!(edit(json!({"id": "note_1234", "revision": 3, "text": "New", "operationId": op()})).is_err());
+    // No version, or one from before a reset: nothing goes. A version older than the cache's is sent as it is, so
+    // Gateway refuses it rather than the cache's revision overwriting a change the agent never read.
+    assert_eq!(
+        edit(json!({"id": "note_1234", "text": "New", "operationId": op()})).expect_err("refused"),
+        NO_VERSION
+    );
+    assert!(edit(json!({"id": "note_1234", "version": "0.4.", "text": "New", "operationId": op()})).is_err());
+    let stale = edit(json!({"id": "note_1234", "version": "1.3.", "text": "New", "operationId": op()}));
+    assert_eq!(stale.expect("sent").if_match, Some(3));
     assert!(
         derive(
             "edit",
-            &json!({"id": "note_1234", "revision": 4, "text": "x", "operationId": op()}),
+            &json!({"id": "note_1234", "version": "1.4.", "text": "x", "operationId": op()}),
             PROJECT,
             1,
             None
@@ -103,7 +110,7 @@ fn an_edit_names_the_revision_read_and_keeps_the_title_and_tags_seen() {
 fn forget_names_the_revision_read_and_any_gateway_note_id() {
     let sent = derive(
         "forget",
-        &json!({"id": "Ab_-0123", "revision": 2, "operationId": op()}),
+        &json!({"id": "Ab_-0123", "version": "1.2.", "operationId": op()}),
         PROJECT,
         1,
         None,
@@ -114,7 +121,7 @@ fn forget_names_the_revision_read_and_any_gateway_note_id() {
         ("DELETE", Some(2), None)
     );
     for id in ["short", "has space1", &"x".repeat(129)] {
-        let arguments = json!({"id": id, "revision": 2, "operationId": op()});
+        let arguments = json!({"id": id, "version": "1.2.", "operationId": op()});
         assert!(derive("forget", &arguments, PROJECT, 1, None).is_err(), "{id}");
     }
     assert!(

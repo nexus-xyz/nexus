@@ -108,7 +108,7 @@ impl ProjectMemory {
             return match sync::pull(self.gateway.as_ref(), project, held.cache.as_mut(), &held.operations).await {
                 Ok(generation) => {
                     let _ = held.operations.void_before(generation);
-                    Handled::Answer(recall(held.cache.as_ref(), arguments, project))
+                    Handled::Answer(recall(held.cache.as_ref(), arguments, project, generation))
                 }
                 Err(Failed::Moved(moved)) => self.moved(held, moved, thread, arguments),
                 Err(failure) => {
@@ -233,7 +233,10 @@ impl ProjectMemory {
             match purged {
                 Ok(()) => state,
                 Err(error) => {
-                    eprintln!("project memory: {}: the notes did not leave the machine: {error}", self.project);
+                    eprintln!(
+                        "project memory: {}: the notes did not leave the machine: {error}",
+                        self.project
+                    );
                     State::Unknown
                 }
             }
@@ -284,7 +287,13 @@ impl Cache for Unavailable {
     ) -> io::Result<()> {
         Self::error()
     }
-    fn apply_changes(&mut self, _: i64, _: &str, _: &[nexus_client::project_memory::Change], _: &str) -> io::Result<()> {
+    fn apply_changes(
+        &mut self,
+        _: i64,
+        _: &str,
+        _: &[nexus_client::project_memory::Change],
+        _: &str,
+    ) -> io::Result<()> {
         Self::error()
     }
     fn observe_generation(&mut self, _: u64) -> io::Result<()> {
@@ -303,9 +312,9 @@ impl Cache for Unavailable {
 }
 
 /// `recall` on the cache as the pull left it.
-fn recall(cache: &dyn Cache, arguments: &Value, project: &str) -> Value {
+fn recall(cache: &dyn Cache, arguments: &Value, project: &str, generation: u64) -> Value {
     match cache.notes() {
-        Ok(notes) => match answers::recall(&notes, arguments, project) {
+        Ok(notes) => match answers::recall(&notes, arguments, project, generation) {
             Ok(found) => answers::done(found, project),
             Err(message) => failed(&message, project, json!({})),
         },

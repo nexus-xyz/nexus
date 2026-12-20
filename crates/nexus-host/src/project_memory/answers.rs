@@ -3,6 +3,8 @@
 
 use nexus_client::mcp::tool_result;
 use nexus_client::project_memory::Note;
+
+use super::request::version;
 use serde_json::{Value, json};
 
 /// A query's full notes, and the summaries after them, as the local `recall` gives them.
@@ -36,7 +38,8 @@ pub(crate) const REFUSED: &str =
     "Not saved: Nexus refused this change. Make it again without operationId if it is still needed.";
 pub(crate) const NOT_THIS_SESSION: &str =
     "That operationId belongs to another session. Leave it out to make a new change.";
-pub(crate) const OTHER_CHANGE: &str = "That operationId was used for another change. Leave it out to make a new change.";
+pub(crate) const OTHER_CHANGE: &str =
+    "That operationId was used for another change. Leave it out to make a new change.";
 pub(crate) const UNCHECKED: &str =
     "Could not reach Nexus to check this change's outcome. Try again in a moment with the same operationId.";
 pub(crate) const NOT_RECORDED: &str =
@@ -80,7 +83,8 @@ pub(crate) fn unconfirmed(operation: &str, project: &str) -> Value {
 }
 
 /// `recall` on `notes`: one note by `id`, the notes that match `query`, or all of them in brief.
-pub(crate) fn recall(notes: &[Note], arguments: &Value, project: &str) -> Result<Value, String> {
+/// `generation` is the memory generation the pull read: each note's `version` names it, and an edit passes it back.
+pub(crate) fn recall(notes: &[Note], arguments: &Value, project: &str, generation: u64) -> Result<Value, String> {
     let id = arguments["id"].as_str();
     let query = arguments["query"].as_str();
     if id.is_some() && query.is_some() {
@@ -94,7 +98,7 @@ pub(crate) fn recall(notes: &[Note], arguments: &Value, project: &str) -> Result
             .into_iter()
             .find(|note| note.id == id)
             .ok_or("That note is not in this project's memory. It may have been deleted.")?;
-        return Ok(with_scope(full(note), project));
+        return Ok(with_scope(full(note, generation), project));
     }
     if let Some(query) = query {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
@@ -103,27 +107,32 @@ pub(crate) fn recall(notes: &[Note], arguments: &Value, project: &str) -> Result
         }
         let found: Vec<&Note> = notes.into_iter().filter(|note| matches(note, &words)).collect();
         let total = found.len();
-        let full_notes: Vec<Value> = found.iter().take(FULL).map(|note| full(note)).collect();
-        let more: Vec<Value> = found.iter().skip(FULL).take(MORE).map(|note| brief(note)).collect();
+        let full_notes: Vec<Value> = found.iter().take(FULL).map(|note| full(note, generation)).collect();
+        let more: Vec<Value> = found
+            .iter()
+            .skip(FULL)
+            .take(MORE)
+            .map(|note| brief(note, generation))
+            .collect();
         return Ok(with_scope(
             json!({ "notes": full_notes, "more": more, "total": total }),
             project,
         ));
     }
-    let all: Vec<Value> = notes.into_iter().map(brief).collect();
+    let all: Vec<Value> = notes.into_iter().map(|note| brief(note, generation)).collect();
     Ok(with_scope(json!({ "notes": all }), project))
 }
 
-fn full(note: &Note) -> Value {
+fn full(note: &Note, generation: u64) -> Value {
     json!({
-        "id": note.id, "revision": note.revision, "title": note.title, "text": note.body, "tags": note.tags,
+        "id": note.id, "version": version(generation, note.revision), "revision": note.revision, "title": note.title, "text": note.body, "tags": note.tags,
         "updatedAt": note.updated_at, "updatedBy": note.updated_by.as_ref().map(|by| &by.kind),
     })
 }
 
-fn brief(note: &Note) -> Value {
+fn brief(note: &Note, generation: u64) -> Value {
     let preview: String = note.body.chars().take(PREVIEW_CHARS).collect();
-    json!({ "id": note.id, "revision": note.revision, "title": note.title, "preview": preview })
+    json!({ "id": note.id, "version": version(generation, note.revision), "revision": note.revision, "title": note.title, "preview": preview })
 }
 
 fn matches(note: &Note, words: &[String]) -> bool {
@@ -154,8 +163,8 @@ mod tests {
     }
 
     #[test]
-    fn recall_names_the_project_and_gives_the_revision_to_edit_with() {
-        let all = recall(&notes(), &json!({}), "prj_1").expect("a list");
+    fn recall_names_the_project_and_gives_the_version_to_edit_with() {
+        let all = recall(&notes(), &json!({}), "prj_1", 3).expect("a list");
         assert_eq!(all["scope"], "project");
         assert_eq!(all["project"]["id"], "prj_1");
         let ids: Vec<&str> = all["notes"]
@@ -165,19 +174,19 @@ mod tests {
             .filter_map(|n| n["id"].as_str())
             .collect();
         assert_eq!(ids, ["note_bbbb", "note_aaaa"], "newest first");
-        assert_eq!(all["notes"][1]["revision"], 2);
+        assert_eq!(all["notes"][1]["version"], "3.2.");
 
-        let one = recall(&notes(), &json!({"id": "note_aaaa"}), "prj_1").expect("a note");
+        let one = recall(&notes(), &json!({"id": "note_aaaa"}), "prj_1", 3).expect("a note");
         assert_eq!(
-            (one["text"].as_str(), one["revision"].as_u64()),
-            (Some("Run the release on Fridays"), Some(2))
+            (one["text"].as_str(), one["version"].as_str()),
+            (Some("Run the release on Fridays"), Some("3.2."))
         );
-        assert!(recall(&notes(), &json!({"id": "note_gone"}), "prj_1").is_err());
+        assert!(recall(&notes(), &json!({"id": "note_gone"}), "prj_1", 3).is_err());
 
-        let found = recall(&notes(), &json!({"query": "STAGING-42 vpn"}), "prj_1").expect("found");
+        let found = recall(&notes(), &json!({"query": "STAGING-42 vpn"}), "prj_1", 3).expect("found");
         assert_eq!(found["total"], 1);
         assert_eq!(found["notes"][0]["id"], "note_bbbb");
-        assert!(recall(&notes(), &json!({"id": "x", "query": "y"}), "prj_1").is_err());
+        assert!(recall(&notes(), &json!({"id": "x", "query": "y"}), "prj_1", 3).is_err());
     }
 
     #[test]

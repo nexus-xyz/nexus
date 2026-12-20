@@ -123,8 +123,62 @@ async fn a_project_without_synced_memory_keeps_todays_path_and_no_answer_never_t
 }
 
 #[tokio::test]
+async fn an_edit_names_the_version_its_recall_gave_and_a_newer_change_is_refused_not_overwritten() {
+    let (memory, gateway, _) = memory();
+    FakeGateway::script(&gateway.state, [on(1)]);
+    FakeGateway::script(&gateway.snapshot, [snapshot(json!([note("note_aaaa", 1, "A", "a")]))]);
+    // Another device edits the note after this session's recall.
+    let edited = changes(json!([upsert(note("note_aaaa", 2, "A", "theirs"))]), "c2");
+    FakeGateway::script(
+        &gateway.changes,
+        [changes(json!([]), "c1"), edited]
+            .into_iter()
+            .chain((0..4).map(|_| changes(json!([]), "c2"))),
+    );
+    let read = text(&memory.call("t1", "recall", &json!({}), 0).await);
+    let version = read["notes"][0]["version"].as_str().expect("a version").to_string();
+    assert_eq!(version, "1.1.");
+
+    let edit = |extra: Value| {
+        let operation = uuid::Uuid::now_v7().to_string();
+        let now = uuid::Uuid::parse_str(&operation)
+            .ok()
+            .and_then(|id| id.get_timestamp())
+            .map_or(0, |stamp| stamp.to_unix().0);
+        let mut arguments = json!({ "id": "note_aaaa", "text": "mine", "operationId": operation });
+        if let (Some(arguments), Value::Object(extra)) = (arguments.as_object_mut(), extra) {
+            arguments.extend(extra);
+        }
+        (arguments, now)
+    };
+    // No version: refused here, before anything is sent, even though the cache knows revision 2.
+    let (tokenless, now) = edit(json!({}));
+    let refused = text(&memory.call("t1", "edit", &tokenless, now).await);
+    assert_eq!(refused["message"], crate::project_memory::request::NO_VERSION);
+    assert_eq!(gateway.called("write"), 0);
+
+    // The version recall gave: sent with If-Match 1, never the cache's 2, and Gateway's refusal is the answer.
+    FakeGateway::script(
+        &gateway.write,
+        [crate::project_memory::fakes::refused(
+            412,
+            "version_mismatch",
+            json!({ "revision": 2 }),
+        )],
+    );
+    let (stale, now) = edit(json!({ "version": version }));
+    let answer = text(&memory.call("t1", "edit", &stale, now).await);
+    assert_eq!(answer["message"], answers::CHANGED);
+    let writes = gateway.writes.lock().expect("writes").clone();
+    assert_eq!(writes.iter().map(|write| write.if_match).collect::<Vec<_>>(), [Some(1)]);
+}
+
+#[tokio::test]
 async fn a_cache_that_did_not_open_keeps_a_synced_project_off_todays_path() {
-    for (state, legacy) in [(on(1), false), (ok(json!({ "projectId": "prj_1", "enabled": false })), true)] {
+    for (state, legacy) in [
+        (on(1), false),
+        (ok(json!({ "projectId": "prj_1", "enabled": false })), true),
+    ] {
         let gateway = Arc::new(FakeGateway::default());
         let memory = ProjectMemory::new(
             "prj_1",

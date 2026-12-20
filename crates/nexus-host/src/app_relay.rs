@@ -983,7 +983,9 @@ mod tests {
             if synced {
                 FakeGateway::script(
                     &gateway.state,
-                    [ok(json!({"enabled": true, "access": {"read": true, "write": true}}))],
+                    [ok(
+                        json!({"enabled": true, "generation": 1, "access": {"read": true, "write": true}}),
+                    )],
                 );
                 FakeGateway::script(
                     &gateway.snapshot,

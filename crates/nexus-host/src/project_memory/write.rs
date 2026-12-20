@@ -119,7 +119,10 @@ fn same_change(record: &Operation, call: &Call<'_>) -> bool {
         .request
         .as_ref()
         .is_none_or(|request| request::method_of(call.tool) == Some(request.method.as_str()));
-    let arguments = record.arguments.as_ref().is_none_or(|arguments| arguments == call.arguments);
+    let arguments = record
+        .arguments
+        .as_ref()
+        .is_none_or(|arguments| arguments == call.arguments);
     tool && arguments
 }
 
@@ -149,7 +152,6 @@ fn seen(cache: &dyn Cache, arguments: &Value) -> Result<Option<Seen>, Failed> {
         return Ok(None);
     };
     Ok(cache.notes()?.into_iter().find(|note| note.id == id).map(|note| Seen {
-        revision: u64::try_from(note.revision).unwrap_or_default(),
         title: note.title,
         tags: note.tags,
     }))
@@ -171,7 +173,9 @@ async fn send(
     };
     if reply.ok() {
         let saved = match read_written(&reply.body, reply.replayed) {
-            Some(Written::Note(note)) => json!({ "message": answers::SAVED, "id": note.id, "revision": note.revision }),
+            Some(Written::Note(note)) => {
+                json!({ "message": answers::SAVED, "id": note.id, "version": request::version(request.generation, note.revision) })
+            }
             Some(Written::Deleted(tombstone)) => {
                 json!({ "message": answers::DELETED, "id": tombstone.id, "revision": tombstone.revision })
             }
@@ -179,7 +183,7 @@ async fn send(
                 json!({ "message": answers::DELETED, "id": replay.id, "revision": replay.revision })
             }
             Some(Written::Replayed(replay)) => {
-                json!({ "message": answers::SAVED, "id": replay.id, "revision": replay.revision })
+                json!({ "message": answers::SAVED, "id": replay.id, "version": request::version(request.generation, replay.revision) })
             }
             // A success the host cannot read proves nothing it can repeat: the retry gets Gateway's replay.
             None => return Ok(answer(unconfirmed(operation, project))),
