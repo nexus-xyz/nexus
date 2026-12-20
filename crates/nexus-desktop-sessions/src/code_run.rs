@@ -3137,7 +3137,7 @@ impl Host for GpuiHost {
                 .max_by_key(|(id, _)| id.len())
                 .map(|(_, price)| *price)
         })?;
-        Some(list_price(input, output, usage))
+        Some(list_price(input, output, usage, FIVE_MINUTE_WRITE))
     }
 
     fn top_price(&self, usage: &Usage) -> Option<f64> {
@@ -3146,7 +3146,8 @@ impl Host for GpuiHost {
         // The highest input and the highest output price, each of any model: never below what the call cost.
         let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
         let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
+        // Writes with no lifetime count at the dearer one.
+        Some(list_price(input, output, usage, ONE_HOUR_WRITE))
     }
 
     fn emit(&self, emit: Emit) {
@@ -3833,12 +3834,15 @@ fn end_refused(error: &nexus_client::Error) -> bool {
         if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
 }
 
-use nexus_workbench::agent_launch::{Catalog, load_catalog, model_key};
+use nexus_workbench::agent_launch::{
+    Catalog, FIVE_MINUTE_WRITE, ONE_HOUR_WRITE, cache_write_input, load_catalog, model_key,
+};
 
-/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
-fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
+/// One call at these prices per million tokens, cache reads at a tenth of input and writes by their lifetime
+/// ([`cache_write_input`]). Writes with no lifetime count at `unsplit` times the input price.
+fn list_price(input: f64, output: f64, usage: &Usage, unsplit: f64) -> f64 {
     let input_tokens =
-        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
+        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + cache_write_input(usage, unsplit);
     (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
 }
 
@@ -4938,8 +4942,36 @@ pub mod tests {
             output_tokens: 1_000_000,
             ..Usage::default()
         };
-        assert_eq!(list_price(1.0, 5.0, &usage), 6.0);
+        assert_eq!(list_price(1.0, 5.0, &usage, FIVE_MINUTE_WRITE), 6.0);
         assert_eq!(model_key("anthropic/claude-haiku-4.5"), "claude-haiku-4-5");
+    }
+
+    #[test]
+    fn one_hour_cache_writes_cost_twice_the_input_price() {
+        // Gateway's `GET /v1/providers` publishes cacheWrite multipliers fiveMinutes 1.25 and oneHour 2.0.
+        let usage = Usage {
+            cache_write_tokens: 1_000_000,
+            cache_writes: Some(nexus_workbench::event::CacheWrites {
+                five_minute_tokens: 0,
+                one_hour_tokens: 1_000_000,
+            }),
+            ..Usage::default()
+        };
+        assert_eq!(list_price(1.0, 5.0, &usage, FIVE_MINUTE_WRITE), 2.0);
+    }
+
+    #[test]
+    fn a_split_of_cache_writes_prices_each_lifetime() {
+        let usage = Usage {
+            cache_write_tokens: 1_000_000,
+            cache_writes: Some(nexus_workbench::event::CacheWrites {
+                five_minute_tokens: 400_000,
+                one_hour_tokens: 600_000,
+            }),
+            ..Usage::default()
+        };
+        // 0.4 x 1.25 + 0.6 x 2.0
+        assert_eq!(list_price(1.0, 5.0, &usage, FIVE_MINUTE_WRITE), 1.7);
     }
 }
 
