@@ -59,6 +59,8 @@ pub(crate) struct Access {
     stopping: watch::Receiver<bool>,
     store: Option<Store>,
     project: MemoryProject,
+    /// The synced project's memory as it stood when the run started (`project_memory_launch.rs`).
+    project_memory: Option<tools::ProjectMemory>,
     source: Source,
 }
 
@@ -79,7 +81,9 @@ impl Access {
         let tool_access = (APP_HTTP.tool_access)(spawn);
         grant.toolsets = tool_access.restrict(toolsets);
         let config = wb.config();
-        let project = MemoryProject::resolve(history, run.project_id(history)?, &spawn.cwd, &config)?;
+        let project_id = run.project_id(history)?;
+        let project_memory = crate::project_memory_launch::current(&project_id).and_then(|launch| launch.memory());
+        let project = MemoryProject::resolve(history, project_id, &spawn.cwd, &config)?;
         let store = config.memory.and_then(|store| {
             let generation = store.enable_generation().ok().flatten()?;
             store
@@ -99,6 +103,7 @@ impl Access {
             stopping,
             store,
             project,
+            project_memory,
             source,
         }))
     }
@@ -190,7 +195,7 @@ impl Access {
             source: self.source.clone(),
             sharing: sharing?,
             copy: false,
-            project: None,
+            project: self.project_memory.clone(),
         }
         .call_bounded(name, args, std::time::Duration::from_secs(1), move || {
             if *stopping.borrow() || approval.current().is_none() {
