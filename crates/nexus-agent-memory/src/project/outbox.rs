@@ -111,7 +111,10 @@ pub struct Op {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// A create or edit committed at `revision`. A replayed answer carries no note: the draft stands for it.
-    Saved { revision: i64, note: Option<ProjectNote> },
+    Saved {
+        revision: i64,
+        note: Option<Box<ProjectNote>>,
+    },
     /// A delete committed.
     Deleted { revision: i64 },
     /// A create's ID is taken (`note_exists`): an earlier send of it committed, or the note was deleted since.

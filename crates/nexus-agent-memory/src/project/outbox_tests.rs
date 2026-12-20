@@ -154,7 +154,7 @@ fn a_retried_copy_makes_no_second_note() {
             &sent[0].op_id,
             Outcome::Saved {
                 revision: 1,
-                note: Some(note(&id, 1, "copied")),
+                note: Some(Box::new(note(&id, 1, "copied"))),
             },
         )
         .expect("settle");
@@ -180,7 +180,7 @@ fn a_late_answer_after_a_purge_writes_nothing() {
         &made.op_id,
         Outcome::Saved {
             revision: 1,
-            note: Some(note(&made.note_id, 1, "draft")),
+            note: Some(Box::new(note(&made.note_id, 1, "draft"))),
         },
     );
     assert!(late.is_err());

@@ -86,7 +86,7 @@ pub struct Tombstone {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Change {
-    Upsert { note: ProjectNote },
+    Upsert { note: Box<ProjectNote> },
     Delete { tombstone: Tombstone },
 }
 

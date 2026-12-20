@@ -16,7 +16,7 @@ pub(super) fn note(id: &str, revision: i64, body: &str) -> ProjectNote {
 
 pub(super) fn upsert(id: &str, revision: i64, body: &str) -> Change {
     Change::Upsert {
-        note: note(id, revision, body),
+        note: Box::new(note(id, revision, body)),
     }
 }
 
