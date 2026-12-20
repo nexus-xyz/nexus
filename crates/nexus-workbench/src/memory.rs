@@ -46,6 +46,7 @@ fn tools<'a>(session: &'a Session, relay: Option<Relay<'a>>) -> Vec<LocalTool<'a
                     "type": "string",
                     "description": "Leave it out. Pass it only to try again a change whose answer gave an operationId because its outcome is unknown."
                 });
+                with_project_memory(&name, &mut input_schema);
             }
             LocalTool {
                 name: name.clone(),
@@ -68,6 +69,31 @@ fn tools<'a>(session: &'a Session, relay: Option<Relay<'a>>) -> Vec<LocalTool<'a
             }
         })
         .collect()
+}
+
+/// A relayed write's schema also covers a project's shared memory in Nexus, which the machine's host may answer from:
+/// `remember` saves to the `project` scope there, and `edit` and `forget` name the revision `recall` gave.
+fn with_project_memory(name: &str, schema: &mut Value) {
+    let properties = &mut schema["properties"];
+    match name {
+        "remember" => {
+            if let Some(scopes) = properties["scope"]["enum"].as_array_mut() {
+                scopes.push("project".into());
+            }
+            let said = properties["scope"]["description"].as_str().unwrap_or_default().to_string();
+            properties["scope"]["description"] = format!(
+                "{said} project: the project's shared memory in Nexus, when this machine's project has it on; there, every note takes this scope."
+            )
+            .into();
+        }
+        "edit" | "forget" => {
+            properties["revision"] = json!({
+                "type": "integer",
+                "description": "The note's revision, as recall gave it. Required in a project's shared memory in Nexus, so a newer change is not overwritten."
+            });
+        }
+        _ => {}
+    }
 }
 
 fn local(session: &Session, name: &str, arguments: &Value) -> Value {
@@ -127,12 +153,19 @@ fn written(reply: Result<String, String>, arguments: &Value) -> Value {
     tool_result(&json!({"message": format!("The note was not saved: {error}")}), true)
 }
 
-/// The tool result in the host's reply to a relayed `recall`. None: no usable reply (an older host, or none), so the
-/// session reads its copy itself.
+/// The tool result in the host's reply to a relayed `recall`. None: the host declined it (a JSON-RPC error: it keeps no
+/// copy, or does not know the session), so the session reads its copy itself. No reply, or one that does not read, is a
+/// retryable error: in a project with shared memory the copy holds other notes, so it never stands in for the host.
 fn read(reply: Result<String, String>) -> Option<Value> {
-    let reply = parsed(reply).ok()?;
-    reply["result"].is_object().then(|| reply["result"].clone())
+    match parsed(reply) {
+        Ok(reply) if reply["result"].is_object() => Some(reply["result"].clone()),
+        Ok(reply) if reply["error"].is_object() => None,
+        _ => Some(tool_result(&json!({"message": RECALL_UNREACHED, "retryable": true}), true)),
+    }
 }
+
+/// What `recall` answers when the machine's host did not.
+const RECALL_UNREACHED: &str = "Could not reach this machine's host to recall the notes. Try again in a moment.";
 
 /// What the machine's host answers a relayed write while no app of the person's is connected and it keeps no changes.
 pub fn no_app(message: &Value) -> Value {
