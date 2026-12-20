@@ -284,6 +284,15 @@ impl AppRelay {
             });
         }
         let memory = input["tools"] == MEMORY_TOOLS;
+        // `recall` is the host's alone: it never goes to the app, whose store holds the person's own notes too. With no
+        // copy here, an error with no result: the session reads what it has itself.
+        if memory && message["params"]["name"] == "recall" {
+            return match self.memory.get() {
+                Some(queue) => queue.recall(&grant.thread, message),
+                None => json!({"jsonrpc": "2.0", "id": message["id"],
+                               "error": {"code": -32601, "message": "this host keeps no copy of the notes"}}),
+            };
+        }
         if memory
             && let Some(queue) = self.memory.get()
             && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
@@ -1204,10 +1213,18 @@ mod tests {
         env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone())
     }
 
-    /// Claude's `--mcp-config=` argument as JSON.
+    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the built-in server's reads.
     fn claude_config(args: &[String]) -> Value {
-        assert_eq!(args.len(), 1, "{args:?}");
-        serde_json::from_str(args[0].strip_prefix("--mcp-config=").expect("flag")).expect("json")
+        let [config, rest @ ..] = args else {
+            panic!("no arguments")
+        };
+        assert!(
+            rest.iter().all(|arg| arg
+                .strip_prefix("--allowedTools=")
+                .is_some_and(|list| list.split(',').all(|tool| tool.starts_with("mcp__nexus__")))),
+            "{args:?}"
+        );
+        serde_json::from_str(config.strip_prefix("--mcp-config=").expect("flag")).expect("json")
     }
 
     /// The entry Claude gets for a stdio server `name`: the launcher, with no variables of its own.
