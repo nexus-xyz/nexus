@@ -15,7 +15,7 @@ vi.mock("./development", () => ({ DEVELOPMENT_GATEWAY: undefined }));
 
 const { clearProjectScope, endMemorySession, keepChange, memoryTicket, startSync, watchProjectCleared } = await import("./project-memory-scope");
 const { loadMemory, loadProjects, memoryKey, saveMemory } = await import("./project-memory-store");
-const { memoryOffered, readProjects, recheckAvailability, recordAvailability } = await import("./project-memory-projects");
+const { memoryOffered, readProjects, recheckAvailability, recordAvailability, watchAvailability } = await import("./project-memory-projects");
 const { applyReset, emptyMemoryState, enqueueCreate } = await import("@nexus/kit");
 const { MEMORY_POLL_MS, wakeSync } = await import("./project-memory-wake");
 
@@ -142,6 +142,21 @@ describe("project memory scope", () => {
     recordAvailability(ACME, "off");
     recordAvailability(ACME, "paused");
     expect(memoryOffered(ACME)).toBe(true);
+  });
+
+  it("tells a list still mounted behind Memory at once when a 404 or 405 hides the entries, and when they show again", () => {
+    // The person opened Memory from Projects; the list stays mounted and listens.
+    let offered = memoryOffered(ACME);
+    const stop = watchAvailability(() => (offered = memoryOffered(ACME)));
+    try {
+      // The Memory page's sync meets a 404 or 405, then the person goes back.
+      recordAvailability(ACME, "off");
+      expect(offered).toBe(false);
+      recordAvailability(ACME, "synced");
+      expect(offered).toBe(true);
+    } finally {
+      stop();
+    }
   });
 
   it("removes a note deleted elsewhere from an open view within a minute, and pulls only in the foreground", async () => {

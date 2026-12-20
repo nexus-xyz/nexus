@@ -48,7 +48,13 @@ function fakeClient(script: { state?: MemoryAnswer<WireMemoryState>[]; reset?: M
   };
   const client: ProjectMemoryClient = {
     state: async () => next(script.state, "state"),
-    reset: async () => next(script.reset, "reset"),
+    // Like the kit client: the generation its state read saw is heard before any snapshot page.
+    reset: async (_project, _signal, onGeneration) => {
+      const answer = next(script.reset, "reset");
+      const generation = answer.ok ? answer.value.generation : answer.generation;
+      if (generation !== undefined) onGeneration?.(generation);
+      return answer;
+    },
     pull: async () => next(script.pull, "pull"),
     send: async (_project, op) => next(script.send, `send:${op.opId}`),
   };
@@ -150,6 +156,26 @@ describe("a project's sync", () => {
     expect(calls).toEqual(["state", "reset"]);
     expect(JSON.stringify(run.state)).not.toContain("secret");
     expect(run.state.conflicts).toMatchObject([{ noteId: "a", reason: "purged", draft: { body: "mine" } }]);
+  });
+
+  it("shows no purged text while the reset's snapshot is still on its way", async () => {
+    let run: ReturnType<typeof io>;
+    let whileWaiting = "";
+    const client: ProjectMemoryClient = {
+      state: async () => memoryState(1),
+      reset: async (_project, _signal, onGeneration) => {
+        // The reset's own state read sees generation 2 (purged and switched on again); its snapshot has not come yet.
+        onGeneration?.(2);
+        whileWaiting = JSON.stringify(run.state);
+        return { ok: false, scope: "retry" };
+      },
+      pull: async () => ({ ok: false, scope: "retry" }),
+      send: async () => ({ kind: "scope", scope: "retry" }),
+    };
+    run = io(client, { ...synced([note("a", 1, "secret")]), canWrite: false });
+    expect(await syncProject(run.io)).toBe("retry");
+    expect(whileWaiting).not.toBe("");
+    expect(whileWaiting).not.toContain("secret");
   });
 
   it("drops a reset read while access was lost", async () => {

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useAuth, useCore } from "@/auth";
 import { Blank, Empty, Footnote, LargeTitle, Loading, Page, Row, Section } from "@/list";
 import { PROJECT_MEMORY } from "@/project-memory-flag";
-import { memoryOffered, readProjects, recheckAvailability } from "@/project-memory-projects";
+import { memoryOffered, readProjects, recheckAvailability, watchAvailability } from "@/project-memory-projects";
 import { loadProjects, type MemoryAccount, type ProjectEntry } from "@/project-memory-store";
 
 /**
@@ -25,6 +25,8 @@ function ProjectList({ account }: { account: MemoryAccount | undefined }) {
   const [error, setError] = useState<string | null>(null);
   // After this Gateway said its memory routes are not there (404 or 405), the rows open nothing. The copies stay.
   const [offered, setOffered] = useState(() => memoryOffered(account));
+  // The list stays mounted behind an open Memory page: a 404 or 405 seen there hides the entries here at once.
+  useEffect(() => watchAvailability(() => setOffered(memoryOffered(account))), [account]);
 
   const load = useCallback(() => {
     setError(null);

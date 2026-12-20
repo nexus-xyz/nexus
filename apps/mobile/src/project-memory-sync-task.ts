@@ -68,13 +68,10 @@ async function pull(io: SyncIo, forceReset: boolean): Promise<SyncResult | "rese
     forceReset || held.held || needsSnapshot(held, io.now()) || held.generation !== state.value.generation || held.canWrite !== state.value.access.write;
   if (resetNeeded) {
     const epoch = io.epoch();
-    const fresh = await io.api.reset(io.projectId);
-    if (!fresh.ok) {
-      // The reset's own state read can see a purge that landed since the first: its old notes go now, before the sync
-      // says paused or waits for a snapshot.
-      if (fresh.generation !== undefined) forgetIfPurged(io, fresh.generation);
-      return scope(io, fresh.scope);
-    }
+    // The reset's own state read can see a purge that landed since the first: its old notes go as soon as that read
+    // answers, before any snapshot page, so a stalled snapshot never leaves purged text showing.
+    const fresh = await io.api.reset(io.projectId, undefined, (generation) => forgetIfPurged(io, generation));
+    if (!fresh.ok) return scope(io, fresh.scope);
     if (io.epoch() !== epoch) return "retry";
     io.save(applyReset(io.load(), fresh.value, io.now()));
     io.log?.("memory_reset", { project: io.projectId, notes: fresh.value.notes.length, changes: fresh.value.changes.length });

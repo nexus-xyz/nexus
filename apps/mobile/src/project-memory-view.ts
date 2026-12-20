@@ -1,4 +1,4 @@
-import type { MemoryConflict, MemoryConflictChoice, MemorySeen, ProjectMemoryState, ProjectNoteRow } from "@nexus/kit";
+import type { MemoryConflict, MemoryConflictChoice, MemorySeen, ProjectMemoryState } from "@nexus/kit";
 import type { SyncResult } from "./project-memory-sync-task";
 
 /** How the memory view stands: syncing, or how the last sync ended. */
@@ -38,12 +38,13 @@ export function closesEditor(outcome: SavedChange | "failed" | undefined, unchan
 /**
  * What "Apply again" is based on: the note as review shows it (`conflict.current`). Undefined, so "Apply again" is not
  * offered, when review shows no current note, or when a newer change of the person's waits on the note: review does
- * not show that change, and "Apply again" would replace it or queue behind it. The page takes it when the sheet opens
- * and asks again on each render, so a change queued meanwhile withdraws it too.
+ * not show that change, and "Apply again" would replace it or queue behind it. It reads the stored outbox, not the
+ * rows: a waiting delete hides its row. The page takes it when the sheet opens and asks again on each render, so a
+ * change queued meanwhile withdraws it too.
  */
-export function reviewBasis(state: ProjectMemoryState, conflict: MemoryConflict, rows: readonly ProjectNoteRow[]): MemorySeen | undefined {
+export function reviewBasis(state: ProjectMemoryState, conflict: MemoryConflict): MemorySeen | undefined {
   if (!conflict.current) return undefined;
-  if (rows.find((entry) => entry.id === conflict.noteId)?.pendingOp) return undefined;
+  if (state.outbox.some((op) => op.noteId === conflict.noteId)) return undefined;
   return { revision: conflict.current.revision, generation: state.generation };
 }
 

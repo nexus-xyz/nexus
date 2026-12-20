@@ -129,7 +129,7 @@ function MemoryPage({ projectId }: { projectId: string }) {
               key={entry.id}
               label={entry.draft?.title || entry.current?.title || "A change"}
               detail={conflictLabel(entry)}
-              onPress={() => setReviewing({ id: entry.id, basis: reviewBasis(state, entry, rows), ticket: memory.ticket() })}
+              onPress={() => setReviewing({ id: entry.id, basis: reviewBasis(state, entry), ticket: memory.ticket() })}
             />
           ))}
         </Section>
@@ -154,7 +154,7 @@ function MemoryPage({ projectId }: { projectId: string }) {
       {editor(false)}
       <ReviewSheet
         conflict={conflict}
-        choices={conflict && reviewing ? reviewChoices(memory.choices(conflict), reviewBasis(state, conflict, rows) && reviewing.basis, memory.canWrite) : []}
+        choices={conflict && reviewing ? reviewChoices(memory.choices(conflict), reviewBasis(state, conflict) && reviewing.basis, memory.canWrite) : []}
         onChoose={choose}
         onClose={() => setReviewing(undefined)}
       />

@@ -10,7 +10,24 @@ import type { SyncResult } from "./project-memory-sync-task";
  */
 export function recordAvailability(account: MemoryAccount | undefined, result: SyncResult | "ended"): void {
   if (!account || result === "retry" || result === "ended") return;
-  saveMemoryOff(account, result === "off");
+  setMemoryOff(account, result === "off");
+}
+
+const availabilityWatchers = new Set<() => void>();
+
+/**
+ * Calls `listener` each time the recorded availability changes, so a list that stays mounted (behind an open Memory
+ * page) offers or hides its entries at once. Returns the unsubscribe.
+ */
+export function watchAvailability(listener: () => void): () => void {
+  availabilityWatchers.add(listener);
+  return () => void availabilityWatchers.delete(listener);
+}
+
+function setMemoryOff(account: MemoryAccount, off: boolean): void {
+  if (loadMemoryOff(account) === off) return;
+  saveMemoryOff(account, off);
+  for (const listener of [...availabilityWatchers]) listener();
 }
 
 /** Whether the list offers each project's Memory entry: not after the Gateway said its memory routes are not there. */
@@ -25,7 +42,7 @@ export async function recheckAvailability(account: MemoryAccount | undefined, pr
   const ticket = sessionTicket();
   const answer = await api.state(projects[0].id);
   if (!ticket.live()) return false;
-  if (answer.ok || (answer.scope !== "off" && answer.scope !== "retry")) saveMemoryOff(account!, false);
+  if (answer.ok || (answer.scope !== "off" && answer.scope !== "retry")) setMemoryOff(account!, false);
   return memoryOffered(account);
 }
 

@@ -2,6 +2,7 @@ import {
   applyChanges,
   applyReset,
   emptyMemoryState,
+  enqueueDelete,
   enqueueEdit,
   markAttempted,
   resolveConflict,
@@ -56,7 +57,7 @@ describe("a save on the phone", () => {
     state = settleOp(state, "e", { kind: "refused", reason: "changed", current: note("a", 3, "theirs") }, NOW);
     const conflict = state.conflicts[0]!;
     // The basis is taken when the review sheet opens: the note review shows, and no waiting op of the person's.
-    const basis = reviewBasis(state, conflict, visibleNotes(state));
+    const basis = reviewBasis(state, conflict);
     expect(basis).toEqual({ revision: 3, generation: 1 });
     // Meanwhile the person saves newer words on the note in another editor.
     const row = visibleNotes(state).find((entry) => entry.id === "a")!;
@@ -75,9 +76,18 @@ describe("a save on the phone", () => {
     const row = visibleNotes(state).find((entry) => entry.id === "a")!;
     state = enqueueEdit(state, { opId: "e2", noteId: "a" }, { ...draft, body: "newer words" }, seenOf(state, row), NOW);
     const conflict = state.conflicts[0]!;
-    const basis = reviewBasis(state, conflict, visibleNotes(state));
+    const basis = reviewBasis(state, conflict);
     expect(basis).toBeUndefined();
     expect(reviewChoices(["discard", "save-new", "apply-again"], basis, true)).toEqual(["discard", "save-new"]);
+  });
+
+  it("withholds Apply again while a delete of the person's waits on the note, though the delete hides its row", () => {
+    let state = markAttempted(enqueueEdit(synced(note("a", 1)), { opId: "e", noteId: "a" }, draft, { revision: 1, generation: 1 }, NOW), "e");
+    state = settleOp(state, "e", { kind: "refused", reason: "changed", current: note("a", 3, "theirs") }, NOW);
+    const row = visibleNotes(state).find((entry) => entry.id === "a")!;
+    state = enqueueDelete(state, { opId: "d", noteId: "a" }, seenOf(state, row), NOW);
+    expect(visibleNotes(state).some((entry) => entry.id === "a")).toBe(false);
+    expect(reviewBasis(state, state.conflicts[0]!)).toBeUndefined();
   });
 
   it("offers Apply again only when review shows the note now, and only discard without write access", () => {
@@ -86,7 +96,7 @@ describe("a save on the phone", () => {
     const conflict = { ...state.conflicts[0]!, reason: "changed" as const };
     expect(conflict.current).toBeUndefined();
     const all = ["discard", "save-new", "apply-again"] as const;
-    expect(reviewChoices(all, reviewBasis(state, conflict, visibleNotes(state)), true)).toEqual(["discard", "save-new"]);
+    expect(reviewChoices(all, reviewBasis(state, conflict), true)).toEqual(["discard", "save-new"]);
     expect(reviewChoices(all, { revision: 1, generation: 1 }, true)).toEqual(all);
     expect(reviewChoices(all, { revision: 1, generation: 1 }, false)).toEqual(["discard"]);
   });
