@@ -180,9 +180,9 @@ pub fn prompt(recording: &Recording) -> String {
     .join("\n")
 }
 
-/// The desktop app's binary that draws frames from a recording's video (`--frames`): Nexus's (the GPUI app), else the
-/// older Tauri app's.
-fn desktop_binary(ctx: &Context) -> Option<PathBuf> {
+/// The desktop app's binary that draws frames from a recording's video (`--frames`) and runs the background service
+/// `nexus sessions` starts: Nexus's (the GPUI app), else the older Tauri app's.
+pub(crate) fn desktop_binary(ctx: &Context) -> Option<PathBuf> {
     desktop_binary_in(std::env::consts::OS, Path::new("/"), &ctx.env_fn())
 }
 

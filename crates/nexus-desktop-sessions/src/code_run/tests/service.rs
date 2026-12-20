@@ -546,6 +546,7 @@ pub fn outside_access_and_the_pull_request_watch_reach_the_services_sessions() {
         org: Arc::new(|| "acme".into()),
         client: Arc::new(|| None),
         changed: Arc::new(|| {}),
+        on_service: false,
     };
     let listed = outside.call(tools::LIST, &Map::new()).expect("list_sessions");
     assert!(

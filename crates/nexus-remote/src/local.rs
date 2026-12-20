@@ -40,6 +40,11 @@ const LOG_LIMIT: u64 = 1 << 20;
 /// The call that stops the app's own service on Windows, which has no SIGTERM (nexus-host's `Server::stop_service`).
 pub const STOP_CALL: &str = "host_stop";
 
+/// The call that runs one of the app's outside sessions tools on its own service, for the `nexus` CLI while the app is
+/// closed: `{ "name", "arguments" }`, answered with the tool's structured result (nexus-host's
+/// `Server::sessions_tool`). The CLI names it as a literal: it links neither crate.
+pub const SESSIONS_TOOL_CALL: &str = "host_sessions_tool";
+
 /// The app's Gateway sign-in now, as the service takes it (`{ gateway, token, scope }`); None when signed out.
 pub type SignIn = Arc<dyn Fn() -> Option<Value> + Send + Sync>;
 

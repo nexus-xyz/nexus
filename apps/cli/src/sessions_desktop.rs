@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 use crate::Context;
 use crate::error::{CliError, Error, Result};
 
+use super::service::{Place, Way, way};
 use super::{
-    ACCESS_REFUSED, CALL_WAIT, CONNECT_WAIT, DESKTOP_UNAVAILABLE, NO_ACCESS, NO_ANSWER, NOT_RUNNING, NOT_RUNNING_HINT,
-    SESSION_NOT_FOUND, client_name, in_session, message_of, save_token, saved_token, session_not_found, socket,
+    ACCESS_REFUSED, CALL_WAIT, CONNECT_WAIT, DESKTOP_UNAVAILABLE, NO_ACCESS, NO_ANSWER, NOT_INSTALLED,
+    NOT_INSTALLED_HINT, SESSION_NOT_FOUND, client_name, in_session, message_of, save_token, saved_token,
+    session_not_found, socket,
 };
 
 /// One request line to the app and its one reply line.
@@ -19,6 +21,7 @@ pub fn exchange(path: &Path, request: &Value, wait: Duration) -> Result<Value> {
 
 #[cfg(unix)]
 fn exchange_with(path: &Path, request: &Value, wait: Duration, limited: bool, sent: impl FnOnce()) -> Result<Value> {
+    use super::{NOT_RUNNING, NOT_RUNNING_HINT};
     use std::io::{BufRead, BufReader, ErrorKind, Write};
 
     let start = Instant::now();
@@ -58,31 +61,124 @@ fn exchange_with(path: &Path, request: &Value, wait: Duration, limited: bool, se
 
 #[cfg(not(unix))]
 fn exchange_with(_: &Path, _: &Value, _: Duration, _: bool, _: impl FnOnce()) -> Result<Value> {
-    Err(CliError::new("Outside access needs Nexus for desktop on macOS or Linux.").into())
+    Err(no_app_endpoint().into())
+}
+
+/// Whether the app's socket is there. No test connection: each one would be an empty request the app has to read, and
+/// a one-answer listener would spend its answer on it. A socket left by an app that died still counts, which keeps
+/// today's error for it.
+#[cfg(unix)]
+fn app_answers(path: &Path) -> bool {
+    path.exists()
+}
+
+#[cfg(not(unix))]
+fn app_answers(_: &Path) -> bool {
+    false
+}
+
+/// No socket of the app to ask: Windows has none, so it reaches the sessions only through the background service.
+fn no_app_endpoint() -> CliError {
+    if cfg!(windows) {
+        CliError::hint(
+            "Nexus for desktop runs the sessions in its own window, which the nexus CLI cannot reach on Windows.",
+            "Turn on Settings › App › Keep agents running when Nexus quits, and restart Nexus.",
+        )
+    } else {
+        CliError::new("Outside access needs Nexus for desktop on macOS or Linux.")
+    }
+}
+
+/// Whether a command in a Nexus session may make this call: read, or message as its own session. Starting, stopping
+/// and messaging as the person need a person outside the session.
+fn session_may(name: Option<&str>, arguments: &Value) -> bool {
+    let scoped_send = name == Some("send_message") && arguments["as_session"].is_object();
+    scoped_send || matches!(name, Some("list_sessions" | "show_session" | "find_app_action"))
 }
 
 /// A connection to the app as one client: its socket, its name, and its token once granted. In a Nexus session the
 /// name is the session's own client ([`client_name`]), so a grant saved for the person is never used there.
+///
+/// While the app does not answer, [`Desktop::call`] goes to the app's background service instead
+/// (`sessions_service.rs`), and starts it when none runs. `send`, `connect` and `mcp` stay the app's: another client
+/// asks the person for access there.
 pub struct Desktop<'a> {
     ctx: &'a Context,
-    path: PathBuf,
+    path: Option<PathBuf>,
     client: String,
     wait_limit: Option<(Instant, Duration)>,
     final_read: Option<Instant>,
     access_requested: Cell<bool>,
+    /// The background service the calls go to, once chosen; None: the app.
+    service: OnceCell<Option<Place>>,
 }
 
 impl<'a> Desktop<'a> {
     pub fn new(ctx: &'a Context, client: &str) -> Result<Desktop<'a>> {
-        let path =
-            socket(ctx).ok_or_else(|| CliError::new("Outside access needs Nexus for desktop on macOS or Linux."))?;
         Ok(Desktop {
             ctx,
-            path,
+            path: socket(ctx),
             client: client_name(client, in_session(ctx)),
             wait_limit: None,
             final_read: None,
             access_requested: Cell::new(false),
+            service: OnceCell::new(),
+        })
+    }
+
+    fn app_path(&self) -> Result<&Path> {
+        self.path.as_deref().ok_or_else(|| no_app_endpoint().into())
+    }
+
+    /// The background service to call, chosen once ([`way`]): None while the app answers.
+    fn service(&self) -> Result<Option<&Place>> {
+        if let Some(chosen) = self.service.get() {
+            return Ok(chosen.as_ref());
+        }
+        let place = Place::here(self.ctx);
+        let running = place.as_ref().is_some_and(Place::running);
+        let chosen = match way(
+            self.path.as_deref().is_some_and(app_answers),
+            place.is_some(),
+            running,
+            place.as_ref().is_some_and(Place::store_held),
+            crate::recordings::desktop_binary(self.ctx),
+        ) {
+            Way::App => None,
+            Way::Service => place,
+            Way::Start(program) => {
+                let place = place.ok_or_else(|| CliError::new(NOT_INSTALLED))?;
+                self.ctx.io.err("Starting Nexus for desktop's background service…");
+                place.start(&program).map_err(CliError::new)?;
+                Some(place)
+            }
+            Way::NotInstalled => {
+                let error = CliError::hint(NOT_INSTALLED, NOT_INSTALLED_HINT);
+                return Err(match self.wait_limit {
+                    Some(_) => error.with_code(DESKTOP_UNAVAILABLE),
+                    None => error,
+                }
+                .into());
+            }
+        };
+        Ok(self.service.get_or_init(|| chosen).as_ref())
+    }
+
+    /// Calls tool `name` on the background service, which needs no grant: this person can read its token.
+    fn call_service(&self, place: &Place, name: &str, arguments: Value) -> Result<Value> {
+        if in_session(self.ctx) && !session_may(Some(name), &arguments) {
+            return Err(CliError::new("This action needs a person outside the session.").into());
+        }
+        let (wait, _) = self.wait(CALL_WAIT)?;
+        place.call(name, &arguments, wait).map_err(|text| {
+            let error = if name == "show_session"
+                && session_not_found(&text, arguments["session_id"].as_str().unwrap_or_default())
+            {
+                self.cli_error(text, SESSION_NOT_FOUND)
+            } else {
+                CliError::new(text)
+            };
+            error.into()
         })
     }
 
@@ -102,7 +198,8 @@ impl<'a> Desktop<'a> {
         self.final_read = Some(Instant::now());
     }
 
-    fn exchange(&self, request: &Value, timeout: Duration) -> Result<Value> {
+    /// How long a call may wait: `timeout`, within the command's limit; and whether there is a limit.
+    fn wait(&self, timeout: Duration) -> Result<(Duration, bool)> {
         let limit = self
             .final_read
             .map(|start| (start, Duration::from_secs(3)))
@@ -113,7 +210,12 @@ impl<'a> Desktop<'a> {
         if wait.is_zero() {
             return Err(CliError::new(NO_ANSWER).into());
         }
-        exchange_with(&self.path, request, wait, limit.is_some(), || {})
+        Ok((wait, limit.is_some()))
+    }
+
+    fn exchange(&self, request: &Value, timeout: Duration) -> Result<Value> {
+        let (wait, limited) = self.wait(timeout)?;
+        exchange_with(self.app_path()?, request, wait, limited, || {})
     }
 
     /// Asks for access and saves the token if the person approves in the app.
@@ -133,7 +235,7 @@ impl<'a> Desktop<'a> {
             if wait.is_zero() {
                 return Err(CliError::new(NO_ANSWER).into());
             }
-            exchange_with(&self.path, &request, wait, true, || {
+            exchange_with(self.app_path()?, &request, wait, true, || {
                 self.access_requested.set(true);
                 prompt();
             })
@@ -145,8 +247,9 @@ impl<'a> Desktop<'a> {
                 }
             })?
         } else {
+            let path = self.app_path()?;
             prompt();
-            exchange(&self.path, &request, CONNECT_WAIT)?
+            exchange(path, &request, CONNECT_WAIT)?
         };
         let (Some(token), Some(granted)) = (reply["token"].as_str(), reply["scope"].as_str()) else {
             let why = reply["error"]["message"].as_str().unwrap_or("no answer");
@@ -178,13 +281,11 @@ impl<'a> Desktop<'a> {
     /// app no longer knows the token (revoked).
     pub fn send(&self, message: &Value) -> Result<Value> {
         let from_session = in_session(self.ctx);
-        if from_session && message["method"] == "tools/call" {
-            let name = message["params"]["name"].as_str();
-            let scoped_send = name == Some("send_message") && message["params"]["arguments"]["as_session"].is_object();
-            let read = matches!(name, Some("list_sessions" | "show_session" | "find_app_action"));
-            if !read && !scoped_send {
-                return Err(CliError::new("This action needs a person outside the session.").into());
-            }
+        if from_session
+            && message["method"] == "tools/call"
+            && !session_may(message["params"]["name"].as_str(), &message["params"]["arguments"])
+        {
+            return Err(CliError::new("This action needs a person outside the session.").into());
         }
         let saved = saved_token(self.ctx, &self.client);
         let fresh = saved.is_none();
@@ -206,6 +307,9 @@ impl<'a> Desktop<'a> {
 
     /// Calls tool `name`: its structured answer, or its error as the CLI's.
     pub fn call(&self, name: &str, arguments: Value) -> Result<Value> {
+        if let Some(place) = self.service()? {
+            return self.call_service(place, name, arguments);
+        }
         let reply = self.send(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}
         }))?;

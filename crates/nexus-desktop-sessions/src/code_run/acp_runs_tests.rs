@@ -63,6 +63,7 @@ impl SessionFixture {
             client: Arc::new(|| None),
             local_plans: Default::default(),
             changed: Arc::new(|| {}),
+            on_service: false,
         }
     }
 

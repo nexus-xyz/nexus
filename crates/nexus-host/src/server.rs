@@ -33,7 +33,8 @@
 //! sign-in also carries this computer's device key (`deviceKey`), so the service syncs as the app would. A server refuses both: it signs in
 //! with its own device token. The service also says where a session's folder
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
-//! app as `host:app_call` pushes, which the app answers with `host_app_reply` ([`crate::app_relay`]).
+//! app as `host:app_call` pushes, which the app answers with `host_app_reply` ([`crate::app_relay`]). While the app is
+//! closed, the person's `nexus` CLI runs the app's sessions tools on it with the token alone (`host_sessions_tool`).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -503,6 +504,48 @@ impl Server {
         Ok(())
     }
 
+    /// `host_sessions_tool`: one of the app's outside sessions tools, for the `nexus` CLI of the same person while the
+    /// app is closed. Only the app's own service runs it, for a client that passed the token (the person who can read
+    /// the service's token file), with the tools the app's binary set ([`crate::local::set_sessions_tools`]), and only
+    /// once the app has signed it in: before that it has no organization, so no sessions.
+    async fn sessions_tool(&self, args: Value, peer: Peer) -> Result<Value, String> {
+        let host = match &self.local {
+            Some(host) if peer == Peer::Local => host.clone(),
+            _ => return Err("Only the desktop app's own service runs its sessions tools.".into()),
+        };
+        let tools = crate::local::sessions_tools()
+            .ok_or("This background service runs no sessions tools: Nexus for desktop starts one that does.")?;
+        let local_plans = nexus_workbench::Host::local_providers_opt_in(host.as_ref()).clone();
+        let client = host.client();
+        let scope = host.session_scope();
+        // Signed in to an organization, or the person's signed-out workspace with their own plans.
+        let signed_in = client.is_some() && matches!(scope, nexus_workbench::session_scope::SessionScope::Other(_));
+        if !signed_in && !(scope.is_local() && local_plans.enabled()) {
+            return Err(SERVICE_SIGNED_OUT.into());
+        }
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .ok_or("Name the sessions tool.")?
+            .to_string();
+        let call = crate::local::SessionsCall {
+            api: self.api.clone(),
+            scope: scope.into_text(),
+            client,
+            local_plans,
+            name,
+            args: args
+                .get("arguments")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        nexus_task::spawn_blocking(move || tools(call))
+            .await
+            .map_err(|error| format!("The sessions tool stopped: {error}"))?
+    }
+
     /// `host_worktree_roots`: only from the app whose service this is.
     fn worktree_roots(&self, args: Value) -> Result<(), String> {
         if self.local.is_none() {
@@ -563,6 +606,13 @@ impl Server {
                 id: request.id,
                 answer: match self.stop_service(peer) {
                     Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
+                },
+            },
+            nexus_remote::local::SESSIONS_TOOL_CALL => Reply {
+                id: request.id,
+                answer: match self.sessions_tool(request.args, peer).await {
+                    Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
             },
@@ -1146,6 +1196,10 @@ pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'st
 pub const RELAYED_MCP_SERVERS: &str = "A client Gateway relays hands this Nexus host no MCP servers.";
 pub const RELAYED_APP_REPLY: &str = "A client Gateway relays answers no tool calls of this Nexus host's agents.";
 
+/// `host_sessions_tool` before the app signed its service in: the service has no organization, so no sessions.
+pub const SERVICE_SIGNED_OUT: &str =
+    "The background service is not signed in yet. Open Nexus for desktop once: it signs the service in.";
+
 /// Who is at the other end of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Peer {
@@ -1570,6 +1624,41 @@ pub(crate) mod tests {
         server.local = None;
         assert!(matches!(
             server.answer(stop(3), Peer::Local).await.answer,
+            Answer::Error(_)
+        ));
+    }
+
+    /// The `nexus` CLI runs the app's sessions tools on its service with the token alone: once the app signed it in,
+    /// with that organization's scope. Not before, not relayed, and never on a server's host.
+    #[tokio::test]
+    async fn the_cli_runs_the_apps_sessions_tools_on_a_signed_in_service() {
+        let tool = |id| Request {
+            id,
+            call: nexus_remote::local::SESSIONS_TOOL_CALL.into(),
+            args: json!({"name": "list_sessions", "arguments": {"limit": 3}}),
+        };
+        crate::local::set_sessions_tools(Arc::new(|call| {
+            Ok(json!({"tool": call.name, "scope": call.scope, "args": call.args, "client": call.client.is_some()}))
+        }));
+        let mut server = local_service(false);
+        assert_eq!(
+            server.answer(tool(1), Peer::Local).await.answer,
+            Answer::Error(SERVICE_SIGNED_OUT.into())
+        );
+        let host = server.local.clone().expect("the app's service");
+        host.sign_in("https://gateway.invalid", "signed-in", "https://gateway.invalid|acme");
+        assert_eq!(
+            server.answer(tool(2), Peer::Local).await.answer,
+            Answer::Ok(json!({"tool": "list_sessions", "scope": "https://gateway.invalid|acme",
+                "args": {"limit": 3}, "client": true}))
+        );
+        assert!(matches!(
+            server.answer(tool(3), Peer::Relayed).await.answer,
+            Answer::Error(_)
+        ));
+        server.local = None;
+        assert!(matches!(
+            server.answer(tool(4), Peer::Local).await.answer,
             Answer::Error(_)
         ));
     }

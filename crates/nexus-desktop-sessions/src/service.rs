@@ -143,6 +143,9 @@ fn serve_desktop(args: &[String]) -> i32 {
         crate::code_run::app_hooks::read_plans().unwrap_or_default()
     }));
     nexus_workbench::usage::install_service_usage_reader(crate::code_run::app_hooks::read_usage_report_plans);
+    // The `nexus` CLI lists, starts, messages and stops sessions here while the app is closed, with the app's own
+    // outside access tools and New session choices (`outside::service_tool`).
+    nexus_host::local::set_sessions_tools(std::sync::Arc::new(crate::outside::service_tool));
     nexus_host::local::main(args)
 }
 

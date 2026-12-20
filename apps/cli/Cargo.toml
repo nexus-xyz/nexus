@@ -64,6 +64,9 @@ tokio.workspace = true
 futures.workspace = true
 # `openable` parses links as browsers do.
 url.workspace = true
+# `nexus sessions` reaches the desktop app's background service over its WebSocket (src/sessions_service.rs), and
+# `nexus codex` with phone control speaks to Codex's app-server on Unix (src/codex_remote.rs). nexus-client's version.
+tokio-tungstenite.workspace = true
 
 # Windows opens links with ShellExecuteW, never through cmd.exe, which reads `&`, `|`, `^` and `%NAME%` in a link.
 # The workspace forbids unsafe code, so the call is this crate's.
@@ -73,8 +76,6 @@ opener = { version = "=0.8.5", default-features = false }
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
 nix.workspace = true
-# `nexus codex` with phone control speaks to Codex's app-server: a WebSocket on a Unix socket (src/codex_remote.rs).
-tokio-tungstenite.workspace = true
 # `nexus claude` with phone control runs Claude Code's TUI in a terminal the CLI owns (src/claude_remote/pty.rs), with
 # nexus-workbench's version.
 portable-pty = "=0.9.0"

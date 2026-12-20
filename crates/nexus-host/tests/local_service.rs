@@ -66,6 +66,23 @@ impl Drop for StopService {
     }
 }
 
+/// A connection of its own to the service, as the `nexus` CLI opens one: its socket, or on Windows its loopback port.
+async fn cli_stream(local: &LocalService) -> Box<dyn nexus_remote::Duplex> {
+    #[cfg(unix)]
+    let stream = tokio::net::UnixStream::connect(&local.socket)
+        .await
+        .expect("the socket");
+    #[cfg(not(unix))]
+    let stream = {
+        let port = std::fs::read_to_string(local.data.join("run").join("host.port")).expect("the port file");
+        let port: u16 = port.trim().parse().expect("a port");
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("the port")
+    };
+    Box::new(stream)
+}
+
 /// Waits for the relay to say it is connected.
 async fn connected(statuses: &mut mpsc::UnboundedReceiver<Status>) {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -103,6 +120,20 @@ async fn the_app_starts_reaches_and_stops_its_service() {
     app.drop_connection();
     connected(&mut statuses).await;
     assert!(app.call("host_status", Value::Null).await.is_ok());
+
+    // The `nexus` CLI reaches it with the token alone, no sign-in in its hello: the service signed in by the app
+    // answers `host_sessions_tool`. `nexus-host local` has none of the app's tools (its binary sets them), so it says so.
+    let token = std::fs::read_to_string(local.data.join("token")).expect("the service's token");
+    let (cli, _, _) = nexus_remote::client::open(cli_stream(&local).await, token.trim(), None)
+        .await
+        .expect("the CLI's hello");
+    let tool = json!({"name": "list_sessions", "arguments": {}});
+    let refused = cli.call(nexus_remote::local::SESSIONS_TOOL_CALL, tool).await;
+    assert!(
+        matches!(&refused, Err(nexus_remote::CallError::Refused(error)) if error.contains("runs no sessions tools")),
+        "{refused:?}"
+    );
+    cli.close();
 
     // The app stops it; it lets go of its lock and of the event log.
     app.close();

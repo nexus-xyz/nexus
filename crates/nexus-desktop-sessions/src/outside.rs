@@ -287,6 +287,63 @@ pub struct GpuiOutside {
     pub local_plans: nexus_workbench::provider::LocalProvidersOptIn,
     /// A prompt waits or was answered: the windows draw again.
     pub changed: Arc<dyn Fn() + Send + Sync>,
+    /// Run inside the background service itself ([`service_tool`]): its host keeps no branch prefix, so a start
+    /// passes the person's, as over the service.
+    pub on_service: bool,
+}
+
+/// The tools the `nexus` CLI runs on the background service while the app is closed (nexus-host's
+/// `host_sessions_tool`): reading, starting, messaging, stopping and naming sessions, as the person.
+const SERVICE_TOOLS: [&str; 6] = [
+    tools::LIST,
+    tools::SHOW,
+    tools::START,
+    tools::SEND,
+    tools::STOP,
+    tools::NAME,
+];
+
+/// The refusal of the CLI's call of `name` on the service: Outside access off (the switch the app's endpoint follows,
+/// `outside_on`), or a tool the service does not run for it. None: it runs.
+fn service_refusal(name: &str, outside_on: bool) -> Option<String> {
+    if !outside_on {
+        return Some(
+            "Outside access is off, so the nexus CLI cannot reach Nexus sessions. Turn it on in Nexus: Settings › \
+             MCP servers › Outside access."
+                .into(),
+        );
+    }
+    (!SERVICE_TOOLS.contains(&name)).then(|| format!("The background service does not run {name} for the nexus CLI."))
+}
+
+/// Runs `call` in the background service (this build's binary, `service.rs`) on the service's own workbench, as the
+/// app's outside access runs it: the same tools, and a start with the person's New session choices and branch prefix.
+/// The Outside access switch is read for each call, so turning it off takes effect at once.
+pub fn service_tool(call: nexus_host::local::SessionsCall) -> Result<Value, String> {
+    let outside_on = crate::desktop_settings::load().outside_access == Some(true);
+    if let Some(refusal) = service_refusal(&call.name, outside_on) {
+        return Err(refusal);
+    }
+    let org = call
+        .scope
+        .split_once('|')
+        .map(|(_, org)| org.to_string())
+        .unwrap_or_default();
+    let client = call.client;
+    let api = Engine::here(Arc::new(call.api));
+    let outside = GpuiOutside {
+        // The service runs no custom ACP sessions: those run only in the app while it keeps no service.
+        sessions: LocalSessions::new(api.clone(), None, Arc::new(|| true)),
+        api,
+        // Off the async threads (nexus-host's `spawn_blocking`): the tools wait on the service's runtime.
+        runtime: tokio::runtime::Handle::current(),
+        org: Arc::new(move || org.clone()),
+        client: Arc::new(move || client.clone()),
+        local_plans: call.local_plans,
+        changed: Arc::new(|| {}),
+        on_service: true,
+    };
+    outside.call(&call.name, &call.args)
 }
 
 impl Host for GpuiOutside {
@@ -420,10 +477,14 @@ impl GpuiOutside {
             self.local_plans.enabled(),
         );
         // Over the service, a new worktree's branch takes the person's prefix, as New session's does.
-        let prefix = self
-            .api
-            .remote()
-            .and_then(|_| crate::desktop_settings::load().branch_prefix);
+        // In the service itself the start runs here, so the prefix goes in the worktree's arguments.
+        let prefix = (self.on_service || self.api.remote().is_some())
+            .then(|| crate::desktop_settings::load().branch_prefix)
+            .flatten();
+        let worktree = choice.worktree.then(|| WorktreeArgs {
+            branch_prefix: prefix.clone().filter(|_| self.on_service),
+            ..WorktreeArgs::default()
+        });
         let thread = self.runtime.block_on(self.api.thread_create(
             CreateArgs {
                 request_id: None,
@@ -437,7 +498,7 @@ impl GpuiOutside {
                 text: prompt,
                 images: Vec::new(),
                 files: Vec::new(),
-                worktree: choice.worktree.then(WorktreeArgs::default),
+                worktree,
                 orchestration: None,
                 name: asked.name.clone(),
                 fast: None,
@@ -471,6 +532,18 @@ mod tests {
             access,
             local_plans,
         )
+    }
+
+    /// The service refuses the CLI while Outside access is off, as the app's endpoint does, and runs only the
+    /// person's sessions tools while it is on.
+    #[test]
+    fn the_service_follows_the_outside_access_switch() {
+        for name in SERVICE_TOOLS {
+            let refused = service_refusal(name, false).expect("refused while off");
+            assert!(refused.contains("Settings › MCP servers › Outside access"), "{refused}");
+            assert_eq!(service_refusal(name, true), None);
+        }
+        assert!(service_refusal(tools::DO, true).is_some());
     }
 
     #[test]

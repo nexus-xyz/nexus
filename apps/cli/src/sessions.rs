@@ -3,6 +3,10 @@
 //! its Unix socket, which only this person can open. The first command asks the app for access, and the person
 //! approves it there; the token is kept beside the CLI's config (`desktop-access.json`, 0600).
 //!
+//! While the app is closed (or on Windows, which has no such socket), `list`, `show`, `wait`, `start`, `send`, `stop`
+//! and `name` go to the app's background service instead, starting it when none runs (`sessions_service.rs`). The
+//! service needs no approval: the CLI reads its token, which only this person's account can.
+//!
 //! `list`, `show`, `start`, `send`, `stop` and `name` call the app's MCP tools; `mcp` relays an outside agent's MCP
 //! messages. `start --cloud` is the one exception: it starts a headless cloud session through Gateway, signed in.
 
@@ -23,6 +27,8 @@ use crate::style::{Style, pad_end};
 
 #[path = "sessions_desktop.rs"]
 mod desktop;
+#[path = "sessions_service.rs"]
+mod service;
 pub use desktop::{Desktop, exchange};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
@@ -78,7 +84,9 @@ const CLOUD_POLL: Duration = Duration::from_secs(3);
 const CLOUD_TIMEOUT: u64 = 1800;
 
 pub(crate) const CLIENT: &str = "nexus CLI";
+#[cfg(unix)]
 const NOT_RUNNING: &str = "Nexus for desktop is not running, or its outside access is off.";
+#[cfg(unix)]
 const NOT_RUNNING_HINT: &str = "Open Nexus and turn on Settings › MCP servers › Outside access.";
 const REVOKE_HINT: &str = "Revoke it in Nexus too: Settings › MCP servers › Outside access.";
 /// What the app answers a request with no access, or with revoked access.
@@ -88,6 +96,9 @@ const ACCESS_REFUSED: &str = "desktop_access_refused";
 const SESSION_NOT_FOUND: &str = "session_not_found";
 const SESSION_TITLE_AMBIGUOUS: &str = "session_title_ambiguous";
 const NO_ANSWER: &str = "Nexus for desktop did not answer in time.";
+/// Neither the app answers nor its background service can run: nothing here runs Code sessions.
+const NOT_INSTALLED: &str = "Nexus for desktop is not installed on this computer, so nothing here runs Code sessions.";
+const NOT_INSTALLED_HINT: &str = "Install Nexus for desktop, or set NEXUS_DESKTOP_BIN to its binary.";
 
 pub(crate) fn ends_wait(error: &CliError) -> bool {
     matches!(
