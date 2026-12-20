@@ -66,6 +66,7 @@ pub mod computer;
 pub mod connection;
 pub mod connection_view;
 pub mod context_breakdown;
+mod cost_ledger;
 pub mod created_pulls;
 pub mod credential_env;
 pub mod crew_chips;
@@ -1198,12 +1199,8 @@ struct LiveState {
     listed_background: bool,
     /// The tasks this process reported (agents.rs): what the log says about them.
     book: TaskBook,
-    /// The session's cost before this process.
-    base_cost: f64,
-    /// Claude Code's own figure for this process's finished turns.
-    confirmed: f64,
-    /// Priced calls since the last finished turn.
-    estimate: f64,
+    /// The session's running cost: its cost before this process, settled turns and the open turn's estimate.
+    ledger: cost_ledger::CostLedger,
     nexus_session: Option<String>,
     subscription_usage: Option<subscription_usage::Run>,
     local_run: Option<LocalRun>,
@@ -6669,9 +6666,7 @@ impl Workbench {
                 background: HashSet::new(),
                 listed_background: false,
                 book: TaskBook::default(),
-                base_cost: record.summary.cost_usd,
-                confirmed: 0.0,
-                estimate: 0.0,
+                ledger: cost_ledger::CostLedger::new(record.summary.cost_usd),
                 nexus_session: None,
                 subscription_usage: None,
                 local_run: None,
@@ -7831,14 +7826,9 @@ impl Workbench {
                 );
                 let due = {
                     let mut state = live.state();
-                    // A call between turns (a Codex sub-agent's) belongs to no turn: it counts toward the session's
-                    // total at once, not toward the next turn's.
-                    if state.turns.is_empty() {
-                        state.confirmed += cost;
-                    } else {
-                        state.estimate += cost;
-                    }
-                    let total = state.base_cost + state.confirmed + state.estimate;
+                    let in_turn = !state.turns.is_empty();
+                    state.ledger.call(cost, in_turn);
+                    let total = state.ledger.total();
                     let state = &mut *state;
                     usage_due(
                         &mut state.unwritten,
@@ -7921,12 +7911,7 @@ impl Workbench {
                         return Ok(());
                     };
                     let unwritten = state.unwritten.take();
-                    let turn_cost = match total_cost_usd {
-                        Some(process_total) => (process_total - state.confirmed).max(0.0),
-                        None => state.estimate,
-                    };
-                    state.confirmed += turn_cost;
-                    state.estimate = 0.0;
+                    let turn_cost = state.ledger.end_turn(total_cost_usd);
                     state.unreserved_steers.ended_turn();
                     if state.unreserved_steers.crossed_result {
                         turn.setup_authority = None;
@@ -8012,7 +7997,7 @@ impl Workbench {
                         turn,
                         interrupted,
                         turn_cost,
-                        state.base_cost + state.confirmed,
+                        state.ledger.settled(),
                         next,
                         first,
                         written,
@@ -8411,7 +8396,7 @@ impl Workbench {
                 state.stderr.trim().to_string(),
                 state.nexus_session.take(),
                 state.subscription_usage.take(),
-                state.base_cost + state.confirmed + state.estimate,
+                state.ledger.total(),
                 state.cut_short,
                 state.spawned,
                 changes,
