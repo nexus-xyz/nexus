@@ -61,6 +61,12 @@ export async function syncProject(io: SyncIo): Promise<SyncResult> {
 async function pull(io: SyncIo, forceReset: boolean): Promise<SyncResult | "reset"> {
   const state = await io.api.state(io.projectId);
   if (!state.ok) return scope(io, state.scope);
+  // A generation that moved is a purge, even while memory is off: its old notes go now, not at the next reset.
+  const known = io.load().generation;
+  if (known !== null && known !== state.value.generation) {
+    io.save(forgetPurged(io.load(), null, io.now()));
+    io.log?.("memory_purged", { project: io.projectId });
+  }
   if (!state.value.enabled) return "paused";
   const held = io.load();
   const resetNeeded =

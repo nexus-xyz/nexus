@@ -24,6 +24,9 @@ function MemoryPage({ projectId }: { projectId: string }) {
   const [editing, setEditing] = useState<Editing>();
 
   if (memory.status === "off") return <Blank title="Project memory is not on here" body="This Gateway does not offer project memory yet." />;
+  // A purge forgets the generation too (`forgetPurged`); lost access keeps it (`forgetNotes`).
+  if (memory.state.held && memory.state.generation === null)
+    return <Blank title="This project's memory was cleared" body="Your waiting changes are kept for review." action={{ label: "Load it again", onPress: memory.refresh }} />;
   if (memory.status === "forgotten" || memory.state.held) return <Blank title="You cannot read this project's memory" body="Your changes stay on this phone until your access comes back." />;
 
   const rows = searchNotes(memory.rows, query);

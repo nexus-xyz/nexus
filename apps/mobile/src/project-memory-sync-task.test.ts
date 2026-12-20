@@ -127,6 +127,17 @@ describe("a project's sync", () => {
     expect(visibleNotes(run.state)).toEqual([]);
   });
 
+  it("forgets a purged memory's notes even while memory is off", async () => {
+    const off: MemoryAnswer<WireMemoryState> = { ok: true, value: { enabled: false, memberWrite: false, generation: 2, version: 3, access: { read: true, write: true, admin: false } } };
+    const { client, calls } = fakeClient({ state: [off] });
+    const start = enqueueEdit(synced([note("a", 1, "secret")]), { opId: "e", noteId: "a" }, { title: "a", body: "mine", tags: [] }, { revision: 1, generation: 1 }, NOW);
+    const run = io(client, start);
+    expect(await syncProject(run.io)).toBe("paused");
+    expect(calls).toEqual(["state"]);
+    expect(JSON.stringify(run.state)).not.toContain("secret");
+    expect(run.state.conflicts).toMatchObject([{ noteId: "a", reason: "purged", draft: { body: "mine" } }]);
+  });
+
   it("drops a reset read while access was lost", async () => {
     let run: ReturnType<typeof io>;
     const client: ProjectMemoryClient = {
