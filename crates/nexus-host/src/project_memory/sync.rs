@@ -4,20 +4,23 @@
 //!
 //! A snapshot's pages and the changes after it are staged in memory and published in one cache transaction. Before any
 //! publish, the operation records lose the text of every note the pull removes (D67), so deleted text leaves this
-//! machine even if the host stops in between.
+//! machine even if the host stops in between. Pages read strictly: a change the host could not read would be lost for
+//! good once the cursor moved past it, so such a page stops the pull.
 
 use std::collections::BTreeSet;
 
+use nexus_client::project_memory::{Change, ChangesPage, Note, SnapshotPage};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::operations::Operations;
-use super::ports::{Cache, Gateway, Reply};
+use super::ports::{Cache, Gateway, Reply, Sent};
 use super::route::{self, State};
 
 /// The most pages one pull reads before it gives up: a guard against a server that never says it is done.
 const MOST_PAGES: usize = 1_000;
 
-/// Why a pull did not complete.
+/// Why a pull did not complete. The text names no note and no body: it may reach the host's log.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Failed {
     /// No answer, or one that settles nothing: try again later.
@@ -41,7 +44,7 @@ impl From<rusqlite::Error> for Failed {
 }
 
 /// The body of a successful answer; anything else as a [`Failed`], or `Ok(None)` for a reset.
-fn body(sent: super::ports::Sent) -> Result<Option<Value>, Failed> {
+fn body(sent: Sent) -> Result<Option<Value>, Failed> {
     let reply: Reply = sent.map_err(Failed::Unanswered)?;
     if reply.ok() {
         return Ok(Some(reply.body));
@@ -58,13 +61,23 @@ fn body(sent: super::ports::Sent) -> Result<Option<Value>, Failed> {
     }
 }
 
-/// Pulls the project's notes into `cache`. Answers the memory generation Gateway reported, if any.
+/// A page, read strictly. Serde's own message is dropped: it can quote the text it failed on.
+fn page<T: DeserializeOwned>(sent: Sent) -> Result<Option<T>, Failed> {
+    let Some(body) = body(sent)? else {
+        return Ok(None);
+    };
+    serde_json::from_value(body)
+        .map(Some)
+        .map_err(|_| Failed::Unanswered("a page Gateway sent did not read".into()))
+}
+
+/// Pulls the project's notes into `cache`. Answers the memory generation Gateway reported.
 pub(crate) async fn pull(
     gateway: &dyn Gateway,
     project: &str,
     cache: &mut dyn Cache,
     operations: &Operations,
-) -> Result<Option<u64>, Failed> {
+) -> Result<u64, Failed> {
     let fence = cache.fence()?;
     if let Some(cursor) = cache.cursor()? {
         let Some(caught_up) = changes_after(gateway, project, &cursor).await? else {
@@ -81,19 +94,25 @@ pub(crate) async fn pull(
 
 /// The changes after a cursor, read until Gateway says there are no more.
 struct CaughtUp {
-    changes: Vec<Value>,
+    changes: Vec<Change>,
     cursor: String,
-    generation: Option<u64>,
+    generation: u64,
 }
 
 impl CaughtUp {
     fn deleted(&self) -> Vec<String> {
         self.changes
             .iter()
-            .filter(|change| change["op"] == "delete")
-            .filter_map(|change| change["tombstone"]["id"].as_str().map(String::from))
+            .filter_map(|change| match change {
+                Change::Delete { tombstone } => Some(tombstone.id.clone()),
+                Change::Upsert { .. } => None,
+            })
             .collect()
     }
+}
+
+fn generation(value: i64) -> Result<u64, Failed> {
+    u64::try_from(value).map_err(|_| Failed::Unanswered("a page Gateway sent did not read".into()))
 }
 
 /// None: Gateway asks for a fresh snapshot.
@@ -101,21 +120,16 @@ async fn changes_after(gateway: &dyn Gateway, project: &str, cursor: &str) -> Re
     let mut caught_up = CaughtUp {
         changes: Vec::new(),
         cursor: cursor.to_string(),
-        generation: None,
+        generation: 0,
     };
     for _ in 0..MOST_PAGES {
-        let Some(page) = body(gateway.changes(project, &caught_up.cursor).await)? else {
+        let Some(answer) = page::<ChangesPage>(gateway.changes(project, &caught_up.cursor).await)? else {
             return Ok(None);
         };
-        let next = page["cursor"]
-            .as_str()
-            .ok_or_else(|| Failed::Unanswered("no cursor".into()))?;
-        caught_up.cursor = next.to_string();
-        caught_up.generation = generation(&page).or(caught_up.generation);
-        caught_up
-            .changes
-            .extend(page["changes"].as_array().into_iter().flatten().cloned());
-        if page["hasMore"] != true {
+        caught_up.cursor = answer.cursor;
+        caught_up.generation = generation(answer.generation)?;
+        caught_up.changes.extend(answer.changes);
+        if !answer.has_more {
             return Ok(Some(caught_up));
         }
     }
@@ -127,21 +141,20 @@ async fn snapshot(
     project: &str,
     cache: &mut dyn Cache,
     operations: &Operations,
-) -> Result<Option<u64>, Failed> {
+) -> Result<u64, Failed> {
     let fence = cache.fence()?;
-    let (mut notes, mut cursor, mut seen_generation, mut page) = (Vec::new(), None::<String>, None, None::<String>);
+    let (mut notes, mut cursor, mut token) = (Vec::<Note>::new(), None::<String>, None::<String>);
     let mut done = false;
     for _ in 0..MOST_PAGES {
-        let Some(answer) = body(gateway.snapshot(project, page.as_deref()).await)? else {
+        let Some(answer) = page::<SnapshotPage>(gateway.snapshot(project, token.as_deref()).await)? else {
             // A page token too old: the next pull starts over.
             return Err(Failed::Unanswered("the snapshot expired while it was read".into()));
         };
         // Every page names the same cursor: the view the first page read.
-        cursor = cursor.or_else(|| answer["cursor"].as_str().map(String::from));
-        seen_generation = generation(&answer).or(seen_generation);
-        notes.extend(answer["notes"].as_array().into_iter().flatten().cloned());
-        page = answer["nextPageToken"].as_str().map(String::from);
-        if page.is_none() {
+        cursor.get_or_insert(answer.cursor);
+        notes.extend(answer.notes);
+        token = answer.next_page_token;
+        if token.is_none() {
             done = true;
             break;
         }
@@ -154,25 +167,16 @@ async fn snapshot(
         .await?
         .ok_or_else(|| Failed::Unanswered("the snapshot was reset while it was read".into()))?;
     let deleted: BTreeSet<String> = caught_up.deleted().into_iter().collect();
-    let mut live: BTreeSet<String> = notes
-        .iter()
-        .filter_map(|note| note["id"].as_str().map(String::from))
-        .collect();
+    let mut live: BTreeSet<String> = notes.iter().map(|note| note.id.clone()).collect();
     for change in &caught_up.changes {
-        if change["op"] == "upsert"
-            && let Some(id) = change["note"]["id"].as_str()
-        {
-            live.insert(id.to_string());
+        if let Change::Upsert { note } = change {
+            live.insert(note.id.clone());
         }
     }
     live.retain(|id| !deleted.contains(id));
     operations.keep_only(live.iter().map(String::as_str))?;
     cache.apply_snapshot_then_changes(fence, &notes, &caught_up.changes, &caught_up.cursor)?;
-    Ok(caught_up.generation.or(seen_generation))
-}
-
-fn generation(body: &Value) -> Option<u64> {
-    body["generation"].as_u64()
+    Ok(caught_up.generation)
 }
 
 #[cfg(test)]

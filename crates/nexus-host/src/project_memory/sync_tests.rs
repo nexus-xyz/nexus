@@ -25,12 +25,12 @@ async fn a_first_pull_reads_every_snapshot_page_then_the_changes_after_it() {
     FakeGateway::script(
         &gateway.changes,
         [ok(
-            json!({"changes": [upsert(note("note_bbbb", 2, "B", "b2")), delete("note_aaaa", 2)], "cursor": "c1", "hasMore": false}),
+            json!({"changes": [upsert(note("note_bbbb", 2, "B", "b2")), delete("note_aaaa", 2)], "cursor": "c1", "hasMore": false, "generation": 1}),
         )],
     );
     let mut cache = FakeCache::default();
     let generation = pull(&gateway, "prj_1", &mut cache, &ops()).await.expect("pulled");
-    assert_eq!(generation, Some(1));
+    assert_eq!(generation, 1);
     assert_eq!(cache.texts(), ["b2"]);
     assert_eq!(cache.cursor.as_deref(), Some("c1"));
     // Each page asked for the one before it named, and the changes came from the snapshot's view.
@@ -62,7 +62,7 @@ async fn a_delete_from_another_device_leaves_the_cache_and_the_operation_records
     FakeGateway::script(
         &gateway.changes,
         [ok(
-            json!({"changes": [delete(&request.note, 2)], "cursor": "c2", "hasMore": false}),
+            json!({"changes": [delete(&request.note, 2)], "cursor": "c2", "hasMore": false, "generation": 1}),
         )],
     );
     pull(&gateway, "prj_1", &mut cache, &operations).await.expect("pulled");
@@ -97,10 +97,12 @@ async fn a_reset_reads_a_fresh_snapshot_and_drops_what_it_lacks() {
     );
     FakeGateway::script(
         &gateway.changes,
-        [ok(json!({"changes": [], "cursor": "c5", "hasMore": false}))],
+        [ok(
+            json!({"changes": [], "cursor": "c5", "hasMore": false, "generation": 2}),
+        )],
     );
     let generation = pull(&gateway, "prj_1", &mut cache, &operations).await.expect("pulled");
-    assert_eq!(generation, Some(2));
+    assert_eq!(generation, 2);
     assert_eq!(cache.texts(), ["kept"]);
     assert!(operations.texts().is_empty());
 }
@@ -120,6 +122,23 @@ async fn a_reset_drops_the_held_notes_even_when_the_snapshot_fails() {
         Err(Failed::Unanswered(_))
     ));
     assert!(cache.texts().is_empty() && cache.cursor.is_none());
+}
+
+#[tokio::test]
+async fn a_change_that_does_not_read_stops_the_pull_and_its_text_stays_out_of_the_error() {
+    let gateway = FakeGateway::default();
+    let mut cache = FakeCache::default();
+    cache.cursor = Some("c1".into());
+    // An upsert without a revision.
+    FakeGateway::script(
+        &gateway.changes,
+        [ok(
+            json!({"changes": [{"op": "upsert", "note": {"id": "note_aaaa", "title": "T", "body": "the secret text"}}], "cursor": "c2", "hasMore": false, "generation": 1}),
+        )],
+    );
+    let failed = pull(&gateway, "prj_1", &mut cache, &ops()).await.expect_err("no pull");
+    assert!(!format!("{failed:?}").contains("secret"));
+    assert_eq!(cache.cursor.as_deref(), Some("c1"), "the cursor did not move past it");
 }
 
 #[tokio::test]
@@ -153,7 +172,9 @@ async fn a_snapshot_that_never_ends_or_resets_midway_publishes_nothing() {
     FakeGateway::script(
         &gateway.snapshot,
         [
-            ok(json!({"notes": [note("note_aaaa", 1, "A", "a")], "cursor": "c0", "nextPageToken": "p2"})),
+            ok(
+                json!({"notes": [note("note_aaaa", 1, "A", "a")], "cursor": "c0", "nextPageToken": "p2", "generation": 1}),
+            ),
             error(410, "memory_reset_required"),
         ],
     );

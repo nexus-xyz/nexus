@@ -7,12 +7,14 @@
 //! - [`operations`]: the record that makes a retry send the same request.
 //! - [`ports`]: what this module needs from Gateway and from the machine's cache.
 //! - [`sync`]: one pull of the project's notes into the cache.
+//! - [`cache`]: the shared cache behind [`ports::Cache`].
 //! - [`answers`]: what the tools answer.
 
 // Wired into the host's memory calls in this same branch, once the Gateway contract is frozen.
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod answers;
+pub(crate) mod cache;
 #[cfg(test)]
 pub(crate) mod fakes;
 pub(crate) mod operations;

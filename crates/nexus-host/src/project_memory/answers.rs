@@ -2,6 +2,7 @@
 //! left them, and the words of each outcome. Every answer names the project's memory as the scope.
 
 use nexus_client::mcp::tool_result;
+use nexus_client::project_memory::Note;
 use serde_json::{Value, json};
 
 /// A query's full notes, and the summaries after them, as the local `recall` gives them.
@@ -59,20 +60,20 @@ pub(crate) fn unconfirmed(operation: &str, project: &str) -> Value {
     )
 }
 
-/// `recall` on `notes` (the contract's `Note`s): one note by `id`, the notes that match `query`, or all of them in brief.
-pub(crate) fn recall(notes: &[Value], arguments: &Value, project: &str) -> Result<Value, String> {
+/// `recall` on `notes`: one note by `id`, the notes that match `query`, or all of them in brief.
+pub(crate) fn recall(notes: &[Note], arguments: &Value, project: &str) -> Result<Value, String> {
     let id = arguments["id"].as_str();
     let query = arguments["query"].as_str();
     if id.is_some() && query.is_some() {
         return Err("Use either an ID or a text query for recall.".into());
     }
-    let mut notes: Vec<&Value> = notes.iter().collect();
+    let mut notes: Vec<&Note> = notes.iter().collect();
     // Newest first.
-    notes.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
+    notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     if let Some(id) = id {
         let note = notes
             .into_iter()
-            .find(|note| note["id"] == id)
+            .find(|note| note.id == id)
             .ok_or("That note is not in this project's memory. It may have been deleted.")?;
         return Ok(with_scope(full(note), project));
     }
@@ -81,7 +82,7 @@ pub(crate) fn recall(notes: &[Value], arguments: &Value, project: &str) -> Resul
         if words.is_empty() {
             return Err("Enter text to search the project's memory.".into());
         }
-        let found: Vec<&Value> = notes.into_iter().filter(|note| matches(note, &words)).collect();
+        let found: Vec<&Note> = notes.into_iter().filter(|note| matches(note, &words)).collect();
         let total = found.len();
         let full_notes: Vec<Value> = found.iter().take(FULL).map(|note| full(note)).collect();
         let more: Vec<Value> = found.iter().skip(FULL).take(MORE).map(|note| brief(note)).collect();
@@ -94,29 +95,23 @@ pub(crate) fn recall(notes: &[Value], arguments: &Value, project: &str) -> Resul
     Ok(with_scope(json!({ "notes": all }), project))
 }
 
-fn full(note: &Value) -> Value {
+fn full(note: &Note) -> Value {
     json!({
-        "id": note["id"], "revision": note["revision"], "title": note["title"], "text": note["body"],
-        "tags": note["tags"], "updatedAt": note["updatedAt"], "updatedBy": note["updatedBy"]["kind"],
+        "id": note.id, "revision": note.revision, "title": note.title, "text": note.body, "tags": note.tags,
+        "updatedAt": note.updated_at, "updatedBy": note.updated_by.as_ref().map(|by| &by.kind),
     })
 }
 
-fn brief(note: &Value) -> Value {
-    let preview: String = note["body"]
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .take(PREVIEW_CHARS)
-        .collect();
-    json!({ "id": note["id"], "revision": note["revision"], "title": note["title"], "preview": preview })
+fn brief(note: &Note) -> Value {
+    let preview: String = note.body.chars().take(PREVIEW_CHARS).collect();
+    json!({ "id": note.id, "revision": note.revision, "title": note.title, "preview": preview })
 }
 
-fn matches(note: &Value, words: &[String]) -> bool {
-    let tags = note["tags"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    let haystack = [note["title"].as_str(), note["body"].as_str()]
+fn matches(note: &Note, words: &[String]) -> bool {
+    let haystack = [&note.title, &note.body]
         .into_iter()
-        .flatten()
-        .chain(tags)
+        .chain(&note.tags)
+        .map(String::as_str)
         .collect::<Vec<_>>()
         .join("\n")
         .to_lowercase();
@@ -128,12 +123,15 @@ mod tests {
     use super::*;
     use crate::project_memory::fakes::note;
 
-    fn notes() -> Vec<Value> {
+    fn notes() -> Vec<Note> {
         let mut older = note("note_aaaa", 2, "Release", "Run the release on Fridays");
         older["updatedAt"] = "2026-12-01T00:00:00.000Z".into();
         let mut newer = note("note_bbbb", 1, "VPN", "Use the VPN for staging-42 work");
         newer["updatedAt"] = "2026-12-10T00:00:00.000Z".into();
-        vec![older, newer]
+        [older, newer]
+            .into_iter()
+            .map(|note| serde_json::from_value(note).expect("a note"))
+            .collect()
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use futures::future::BoxFuture;
+use nexus_client::project_memory::{Change, Note};
 use serde_json::{Value, json};
 
 use super::ports::{Cache, Gateway, Reply, Sent};
@@ -160,38 +161,41 @@ impl Cache for FakeCache {
         Ok(self.cursor.clone())
     }
 
-    fn notes(&self) -> std::io::Result<Vec<Value>> {
-        Ok(self.notes.values().cloned().collect())
+    fn notes(&self) -> std::io::Result<Vec<Note>> {
+        Ok(self
+            .notes
+            .values()
+            .map(|note| serde_json::from_value(note.clone()).expect("a note"))
+            .collect())
     }
 
     fn apply_snapshot_then_changes(
         &mut self,
         fence: i64,
-        notes: &[Value],
-        changes: &[Value],
+        notes: &[Note],
+        changes: &[Change],
         cursor: &str,
     ) -> std::io::Result<()> {
         self.current(fence)?;
         self.notes.clear();
         self.gone.clear();
-        for change in notes
-            .iter()
-            .map(|note| upsert(note.clone()))
-            .chain(changes.iter().cloned())
-        {
-            self.apply(&change);
+        for note in notes {
+            self.apply(&upsert(json!(note)));
+        }
+        for change in changes {
+            self.apply(&json!(change));
         }
         self.cursor = Some(cursor.into());
         Ok(())
     }
 
-    fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Value], to: &str) -> std::io::Result<()> {
+    fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Change], to: &str) -> std::io::Result<()> {
         self.current(fence)?;
         if self.cursor.as_deref() != Some(from) {
             return Err(stale());
         }
         for change in changes {
-            self.apply(change);
+            self.apply(&json!(change));
         }
         self.cursor = Some(to.into());
         Ok(())

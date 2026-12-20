@@ -2,6 +2,7 @@
 //! shared memory client (`nexus_client`) and cache (`nexus_agent_memory`) behind them; tests use fakes.
 
 use futures::future::BoxFuture;
+use nexus_client::project_memory::{Change, Note};
 use serde_json::Value;
 
 use super::request::WriteRequest;
@@ -49,19 +50,19 @@ pub(crate) trait Cache: Send {
     fn fence(&self) -> std::io::Result<i64>;
     /// The cursor of the last completed pull. None: no pull completed (or a reset or purge since).
     fn cursor(&self) -> std::io::Result<Option<String>>;
-    /// The live notes, in the contract's `Note` shape.
-    fn notes(&self) -> std::io::Result<Vec<Value>>;
+    /// The live notes.
+    fn notes(&self) -> std::io::Result<Vec<Note>>;
     /// Replaces every note with `notes`, applies `changes` on top, and stores `cursor`, in one transaction.
     fn apply_snapshot_then_changes(
         &mut self,
         fence: i64,
-        notes: &[Value],
-        changes: &[Value],
+        notes: &[Note],
+        changes: &[Change],
         cursor: &str,
     ) -> std::io::Result<()>;
-    /// Applies `changes` (`{ op, note | tombstone }`) and moves the cursor from `from` to `to`, in one transaction.
-    /// Stale when the stored cursor is no longer `from`.
-    fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Value], to: &str) -> std::io::Result<()>;
+    /// Applies `changes` and moves the cursor from `from` to `to`, in one transaction. Stale when the stored cursor is
+    /// no longer `from`.
+    fn apply_changes(&mut self, fence: i64, from: &str, changes: &[Change], to: &str) -> std::io::Result<()>;
     /// Gateway asked for a reset: drops every note and the cursor.
     fn reset(&mut self) -> std::io::Result<()>;
     /// Access is gone: drops every note and the cursor.
