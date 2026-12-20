@@ -232,7 +232,11 @@ async fn wait_ready(process: &mut LocalProcess) -> Result<(), String> {
             Ok(LocalEvent::Recorded {
                 event: WbEvent::Error { text, .. },
                 ..
-            }) => refusal = Some(text),
+            }) => {
+                // Workbench can record a second error when it closes the failed launch.
+                refusal.get_or_insert(text);
+            }
+
             Ok(LocalEvent::Delta { .. } | LocalEvent::Recorded { .. }) => {}
             Err(RecvError::Closed) => {
                 let ended = process.wait().await;

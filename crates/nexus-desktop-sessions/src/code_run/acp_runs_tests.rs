@@ -244,14 +244,12 @@ async fn an_ended_peer_resumes_only_if_it_supports_load() {
         .await
         .expect("load the existing conversation");
     fixture.completed(&resumed, 1).await;
-    assert!(
-        fixture
-            .runner
-            .prompt(refused, "session-id".into())
-            .await
-            .expect_err("fresh-only peer cannot load")
-            .contains("does not advertise session loading")
-    );
+    let error = fixture
+        .runner
+        .prompt(refused, "session-id".into())
+        .await
+        .expect_err("fresh-only peer cannot load");
+    assert!(error.contains("does not advertise session loading"), "{error}");
     assert_eq!(
         fixture.runner.threads().await.expect("persisted custom threads").len(),
         2
