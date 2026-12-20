@@ -41,11 +41,11 @@ impl Engine {
 }
 
 /// Start syncing `target` with the account `current_client` gives (`gateway::current_client`). `on_status` hears
-/// each pass's result on the app's thread.
+/// each pass's result on the app's thread, with the cache's instance after a synced pass.
 pub fn start(
     target: Target,
     current_client: fn() -> Option<Client>,
-    on_status: impl Fn(Status, &mut App) + 'static,
+    on_status: impl Fn(Status, Option<String>, &mut App) + 'static,
     cx: &mut App,
 ) -> Engine {
     let (nudge, mut nudged) = unbounded::<()>();
@@ -54,22 +54,22 @@ pub fn start(
         let watching = Arc::new(AtomicBool::new(false));
         let mut failures = 0u32;
         loop {
-            let status = match current_client() {
+            let (status, instance) = match current_client() {
                 Some(client) => {
                     let pass = once(client.clone(), target.clone());
-                    let status = crate::runtime::runtime()
+                    let (status, instance) = crate::runtime::runtime()
                         .spawn_boxed(pass)
                         .await
-                        .unwrap_or(Status::Retry);
+                        .unwrap_or((Status::Retry, None));
                     if status == Status::Synced && !watching.swap(true, Ordering::SeqCst) {
                         watch(client, target.project_id.clone(), waker.clone(), watching.clone());
                     }
-                    status
+                    (status, instance)
                 }
-                None => Status::Retry,
+                None => (Status::Retry, None),
             };
             failures = if status == Status::Retry { failures + 1 } else { 0 };
-            cx.update(|cx| on_status(status, cx));
+            cx.update(|cx| on_status(status, instance, cx));
             let wait = crate::wakeups::pace(next_wait(status, failures), cx);
             let timer = cx.background_executor().timer(wait).fuse();
             futures::pin_mut!(timer);
@@ -82,20 +82,25 @@ pub fn start(
     Engine { _task: task, nudge }
 }
 
-/// One pass on a freshly opened cache, so a removed or replaced file is followed at once.
-async fn once(client: Client, target: Target) -> Status {
+/// One pass on a freshly opened cache, so a removed or replaced file is followed at once. A synced pass also gives
+/// the cache's instance, which binds the sessions launched on it.
+async fn once(client: Client, target: Target) -> (Status, Option<String>) {
     let mut cache = match ProjectCache::open(&target.cache) {
         Ok(cache) => cache,
         Err(error) => {
             log::warn!("project memory: the cache did not open: {}", error.kind());
-            return Status::Retry;
+            return (Status::Retry, None);
         }
     };
     match sync_once(&mut cache, &client, &target.project_id, now).await {
-        Ok(status) => status,
+        Ok(Status::Synced) => match cache.instance() {
+            Ok(Some(instance)) => (Status::Synced, Some(instance)),
+            _ => (Status::Retry, None),
+        },
+        Ok(status) => (status, None),
         Err(error) => {
             log::warn!("project memory: a sync pass failed: {}", error.kind());
-            Status::Retry
+            (Status::Retry, None)
         }
     }
 }

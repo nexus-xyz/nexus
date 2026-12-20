@@ -11,6 +11,7 @@
 mod client;
 pub mod engine;
 pub mod events;
+pub mod linked;
 mod pass;
 mod send;
 

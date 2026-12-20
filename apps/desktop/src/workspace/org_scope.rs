@@ -670,6 +670,31 @@ impl Workspace {
             .org_scope
             .projects_mode
             .update(cx, |mode, _| mode.link(&self.projects, &picks, folder));
+        // Every call, not only on a change: a sign-in again to the same account restarts the syncs.
+        let mode = self.org_scope.projects_mode.read(cx);
+        let signed_in = nexus_desktop_gateway::current_client().is_some();
+        let current = mode
+            .links()
+            .filter(|(scope, _)| signed_in && mode.scope() == Some(*scope) && mode.gateway_projects().is_some());
+        let (account, memory) = match current {
+            Some((scope, links)) => {
+                let listed = mode.gateway_projects();
+                let name = |id: &str| {
+                    listed
+                        .and_then(|listed| listed.projects.iter().find(|project| project.id == id))
+                        .map(|project| project.name.clone())
+                };
+                let pairs = links
+                    .iter()
+                    .map(|link| (link.gateway_project_id.as_str(), link.local_project_id.as_str()));
+                (
+                    Some(scope.to_owned()),
+                    crate::services::project_memory::linked::group(pairs, name),
+                )
+            }
+            None => (None, Vec::new()),
+        };
+        crate::services::project_memory::linked::update(account, memory, nexus_desktop_gateway::current_client, cx);
         let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
             return;
         };
