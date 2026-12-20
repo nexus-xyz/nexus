@@ -17,7 +17,7 @@ use crate::{
     event::{PermissionMode, SessionAgent, WbEvent},
     lines::{LineEnding, Lines},
     local_acp::{AccessError, Run, Start, spawn},
-    now_ms, process,
+    now_ms, process, run_mark,
 };
 use uuid::Uuid;
 
@@ -65,6 +65,8 @@ pub(super) async fn launch(
                 stopping.clone(),
             )?
             .map(Arc::new);
+            let mark = run_mark::RunMark::new();
+            spec.env.insert(run_mark::RUN_VAR.into(), mark.to_string());
             let protected = agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id())
                 .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?;
             let mut driver = local_driver(start, cwd)?;
@@ -109,7 +111,7 @@ pub(super) async fn launch(
                     access.attach(&wb, &mut driver).await;
                 }
                 let turns = Turns::new(&wb, &run, &output, &approvals);
-                let result = Session { driver, turns }
+                let result = Session { driver, turns, mark }
                     .run(
                         (child, group),
                         pending_prompts,
@@ -152,6 +154,7 @@ fn local_driver(start: &Start<'_>, cwd: &Path) -> Result<acp::Driver> {
 struct Session<'a> {
     driver: acp::Driver,
     turns: Turns<'a>,
+    mark: run_mark::RunMark,
 }
 
 impl Session<'_> {
@@ -384,6 +387,9 @@ impl Session<'_> {
         };
         drop(stdin);
         let reaped = cleanup.is_ok();
+        if reaped {
+            run_mark::end_run(self.mark);
+        }
         let result = result.or_else(AccessError::process_result).and(cleanup);
         self.turns.retain_pending_text(self.driver.end_text());
         self.turns.end(result, reaped)

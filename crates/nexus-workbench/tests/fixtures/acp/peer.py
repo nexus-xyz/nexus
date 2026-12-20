@@ -325,6 +325,14 @@ def serve(load, stack):
                 trace(memory_status=status, memory_response=body)
                 send(id=request, result=dict(stopReason="end_turn"))
                 continue
+            if script == "detached-descendant":
+                # Bound the child's lifetime even if the runner fails to stop it.
+                child = subprocess.Popen(
+                    ["/bin/sleep", "15"], start_new_session=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                trace(detached_pid=child.pid, run_mark=os.getenv("NEXUS_RUN"))
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
             if script == "descendant":
                 start_child(stack)
             pending = prompt(session, request, script, turn)
