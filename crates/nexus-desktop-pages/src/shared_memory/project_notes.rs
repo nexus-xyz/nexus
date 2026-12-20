@@ -72,9 +72,25 @@ pub(super) fn read() -> Vec<ProjectNotes> {
 }
 
 /// The synced projects a finished read shows. A read that started before a project's memory changed state is stale:
-/// the page keeps what it shows, and the watcher reads again. So a slow read can't bring back revoked notes.
-pub(super) fn settled(read: Vec<ProjectNotes>, started: u64, shown: Vec<ProjectNotes>, now: u64) -> Vec<ProjectNotes> {
-    if started == now { read } else { shown }
+/// the page keeps what it shows, and the watcher reads again. Either way only projects still `ready` stay, so a slow
+/// read can't bring back revoked notes.
+pub(super) fn settled(
+    read: Vec<ProjectNotes>,
+    started: u64,
+    shown: Vec<ProjectNotes>,
+    now: u64,
+    ready: &[(String, PathBuf)],
+) -> Vec<ProjectNotes> {
+    still_ready(if started == now { read } else { shown }, ready)
+}
+
+/// The projects whose memory is still ready here (`project_memory_launch::ready`): a project whose access went, or
+/// that left, drops at once, without reading any cache.
+pub(super) fn still_ready(projects: Vec<ProjectNotes>, ready: &[(String, PathBuf)]) -> Vec<ProjectNotes> {
+    projects
+        .into_iter()
+        .filter(|project| ready.iter().any(|(_, cache)| *cache == project.cache))
+        .collect()
 }
 
 /// One project's page, read in one transaction. None without read access: nothing shows, drafts included, and the
@@ -181,16 +197,19 @@ impl SharedMemory {
                 if now == seen {
                     continue;
                 }
+                // A project that is no longer ready leaves the page now, before any read: syncs elsewhere that keep
+                // moving the counter can't keep it on screen.
+                if this.update(cx, |this, cx| this.drop_unready(cx)).is_err() {
+                    return;
+                }
                 let read = cx.background_executor().spawn(async { read() }).await;
                 let latest = nexus_workbench::project_memory_launch::changes();
-                if latest != now {
-                    // Another change came during the read: read again before showing anything.
-                    continue;
-                }
                 seen = now;
+                let ready = nexus_workbench::project_memory_launch::ready();
                 if this
                     .update(cx, |this, cx| {
-                        this.snapshot.project_memory = read;
+                        let shown = std::mem::take(&mut this.snapshot.project_memory);
+                        this.snapshot.project_memory = settled(read, now, shown, latest, &ready);
                         cx.notify();
                     })
                     .is_err()
@@ -199,6 +218,16 @@ impl SharedMemory {
                 }
             }
         })
+    }
+
+    fn drop_unready(&mut self, cx: &mut Context<Self>) {
+        let ready = nexus_workbench::project_memory_launch::ready();
+        let shown = std::mem::take(&mut self.snapshot.project_memory);
+        let before = shown.len();
+        self.snapshot.project_memory = still_ready(shown, &ready);
+        if self.snapshot.project_memory.len() != before {
+            cx.notify();
+        }
     }
 
     fn settle_review(&mut self, cache: PathBuf, row: &ReviewRow, choice: Settle, cx: &mut Context<Self>) {

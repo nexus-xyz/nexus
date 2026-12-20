@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use nexus_agent_memory::project::{Access, Draft, OpState, Outcome, ProjectCache, ProjectNote};
 
-use super::project_notes::{ReviewRow, Settle, load, settle, settled};
+use super::project_notes::{ProjectNotes, ReviewRow, Settle, load, settle, settled, still_ready};
 
 fn note(id: &str, revision: i64, body: &str) -> ProjectNote {
     ProjectNote {
@@ -163,10 +163,38 @@ fn without_write_access_only_discard_is_offered_and_without_read_access_nothing_
 fn a_read_that_started_before_access_went_does_not_bring_the_notes_back() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = cache_with_review(dir.path());
-    // A page action read the notes at change 4; access went (change 5) and the watcher cleared the page.
-    let before = load("Atlas".into(), path).expect("read").expect("a cache");
-    let shown = settled(vec![before.clone()], 4, Vec::new(), 5);
-    assert!(shown.is_empty(), "a stale read keeps what the page shows");
+    let atlas = load("Atlas".into(), path.clone()).expect("read").expect("a cache");
+    let ready = vec![("Atlas".to_string(), path)];
+    // A page action read the notes at change 4; a change came (5), and the page shows nothing yet.
+    assert!(settled(vec![atlas.clone()], 4, Vec::new(), 5, &ready).is_empty());
     // A read with no change since it started is shown.
-    assert_eq!(settled(vec![before.clone()], 5, Vec::new(), 5), vec![before]);
+    assert_eq!(
+        settled(vec![atlas.clone()], 5, Vec::new(), 5, &ready),
+        vec![atlas.clone()]
+    );
+    // Even a fresh read drops a project whose access went meanwhile.
+    assert!(settled(vec![atlas], 5, Vec::new(), 5, &[]).is_empty());
+}
+
+#[test]
+fn a_revoked_project_leaves_the_page_while_another_keeps_syncing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let atlas_cache = cache_with_review(&dir.path().join("a"));
+    let atlas = load("Atlas".into(), atlas_cache).expect("read").expect("a cache");
+    let beta = ProjectNotes {
+        name: "Beta".into(),
+        ..atlas.clone()
+    };
+    let beta = ProjectNotes {
+        cache: dir.path().join("beta.db"),
+        ..beta
+    };
+    // Atlas lost read access; Beta keeps syncing and moving the counter, so every full read is discarded as stale.
+    let ready = vec![("Beta".to_string(), beta.cache.clone())];
+    let mut shown = vec![atlas.clone(), beta.clone()];
+    for change in 1..5 {
+        shown = settled(vec![atlas.clone(), beta.clone()], change, shown, change + 1, &ready);
+        assert_eq!(shown, vec![beta.clone()], "Atlas is gone at once, Beta stays");
+    }
+    assert_eq!(still_ready(vec![atlas, beta.clone()], &ready), vec![beta]);
 }

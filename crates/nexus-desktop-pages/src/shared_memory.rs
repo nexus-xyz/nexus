@@ -333,6 +333,7 @@ impl SharedMemory {
                             started,
                             std::mem::take(&mut this.snapshot.project_memory),
                             nexus_workbench::project_memory_launch::changes(),
+                            &nexus_workbench::project_memory_launch::ready(),
                         );
                         this.confirming_off = snapshot.enabled && confirm_disable;
                         let filter = snapshot.selection.filter.clone();
