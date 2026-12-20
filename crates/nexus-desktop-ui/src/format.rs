@@ -155,7 +155,7 @@ pub fn usd_ungrouped(value: f64) -> String {
     }
 }
 
-/// Always two places (`$3.10`), whatever the size. Used by the Agents tool rows.
+/// Always two places (`$3.10`), whatever the size. Used by the Agents tool rows and the compare card.
 pub fn usd_flat(value: f64) -> String {
     format!("${value:.2}")
 }
@@ -251,7 +251,7 @@ pub fn duration_precise(ms: u64) -> String {
     }
 }
 
-/// `1 h 54 min`, `9 min`, `under a minute`. Used by the keep-awake status line.
+/// `1 h 54 min`, `9 min`, `under a minute`. Used by the keep-awake status line and the compare card.
 pub fn duration_hours_minutes(ms: i64) -> String {
     let minutes = ms / 60_000;
     match (minutes / 60, minutes % 60) {
