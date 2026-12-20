@@ -20,6 +20,7 @@ import {
   noteTitle,
   searchNotes,
   visibleNotes,
+  type MemorySeen,
   type ProjectMemoryState,
   type ProjectNote,
 } from "./project-memory-sync";
@@ -30,7 +31,8 @@ const note = (id: string, revision: number, body = `body of ${id}`): ProjectNote
 const start = (): ProjectMemoryState => ({ ...emptyMemoryState(), generation: 1 });
 const withNotes = (...notes: ProjectNote[]): ProjectMemoryState => applyChanges(start(), notes.map((n) => ({ kind: "upsert", note: n })), "c1", NOW);
 const draft = (body: string) => ({ title: "Mine", body, tags: [] });
-const reset = (notes: ProjectNote[], extra: Partial<Parameters<typeof applyReset>[1]> = {}) => ({ generation: 1, notes, cursor: "s1", changes: [], changesCursor: "s2", ...extra });
+const at = (revision: number, pendingOp?: string): MemorySeen => ({ revision, generation: 1, ...(pendingOp ? { pendingOp } : {}) });
+const reset = (notes: ProjectNote[], extra: Partial<Parameters<typeof applyReset>[1]> = {}) => ({ generation: 1, canWrite: true, notes, cursor: "s1", changes: [], changesCursor: "s2", ...extra });
 
 describe("feed", () => {
   it("applies a page twice with the same result, and never brings back a deleted note", () => {
@@ -54,7 +56,7 @@ describe("feed", () => {
 
 describe("Mobile edits offline while Desktop deletes", () => {
   it("keeps the note deleted and the rejected draft for review, whatever arrives first", () => {
-    const offline = enqueueEdit(withNotes(note("n", 3)), { opId: "op1", noteId: "n" }, draft("my words"), 3, NOW);
+    const offline = enqueueEdit(withNotes(note("n", 3)), { opId: "op1", noteId: "n" }, draft("my words"), at(3), NOW);
     expect(nextOp(offline, NOW).op).toMatchObject({ kind: "edit", base: 3, generation: 1 });
 
     // The feed brings Desktop's delete first; the edit then gets 409 note_deleted.
@@ -72,7 +74,7 @@ describe("Mobile edits offline while Desktop deletes", () => {
       // The note stays deleted: the review can only let the words go or save them as a new note.
       expect(conflictChoices(state, state.conflicts[0]!)).toEqual(["discard", "save-new"]);
     }
-    const saved = resolveConflict(refused, "op1", "save-new", { opId: "op2", noteId: "n2" }, 0, NOW);
+    const saved = resolveConflict(refused, "op1", "save-new", { opId: "op2", noteId: "n2" }, at(0), NOW);
     expect(saved.outbox).toMatchObject([{ kind: "create", noteId: "n2", body: "my words" }]);
   });
 });
@@ -83,7 +85,7 @@ describe("Successful write response is lost", () => {
     const lost = settleOp(queued, "op1", { kind: "retry" }, NOW);
     expect(nextOp(lost, NOW).op).toEqual(nextOp(queued, NOW).op);
     // A later edit made meanwhile never changes the op that was sent.
-    const edited = enqueueEdit(lost, { opId: "op2", noteId: "n" }, draft("more"), 0, NOW);
+    const edited = enqueueEdit(lost, { opId: "op2", noteId: "n" }, draft("more"), at(0, "op1"), NOW);
     expect(edited.outbox.map((op) => [op.opId, op.kind === "delete" ? "" : op.body])).toEqual([["op1", "words"], ["op2", "more"]]);
     const replayed = settleOp(edited, "op1", { kind: "saved", note: note("n", 1, "words") }, NOW);
     const again = applyChanges(replayed, [{ kind: "upsert", note: note("n", 1, "words") }], "c2", NOW);
@@ -92,7 +94,7 @@ describe("Successful write response is lost", () => {
   });
 
   it("shows its own words for a replay that carries only the revision, until the feed brings the note", () => {
-    const sent = markAttempted(enqueueEdit(withNotes(note("n", 2)), { opId: "op1", noteId: "n" }, draft("mine"), 2, NOW), "op1");
+    const sent = markAttempted(enqueueEdit(withNotes(note("n", 2)), { opId: "op1", noteId: "n" }, draft("mine"), at(2), NOW), "op1");
     const landed = settleOp(sent, "op1", { kind: "landed", revision: 3 }, NOW);
     expect(landed.notes.n?.revision).toBe(2);
     expect(visibleNotes(landed)).toMatchObject([{ id: "n", body: "mine", revision: 3, pending: false }]);
@@ -116,8 +118,8 @@ describe("purge", () => {
 
   it("voids every op of the generation a write was refused for", () => {
     let state = withNotes(note("a", 1), note("b", 1));
-    state = enqueueEdit(state, { opId: "e1", noteId: "a" }, draft("x"), 1, NOW);
-    state = enqueueDelete(state, { opId: "d1", noteId: "b" }, 1, NOW);
+    state = enqueueEdit(state, { opId: "e1", noteId: "a" }, draft("x"), at(1), NOW);
+    state = enqueueDelete(state, { opId: "d1", noteId: "b" }, at(1), NOW);
     const refused = settleOp(markAttempted(state, "e1"), "e1", { kind: "refused", reason: "purged" }, NOW);
     expect(refused.outbox).toEqual([]);
     expect(refused.conflicts.map((c) => [c.noteId, c.reason])).toEqual([["a", "purged"], ["b", "purged"]]);
@@ -129,7 +131,7 @@ describe("A device misses the retention window", () => {
   it("installs snapshot and catch-up together, and reconciles the outbox", () => {
     let state = withNotes(note("kept", 2), note("stale", 1), note("moved", 1));
     state = markAttempted(enqueueCreate(state, { opId: "c1", noteId: "landed" }, draft("landed"), NOW), "c1");
-    state = enqueueEdit(state, { opId: "e2", noteId: "landed" }, draft("after it"), 0, NOW);
+    state = enqueueEdit(state, { opId: "e2", noteId: "landed" }, draft("after it"), at(0, "c1"), NOW);
     state = markAttempted(enqueueCreate(state, { opId: "c2", noteId: "old" }, draft("old"), NOW - 30 * DAY), "c2");
 
     // "moved" changed after the snapshot's head: later pages leave it out, and the catch-up brings it.
@@ -144,18 +146,18 @@ describe("A device misses the retention window", () => {
 
   it("sends no op older than 29 days, of any kind, and a fresh choice sends it again as a new op", () => {
     let state = withNotes(note("a", 1), note("b", 1));
-    state = enqueueEdit(state, { opId: "old", noteId: "a" }, draft("old words"), 1, NOW - 29 * DAY - 1);
-    state = enqueueDelete(state, { opId: "new", noteId: "b" }, 1, NOW);
+    state = enqueueEdit(state, { opId: "old", noteId: "a" }, draft("old words"), at(1), NOW - 29 * DAY - 1);
+    state = enqueueDelete(state, { opId: "new", noteId: "b" }, at(1), NOW);
     const { state: next, op } = nextOp(state, NOW);
     expect(op).toMatchObject({ opId: "new" });
     expect(next.conflicts).toMatchObject([{ noteId: "a", reason: "expired", draft: { body: "old words" } }]);
-    expect(resolveConflict(next, "old", "apply-again", { opId: "fresh", noteId: "unused" }, 1, NOW).outbox.map((o) => o.opId)).toEqual(["new", "fresh"]);
+    expect(resolveConflict(next, "old", "apply-again", { opId: "fresh", noteId: "unused" }, at(1), NOW).outbox.map((o) => o.opId)).toEqual(["new", "fresh"]);
   });
 });
 
 describe("Access or a bot grant is revoked", () => {
   it("forgets every text from Gateway and holds the person's changes until a fresh snapshot", () => {
-    let state = enqueueEdit(withNotes(note("a", 1)), { opId: "op1", noteId: "a" }, draft("mine"), 1, NOW);
+    let state = enqueueEdit(withNotes(note("a", 1)), { opId: "op1", noteId: "a" }, draft("mine"), at(1), NOW);
     state = settleOp(markAttempted(state, "op1"), "op1", { kind: "refused", reason: "changed", current: note("a", 2, "theirs") }, NOW);
     state = enqueueCreate(state, { opId: "c", noteId: "c" }, draft("queued"), NOW);
     const held = forgetNotes(state);
@@ -171,8 +173,8 @@ describe("Access or a bot grant is revoked", () => {
 
   it("moves every waiting change to review when writing is refused, and keeps the cache", () => {
     let state = withNotes(note("a", 1), note("b", 1));
-    state = enqueueEdit(state, { opId: "op1", noteId: "a" }, draft("x"), 1, NOW);
-    state = enqueueDelete(state, { opId: "op2", noteId: "b" }, 1, NOW);
+    state = enqueueEdit(state, { opId: "op1", noteId: "a" }, draft("x"), at(1), NOW);
+    state = enqueueDelete(state, { opId: "op2", noteId: "b" }, at(1), NOW);
     const refused = settleOp(markAttempted(state, "op1"), "op1", { kind: "refused", reason: "forbidden" }, NOW);
     expect(refused.canWrite).toBe(false);
     expect(refused.outbox).toEqual([]);
@@ -185,8 +187,8 @@ describe("Access or a bot grant is revoked", () => {
 describe("outbox", () => {
   it("hides a pending delete and marks pending changes", () => {
     let state = withNotes(note("a", 1), note("b", 1));
-    state = enqueueDelete(state, { opId: "d", noteId: "a" }, 1, NOW);
-    state = enqueueEdit(state, { opId: "e", noteId: "b" }, draft("new words"), 1, NOW);
+    state = enqueueDelete(state, { opId: "d", noteId: "a" }, at(1), NOW);
+    state = enqueueEdit(state, { opId: "e", noteId: "b" }, draft("new words"), at(1), NOW);
     state = enqueueCreate(state, { opId: "c", noteId: "c" }, draft("fresh"), NOW);
     const rows = visibleNotes(state);
     expect(rows.map((row) => [row.id, row.pending, row.body])).toEqual([["c", true, "fresh"], ["b", true, "new words"]]);
@@ -196,38 +198,84 @@ describe("outbox", () => {
   it("names the revision the person saw, though the feed moved while the editor was open", () => {
     const opened = withNotes(note("a", 2));
     const moved = applyChanges(opened, [{ kind: "upsert", note: note("a", 3, "theirs") }], "c2", NOW);
-    expect(enqueueEdit(moved, { opId: "e", noteId: "a" }, draft("mine"), 2, NOW).outbox).toMatchObject([{ base: 2 }]);
-    expect(enqueueDelete(moved, { opId: "d", noteId: "a" }, 2, NOW).outbox).toMatchObject([{ base: 2 }]);
+    expect(enqueueEdit(moved, { opId: "e", noteId: "a" }, draft("mine"), at(2), NOW).outbox).toMatchObject([{ base: 2 }]);
+    expect(enqueueDelete(moved, { opId: "d", noteId: "a" }, at(2), NOW).outbox).toMatchObject([{ base: 2 }]);
   });
 
   it("merges an edit into one not tried yet, and drops a note never sent when it is deleted", () => {
     let state = withNotes(note("a", 1));
-    state = enqueueEdit(state, { opId: "e1", noteId: "a" }, draft("one"), 1, NOW);
-    state = enqueueEdit(state, { opId: "e2", noteId: "a" }, draft("two"), 1, NOW);
+    state = enqueueEdit(state, { opId: "e1", noteId: "a" }, draft("one"), at(1), NOW);
+    state = enqueueEdit(state, { opId: "e2", noteId: "a" }, draft("two"), at(1, "e1"), NOW);
     expect(state.outbox).toMatchObject([{ opId: "e1", body: "two", base: 1 }]);
-    const unsent = enqueueDelete(enqueueCreate(state, { opId: "c", noteId: "n" }, draft("x"), NOW), { opId: "d", noteId: "n" }, 0, NOW);
+    const unsent = enqueueDelete(enqueueCreate(state, { opId: "c", noteId: "n" }, draft("x"), NOW), { opId: "d", noteId: "n" }, at(0, "c"), NOW);
     expect(unsent.outbox.map((op) => op.opId)).toEqual(["e1"]);
   });
 
   it("queues nothing before the first snapshot, and nothing for a note it does not have", () => {
     expect(enqueueCreate(emptyMemoryState(), { opId: "c", noteId: "n" }, draft("x"), NOW).outbox).toEqual([]);
-    expect(enqueueEdit(start(), { opId: "e", noteId: "x" }, draft("x"), 1, NOW).outbox).toEqual([]);
+    expect(enqueueEdit(start(), { opId: "e", noteId: "x" }, draft("x"), at(1), NOW).outbox).toEqual([]);
   });
 
   it("keeps a changed note's draft to apply again on the revision the review showed", () => {
-    const state = markAttempted(enqueueEdit(withNotes(note("a", 1)), { opId: "e", noteId: "a" }, draft("mine"), 1, NOW), "e");
+    const state = markAttempted(enqueueEdit(withNotes(note("a", 1)), { opId: "e", noteId: "a" }, draft("mine"), at(1), NOW), "e");
     const changed = settleOp(state, "e", { kind: "refused", reason: "changed", current: note("a", 2, "theirs") }, NOW);
     expect(changed.notes.a?.body).toBe("theirs");
     expect(conflictChoices(changed, changed.conflicts[0]!)).toEqual(["discard", "save-new", "apply-again"]);
-    expect(resolveConflict(changed, "e", "apply-again", { opId: "e2", noteId: "unused" }, 2, NOW).outbox).toMatchObject([{ opId: "e2", noteId: "a", base: 2, body: "mine" }]);
+    expect(resolveConflict(changed, "e", "apply-again", { opId: "e2", noteId: "unused" }, at(2), NOW).outbox).toMatchObject([{ opId: "e2", noteId: "a", base: 2, body: "mine" }]);
   });
 
   it("counts an old tried create whose note is here as landed, not expired", () => {
     let state = markAttempted(enqueueCreate(start(), { opId: "c", noteId: "n" }, draft("x"), NOW - 30 * DAY), "c");
-    state = enqueueEdit(applyChanges(state, [{ kind: "upsert", note: note("n", 1, "x") }], "c2", NOW - 30 * DAY), { opId: "e", noteId: "n" }, draft("y"), 1, NOW);
+    state = enqueueEdit(applyChanges(state, [{ kind: "upsert", note: note("n", 1, "x") }], "c2", NOW - 30 * DAY), { opId: "e", noteId: "n" }, draft("y"), at(1, "c"), NOW);
     const { state: next, op } = nextOp(state, NOW);
     expect(next.conflicts).toEqual([]);
     expect(op).toMatchObject({ opId: "e", base: 1 });
+  });
+});
+
+describe("an editor opened on an older view", () => {
+  it("sends a save made before a purge to review, never to the new memory", () => {
+    const opened = withNotes(note("a", 1));
+    const purged = applyReset(opened, reset([note("a", 1, "someone else's")], { generation: 2 }), NOW);
+    const saved = enqueueEdit(purged, { opId: "e", noteId: "a" }, draft("mine"), at(1), NOW);
+    expect(saved.outbox).toEqual([]);
+    expect(saved.conflicts).toMatchObject([{ noteId: "a", reason: "purged", draft: { body: "mine" } }]);
+  });
+
+  it("never lets an older editor override newer words of the person's own", () => {
+    const first = enqueueEdit(withNotes(note("a", 1)), { opId: "e1", noteId: "a" }, draft("newer"), at(1), NOW);
+    // A second editor opened before e1 existed saves now.
+    const stale = enqueueEdit(first, { opId: "e2", noteId: "a" }, draft("older"), at(1), NOW);
+    expect(stale.outbox).toMatchObject([{ opId: "e1", body: "newer" }]);
+    expect(stale.conflicts).toMatchObject([{ id: "e2", reason: "changed", draft: { body: "older" } }]);
+    expect(enqueueDelete(first, { opId: "d", noteId: "a" }, at(1), NOW).outbox).toMatchObject([{ opId: "e1" }]);
+  });
+});
+
+describe("words that left the feed", () => {
+  it("drops a replay's words and review's copy once the note is deleted", () => {
+    let state = markAttempted(enqueueEdit(withNotes(note("a", 1), note("b", 1)), { opId: "e", noteId: "a" }, draft("mine"), at(1), NOW), "e");
+    state = settleOp(state, "e", { kind: "landed", revision: 2 }, NOW);
+    state = markAttempted(enqueueEdit(state, { opId: "f", noteId: "b" }, draft("x"), at(1), NOW), "f");
+    state = settleOp(state, "f", { kind: "refused", reason: "changed", current: note("b", 2, "theirs") }, NOW);
+    // The delete of "a" fell out of the feed window: the reset shows it only by absence.
+    const after = applyReset(state, reset([note("b", 2, "theirs")]), NOW);
+    expect(after.landed).toEqual({});
+    expect(visibleNotes(after).map((row) => row.id)).toEqual(["b"]);
+    // A tombstone in the feed takes review's copy of the note with it.
+    const gone = applyChanges(state, [{ kind: "delete", id: "b", revision: 3 }], "c9", NOW);
+    expect(gone.conflicts[0]?.current).toBeUndefined();
+  });
+});
+
+describe("read only after access comes back", () => {
+  it("sends nothing held and queues nothing new", () => {
+    const held = forgetNotes(enqueueEdit(withNotes(note("a", 1)), { opId: "e", noteId: "a" }, draft("mine"), at(1), NOW));
+    const back = applyReset(held, reset([note("a", 1)], { canWrite: false }), NOW);
+    expect(nextOp(back, NOW).op).toBeUndefined();
+    expect(back.conflicts).toMatchObject([{ noteId: "a", reason: "forbidden", draft: { body: "mine" } }]);
+    expect(conflictChoices(back, back.conflicts[0]!)).toEqual(["discard"]);
+    expect(enqueueCreate(back, { opId: "c", noteId: "c" }, draft("x"), NOW).outbox).toEqual([]);
   });
 });
 

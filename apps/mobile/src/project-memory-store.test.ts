@@ -18,7 +18,7 @@ const { forgetMissingProjects, forgetProjectNotes, loadMemory, memoryKey, saveMe
 
 const ana = { gateway: "https://api.nexus.inc", user: "usr_ana", tenant: "ten_acme" };
 const note: ProjectNote = { id: "n1", revision: 2, title: "Release", body: "steps", tags: [], updatedAt: "2026-12-19T12:00:00.000Z" };
-const synced = () => enqueueEdit(applyChanges({ ...emptyMemoryState(), generation: 1 }, [{ kind: "upsert", note }], "cur", 1), { opId: "op", noteId: "n1" }, { title: "Release", body: "mine", tags: [] }, 2, 1);
+const synced = () => enqueueEdit(applyChanges({ ...emptyMemoryState(), generation: 1 }, [{ kind: "upsert", note }], "cur", 1), { opId: "op", noteId: "n1" }, { title: "Release", body: "mine", tags: [] }, { revision: 2, generation: 1 }, 1);
 
 beforeEach(() => disk.clear());
 

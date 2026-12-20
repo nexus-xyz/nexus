@@ -136,13 +136,16 @@ export function applyEvent(state: ProjectMemoryState, event: ProjectNoteEvent): 
   const gone = { ...state.gone };
   const landed = { ...state.landed };
   if ((landed[id]?.revision ?? Infinity) <= revision) delete landed[id];
+  let conflicts = state.conflicts;
   if (event.kind === "upsert") notes[id] = event.note;
   else {
     delete notes[id];
     delete landed[id];
     gone[id] = revision;
+    // A deleted note's text goes from review too: the person's own draft stays.
+    if (conflicts.some((c) => c.noteId === id && c.current)) conflicts = conflicts.map((c) => (c.noteId === id ? withoutCurrent(c) : c));
   }
-  return { ...state, notes, gone, landed };
+  return { ...state, notes, gone, landed, conflicts };
 }
 
 /** A page of the feed and the cursor after it, as one new state: store it in one write. */
@@ -168,9 +171,12 @@ export function replaceWithSnapshot(state: ProjectMemoryState, notes: readonly P
  * sent until a fresh snapshot succeeds, Gateway checks each write when it arrives, and sign-out clears them.
  */
 export function forgetNotes(state: ProjectMemoryState): ProjectMemoryState {
-  const conflicts = state.conflicts.map(({ current: _current, ...rest }) => rest);
+  const conflicts = state.conflicts.map(withoutCurrent);
   return { ...state, notes: {}, gone: {}, landed: {}, conflicts, cursor: null, syncedAt: null, held: true };
 }
+
+/** A conflict without the note text Gateway gave, which may no longer be readable. */
+export const withoutCurrent = ({ current: _current, ...rest }: MemoryConflict): MemoryConflict => rest;
 
 /** A row the view shows: the note with the person's pending change on it. */
 export interface ProjectNoteRow {
@@ -182,6 +188,8 @@ export interface ProjectNoteRow {
   source?: ProjectNoteSource;
   /** The revision the row shows, which an edit or a delete of it names; 0 for a note not created yet. */
   revision: number;
+  /** The newest waiting op of the person's the row shows, if any: an editor opened on the row is based on it. */
+  pendingOp?: string;
   /** A change of the person's has not reached Gateway yet. */
   pending: boolean;
 }
@@ -199,23 +207,36 @@ export function visibleNotes(state: ProjectMemoryState): ProjectNoteRow[] {
     if (op?.kind === "delete") continue;
     const landed = state.landed[note.id];
     const shown = landed && landed.revision > note.revision ? { ...note, ...landed } : note;
-    rows.push(op ? { ...shown, title: op.title, body: op.body, tags: op.tags, pending: true } : { ...shown, pending: false });
+    rows.push(op ? { ...shown, title: op.title, body: op.body, tags: op.tags, pending: true, pendingOp: op.opId } : { ...shown, pending: false });
   }
   for (const [id, landed] of Object.entries(state.landed)) {
     if (seen.has(id) || state.gone[id] !== undefined || latest.get(id)?.kind === "delete") continue;
     seen.add(id);
     const op = latest.get(id);
     const words = op && op.kind !== "delete" ? { title: op.title, body: op.body, tags: op.tags } : landed;
-    rows.push({ id, ...words, revision: landed.revision, updatedAt: new Date(0).toISOString(), pending: !!op });
+    rows.push({ id, ...words, revision: landed.revision, updatedAt: new Date(0).toISOString(), pending: !!op, ...(op ? { pendingOp: op.opId } : {}) });
   }
   for (const op of latest.values()) {
     // A deleted note's ID never shows again: words refused for it live in review only.
     if (op.kind === "delete" || seen.has(op.noteId) || state.gone[op.noteId] !== undefined) continue;
     // A create not answered yet; an edit of a note the copy no longer has stays in the outbox until it is refused.
-    if (op.kind === "create") rows.push({ id: op.noteId, title: op.title, body: op.body, tags: op.tags, revision: 0, updatedAt: new Date(op.createdAt).toISOString(), pending: true });
+    if (op.kind === "create") rows.push({ id: op.noteId, title: op.title, body: op.body, tags: op.tags, revision: 0, updatedAt: new Date(op.createdAt).toISOString(), pending: true, pendingOp: op.opId });
   }
   return rows.sort((a, b) => (a.pending === b.pending ? b.updatedAt.localeCompare(a.updatedAt) : a.pending ? -1 : 1));
 }
+
+/**
+ * What an editor or a delete confirmation was opened on: the row's revision and newest waiting op, and the generation
+ * the copy held. A save names it, so a save made on an older view goes to review instead of over newer words.
+ */
+export interface MemorySeen {
+  revision: number;
+  generation: number | null;
+  pendingOp?: string;
+}
+
+/** What the person sees of `row` now, for an editor or a delete confirmation to keep. */
+export const seenOf = (state: ProjectMemoryState, row: ProjectNoteRow): MemorySeen => ({ revision: row.revision, generation: state.generation, ...(row.pendingOp ? { pendingOp: row.pendingOp } : {}) });
 
 /** The rows that hold every word of `query`, in title, body or tags, any case. An empty query keeps every row. */
 export function searchNotes(rows: readonly ProjectNoteRow[], query: string): ProjectNoteRow[] {
