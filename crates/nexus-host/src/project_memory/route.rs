@@ -48,12 +48,12 @@ pub(crate) fn state(status: u16, code: Option<&str>) -> State {
     }
 }
 
-/// [`State::Denied`] when any memory route's answer says this session lost the project's memory.
+/// [`State::Denied`] when any memory route's answer says this session lost the project's memory. A route the machine's
+/// token may not call (`machine_token_scope`) is denied too: trying again never changes it (D97).
 pub(crate) fn denied(status: u16, code: Option<&str>) -> Option<State> {
     match (status, code) {
-        (404, Some("project_not_found")) | (403, Some("memory_read_forbidden" | "memory_project_scope")) => {
-            Some(State::Denied)
-        }
+        (404, Some("project_not_found"))
+        | (403, Some("memory_read_forbidden" | "memory_project_scope" | "machine_token_scope")) => Some(State::Denied),
         _ => None,
     }
 }
@@ -79,6 +79,7 @@ mod tests {
             (404, "project_not_found"),
             (403, "memory_read_forbidden"),
             (403, "memory_project_scope"),
+            (403, "machine_token_scope"),
         ] {
             let decided = state(status, Some(code));
             assert_eq!(decided, State::Denied, "{status} {code}");
