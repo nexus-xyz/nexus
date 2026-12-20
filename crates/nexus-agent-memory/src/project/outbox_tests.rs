@@ -5,6 +5,17 @@ fn saved(revision: i64) -> Outcome {
     Outcome::Saved { revision, note: None }
 }
 
+fn queued(kept: Kept) -> Option<Op> {
+    match kept {
+        Kept::Queued(op) => Some(*op),
+        _ => None,
+    }
+}
+
+fn seen(cache: &ProjectCache, id: &str) -> Seen {
+    cache.note(id).expect("read").expect("shown").seen
+}
+
 #[test]
 fn a_lost_response_is_retried_with_the_same_request_across_a_restart() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -83,7 +94,7 @@ fn a_desktop_delete_wins_and_a_rejected_draft_is_kept() {
         "not sent again by itself"
     );
     // Keeping the draft makes a new note: an edit never brings a deleted note back.
-    let kept = cache.keep_mine(&review[0].op_id).expect("keep").expect("kept");
+    let kept = queued(cache.keep_mine(&review[0].op_id, None).expect("keep")).expect("kept");
     assert_eq!(kept.kind, OpKind::Create);
     assert_ne!(kept.note_id, "mine");
 }
@@ -177,7 +188,7 @@ fn an_operation_older_than_the_send_window_is_never_sent() {
     assert!(cache.claim_next().expect("claim").is_empty());
     assert_eq!(cache.review().expect("review")[0].state, OpState::Expired);
     // "Save again" is a fresh action: a new operation ID, sent from now.
-    let again = cache.keep_mine(&made.op_id).expect("save again").expect("kept");
+    let again = queued(cache.keep_mine(&made.op_id, None).expect("save again")).expect("kept");
     assert_ne!(again.op_id, made.op_id);
     assert_eq!(cache.claim_next().expect("claim")[0].op_id, again.op_id);
 }
@@ -272,11 +283,7 @@ fn a_save_from_an_editor_opened_before_a_purge_goes_to_review() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut cache = synced(&dir);
     feed(&mut cache, &[upsert("a", 1, "before")]);
-    let seen = Seen {
-        revision: 1,
-        memory_generation: Some(1),
-        based_on_op: None,
-    };
+    let seen = seen(&cache, "a");
     cache.observe_memory_generation(2).expect("purged");
     let generation = cache.generation().expect("generation");
     cache
@@ -294,26 +301,127 @@ fn a_save_joins_a_queued_edit_only_when_its_editor_showed_it() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut cache = synced(&dir);
     feed(&mut cache, &[upsert("a", 1, "one")]);
-    let gateway = Seen {
-        revision: 1,
-        memory_generation: Some(1),
-        based_on_op: None,
-    };
-    let queued = cache.edit("a", draft("agent's edit")).expect("an agent edits");
+    let gateway = seen(&cache, "a");
+    cache.edit("a", draft("agent's edit")).expect("an agent edits");
     let late = cache.edit_seen("a", &gateway, draft("person's edit")).expect("save");
     assert!(matches!(late.state, OpState::Conflict { deleted: false, .. }));
     let body = |cache: &ProjectCache| cache.note("a").expect("read").expect("shown").note.body;
     assert_eq!(body(&cache), "agent's edit");
 
-    let on_top = Seen {
-        based_on_op: Some(queued.op_id.clone()),
-        ..gateway
-    };
-    let joined = cache
+    let on_top = seen(&cache, "a");
+    cache
         .edit_seen("a", &on_top, draft("agent's edit, fixed"))
         .expect("save");
-    assert_eq!(joined.op_id, queued.op_id);
     assert_eq!(body(&cache), "agent's edit, fixed");
+    assert_eq!(cache.pending().expect("pending"), 1, "it took the queued edit's place");
+    // A second editor that showed the first draft, not the one that replaced it, waits for review.
+    let stale = cache.edit_seen("a", &on_top, draft("another")).expect("save");
+    assert!(matches!(stale.state, OpState::Conflict { .. }));
+    assert_eq!(body(&cache), "agent's edit, fixed");
+}
+
+/// Round 4 (2): the note is deleted while an editor is open; its save keeps the text for review.
+#[test]
+fn a_save_after_the_note_was_deleted_elsewhere_keeps_the_draft() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    feed(&mut cache, &[upsert("a", 1, "one")]);
+    let open_editor = seen(&cache, "a");
+    feed(&mut cache, &[delete("a", 2)]);
+    let op = cache.edit_seen("a", &open_editor, draft("mine")).expect("save");
+    assert_eq!(
+        op.state,
+        OpState::Conflict {
+            revision: Some(2),
+            deleted: true
+        }
+    );
+    assert!(cache.note("a").expect("read").is_none());
+    let review = cache.review().expect("review");
+    assert_eq!(review[0].draft.as_ref().map(|draft| draft.body.as_str()), Some("mine"));
+    // Keeping it makes a new note.
+    let kept = queued(cache.keep_mine(&op.op_id, None).expect("keep")).expect("kept");
+    assert_eq!(kept.kind, OpKind::Create);
+}
+
+/// Round 4 (3): an edit waiting for one that is out is released by that one's answer, whatever went to review
+/// between them.
+#[test]
+fn an_edit_waits_for_its_own_predecessor_past_a_review() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    let generation = cache.generation().expect("generation");
+    feed(&mut cache, &[upsert("a", 1, "one")]);
+    let gateway = seen(&cache, "a");
+    let first = cache.edit("a", draft("A")).expect("A");
+    cache.claim_next().expect("A goes out");
+    let late = cache.edit_seen("a", &gateway, draft("B")).expect("B");
+    assert!(matches!(late.state, OpState::Conflict { .. }));
+    let third = cache.edit("a", draft("C")).expect("C");
+    cache.settle(generation, &first.op_id, saved(2)).expect("A saved");
+    let next = cache.claim_next().expect("claim");
+    assert_eq!(next.len(), 1);
+    assert_eq!(
+        (next[0].op_id.as_str(), next[0].base_revision),
+        (third.op_id.as_str(), Some(2))
+    );
+}
+
+/// Round 4 (1): keeping a draft from review never overwrites what changed since, nor a note that took its ID after a
+/// purge.
+#[test]
+fn keeping_a_draft_bases_it_on_what_review_showed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    let generation = cache.generation().expect("generation");
+    feed(&mut cache, &[upsert("a", 1, "one"), upsert("b", 1, "b one")]);
+    let op = cache.edit("a", draft("mine")).expect("edit");
+    let sent = cache.claim_next().expect("claim");
+    cache
+        .settle(
+            generation,
+            &sent[0].op_id,
+            Outcome::Conflict {
+                revision: Some(2),
+                deleted: false,
+            },
+        )
+        .expect("412");
+    // Review shows revision 2; revision 3 arrives before the person keeps the draft.
+    feed(&mut cache, &[upsert("a", 2, "theirs"), upsert("a", 3, "theirs, again")]);
+    let kept = queued(cache.keep_mine(&op.op_id, Some(2)).expect("keep")).expect("kept");
+    assert_eq!(kept.base_revision, Some(2), "a change made since still conflicts");
+
+    // Before a purge: a delete has nothing left to delete; an edit becomes a new note.
+    let gone = cache.delete("b").expect("delete").expect("queued");
+    let edit = cache.edit("a", draft("mine, again")).expect("edit");
+    cache.observe_memory_generation(2).expect("purged");
+    let generation = cache.generation().expect("generation");
+    cache
+        .apply_snapshot_then_changes(
+            generation,
+            &[note("a", 1, "another a"), note("b", 1, "another b")],
+            &[],
+            "g2",
+        )
+        .expect("snapshot");
+    assert_eq!(cache.keep_mine(&gone.op_id, None).expect("keep"), Kept::Purged);
+    assert!(cache.review().expect("review").iter().all(|op| op.op_id != gone.op_id));
+    let kept = queued(cache.keep_mine(&edit.op_id, Some(1)).expect("keep")).expect("kept");
+    assert_eq!(kept.kind, OpKind::Create);
+    assert_ne!(kept.note_id, "a");
+}
+
+/// Round 4 (6): no write is queued before the first sync named the project memory generation.
+#[test]
+fn a_write_before_the_first_sync_is_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = open(&dir);
+    let generation = cache.generation().expect("generation");
+    cache.set_access(generation, Access::Write).expect("access");
+    let refused = cache.create(draft("early")).expect_err("not synced");
+    assert_eq!(refused.to_string(), NOT_SYNCED);
+    assert_eq!(cache.pending().expect("pending"), 0);
 }
 
 #[test]
@@ -378,11 +486,7 @@ fn an_edit_sends_the_revision_its_editor_showed() {
     let generation = cache.generation().expect("generation");
     feed(&mut cache, &[upsert("a", 1, "one")]);
     // The editor opens on revision 1; the feed brings revision 2 while it is open.
-    let seen = Seen {
-        revision: cache.note("a").expect("read").expect("shown").note.revision,
-        memory_generation: Some(1),
-        based_on_op: None,
-    };
+    let seen = seen(&cache, "a");
     feed(&mut cache, &[upsert("a", 2, "theirs")]);
     let op = cache.edit_seen("a", &seen, draft("mine")).expect("save");
     assert_eq!(

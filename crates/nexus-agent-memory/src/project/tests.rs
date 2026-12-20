@@ -350,15 +350,21 @@ fn signing_out_removes_every_project_cache_of_the_account() {
     feed(&mut cache, &[upsert("a", 1, "secret")]);
     cache.create(draft("note")).expect("create");
     let tools = ProjectCache::open_existing(&path(&dir)).expect("open").expect("exists");
+    let bound = tools.instance().expect("instance").expect("set");
     drop(cache);
     ProjectCache::remove_account(dir.path(), ACCOUNT).expect("remove");
     assert!(!path(&dir).exists());
-    // A session that still has the file open shows nothing.
+    // A session that still has the file open shows nothing, and its instance is gone.
     assert!(bodies(&tools).is_empty());
+    assert_eq!(tools.instance().expect("instance"), None);
     // A session's tools never make the file again.
     assert!(ProjectCache::open_existing(&path(&dir)).expect("open").is_none());
     assert!(!path(&dir).exists());
     assert!(other.exists(), "another account's cache stays");
+    // Signing in again makes a new cache at the same path: one an old session can tell from the one it bound to.
+    drop(synced(&dir));
+    let reopened = ProjectCache::open_existing(&path(&dir)).expect("open").expect("exists");
+    assert_ne!(reopened.instance().expect("instance"), Some(bound));
 }
 
 #[test]

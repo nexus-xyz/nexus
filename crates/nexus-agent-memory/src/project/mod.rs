@@ -20,7 +20,7 @@ mod outbox;
 mod reconcile;
 
 pub use cache::{Access, NextRead, NoteView, SyncState, WRITE_FORBIDDEN, is_stale, stale};
-pub use outbox::{Draft, GENERATION_CHANGED, Op, OpKind, OpState, Outcome, Request, Seen};
+pub use outbox::{Draft, GENERATION_CHANGED, Kept, NOT_SYNCED, Op, OpKind, OpState, Outcome, Request, Seen};
 pub use reconcile::Reconciled;
 
 use std::fs;
@@ -141,7 +141,8 @@ create table if not exists outbox (
     attempts integer not null default 0,
     memory_generation integer,
     stable integer not null default 0,
-    request text
+    request text,
+    after_op text
 );
 create index if not exists outbox_note on outbox (note_id, seq);
 create table if not exists settled (op_id text primary key, at integer not null);
@@ -153,6 +154,7 @@ create trigger if not exists outbox_renamed after update of op_id on outbox when
 end;
 create table if not exists generation (id integer primary key check (id = 1), value integer not null);
 insert or ignore into generation (id, value) values (1, 0);
+insert or ignore into meta (key, value) values ('instance', lower(hex(randomblob(16))));
 ";
 
 impl ProjectCache {
@@ -211,6 +213,12 @@ impl ProjectCache {
             )
             .map_err(sql)?;
         Ok(ready.then_some(Self { db, clock: now }))
+    }
+
+    /// This cache file's own ID, made when the file is made. A session's tools bind to it, so after a sign-out and a
+    /// new sign-in they never reach the new file by its old path. None once the file was emptied for removal.
+    pub fn instance(&self) -> io::Result<Option<String>> {
+        cache::meta(&self.db, "instance")
     }
 
     #[cfg(test)]

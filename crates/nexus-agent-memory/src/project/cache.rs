@@ -10,7 +10,7 @@ use std::io;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::outbox::{self, OpKind, OpState};
+use super::outbox::{self, OpKind, OpState, Seen};
 use super::reconcile::{self, Reconciled};
 use super::{Change, ProjectCache, ProjectNote, Tombstone, json, sql};
 
@@ -42,6 +42,9 @@ pub enum SyncState {
 pub struct NoteView {
     pub note: ProjectNote,
     pub state: SyncState,
+    /// What this view shows, as an editor or an agent's edit passes it back to save on top of it
+    /// ([`ProjectCache::edit_seen`]).
+    pub seen: Seen,
 }
 
 /// What a sync pass reads next.
@@ -270,6 +273,12 @@ impl ProjectCache {
         if access(&tx)? == Access::None {
             return Ok(Vec::new());
         }
+        let memory_generation = meta(&tx, "memory_generation")?.and_then(|value| value.parse().ok());
+        let seen = |revision, based_on_op| Seen {
+            revision,
+            memory_generation,
+            based_on_op,
+        };
         let mut shown: HashMap<String, NoteView> = HashMap::new();
         {
             let mut statement = tx.prepare("select note from notes").map_err(sql)?;
@@ -279,6 +288,7 @@ impl ProjectCache {
                 shown.insert(
                     note.id.clone(),
                     NoteView {
+                        seen: seen(note.revision, None),
                         note,
                         state: SyncState::Synced,
                     },
@@ -307,6 +317,7 @@ impl ProjectCache {
                         NoteView {
                             note,
                             state: SyncState::Pending,
+                            seen: seen(0, Some(op.op_id.clone())),
                         },
                     );
                 }
@@ -319,6 +330,7 @@ impl ProjectCache {
                         view.note.body = draft.body.clone();
                         view.note.tags = draft.tags.clone();
                         view.state = SyncState::Pending;
+                        view.seen.based_on_op = Some(op.op_id.clone());
                     }
                 }
                 _ => {
