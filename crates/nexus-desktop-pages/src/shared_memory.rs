@@ -78,6 +78,8 @@ fn build_view_with(
             editor: None,
             notice: None,
             error: None,
+            _project_watch: crate::services::config::project_memory_enabled()
+                .then(|| SharedMemory::watch_project_memory(cx)),
         };
         page.run(RepositoryRequest::Restore, |_, _| Ok(Update::Finished(None)), cx);
         page
@@ -191,6 +193,8 @@ struct SharedMemory {
     editor: Option<(Option<Uuid>, Entity<TextareaState>)>,
     notice: Option<String>,
     error: Option<String>,
+    /// Reads the synced projects again when one's memory changes state; None while the flag is off.
+    _project_watch: Option<Task<()>>,
 }
 
 impl SharedMemory {

@@ -78,13 +78,24 @@ static PROJECTS: LazyLock<Mutex<HashMap<String, ProjectMemoryLaunch>>> = LazyLoc
 /// By session ID, as each session launched.
 static SESSIONS: LazyLock<Mutex<HashMap<String, ProjectMemoryLaunch>>> = LazyLock::new(Default::default);
 
+/// Counts the changes [`set_project`] made, so a page that lists [`ready`] knows to read it again.
+static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times a project's memory changed state since the app started.
+pub fn changes() -> u64 {
+    CHANGES.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Where local project `project`'s memory stands now. None: it has no project memory (off, not linked, no access).
 pub fn set_project(project: &str, state: Option<ProjectMemoryLaunch>) {
     let mut projects = PROJECTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match state {
-        Some(state) => projects.insert(project.to_owned(), state),
-        None => projects.remove(project),
+    let changed = match state {
+        Some(state) => projects.insert(project.to_owned(), state.clone()).as_ref() != Some(&state),
+        None => projects.remove(project).is_some(),
     };
+    if changed {
+        CHANGES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// Session `session` launches in local project `project`: it keeps the project's memory as it stands now.

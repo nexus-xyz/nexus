@@ -124,3 +124,37 @@ fn keeping_an_edit_on_a_version_the_page_never_showed_does_not_send_it() {
         "never sent on top of a version the person didn't see"
     );
 }
+
+#[test]
+fn a_page_read_shows_each_edit_with_the_note_it_is_kept_on() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let project = load("Atlas".into(), path).expect("read").expect("a cache");
+    // The note's text and the revision Keep mine names come from the same read.
+    let changed = row(&project.review, "Changed elsewhere since this edit.");
+    assert_eq!(changed.draft.as_deref(), Some("mine for a"));
+    assert_eq!((changed.current.as_deref(), changed.shown), (Some("a1"), Some(1)));
+    // Deleted elsewhere: the person reads what Save as new would save, with no note beside it.
+    let deleted = row(&project.review, "Deleted elsewhere since this edit.");
+    assert_eq!(
+        (deleted.draft.as_deref(), deleted.current.as_deref()),
+        (Some("mine for b"), None)
+    );
+}
+
+#[test]
+fn without_write_access_only_discard_is_offered_and_without_read_access_nothing_shows() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let mut cache = ProjectCache::open(&path).expect("open");
+    let generation = cache.generation().expect("generation");
+    cache.set_access(generation, Access::Read).expect("read only");
+    let project = load("Atlas".into(), path.clone()).expect("read").expect("a cache");
+    assert_eq!(project.review.len(), 2);
+    assert!(project.review.iter().all(|row| !row.keep && !row.save_as_new));
+
+    cache.set_access(generation, Access::None).expect("no access");
+    assert_eq!(load("Atlas".into(), path).expect("read"), None);
+    // The drafts stay in the outbox for when access comes back.
+    assert_eq!(cache.review().expect("review").len(), 2);
+}

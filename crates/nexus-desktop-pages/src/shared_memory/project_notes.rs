@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_agent_memory::project::{Kept, Op, OpKind, OpState, ProjectCache, SyncState};
+use nexus_agent_memory::project::{Access, Kept, Op, OpKind, OpState, ProjectCache, ProjectNote, SyncState};
 
 use super::SharedMemory;
 use crate::palette::Palette;
@@ -39,6 +39,9 @@ pub(super) struct ReviewRow {
     pub why: &'static str,
     /// The note's revision as the page showed it, for Keep mine.
     pub shown: Option<i64>,
+    /// The draft's text, and Gateway's version of the note beside it, as one read gave them.
+    pub draft: Option<String>,
+    pub current: Option<String>,
     pub keep: bool,
     pub save_as_new: bool,
 }
@@ -68,12 +71,18 @@ pub(super) fn read() -> Vec<ProjectNotes> {
         .collect()
 }
 
+/// One project's page, read in one transaction. None without read access: nothing shows, drafts included, and the
+/// drafts stay in the outbox.
 pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNotes>> {
     let Some(opened) = ProjectCache::open_existing(&cache)? else {
         return Ok(None);
     };
-    let notes = opened
-        .notes()?
+    let Some(page) = opened.review_page()? else {
+        return Ok(None);
+    };
+    let write = page.access == Access::Write;
+    let notes = page
+        .notes
         .into_iter()
         .map(|view| NoteRow {
             title: view.note.title.clone(),
@@ -85,11 +94,11 @@ pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNot
             },
         })
         .collect();
-    let mut review = Vec::new();
-    for op in opened.review()? {
-        let shown = opened.note(&op.note_id)?.map(|view| view.note.revision);
-        review.push(review_row(&op, shown));
-    }
+    let review = page
+        .review
+        .iter()
+        .map(|reviewed| review_row(&reviewed.op, reviewed.current.as_ref(), write))
+        .collect();
     Ok(Some(ProjectNotes {
         name,
         cache,
@@ -98,8 +107,10 @@ pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNot
     }))
 }
 
-/// How an edit in review reads, and which choices it has. `shown` is the note's live revision, None when it is gone.
-pub(super) fn review_row(op: &Op, shown: Option<i64>) -> ReviewRow {
+/// How an edit in review reads, and which choices it has. `current` is Gateway's version of the note, None when it is
+/// gone. Without write access only Discard is offered: Gateway would refuse the rest.
+pub(super) fn review_row(op: &Op, current: Option<&ProjectNote>, write: bool) -> ReviewRow {
+    let shown = current.map(|note| note.revision);
     let deleted = matches!(op.state, OpState::Conflict { deleted: true, .. });
     let why = match (&op.state, op.kind) {
         (OpState::Conflict { deleted: true, .. }, _) => "Deleted elsewhere since this edit.",
@@ -119,9 +130,11 @@ pub(super) fn review_row(op: &Op, shown: Option<i64>) -> ReviewRow {
             .unwrap_or_else(|| "Delete a note".into()),
         why,
         shown,
+        draft: op.draft.as_ref().map(|draft| draft.body.clone()),
+        current: current.map(|note| note.body.clone()),
         // A delete of a note that is gone has nothing to keep; a draft whose note is gone saves as a new note.
-        keep: shown.is_some() && !deleted,
-        save_as_new: has_text && (shown.is_none() || deleted),
+        keep: write && shown.is_some() && !deleted,
+        save_as_new: write && has_text && (shown.is_none() || deleted),
     }
 }
 
@@ -149,6 +162,34 @@ pub(super) fn settle(cache: &std::path::Path, op_id: &str, shown: Option<i64>, c
 }
 
 impl SharedMemory {
+    /// Read the synced projects again each time one's memory changes state, so an open page drops a project's notes
+    /// once its read access goes.
+    pub(super) fn watch_project_memory(cx: &mut Context<Self>) -> Task<()> {
+        let seen = nexus_workbench::project_memory_launch::changes();
+        cx.spawn(async move |this, cx| {
+            let mut seen = seen;
+            loop {
+                let wait = crate::services::wakeups::pace(std::time::Duration::from_secs(2), cx);
+                cx.background_executor().timer(wait).await;
+                let now = nexus_workbench::project_memory_launch::changes();
+                if now == seen {
+                    continue;
+                }
+                seen = now;
+                let read = cx.background_executor().spawn(async { read() }).await;
+                if this
+                    .update(cx, |this, cx| {
+                        this.snapshot.project_memory = read;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+    }
+
     fn settle_review(&mut self, cache: PathBuf, row: &ReviewRow, choice: Settle, cx: &mut Context<Self>) {
         let (op_id, shown) = (row.op_id.clone(), row.shown);
         self.operate(move |_, _| settle(&cache, &op_id, shown, choice).map(Some), cx);
@@ -180,7 +221,18 @@ impl SharedMemory {
                         actions.child(choice("Save as new", "new", Settle::SaveAsNew, cx))
                     })
                     .child(choice("Discard", "discard", Settle::Discard, cx));
-                Some(ui::setting_row(row.title.clone(), row.why, actions, palette).into_any_element())
+                let texts = [("Your edit", &row.draft), ("The note now", &row.current)]
+                    .into_iter()
+                    .filter_map(|(label, text)| {
+                        text.as_ref()
+                            .map(|text| ui::footnote(format!("{label}: {text}"), palette))
+                    });
+                Some(
+                    v_flex()
+                        .child(ui::setting_row(row.title.clone(), row.why, actions, palette))
+                        .children(texts)
+                        .into_any_element(),
+                )
             });
             let notes = project.notes.iter().map(|note| {
                 let detail = match note.state {
