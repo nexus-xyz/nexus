@@ -195,6 +195,8 @@ pub(crate) struct FakeCache {
     pub access: Option<bool>,
     /// The memory generation observed last.
     pub generation: Option<u64>,
+    /// How many purges fail before one succeeds.
+    pub purges_failing: usize,
 }
 
 fn stale() -> std::io::Error {
@@ -327,6 +329,10 @@ impl Cache for FakeCache {
     }
 
     fn purge_notes(&mut self) -> std::io::Result<()> {
+        if self.purges_failing > 0 {
+            self.purges_failing -= 1;
+            return Err(std::io::Error::other("the disk refused"));
+        }
         self.drop_notes();
         Ok(())
     }

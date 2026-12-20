@@ -249,7 +249,9 @@ async fn a_write_sent_to_gateway_is_never_sent_on_todays_path_after_memory_goes_
         .ok()
         .and_then(|id| id.get_timestamp())
         .map_or(0, |stamp| stamp.to_unix().0);
-    FakeGateway::script(&gateway.state, [on(1)]);
+    // The state route is asked once, then again before each write once memory is off.
+    let off = || ok(json!({ "projectId": "prj_1", "enabled": false }));
+    FakeGateway::script(&gateway.state, [on(1), off(), off(), off(), off()]);
     FakeGateway::script(&gateway.snapshot, [snapshot(json!([]))]);
     FakeGateway::script(
         &gateway.changes,
@@ -266,7 +268,153 @@ async fn a_write_sent_to_gateway_is_never_sent_on_todays_path_after_memory_goes_
     // Another session's retry of it is refused, not sent on today's path either.
     let other = memory.call("t2", "remember", &arguments, now).await;
     assert_eq!(text(&other)["message"], answers::NOT_THIS_SESSION);
+    // Nor is another change under its operationId: its text went with the purge, so it can't be compared, and it is
+    // answered from the record.
+    let mut changed = arguments.clone();
+    changed["text"] = json!("other words");
+    let changed = memory.call("t1", "remember", &changed, now).await;
+    assert_eq!(text(&changed)["message"], answers::UNKNOWN_NOW);
     // A new change takes today's path.
     let new = json!({ "text": "y", "operationId": uuid::Uuid::now_v7().to_string() });
     assert_eq!(memory.call("t1", "remember", &new, now).await, Handled::Legacy);
+}
+
+fn operation() -> (Value, u64) {
+    let operation = uuid::Uuid::now_v7().to_string();
+    let now = uuid::Uuid::parse_str(&operation)
+        .ok()
+        .and_then(|id| id.get_timestamp())
+        .map_or(0, |stamp| stamp.to_unix().0);
+    (json!({ "text": "x", "operationId": operation }), now)
+}
+
+#[tokio::test]
+async fn without_its_records_on_disk_no_write_goes_anywhere_and_an_expired_retry_is_refused() {
+    let gateway = Arc::new(FakeGateway::default());
+    let memory = ProjectMemory::with(
+        "prj_1",
+        Box::new(gateway.clone()),
+        Box::new(Arc::new(Mutex::new(FakeCache::default()))),
+        Operations::in_memory().expect("open"),
+        false,
+    );
+    let (arguments, now) = operation();
+    let answer = text(&memory.call("t1", "remember", &arguments, now).await);
+    assert_eq!(answer["message"], answers::NOT_RECORDED);
+    assert_eq!((gateway.called("state"), gateway.called("write")), (0, 0));
+
+    // On today's path, an operationId older than the records are kept is refused, not taken for a new change.
+    let (memory, gateway, _) = self::memory();
+    FakeGateway::script(&gateway.state, [ok(json!({ "projectId": "prj_1", "enabled": false }))]);
+    let (arguments, now) = operation();
+    let later = now + crate::project_memory::request::RETRY_DAYS * 86_400 + 1;
+    assert_ne!(memory.call("t1", "remember", &arguments, later).await, Handled::Legacy);
+}
+
+#[tokio::test]
+async fn todays_path_is_confirmed_by_the_state_route_before_each_write_and_after_a_missing_route() {
+    // Memory was off, then turned on: the next write asks again and goes to Gateway.
+    let (memory, gateway, _) = memory();
+    FakeGateway::script(
+        &gateway.state,
+        [ok(json!({ "projectId": "prj_1", "enabled": false })), on(1)],
+    );
+    FakeGateway::script(&gateway.snapshot, [snapshot(json!([]))]);
+    FakeGateway::script(&gateway.changes, [changes(json!([]), "c1")]);
+    let (first, now) = operation();
+    assert_eq!(memory.call("t1", "remember", &first, now).await, Handled::Legacy);
+    let (second, now) = operation();
+    assert_ne!(memory.call("t1", "remember", &second, now).await, Handled::Legacy);
+    assert_eq!((gateway.called("state"), gateway.called("write")), (2, 1));
+
+    // A pull meets a missing route (a proxy's, perhaps): today's path waits for the state route, which says on.
+    let (memory, gateway, _) = memory_with_recall().await;
+    FakeGateway::script(&gateway.state, [on(1)]);
+    let handled = memory.call("t1", "recall", &json!({}), 0).await;
+    assert_eq!(text(&handled)["retryable"], true);
+    assert_eq!(gateway.called("state"), 2);
+}
+
+/// A machine that recalled once, whose next pull meets a missing route.
+async fn memory_with_recall() -> (ProjectMemory, Arc<FakeGateway>, SharedCache) {
+    let (memory, gateway, cache) = memory();
+    FakeGateway::script(&gateway.state, [on(1)]);
+    FakeGateway::script(&gateway.snapshot, [snapshot(json!([]))]);
+    FakeGateway::script(&gateway.changes, [changes(json!([]), "c1"), error(404, "not_found")]);
+    memory.call("t1", "recall", &json!({}), 0).await;
+    (memory, gateway, cache)
+}
+
+#[tokio::test]
+async fn a_purge_that_failed_finishes_before_the_next_call_is_served() {
+    let (memory, gateway, cache) = memory();
+    cache.lock().expect("cache").purges_failing = 1;
+    let denied = ok(json!({ "projectId": "prj_1", "enabled": true, "generation": 1, "access": { "read": false } }));
+    FakeGateway::script(&gateway.state, [denied, on(1)]);
+    FakeGateway::script(&gateway.snapshot, [snapshot(json!([note("note_aaaa", 1, "A", "a")]))]);
+    FakeGateway::script(&gateway.changes, [changes(json!([]), "c1")]);
+
+    // Access went, and the notes did not leave: neither refused as denied for good nor sent to today's path.
+    let first = text(&memory.call("t1", "recall", &json!({}), 0).await);
+    assert_eq!(first["retryable"], true);
+    // Access is back. The purge finishes first, then the state route is asked again.
+    let second = text(&memory.call("t1", "recall", &json!({}), 0).await);
+    assert_eq!(ids(&second), ["note_aaaa"]);
+    assert_eq!(cache.lock().expect("cache").purges_failing, 0);
+    assert_eq!(gateway.called("state"), 2);
+}
+
+#[tokio::test]
+async fn a_retry_that_finds_access_gone_does_not_say_its_first_send_failed() {
+    let (memory, gateway, _) = memory();
+    FakeGateway::script(&gateway.state, [on(1)]);
+    FakeGateway::script(&gateway.snapshot, [snapshot(json!([]))]);
+    FakeGateway::script(
+        &gateway.changes,
+        [changes(json!([]), "c1"), error(403, "memory_read_forbidden")],
+    );
+    FakeGateway::script(&gateway.write, [Err("connection reset".into())]);
+    let (arguments, now) = operation();
+    text(&memory.call("t1", "remember", &arguments, now).await);
+    let retry = text(&memory.call("t1", "remember", &arguments, now).await);
+    assert_eq!(retry["message"], answers::DENIED_UNKNOWN);
+}
+
+#[test]
+fn a_call_out_of_time_keeps_an_answer_gateway_already_gave() {
+    let operations = Operations::in_memory().expect("open");
+    let (arguments, now) = operation();
+    let id = arguments["operationId"].as_str().expect("id");
+    let request = crate::project_memory::request::derive("remember", &arguments, "prj_1", 1, None).expect("a create");
+    operations.begin(id, "t1", &arguments, &request, now).expect("recorded");
+    let saved = answers::done(json!({ "message": answers::SAVED }), "prj_1");
+    operations.settle(id, Stage::Confirmed, &saved).expect("settled");
+    assert_eq!(not_reached(&operations, "prj_1", &arguments), saved);
+}
+
+#[test]
+fn todays_path_answers_from_a_record_only_for_the_same_change() {
+    let operations = Operations::in_memory().expect("open");
+    let (arguments, now) = operation();
+    let id = arguments["operationId"].as_str().expect("id");
+    let request = crate::project_memory::request::derive("remember", &arguments, "prj_1", 1, None).expect("a create");
+    operations.begin(id, "t1", &arguments, &request, now).expect("recorded");
+    let saved = answers::done(json!({ "message": answers::SAVED }), "prj_1");
+    operations.settle(id, Stage::Confirmed, &saved).expect("settled");
+
+    assert_eq!(
+        recorded(&operations, "prj_1", "t1", "remember", &arguments, now),
+        Handled::Answer(saved)
+    );
+    let mut changed = arguments.clone();
+    changed["text"] = json!("other words");
+    let Handled::Answer(other) = recorded(&operations, "prj_1", "t1", "remember", &changed, now) else {
+        panic!("answered");
+    };
+    let other: Value = serde_json::from_str(other["content"][0]["text"].as_str().expect("text")).expect("json");
+    assert_eq!(other["message"], answers::OTHER_CHANGE);
+    let Handled::Answer(forget) = recorded(&operations, "prj_1", "t1", "forget", &arguments, now) else {
+        panic!("answered");
+    };
+    assert_eq!(forget["isError"], true);
 }

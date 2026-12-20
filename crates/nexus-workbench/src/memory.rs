@@ -157,19 +157,24 @@ fn written(reply: Result<String, String>, arguments: &Value) -> Value {
     tool_result(&json!({"message": format!("The note was not saved: {error}")}), true)
 }
 
-/// The tool result in the host's reply to a relayed `recall`. None: the host declined it (a JSON-RPC error: it keeps no
-/// copy, or does not know the session), so the session reads its copy itself. No reply, or one that does not read, is a
+/// The tool result in the host's reply to a relayed `recall`. None: the host keeps no copy ([`NO_COPY_CODE`]), so the
+/// session reads its copy itself. Any other error, no reply, or one that does not read, is a
 /// retryable error: in a project with shared memory the copy holds other notes, so it never stands in for the host.
 fn read(reply: Result<String, String>) -> Option<Value> {
     match parsed(reply) {
         Ok(reply) if reply["result"].is_object() => Some(reply["result"].clone()),
-        Ok(reply) if reply["error"].is_object() => None,
+        // Only the host's own "no copy here" (an older host, or one outside a synced project) hands recall to the copy.
+        // Any other error, such as a grant it refused, is no reason to read notes the session may not be meant to see.
+        Ok(reply) if reply["error"]["code"] == NO_COPY_CODE => None,
         _ => Some(tool_result(
             &json!({"message": RECALL_UNREACHED, "retryable": true}),
             true,
         )),
     }
 }
+
+/// The JSON-RPC error code a host answers a relayed `recall` with when it keeps no copy of the notes.
+pub const NO_COPY_CODE: i64 = -32601;
 
 /// What `recall` answers when the machine's host did not.
 const RECALL_UNREACHED: &str = "Could not reach this machine's host to recall the notes. Try again in a moment.";

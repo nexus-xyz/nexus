@@ -313,7 +313,7 @@ impl AppRelay {
             return match self.memory.get() {
                 Some(queue) => queue.recall(&grant.thread, message),
                 None => json!({"jsonrpc": "2.0", "id": message["id"],
-                               "error": {"code": -32601, "message": "this host keeps no copy of the notes"}}),
+                               "error": {"code": nexus_workbench::memory::NO_COPY_CODE, "message": "this host keeps no copy of the notes"}}),
             };
         }
         if memory

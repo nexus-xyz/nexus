@@ -52,7 +52,7 @@ pub(crate) async fn write(
         if record.thread != call.thread {
             return Ok(answer(failed(answers::NOT_THIS_SESSION, project, json!({}))));
         }
-        if !same_change(&record, call) {
+        if !same_change(&record, call.tool, call.arguments) {
             return Ok(answer(failed(answers::OTHER_CHANGE, project, json!({}))));
         }
         if record.stage == Stage::Void {
@@ -114,16 +114,13 @@ fn answer(value: Value) -> Wrote {
 
 /// A retry names the change its operation recorded: the same tool and the same arguments. A record whose text went
 /// cannot be compared; its answer then says only that the change is gone.
-fn same_change(record: &Operation, call: &Call<'_>) -> bool {
-    let tool = record
+pub(crate) fn same_change(record: &Operation, tool: &str, arguments: &Value) -> bool {
+    let same_tool = record
         .request
         .as_ref()
-        .is_none_or(|request| request::method_of(call.tool) == Some(request.method.as_str()));
-    let arguments = record
-        .arguments
-        .as_ref()
-        .is_none_or(|arguments| arguments == call.arguments);
-    tool && arguments
+        .is_none_or(|request| request::method_of(tool) == Some(request.method.as_str()));
+    let same_arguments = record.arguments.as_ref().is_none_or(|recorded| recorded == arguments);
+    same_tool && same_arguments
 }
 
 /// A pull before a write. `Ok(Err(Some(..)))`: the project moved; `Ok(Err(None))`: no answer. Every older record is
@@ -232,7 +229,9 @@ async fn send(
             operations.void_before(newer)?;
             // The old generation's notes leave the cache now; the caller's next pull reads the new ones.
             cache.observe_generation(newer)?;
-            Ok(answer(failed(answers::RESET, project, json!({}))))
+            // A retry's first send may have committed before the reset; a first send was refused.
+            let message = if retry { answers::VOID } else { answers::RESET };
+            Ok(answer(failed(message, project, json!({}))))
         }
         Refusal::WriteForbidden => settled(answers::READ_ONLY),
         Refusal::Archived => settled(answers::ARCHIVED),

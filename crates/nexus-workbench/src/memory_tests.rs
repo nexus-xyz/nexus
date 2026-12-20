@@ -84,11 +84,17 @@ fn recall_goes_to_the_host_and_reads_the_copy_when_the_host_has_no_answer() {
     let local = call(&tools, "recall", json!({}));
     assert!(text(&local).contains("From the copy"), "{local}");
 
-    // No answer: a retryable error, never the copy, which may hold other notes than the project's.
-    *host_answer.lock().expect("answer") = Err("closed".into());
-    let unreached = call(&tools, "recall", json!({}));
-    assert_eq!(unreached["isError"], true);
-    assert!(!text(&unreached).contains("From the copy"), "{unreached}");
+    // No answer, or any other refusal (a grant the host does not accept): a retryable error, never the copy, which
+    // may hold other notes than the project's.
+    for answer in [
+        Err("closed".to_string()),
+        Ok(json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "grant expired"}}).to_string()),
+    ] {
+        *host_answer.lock().expect("answer") = answer;
+        let unreached = call(&tools, "recall", json!({}));
+        assert_eq!(unreached["isError"], true);
+        assert!(!text(&unreached).contains("From the copy"), "{unreached}");
+    }
 
     // A write leaves with an operation id.
     *host_answer.lock().expect("answer") =

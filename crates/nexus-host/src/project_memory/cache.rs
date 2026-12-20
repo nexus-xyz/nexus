@@ -77,6 +77,46 @@ impl Cache for ProjectCache {
     }
 }
 
+/// The cache when its file does not open: every use fails, so a synced project's calls answer "try again".
+pub(crate) struct Unavailable;
+
+impl Unavailable {
+    fn error<T>() -> io::Result<T> {
+        Err(io::Error::other("the project cache did not open"))
+    }
+}
+
+impl Cache for Unavailable {
+    fn fence(&self) -> io::Result<i64> {
+        Self::error()
+    }
+    fn cursor(&self) -> io::Result<Option<String>> {
+        Self::error()
+    }
+    fn notes(&self) -> io::Result<Vec<Note>> {
+        Self::error()
+    }
+    fn apply_snapshot_then_changes(&mut self, _: i64, _: &[Note], _: &[Change], _: &str) -> io::Result<()> {
+        Self::error()
+    }
+    fn apply_changes(&mut self, _: i64, _: &str, _: &[Change], _: &str) -> io::Result<()> {
+        Self::error()
+    }
+    fn observe_generation(&mut self, _: u64) -> io::Result<()> {
+        Self::error()
+    }
+    fn allow(&mut self, _: i64, _: bool) -> io::Result<()> {
+        Self::error()
+    }
+    fn reset(&mut self) -> io::Result<()> {
+        Self::error()
+    }
+    // Nothing is held: nothing is left to purge.
+    fn purge_notes(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

@@ -14,8 +14,10 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::answers::{self, failed, unconfirmed};
+use super::cache::Unavailable;
 use super::operations::{Operations, Stage};
 use super::ports::{Cache, Gateway};
+use super::request;
 use super::route::{self, State};
 use super::sync::{self, Failed};
 use super::write::{self, Call, Wrote};
@@ -37,6 +39,10 @@ pub(crate) enum Handled {
 struct Held {
     cache: Box<dyn Cache>,
     operations: Operations,
+    /// The records are on disk. Without them no write goes anywhere: a retry could not be told from a new change.
+    durable: bool,
+    /// A purge or a void failed: it finishes before the next call is served.
+    dirty: bool,
     known: Option<(State, Instant)>,
 }
 
@@ -47,13 +53,26 @@ pub(crate) struct ProjectMemory {
 }
 
 impl ProjectMemory {
+    #[cfg(test)]
     pub(crate) fn new(project: &str, gateway: Box<dyn Gateway>, cache: Box<dyn Cache>, operations: Operations) -> Self {
+        Self::with(project, gateway, cache, operations, true)
+    }
+
+    fn with(
+        project: &str,
+        gateway: Box<dyn Gateway>,
+        cache: Box<dyn Cache>,
+        operations: Operations,
+        durable: bool,
+    ) -> Self {
         Self {
             project: project.into(),
             gateway,
             held: Mutex::new(Held {
                 cache,
                 operations,
+                durable,
+                dirty: false,
                 known: None,
             }),
         }
@@ -61,8 +80,8 @@ impl ProjectMemory {
 
     /// The machine's project memory, in `dir/project-memory/`: the shared cache and the operation records.
     ///
-    /// A file that does not open never sends the project's calls to today's path: the cache then refuses every use,
-    /// so a synced project's calls answer "try again", and the records last only while the host runs.
+    /// A file that does not open never sends the project's calls to today's path. Without the cache, a synced
+    /// project's calls answer "try again". Without the records, every write does, on either path.
     pub(crate) fn open(dir: &Path, project: &str, gateway: Box<dyn Gateway>) -> io::Result<Self> {
         use nexus_agent_memory::project::ProjectCache;
         let root = dir.join("project-memory");
@@ -73,12 +92,15 @@ impl ProjectMemory {
                 Box::new(Unavailable)
             }
         };
-        let operations = Operations::open(&root.join("operations.sqlite")).or_else(|error| {
-            eprintln!("project memory: {project}: the operation records did not open: {error}");
-            Operations::in_memory()
-        });
-        let operations = operations.map_err(|error| io::Error::other(error.to_string()))?;
-        Ok(Self::new(project, gateway, cache, operations))
+        let (operations, durable) = match Operations::open(&root.join("operations.sqlite")) {
+            Ok(operations) => (operations, true),
+            Err(error) => {
+                eprintln!("project memory: {project}: the operation records did not open: {error}");
+                let operations = Operations::in_memory().map_err(|error| io::Error::other(error.to_string()))?;
+                (operations, false)
+            }
+        };
+        Ok(Self::with(project, gateway, cache, operations, durable))
     }
 
     /// A session's memory call `tool` with `arguments`, from session `thread`.
@@ -98,19 +120,26 @@ impl ProjectMemory {
         let mut held = self.held.lock().await;
         let held = &mut *held;
         let project = self.project.as_str();
-        match self.state(held).await {
+        let write = tool != "recall";
+        if write && !held.durable {
+            return Handled::Answer(failed(answers::NOT_RECORDED, project, json!({ "retryable": true })));
+        }
+        if !self.clean(held) {
+            return Handled::Answer(not_reached(&held.operations, project, arguments));
+        }
+        match self.state(held, write).await {
             State::Synced => {}
-            legacy if legacy.legacy() => return recorded(&held.operations, project, thread, arguments),
-            State::Denied => return Handled::Answer(failed(answers::DENIED, project, json!({}))),
+            legacy if legacy.legacy() => return recorded(&held.operations, project, thread, tool, arguments, now_secs),
+            State::Denied => return Handled::Answer(denied(&held.operations, project, arguments)),
             _ => return Handled::Answer(not_reached(&held.operations, project, arguments)),
         }
-        if tool == "recall" {
+        if !write {
             return match sync::pull(self.gateway.as_ref(), project, held.cache.as_mut(), &held.operations).await {
-                Ok(generation) => {
-                    let _ = held.operations.void_before(generation);
+                Ok(generation) if self.void(held, generation) => {
                     Handled::Answer(recall(held.cache.as_ref(), arguments, project, generation))
                 }
-                Err(Failed::Moved(moved)) => self.moved(held, moved, thread, arguments),
+                Ok(_) => Handled::Answer(not_reached(&held.operations, project, arguments)),
+                Err(Failed::Moved(moved)) => self.moved(held, moved, thread, tool, arguments, now_secs).await,
                 Err(failure) => {
                     eprintln!("project memory: {project}: a pull failed: {}", why(&failure));
                     Handled::Answer(not_reached(&held.operations, project, arguments))
@@ -135,7 +164,7 @@ impl ProjectMemory {
                 }
                 Handled::Answer(answer)
             }
-            Ok(Wrote::Moved(moved)) => self.moved(held, moved, thread, arguments),
+            Ok(Wrote::Moved(moved)) => self.moved(held, moved, thread, tool, arguments, now_secs).await,
             Err(failure) => {
                 eprintln!("project memory: {project}: a write failed here: {}", why(&failure));
                 Handled::Answer(not_reached(&held.operations, project, arguments))
@@ -149,13 +178,13 @@ impl ProjectMemory {
         let mut held = self.held.lock().await;
         let held = &mut *held;
         let _ = held.operations.prune(now_secs);
-        if self.state(held).await != State::Synced {
+        if !self.clean(held) || self.state(held, false).await != State::Synced {
             return;
         }
         let project = self.project.as_str();
         match sync::pull(self.gateway.as_ref(), project, held.cache.as_mut(), &held.operations).await {
             Ok(generation) => {
-                let _ = held.operations.void_before(generation);
+                self.void(held, generation);
             }
             Err(Failed::Moved(moved)) => {
                 self.settle(held, moved);
@@ -164,54 +193,44 @@ impl ProjectMemory {
         }
     }
 
-    /// The project's state: the one known, or the state route's answer.
-    async fn state(&self, held: &mut Held) -> State {
+    /// Finishes a cleanup that failed before: every recorded text and every cached note go, and the state route is
+    /// asked again, since the cache no longer knows this machine may read. False while it still fails.
+    fn clean(&self, held: &mut Held) -> bool {
+        if !held.dirty {
+            return true;
+        }
+        if purge(held).is_err() {
+            return false;
+        }
+        held.dirty = false;
+        held.known = None;
+        true
+    }
+
+    /// Every record older than `generation` is void and keeps no text. False, with the cleanup left for the next call,
+    /// when that fails.
+    fn void(&self, held: &mut Held, generation: u64) -> bool {
+        match held.operations.void_before(generation) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("project memory: {}: old records did not clear: {error}", self.project);
+                held.dirty = true;
+                false
+            }
+        }
+    }
+
+    /// The project's state: the one known, or the state route's answer. A write never relies on a known today's path:
+    /// the project's memory may have been turned on since, so the state route is asked again.
+    async fn state(&self, held: &mut Held, write: bool) -> State {
         if let Some((state, at)) = held.known
-            && (state == State::Synced || at.elapsed() < RECHECK)
+            && (state == State::Synced || (at.elapsed() < RECHECK && !(write && state.legacy())))
         {
             return state;
         }
         let state = match self.gateway.state(&self.project).await {
             Ok(reply) => match route::state(reply.status, reply.code()) {
-                State::Synced => {
-                    let memory = read_state(&reply.body);
-                    // The parser fills what it cannot read with defaults: only Gateway's own words decide the path.
-                    let enabled = reply.body["enabled"].as_bool();
-                    let read = reply.body["access"]["read"].as_bool();
-                    let readable = match enabled {
-                        Some(true) => read.is_some() && reply.body["generation"].is_u64(),
-                        Some(false) => true,
-                        None => false,
-                    };
-                    if !readable {
-                        eprintln!("project memory: {}: the state Gateway sent did not read", self.project);
-                        State::Unknown
-                    } else if enabled == Some(false) {
-                        State::Off
-                    } else if read == Some(false) {
-                        State::Denied
-                    } else {
-                        // The cache learns the generation first (a purge since drops its notes), then shows nothing
-                        // until it knows this machine may read.
-                        let generation = u64::try_from(memory.generation).unwrap_or_default();
-                        let _ = held.operations.void_before(generation);
-                        let allowed = held
-                            .cache
-                            .observe_generation(generation)
-                            .and_then(|()| held.cache.fence())
-                            .and_then(|fence| held.cache.allow(fence, memory.access.write));
-                        match allowed {
-                            Ok(()) => State::Synced,
-                            Err(error) => {
-                                eprintln!(
-                                    "project memory: {}: the cache did not take access: {error}",
-                                    self.project
-                                );
-                                State::Unknown
-                            }
-                        }
-                    }
-                }
+                State::Synced => self.synced(held, &reply.body),
                 other => other,
             },
             Err(_) => State::Unknown,
@@ -219,24 +238,57 @@ impl ProjectMemory {
         self.settle(held, state)
     }
 
+    /// The state route's body, read strictly: only Gateway's own words decide the path.
+    fn synced(&self, held: &mut Held, body: &Value) -> State {
+        let enabled = body["enabled"].as_bool();
+        let read = body["access"]["read"].as_bool();
+        let generation = body["generation"].as_u64();
+        match (enabled, read, generation) {
+            (Some(false), ..) => State::Off,
+            (Some(true), Some(false), Some(_)) => State::Denied,
+            (Some(true), Some(true), Some(generation)) => {
+                // The cache learns the generation first (a purge since drops its notes), then shows nothing until it
+                // knows this machine may read.
+                if !self.void(held, generation) {
+                    return State::Unknown;
+                }
+                let write = read_state(body).access.write;
+                let allowed = held
+                    .cache
+                    .observe_generation(generation)
+                    .and_then(|()| held.cache.fence())
+                    .and_then(|fence| held.cache.allow(fence, write));
+                match allowed {
+                    Ok(()) => State::Synced,
+                    Err(error) => {
+                        eprintln!(
+                            "project memory: {}: the cache did not take access: {error}",
+                            self.project
+                        );
+                        State::Unknown
+                    }
+                }
+            }
+            _ => {
+                eprintln!("project memory: {}: the state Gateway sent did not read", self.project);
+                State::Unknown
+            }
+        }
+    }
+
     /// Takes `state` as known, and answers the state that stands. Off and Denied take the project's notes off the
-    /// machine first; if that fails, the state stays unknown, so no call takes today's path and the next one purges
-    /// again.
+    /// machine first. If that fails the state stays unknown, so no call takes today's path, and the cleanup finishes
+    /// before the next call is served.
     fn settle(&self, held: &mut Held, state: State) -> State {
         let state = if state.purges() {
-            // The records' text first: a crash in between leaves less text, never more.
-            let purged = held
-                .operations
-                .purge_text()
-                .map_err(|error| error.to_string())
-                .and_then(|()| held.cache.purge_notes().map_err(|error| error.to_string()));
-            match purged {
+            match purge(held) {
                 Ok(()) => state,
                 Err(error) => {
                     eprintln!(
                         "project memory: {}: the notes did not leave the machine: {error}",
                         self.project
                     );
+                    held.dirty = true;
                     State::Unknown
                 }
             }
@@ -250,65 +302,35 @@ impl ProjectMemory {
         state
     }
 
-    fn moved(&self, held: &mut Held, moved: State, thread: &str, arguments: &Value) -> Handled {
-        match self.settle(held, moved) {
-            State::Absent | State::Off => recorded(&held.operations, &self.project, thread, arguments),
-            State::Denied => Handled::Answer(failed(answers::DENIED, &self.project, json!({}))),
-            State::Synced | State::Unknown => Handled::Answer(not_reached(&held.operations, &self.project, arguments)),
+    /// A pull or a write found the project moved. Today's path is taken only once the state route itself says so: a
+    /// missing route on a pull may be a proxy's.
+    async fn moved(
+        &self,
+        held: &mut Held,
+        moved: State,
+        thread: &str,
+        tool: &str,
+        arguments: &Value,
+        now_secs: u64,
+    ) -> Handled {
+        let mut standing = self.settle(held, moved);
+        if standing.legacy() {
+            held.known = None;
+            standing = self.state(held, true).await;
+        }
+        let project = self.project.as_str();
+        match standing {
+            legacy if legacy.legacy() => recorded(&held.operations, project, thread, tool, arguments, now_secs),
+            State::Denied => Handled::Answer(denied(&held.operations, project, arguments)),
+            _ => Handled::Answer(not_reached(&held.operations, project, arguments)),
         }
     }
 }
 
-/// The cache when its file does not open: every use fails, so a synced project's calls answer "try again".
-struct Unavailable;
-
-impl Unavailable {
-    fn error<T>() -> io::Result<T> {
-        Err(io::Error::other("the project cache did not open"))
-    }
-}
-
-impl Cache for Unavailable {
-    fn fence(&self) -> io::Result<i64> {
-        Self::error()
-    }
-    fn cursor(&self) -> io::Result<Option<String>> {
-        Self::error()
-    }
-    fn notes(&self) -> io::Result<Vec<nexus_client::project_memory::Note>> {
-        Self::error()
-    }
-    fn apply_snapshot_then_changes(
-        &mut self,
-        _: i64,
-        _: &[nexus_client::project_memory::Note],
-        _: &[nexus_client::project_memory::Change],
-        _: &str,
-    ) -> io::Result<()> {
-        Self::error()
-    }
-    fn apply_changes(
-        &mut self,
-        _: i64,
-        _: &str,
-        _: &[nexus_client::project_memory::Change],
-        _: &str,
-    ) -> io::Result<()> {
-        Self::error()
-    }
-    fn observe_generation(&mut self, _: u64) -> io::Result<()> {
-        Self::error()
-    }
-    fn allow(&mut self, _: i64, _: bool) -> io::Result<()> {
-        Self::error()
-    }
-    fn reset(&mut self) -> io::Result<()> {
-        Self::error()
-    }
-    // Nothing is held: nothing is left to purge.
-    fn purge_notes(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+/// Every recorded text first, then the cached notes: a crash in between leaves less text, never more.
+fn purge(held: &mut Held) -> Result<(), String> {
+    held.operations.purge_text().map_err(|error| error.to_string())?;
+    held.cache.purge_notes().map_err(|error| error.to_string())
 }
 
 /// `recall` on the cache as the pull left it.
@@ -326,11 +348,23 @@ fn recall(cache: &dyn Cache, arguments: &Value, project: &str, generation: u64) 
 }
 
 /// On today's path, a write this host already sent to Gateway is never sent there too: it answers from its record. A
-/// record it cannot read sends nothing either way.
-fn recorded(operations: &Operations, project: &str, thread: &str, arguments: &Value) -> Handled {
+/// record it cannot read, one too old to have been kept, or one of another change sends nothing either way.
+fn recorded(
+    operations: &Operations,
+    project: &str,
+    thread: &str,
+    tool: &str,
+    arguments: &Value,
+    now_secs: u64,
+) -> Handled {
     let Some(operation) = arguments[nexus_workbench::memory::OPERATION_ID].as_str() else {
         return Handled::Legacy;
     };
+    if tool != "recall"
+        && let Err(message) = request::fresh(operation, now_secs)
+    {
+        return Handled::Answer(failed(&message, project, json!({})));
+    }
     let record = match operations.get(operation) {
         Ok(Some(record)) => record,
         Ok(None) => return Handled::Legacy,
@@ -342,6 +376,9 @@ fn recorded(operations: &Operations, project: &str, thread: &str, arguments: &Va
     if record.thread != thread {
         return Handled::Answer(failed(answers::NOT_THIS_SESSION, project, json!({})));
     }
+    if !write::same_change(&record, tool, arguments) {
+        return Handled::Answer(failed(answers::OTHER_CHANGE, project, json!({})));
+    }
     Handled::Answer(match (record.stage, record.answer) {
         (Stage::Confirmed | Stage::Refused, Some(answer)) => answer,
         (Stage::Void, _) => failed(answers::VOID, project, json!({})),
@@ -349,22 +386,35 @@ fn recorded(operations: &Operations, project: &str, thread: &str, arguments: &Va
     })
 }
 
-/// No answer settled the call. A write already sent may have committed, so a retry with its `operationId` is safe;
-/// anything else was not sent, and a new call is a new change.
+/// No answer settled the call. A write Gateway settled keeps its answer; one sent and not settled may have committed,
+/// so a retry with its `operationId` is safe; anything else was not sent, and a new call is a new change.
 fn not_reached(operations: &Operations, project: &str, arguments: &Value) -> Value {
-    let pending = arguments[nexus_workbench::memory::OPERATION_ID]
+    let record = arguments[nexus_workbench::memory::OPERATION_ID]
         .as_str()
-        .filter(|operation| {
-            operations
-                .get(operation)
-                .ok()
-                .flatten()
-                .is_some_and(|record| record.stage == Stage::Pending)
-        });
-    match pending {
-        Some(operation) => unconfirmed(operation, project),
+        .and_then(|operation| operations.get(operation).ok().flatten());
+    match record {
+        Some(record) => match (record.stage, record.answer) {
+            (Stage::Confirmed | Stage::Refused, Some(answer)) => answer,
+            (Stage::Pending, _) => unconfirmed(&record.id, project),
+            (Stage::Void, _) => failed(answers::VOID, project, json!({})),
+            _ => failed(answers::UNCHECKED, project, json!({ "retryable": true })),
+        },
         None => failed(answers::UNREACHABLE, project, json!({ "retryable": true })),
     }
+}
+
+/// This machine may no longer read the project's memory. A write sent before may still have committed.
+fn denied(operations: &Operations, project: &str, arguments: &Value) -> Value {
+    let pending = arguments[nexus_workbench::memory::OPERATION_ID]
+        .as_str()
+        .and_then(|operation| operations.get(operation).ok().flatten())
+        .is_some_and(|record| record.stage == Stage::Pending);
+    let message = if pending {
+        answers::DENIED_UNKNOWN
+    } else {
+        answers::DENIED
+    };
+    failed(message, project, json!({}))
 }
 
 /// Out of time while another call holds the project. A write with an `operationId` may have been sent; its retry with
