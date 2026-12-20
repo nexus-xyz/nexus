@@ -215,3 +215,17 @@ fn the_queue_survives_a_restart_is_private_and_is_bounded() {
     assert_eq!(queue.push(note("n")), Err(tools::QUEUE_FULL.into()));
     assert_eq!(queue.changes().expect("read").len(), QUEUE_CHANGES);
 }
+
+/// The folder sync really opens the folder: a sync that did nothing would pass every other test.
+#[cfg(unix)]
+#[test]
+fn the_queue_syncs_the_folder_that_holds_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let path = tmp.path().join("memory-queue.json");
+    sync_parent(&path).expect("the folder syncs");
+    let gone = tmp.path().join("gone").join("memory-queue.json");
+    assert_eq!(
+        sync_parent(&gone).map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
+}
