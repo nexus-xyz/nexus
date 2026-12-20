@@ -508,33 +508,24 @@ fn keeping_a_draft_needs_the_revision_review_showed() {
     assert_eq!(cache.pending().expect("pending"), 0, "it stays in review");
 }
 
-/// Round 5 (6): a cache from before `after_op` opens, and an edit that waited for another waits for the person.
+/// Round 6 (2): a delete queued elsewhere while an editor is open stands, and the editor's text waits for review.
 #[test]
-fn a_cache_from_an_earlier_build_opens_and_holds_its_waiting_edits() {
+fn a_save_after_a_delete_was_queued_elsewhere_keeps_the_draft() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut cache = synced(&dir);
     feed(&mut cache, &[upsert("a", 1, "one")]);
-    let first = cache.edit("a", draft("A")).expect("A");
-    let request = cache.claim_next().expect("claim")[0].request.clone();
-    let follower = cache.edit("a", draft("B")).expect("B");
-    drop(cache);
-    let legacy = rusqlite::Connection::open(super::tests::path(&dir)).expect("raw");
-    legacy
-        .execute_batch("alter table outbox drop column after_op;")
-        .expect("an earlier schema");
-    drop(legacy);
-    let mut cache = open(&dir);
+    let editor = seen(&cache, "a");
+    let deleted = cache.delete("a").expect("delete").expect("queued");
+    let late = cache.edit_seen("a", &editor, draft("mine")).expect("save");
+    assert!(matches!(late.state, OpState::Conflict { deleted: false, .. }));
     let review = cache.review().expect("review");
-    assert_eq!(
-        review.iter().map(|op| op.op_id.as_str()).collect::<Vec<_>>(),
-        [follower.op_id.as_str()]
+    assert_eq!(review[0].draft.as_ref().map(|draft| draft.body.as_str()), Some("mine"));
+    let sent = cache.claim_next().expect("claim");
+    assert_eq!((sent.len(), sent[0].op_id.as_str()), (1, deleted.op_id.as_str()));
+    assert!(
+        cache.note("a").expect("read").is_none(),
+        "the delete still hides the note"
     );
-    let again = cache.claim_next().expect("claim");
-    assert_eq!(
-        (again[0].op_id.as_str(), &again[0].request),
-        (first.op_id.as_str(), &request)
-    );
-    cache.create(draft("new")).expect("new writes work");
 }
 
 /// Round 4 (6): no write is queued before the first sync named the project memory generation.

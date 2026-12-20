@@ -284,12 +284,18 @@ impl ProjectCache {
             return Ok(Some(op));
         }
         let op = match (waiting, seen) {
-            (Some(op), _) if op.kind == OpKind::Delete => {
-                if kind == OpKind::Edit {
-                    return Err(not_found());
+            // A delete is queued: it stands. An editor that showed the note keeps its text for review.
+            (Some(op), seen) if op.kind == OpKind::Delete => match (kind, seen) {
+                (OpKind::Edit, Some(seen)) => {
+                    let state = OpState::Conflict {
+                        revision: live_revision(&tx, note_id)?,
+                        deleted: false,
+                    };
+                    Some(hold(fresh(Some(seen.revision)), state, seen)?)
                 }
-                Some(op)
-            }
+                (OpKind::Edit, None) => return Err(not_found()),
+                _ => Some(op),
+            },
             // The project's notes were purged since the editor opened: its ID and revision may name another note now.
             (_, Some(seen)) if older(seen) => Some(hold(
                 fresh(Some(seen.revision)),

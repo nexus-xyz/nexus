@@ -157,29 +157,86 @@ insert or ignore into generation (id, value) values (1, 0);
 insert or ignore into meta (key, value) values ('instance', lower(hex(randomblob(16))));
 ";
 
-/// Bring a cache made by an earlier build up to [`SCHEMA`], in one transaction. An outbox from before `after_op` does
-/// not say which operation a waiting edit follows, so such edits wait for the person instead of guessing.
-fn migrate(db: &mut Connection) -> io::Result<()> {
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+/// The layout [`SCHEMA`] makes, stored as the file's `user_version`. A later change to the schema bumps it and adds a
+/// real migration from this one. No build made a cache before layout 1, so a file with another layout is one a
+/// development build left: [`ProjectCache::open`] starts a fresh cache, which the next sync fills from Gateway, and
+/// keeps a file with queued edits aside on disk, never deleting it.
+const LAYOUT: i64 = 1;
+
+/// What a cache file holds when it is opened.
+enum Found {
+    /// The current layout.
+    Current,
+    /// Nothing yet: a new file.
+    New,
+    /// Another layout, with this many queued edits.
+    Earlier { queued: i64 },
+}
+
+fn found(db: &Connection) -> io::Result<Found> {
+    let layout: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(sql)?;
-    let has_after_op: bool = tx
+    if layout == LAYOUT {
+        return Ok(Found::Current);
+    }
+    let tables: i64 = db
+        .query_row("select count(*) from sqlite_master where type = 'table'", [], |row| {
+            row.get(0)
+        })
+        .map_err(sql)?;
+    if tables == 0 {
+        return Ok(Found::New);
+    }
+    let has_outbox: bool = db
         .query_row(
-            "select exists (select 1 from pragma_table_info('outbox') where name = 'after_op')",
+            "select exists (select 1 from sqlite_master where type = 'table' and name = 'outbox')",
             [],
             |row| row.get(0),
         )
         .map_err(sql)?;
-    if !has_after_op {
-        tx.execute_batch(
-            "alter table outbox add column after_op text; \
-             update outbox set state = 'conflict', conflict_revision = \
-                 (select revision from notes where notes.id = outbox.note_id), conflict_deleted = 0 \
-             where state = 'pending' and base_revision is null and kind != 'create';",
-        )
-        .map_err(sql)?;
+    let queued = if has_outbox {
+        db.query_row("select count(*) from outbox", [], |row| row.get(0))
+            .map_err(sql)?
+    } else {
+        0
+    };
+    Ok(Found::Earlier { queued })
+}
+
+/// Move a cache of an earlier layout out of the way: deleted when it holds no queued edit (Gateway has every note),
+/// else renamed to `<name>.pre-v1-<seconds>` and kept.
+fn set_aside(path: &Path, queued: i64, now: u64) -> io::Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        if queued == 0 {
+            crate::remove(Path::new(&file))?;
+            continue;
+        }
+        let mut kept = path.as_os_str().to_owned();
+        kept.push(format!(".pre-v1-{now}{suffix}"));
+        match fs::rename(&file, &kept) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
     }
-    tx.commit().map_err(sql)
+    if queued > 0 {
+        eprintln!(
+            "A project memory cache from an earlier build had {queued} queued edits. It was kept aside, and a new cache starts."
+        );
+    }
+    Ok(())
+}
+
+fn connect(path: &Path) -> io::Result<Connection> {
+    let db = Connection::open(path).map_err(sql)?;
+    // The person's app and each session's tools open the same file.
+    db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+    db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
+    // A deleted note's text is overwritten, not left in free pages.
+    db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
+    Ok(db)
 }
 
 impl ProjectCache {
@@ -205,14 +262,14 @@ impl ProjectCache {
             }
             builder.create(dir)?;
         }
-        let mut db = Connection::open(path).map_err(sql)?;
-        // The person's app and each session's tools open the same file.
-        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
-        db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
-        // A deleted note's text is overwritten, not left in free pages.
-        db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
+        let mut db = connect(path)?;
+        if let Found::Earlier { queued } = found(&db)? {
+            drop(db);
+            set_aside(path, queued, now())?;
+            db = connect(path)?;
+        }
         db.execute_batch(SCHEMA).map_err(sql)?;
-        migrate(&mut db)?;
+        db.pragma_update(None, "user_version", LAYOUT).map_err(sql)?;
         Ok(Self { db, clock: now })
     }
 
@@ -230,20 +287,10 @@ impl ProjectCache {
         };
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
-        // A file the app has not set up yet (it creates the schema in the same step as the file) holds no cache.
-        let ready: bool = db
-            .query_row(
-                "select exists (select 1 from sqlite_master where type = 'table' and name = 'generation')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        if !ready {
-            return Ok(None);
-        }
-        let mut db = db;
-        migrate(&mut db)?;
-        Ok(Some(Self { db, clock: now }))
+        // A file the app has not set up yet holds no cache; nor does one of another layout, which only the app's
+        // [`ProjectCache::open`] replaces. A session's tools never move or remake a file.
+        let ready = matches!(found(&db)?, Found::Current);
+        Ok(ready.then_some(Self { db, clock: now }))
     }
 
     /// This cache file's own ID, made when the file is made. A session's tools bind to it, so after a sign-out and a
