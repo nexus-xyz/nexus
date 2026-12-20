@@ -40,6 +40,8 @@ pub trait SignIn: Send + Sync {
 pub struct Target {
     pub project_id: String,
     pub cache: PathBuf,
+    /// The cache folder whose gate the cache opens under (`linked::root`).
+    pub root: PathBuf,
     /// A pass runs, each request goes out and each answer is used only while this is the app's sign-in.
     pub sign_in: Arc<dyn SignIn>,
     /// The cache gate's epoch the sync started in ([`gate`]): the cache opens only while it is current.
@@ -50,13 +52,13 @@ impl Target {
     /// Open the cache, making it if need be, while the sync's epoch is current; None once a sign-out or another
     /// sign-in moved it.
     pub(super) fn open(&self) -> Option<std::io::Result<ProjectCache>> {
-        gate::within(self.epoch, || ProjectCache::open(&self.cache))
+        gate::within(&self.root, self.epoch, || ProjectCache::open(&self.cache))
     }
 
     /// Open the cache only if it exists, while the sync's epoch is current. None once the epoch moved; `Ok(None)` when
     /// there is no cache; an error when it exists but did not open (busy, for one), which a caller may try again.
     pub(super) fn open_existing(&self) -> Option<std::io::Result<Option<ProjectCache>>> {
-        gate::within(self.epoch, || ProjectCache::open_existing(&self.cache))
+        gate::within(&self.root, self.epoch, || ProjectCache::open_existing(&self.cache))
     }
 }
 

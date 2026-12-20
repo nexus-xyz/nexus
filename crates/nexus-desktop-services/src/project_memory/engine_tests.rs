@@ -64,8 +64,9 @@ fn only_a_cache_that_finished_a_sync_is_ready_at_start() {
     let target = Target {
         project_id: PROJECT.into(),
         cache: ProjectCache::path(tmp.path(), "gw|person|org", PROJECT),
+        root: tmp.path().to_path_buf(),
         sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
-        epoch: gate::epoch(),
+        epoch: gate::epoch(tmp.path()),
     };
     assert_eq!(restored(&target), None);
     let mut cache = ProjectCache::open(&target.cache).expect("open");

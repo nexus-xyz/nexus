@@ -120,7 +120,7 @@ pub fn update(account: Option<String>, links: Vec<Link>, sign_in: Option<Arc<dyn
 fn sync(syncs: &mut Syncs, root: &Path, account: String, sign_in: Arc<dyn SignIn>, links: Vec<Link>, cx: &mut App) {
     if syncs.signed_in.as_ref().is_none_or(|(running, _)| *running != account) {
         stop_all(syncs);
-        syncs.epoch = gate::advance(|epoch| epoch);
+        syncs.epoch = gate::advance(root, |epoch| epoch);
         syncs.signed_in = Some((account.clone(), sign_in.clone()));
     }
     let links: BTreeMap<_, _> = links
@@ -150,6 +150,7 @@ fn sync(syncs: &mut Syncs, root: &Path, account: String, sign_in: Arc<dyn SignIn
                 let target = Target {
                     project_id: project.clone(),
                     cache: ProjectCache::path(root, &account, &project),
+                    root: root.to_path_buf(),
                     sign_in: sign_in.clone(),
                     epoch: syncs.epoch,
                 };
@@ -175,8 +176,10 @@ fn stop_all(syncs: &mut Syncs) {
     for running in std::mem::take(&mut syncs.running).into_values() {
         unpublish(&running.locals.borrow());
     }
-    if syncs.signed_in.take().is_some() {
-        syncs.epoch = gate::advance(|epoch| epoch);
+    if syncs.signed_in.take().is_some()
+        && let Some(root) = root()
+    {
+        syncs.epoch = gate::advance(&root, |epoch| epoch);
     }
 }
 

@@ -17,7 +17,7 @@ const RETRIES: u32 = 5;
 /// Remove every cache under `root` now, under the cache gate with a new epoch, so no sync of the account that left
 /// opens one after it. What failed is tried again in the background while no new sign-in moved the epoch.
 pub fn sign_out(root: PathBuf) {
-    let (epoch, failed) = gate::advance(|epoch| (epoch, remove_all(&root)));
+    let (epoch, failed) = gate::advance(&root, |epoch| (epoch, remove_all(&root)));
     if failed == 0 {
         return;
     }
@@ -25,7 +25,7 @@ pub fn sign_out(root: PathBuf) {
     crate::runtime::runtime().spawn_boxed(async move {
         for attempt in 1..=RETRIES {
             tokio::time::sleep(backoff(attempt).unwrap_or_default()).await;
-            match gate::within(epoch, || remove_all(&root)) {
+            match gate::within(&root, epoch, || remove_all(&root)) {
                 None | Some(0) => return,
                 Some(_) if attempt == RETRIES => {
                     log::warn!("project memory: some caches could not be removed at sign-out");
