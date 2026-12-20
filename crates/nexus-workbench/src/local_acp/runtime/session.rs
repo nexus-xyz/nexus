@@ -219,11 +219,7 @@ impl Session<'_> {
                         }
                         _ = until(deadline) => {
                             if let Some(status) = exit_status {
-                                return if status.success() && self.turns.bound && self.turns.active.is_none() {
-                                    Ok(())
-                                } else {
-                                    Err(exit_failure(status, self.turns.bound).into())
-                                };
+                                return self.exit_result(status);
                             }
                             if input_closed {
                                 return Err(AccessError::PeerInputClosed);
@@ -245,11 +241,8 @@ impl Session<'_> {
                             decisions.close();
                             self.turns.close_approvals();
                             deadline = Some(Instant::now() + process::DRAIN);
-                            if !read && (!status.success() || !self.turns.bound || self.turns.active.is_some()) {
-                                return Err(exit_failure(status, self.turns.bound).into());
-                            }
                             if !read {
-                                return Ok(());
+                                return self.exit_result(status);
                             }
                             continue;
                         }
@@ -287,11 +280,7 @@ impl Session<'_> {
                                         buffer.clear();
                                     }
                                     if let Some(status) = exit_status {
-                                        return if status.success() && self.turns.bound && self.turns.active.is_none() {
-                                            Ok(())
-                                        } else {
-                                            Err(exit_failure(status, self.turns.bound).into())
-                                        };
+                                        return self.exit_result(status);
                                     }
                                     if !input_closed {
                                         deadline = Some(Instant::now() + process::DRAIN);
@@ -406,6 +395,14 @@ impl Session<'_> {
         let result = result.or_else(AccessError::process_result).and(cleanup);
         self.turns.retain_pending_text(self.driver.end_text());
         self.turns.end(result, reaped)
+    }
+
+    fn exit_result(&self, status: std::process::ExitStatus) -> LiveResult<()> {
+        if status.success() && self.turns.bound && self.turns.active.is_none() {
+            Ok(())
+        } else {
+            Err(exit_failure(status, self.turns.bound).into())
+        }
     }
 
     fn drain(&mut self, output: impl IntoIterator<Item = Out>) -> LiveResult<()> {
