@@ -111,9 +111,10 @@ pub(super) async fn launch(
                     access.attach(&wb, &mut driver).await;
                 }
                 let turns = Turns::new(&wb, &run, &output, &approvals);
-                let result = Session { driver, turns, mark }
+                let result = Session { driver, turns }
                     .run(
                         (child, group),
+                        mark,
                         pending_prompts,
                         pending_decisions,
                         stopping,
@@ -154,13 +155,13 @@ fn local_driver(start: &Start<'_>, cwd: &Path) -> Result<acp::Driver> {
 struct Session<'a> {
     driver: acp::Driver,
     turns: Turns<'a>,
-    mark: run_mark::RunMark,
 }
 
 impl Session<'_> {
     async fn run(
         mut self,
         (mut child, group): (Child, Group),
+        mark: run_mark::RunMark,
         mut prompts: mpsc::Receiver<String>,
         mut decisions: mpsc::Receiver<Decision>,
         mut stopping: watch::Receiver<bool>,
@@ -388,7 +389,7 @@ impl Session<'_> {
         drop(stdin);
         let reaped = cleanup.is_ok();
         if reaped {
-            run_mark::end_run(self.mark);
+            run_mark::end_run(mark);
         }
         let result = result.or_else(AccessError::process_result).and(cleanup);
         self.turns.retain_pending_text(self.driver.end_text());
