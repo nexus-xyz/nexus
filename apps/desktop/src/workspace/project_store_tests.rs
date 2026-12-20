@@ -487,7 +487,7 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
         assert_eq!(first["scope"], json!(scope("agent-links", "p1")));
         assert_eq!(
             first["repo_key"], "github.com/me/notes",
-            "the store writes the link before the answer"
+            "the answer names the link's repository, which the action's keep() writes to the store"
         );
         assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("web"));
         // This window read its picks before another one linked the folder: the next change starts from the file.
@@ -515,6 +515,10 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
         };
         let back = workspace.on_window_command(&restore, window, cx).expect("restored");
         assert_eq!(back["changed"], true);
+        assert_eq!(
+            back["repo_key"], "github.com/me/notes",
+            "an unlisted project's link still names its repository, so the store gets it back"
+        );
         assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("gone"));
         let out = workspace
             .on_window_command(&unlink, window, cx)
@@ -528,6 +532,33 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
         let (_, rest) = gateway.groups(&leads, listed);
         assert_eq!(rest.len(), 1, "back on this computer");
     });
+}
+
+/// D145 blocker: a window that still holds a pick from before an agent's unlink sends it with the time it was made,
+/// so the unlink's drop marker keeps it out. A pick made after the unlink is newer, and goes in.
+#[test]
+fn a_pick_keeps_its_time_so_a_stale_window_cannot_outrun_an_unlink() {
+    use crate::models::project_store::AutoLink;
+    let link = |manual: bool| AutoLink {
+        gateway_project_id: "web".into(),
+        repo_key: "github.com/me/notes".into(),
+        local_project_id: "l-mine".into(),
+        manual,
+    };
+    let mut stale = crate::project_groups::Groups::default();
+    stale.set_gateway_link("l-mine", "web");
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    // The agent's unlink, in another window, drops the pick now.
+    let dropped_at = crate::code::now_ms();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let later = dropped_at + 60_000;
+    let sent = super::link_rows(vec![link(true), link(false)], &stale, later);
+    assert!(sent[0].linked_at < dropped_at, "the old pick is older than the drop");
+    assert_eq!(sent[1].linked_at, later, "an automatic link is made now");
+    let mut fresh = crate::project_groups::Groups::default();
+    fresh.set_gateway_link("l-mine", "web");
+    let sent = super::link_rows(vec![link(true)], &fresh, later);
+    assert!(sent[0].linked_at > dropped_at, "a pick made after the drop goes in");
 }
 
 #[gpui_kit::test]

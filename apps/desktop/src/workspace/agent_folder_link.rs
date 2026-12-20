@@ -109,16 +109,15 @@ pub(super) fn link(
     let mut answer = json!({"project_id": local, "was": was, "changed": changed, "scope": scope});
     if let Some(gateway) = gateway {
         answer["gateway_project_id"] = json!(gateway);
-        // The link the window sends the store, so the store writes it before the action answers.
-        let mode = workspace.org_scope.projects_mode.read(cx);
-        let sent = mode.links().filter(|(sent, _)| Some(*sent) == scope.as_deref());
-        if let Some(link) = sent
-            .into_iter()
-            .flat_map(|(_, links)| links)
-            .find(|link| link.manual && link.local_project_id == local && link.gateway_project_id == gateway)
-        {
-            answer["repo_key"] = json!(link.repo_key);
-        }
+        // The link's repository, as the window's links name it (`project_store::auto_links`), so the store writes it
+        // before the action answers. From the folder: an undo's project may be listed no more, and then the window
+        // sends no link for it.
+        let folder = workspace.projects.iter().find(|project| project.id == local);
+        answer["repo_key"] = json!(
+            folder
+                .and_then(|folder| crate::models::project_store::remotes_key(&folder.remotes))
+                .unwrap_or_default()
+        );
     }
     Ok(answer)
 }
