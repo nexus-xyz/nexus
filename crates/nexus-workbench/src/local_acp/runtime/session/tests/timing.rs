@@ -138,7 +138,7 @@ async fn force_stop_kills_a_peer_that_registers_after_the_deadline() {
     let launch = {
         let fixture = fixture.clone();
         let wb = wb.clone();
-        tokio::spawn(async move { fixture.try_fresh(&wb).await })
+        nexus_task::spawn(async move { fixture.try_fresh(&wb).await })
     };
     timeout(Duration::from_secs(5), entered)
         .await
