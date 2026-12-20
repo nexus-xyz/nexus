@@ -35,6 +35,8 @@ pub struct State {
     pub snapshot_fails: bool,
     /// The memory routes are not served (an older Gateway).
     pub not_served: bool,
+    /// The project is gone for this sign-in (404 `project_not_found`).
+    pub gone: bool,
 }
 
 pub struct Fake {
@@ -106,6 +108,9 @@ impl State {
         let base = routes::memory(PROJECT);
         if self.not_served {
             return Ok(refused(404, "not_found", json!({})));
+        }
+        if self.gone {
+            return Ok(refused(404, "project_not_found", json!({})));
         }
         if call.verb == Verb::Get && call.path == base {
             let access = json!({"read": self.read, "write": self.write, "admin": false});

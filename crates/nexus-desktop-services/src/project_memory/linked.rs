@@ -48,6 +48,7 @@ pub fn root() -> Option<PathBuf> {
 
 struct Running {
     _engine: Engine,
+    target: Target,
     name: String,
     /// The local projects the sync's status reaches; shared with its status callback.
     locals: Rc<RefCell<BTreeSet<String>>>,
@@ -57,42 +58,55 @@ struct Running {
 
 #[derive(Default)]
 struct Syncs {
-    account: Option<String>,
+    /// The account and the sign-in ([`engine::credential`]) the running syncs belong to.
+    signed_in: Option<(String, String)>,
     running: BTreeMap<String, Running>,
 }
 
 impl Global for Syncs {}
 
 /// Sync exactly `links` for `account` (`projects_mode::scope`), with the client `current_client` gives
-/// (`nexus_desktop_gateway::current_client`); None, or the flag off, stops every sync.
+/// (`nexus_desktop_gateway::current_client`); None, the flag off, or no client stops every sync. Another sign-in,
+/// even to the same account, restarts them, so no edit goes out under a sign-in it was not made in.
 pub fn update(account: Option<String>, links: Vec<Link>, current_client: fn() -> Option<Client>, cx: &mut App) {
-    let wanted = if crate::config::project_memory_enabled() {
-        account.clone().map(|account| (account, links))
-    } else {
-        None
+    let credential = current_client().map(|client| engine::credential(&client));
+    let wanted = match (crate::config::project_memory_enabled(), account, credential) {
+        (true, Some(account), Some(credential)) => Some((account, credential, links)),
+        _ => None,
     };
     let mut syncs = std::mem::take(cx.default_global::<Syncs>());
-    if syncs.account != wanted.as_ref().map(|(account, _)| account.clone()) {
+    let signed_in = wanted
+        .as_ref()
+        .map(|(account, credential, _)| (account.clone(), credential.clone()));
+    if syncs.signed_in != signed_in {
         stop_all(&mut syncs);
-        syncs.account = wanted.as_ref().map(|(account, _)| account.clone());
+        syncs.signed_in = signed_in;
     }
-    if let (Some((account, links)), Some(root)) = (wanted, root()) {
+    if let (Some((account, credential, links)), Some(root)) = (wanted, root()) {
         let links: BTreeMap<_, _> = links
             .into_iter()
             .map(|link| (link.gateway_project.clone(), link))
             .collect();
-        syncs.running.retain(|project, running| {
-            let keep = links.get(project).is_some_and(|link| link.name == running.name);
-            if !keep {
-                unpublish(&running.locals.borrow());
+        for (project, running) in std::mem::take(&mut syncs.running) {
+            match links.get(&project) {
+                Some(link) if link.name == running.name => {
+                    syncs.running.insert(project, running);
+                }
+                Some(_) => unpublish(&running.locals.borrow()),
+                None => {
+                    // Its notes stay until its own state route confirms it is gone; a missing link proves nothing.
+                    unpublish(&running.locals.borrow());
+                    let target = running.target.clone();
+                    drop(running);
+                    engine::confirm_removal(target, current_client);
+                }
             }
-            keep
-        });
+        }
         for (project, link) in links {
             match syncs.running.get(&project) {
                 Some(running) => relink(running, &link.local_projects),
                 None => {
-                    let running = start(&root, &account, link, current_client, cx);
+                    let running = start(&root, &account, &credential, link, current_client, cx);
                     syncs.running.insert(project, running);
                 }
             }
@@ -101,16 +115,42 @@ pub fn update(account: Option<String>, links: Vec<Link>, current_client: fn() ->
     cx.set_global(syncs);
 }
 
-/// The person signed out: every sync stops, and this account's caches are removed with their unsent changes.
+/// The person signed out: every sync stops, and every cache on this computer is removed with its unsent changes.
+/// The app has one sign-in, so a cache any earlier account or organization left behind goes too.
 pub fn sign_out(cx: &mut App) {
     let mut syncs = std::mem::take(cx.default_global::<Syncs>());
     stop_all(&mut syncs);
-    if let (Some(account), Some(root)) = (syncs.account.take(), root())
-        && let Err(error) = ProjectCache::remove_account(&root, &account)
+    syncs.signed_in = None;
+    if let Some(root) = root()
+        && let Err(error) = remove_all(&root)
     {
         log::warn!("project memory: the caches were not removed: {}", error.kind());
     }
     cx.set_global(syncs);
+}
+
+/// Remove every account's caches under `root`.
+fn remove_all(root: &Path) -> std::io::Result<()> {
+    let accounts = match std::fs::read_dir(root.join("projects")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for account in accounts {
+        let dir = account?.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "db") {
+                ProjectCache::remove(&path)?;
+            }
+        }
+        // A folder that still holds a set-aside file stays; the file is never deleted.
+        let _ = std::fs::remove_dir(&dir);
+    }
+    Ok(())
 }
 
 fn stop_all(syncs: &mut Syncs) {
@@ -136,7 +176,14 @@ fn relink(running: &Running, locals: &[String]) {
     *before = now;
 }
 
-fn start(root: &Path, account: &str, link: Link, current_client: fn() -> Option<Client>, cx: &mut App) -> Running {
+fn start(
+    root: &Path,
+    account: &str,
+    credential: &str,
+    link: Link,
+    current_client: fn() -> Option<Client>,
+    cx: &mut App,
+) -> Running {
     let cache = ProjectCache::path(root, account, &link.gateway_project);
     let locals = Rc::new(RefCell::new(
         link.local_projects.iter().cloned().collect::<BTreeSet<_>>(),
@@ -151,11 +198,12 @@ fn start(root: &Path, account: &str, link: Link, current_client: fn() -> Option<
     let target = Target {
         project_id: link.gateway_project.clone(),
         cache: cache.clone(),
+        credential: credential.to_owned(),
     };
     let (heard, held) = (locals.clone(), state.clone());
     let name = link.name.clone();
     let engine = engine::start(
-        target,
+        target.clone(),
         current_client,
         move |status, instance, _| {
             let next = after(status, instance, &cache, &name, held.borrow().clone());
@@ -168,6 +216,7 @@ fn start(root: &Path, account: &str, link: Link, current_client: fn() -> Option<
     );
     Running {
         _engine: engine,
+        target,
         name: link.name,
         locals,
         state,
@@ -218,5 +267,20 @@ mod tests {
         assert_eq!(after(Status::Retry, None, cache, "Atlas", ready.clone()), ready);
         assert_eq!(after(Status::Off, None, cache, "Atlas", ready.clone()), None);
         assert_eq!(after(Status::NoAccess, None, cache, "Atlas", ready), None);
+    }
+
+    /// Judge item 4: a sign-out removes the caches every earlier account or organization left, not only the last.
+    #[test]
+    fn a_sign_out_removes_every_accounts_caches() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let caches = [
+            ProjectCache::path(tmp.path(), "gw|person|org-a", "prj_1"),
+            ProjectCache::path(tmp.path(), "gw|person|org-b", "prj_2"),
+        ];
+        for path in &caches {
+            ProjectCache::open(path).expect("open");
+        }
+        remove_all(tmp.path()).expect("remove");
+        assert!(caches.iter().all(|path| !path.exists()));
     }
 }

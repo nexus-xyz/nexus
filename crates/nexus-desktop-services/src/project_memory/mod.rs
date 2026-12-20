@@ -18,7 +18,7 @@ mod send;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-pub use pass::{Status, sync_once};
+pub use pass::{Status, confirm_removed, sync_once};
 
 /// The verbs the memory routes take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

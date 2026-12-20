@@ -6,7 +6,7 @@ use futures::executor::block_on;
 use nexus_agent_memory::project::{Access, Draft, OpState, ProjectCache, SyncState};
 
 use super::fake_gateway::{Fake, PROJECT};
-use super::{Status, Verb, sync_once};
+use super::{Status, Verb, confirm_removed, sync_once};
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -168,6 +168,33 @@ fn access_revoked_clears_the_cache_and_holds_the_outbox() {
     assert!(gateway.with(|state| state.notes.len() == 1));
 }
 
+/// D118: a project that left the app's list keeps its notes until its own state route says it is gone.
+#[test]
+fn a_project_leaves_this_computer_only_when_gateway_confirms_it_is_gone() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Kept.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    ProjectCache::open(&path)
+        .expect("open")
+        .create(draft("Held."))
+        .expect("queue");
+    let confirm = |gateway: &Fake| {
+        let mut cache = ProjectCache::open(&path).expect("open");
+        block_on(confirm_removed(&mut cache, gateway, PROJECT)).expect("confirm")
+    };
+    // Still listed by its own route: nothing changes.
+    assert!(!confirm(&gateway));
+    assert_eq!(shown(&path).len(), 2);
+    gateway.with(|state| state.gone = true);
+    assert!(confirm(&gateway));
+    assert!(shown(&path).is_empty());
+    let cache = ProjectCache::open(&path).expect("open");
+    assert_eq!(cache.access().expect("access"), Access::None);
+    assert_eq!(cache.pending().expect("pending"), 1);
+}
+
 /// Judge item 7: a project purged while its memory is off. The state's new generation drops the notes' text at
 /// once, even though no snapshot ever succeeds, and the edit made before the purge is never sent.
 #[test]
@@ -226,6 +253,12 @@ fn a_gateway_without_project_memory_hides_it_and_keeps_everything() {
         .expect("queue");
     gateway.with(|state| state.not_served = true);
     assert_eq!(pass(&path, &gateway), Status::NotOn);
-    assert_eq!(shown(&path).len(), 2);
+    // Hidden, and closed to new edits, while Gateway doesn't serve it...
+    assert!(shown(&path).is_empty());
+    assert!(ProjectCache::open(&path).expect("open").create(draft("Late.")).is_err());
+    // ...but nothing is lost: served again, the notes show and the queued edit is sent.
     assert_eq!(ProjectCache::open(&path).expect("open").pending().expect("pending"), 1);
+    gateway.with(|state| state.not_served = false);
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    assert_eq!(shown(&path).len(), 2);
 }

@@ -59,9 +59,10 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
         cache.observe_memory_generation(state.generation)?;
     }
     if !state.enabled {
-        probe_purge(cache, gateway, project).await?;
+        // Access goes first, so no session queues an edit while the purge probe runs.
         let local = cache.generation()?;
         cache.set_access(local, Access::None)?;
+        probe_purge(cache, gateway, project).await?;
         return Ok(Status::Off);
     }
     let access = match (state.access.read, state.access.write) {
@@ -176,10 +177,37 @@ fn generation_moved(cache: &mut ProjectCache, generation: i64) -> io::Result<Opt
     Ok(Some(cache.generation()? != before))
 }
 
+/// A synced project left the app's list. Its notes leave this computer only when its own state route confirms it
+/// is gone or unreadable; any other answer, or none, changes nothing. The outbox stays either way. True when the
+/// notes were removed.
+pub async fn confirm_removed(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str) -> io::Result<bool> {
+    let Some(reply) = get(gateway, routes::memory(project)).await else {
+        return Ok(false);
+    };
+    if reply.ok() {
+        return Ok(false);
+    }
+    match refusal(reply.status, &reply.body) {
+        Refusal::ReadForbidden | Refusal::ProjectGone => {
+            let local = cache.generation()?;
+            cache.set_access(local, Access::None)?;
+            refused(cache, &reply)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// A refused read or write that stops the pass.
 pub(super) fn refused(cache: &mut ProjectCache, reply: &Reply) -> io::Result<Status> {
     Ok(match refusal(reply.status, &reply.body) {
-        Refusal::NotOn => Status::NotOn,
+        // Gateway doesn't serve project memory (an older one, or the pilot is off): nothing shows and nothing is
+        // queued, and the cache and the outbox stay for when it does.
+        Refusal::NotOn => {
+            let local = cache.generation()?;
+            cache.set_access(local, Access::None)?;
+            Status::NotOn
+        }
         Refusal::ReadForbidden | Refusal::ProjectGone => {
             cache.purge_notes()?;
             Status::NoAccess
