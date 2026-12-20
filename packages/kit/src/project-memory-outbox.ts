@@ -172,6 +172,18 @@ export function applyReset(state: ProjectMemoryState, reset: MemoryReset, now: n
   return reconcileOutbox(next, now);
 }
 
+/**
+ * Gateway said the memory was purged (a write refused for its generation, or a 410 with reason `purged`): the notes of
+ * that generation go at once, so no failed snapshot leaves purged text showing. Every op made under `generation` or
+ * before goes to review with its words, never sent. Nothing queues or shows until a reset brings the new generation.
+ */
+export function forgetPurged(state: ProjectMemoryState, generation: number | null, now: number): ProjectMemoryState {
+  const upTo = generation ?? state.generation ?? Infinity;
+  const stale = [...new Set(state.outbox.filter((op) => op.generation <= upTo).map((op) => op.noteId))];
+  const voided = stale.reduce<ProjectMemoryState>((acc, noteId) => refuseNote(acc, noteId, "purged", now), state);
+  return { ...forgetNotes(voided), generation: null };
+}
+
 /** What Gateway said of one op. */
 export type MemoryOpOutcome =
   /** A create or an edit landed: the note as it is now. */
@@ -203,13 +215,8 @@ export function settleOp(state: ProjectMemoryState, opId: string, outcome: Memor
   let next = state;
   if (outcome.current) next = applyEvent(next, { kind: "upsert", note: outcome.current });
   if (outcome.deletedAt !== undefined) next = applyEvent(next, { kind: "delete", id: op.noteId, revision: outcome.deletedAt });
-  if (outcome.reason === "purged") {
-    // The generation moved under this op: no op made under it, or before, may be sent. The notes of that generation are
-    // gone too, and nothing queues or shows until a reset (the next pull) brings the new generation.
-    const stale = [...new Set(next.outbox.filter((entry) => entry.generation <= op.generation).map((entry) => entry.noteId))];
-    const voided = stale.reduce<ProjectMemoryState>((acc, noteId) => refuseNote(acc, noteId, "purged", now), next);
-    return { ...forgetNotes(voided), generation: null };
-  }
+  // The generation moved under this op: no op made under it, or before, may be sent.
+  if (outcome.reason === "purged") return forgetPurged(next, op.generation, now);
   if (outcome.reason !== "forbidden") return refuseNote(next, op.noteId, outcome.reason, now, outcome.current);
   // No write of this person's can land here now: every waiting change goes to review, and the view turns read-only.
   const notes = [...new Set(next.outbox.map((entry) => entry.noteId))];

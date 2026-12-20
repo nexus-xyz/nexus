@@ -129,13 +129,15 @@ describe("project memory reads", () => {
     expect(await memory.reset("prj_1")).toEqual({ ok: false, scope: "off" });
   });
 
-  it("asks for a reset when the cursor expired or the generation moved between pages", async () => {
+  it("asks for a reset when the cursor expired or the generation moved between pages, and names a purge", async () => {
     const { memory } = gateway({
       [`GET ${P}/changes?cursor=old&limit=200`]: [err(410, "memory_reset_required", { reason: "expired" })],
+      [`GET ${P}/changes?cursor=gone&limit=200`]: [err(410, "memory_reset_required", { reason: "purged" })],
       [`GET ${P}/changes?cursor=c&limit=200`]: [{ status: 200, body: { changes: [], generation: 2, cursor: "d", hasMore: true } }],
       [`GET ${P}/changes?cursor=d&limit=200`]: [{ status: 200, body: { changes: [], generation: 3, cursor: "e", hasMore: false } }],
     });
     expect(await memory.pull("prj_1", "old")).toEqual({ ok: false, scope: "reset" });
+    expect(await memory.pull("prj_1", "gone")).toEqual({ ok: false, scope: "purged" });
     expect(await memory.pull("prj_1", "c")).toEqual({ ok: false, scope: "reset" });
   });
 });

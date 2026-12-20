@@ -6,6 +6,7 @@ import {
   enqueueCreate,
   enqueueDelete,
   enqueueEdit,
+  forgetPurged,
   markAttempted,
   nextOp,
   resolveConflict,
@@ -304,6 +305,19 @@ describe("a write refused for a purge, then a reset that fails", () => {
     expect(late.conflicts.map((c) => [c.noteId, c.reason])).toEqual([["a", "purged"], ["b", "purged"]]);
     const back = applyReset(late, reset([note("x", 1)], { generation: 2 }), NOW);
     expect(visibleNotes(back).map((row) => row.id)).toEqual(["x"]);
+  });
+});
+
+describe("a read answers 410 purged, then the snapshot fails", () => {
+  it("shows no purged text and keeps every waiting change for review", () => {
+    let state = enqueueEdit(withNotes(note("a", 1, "secret")), { opId: "e", noteId: "a" }, draft("mine"), at(1), NOW);
+    state = enqueueCreate(state, { opId: "c", noteId: "c" }, draft("new"), NOW);
+    const purged = forgetPurged(state, null, NOW);
+    expect(purged.notes).toEqual({});
+    expect(visibleNotes(purged)).toEqual([]);
+    expect(nextOp(purged, NOW).op).toBeUndefined();
+    expect(purged.conflicts.map((c) => [c.noteId, c.reason, c.draft?.body])).toEqual([["a", "purged", "mine"], ["c", "purged", "new"]]);
+    expect(JSON.stringify(purged)).not.toContain("secret");
   });
 });
 
