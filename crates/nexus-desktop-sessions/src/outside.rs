@@ -292,6 +292,10 @@ impl Host for GpuiOutside {
 
     /// Whether `id` is one of the runner's sessions. When the list does not read, yes: the caller stays refused.
     fn is_session(&self, id: &str) -> bool {
+        // Custom IDs are UUID v7. Refuse them even while their account or history is unavailable.
+        if uuid::Uuid::parse_str(id).is_ok_and(|id| id.get_version() == Some(uuid::Version::SortRand)) {
+            return true;
+        }
         match self.runtime.block_on(self.api.sessions()) {
             Ok((threads, _, _)) => threads.iter().any(|thread| thread.id == id),
             Err(_) => true,
