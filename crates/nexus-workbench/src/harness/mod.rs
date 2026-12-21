@@ -249,6 +249,13 @@ pub struct SessionFeatures {
     pub steers_mid_turn: bool,
 }
 
+impl SessionFeatures {
+    /// Whether the harness accepts a level advertised by a model. An unlisted level is never implied.
+    pub fn accepts_advertised_effort(self, effort: Effort) -> bool {
+        effort != Effort::Persistent || self.persistent_effort
+    }
+}
+
 /// Metadata-only probes that work before the harness opens a conversation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SkillProbe {
@@ -517,6 +524,20 @@ mod tests {
                 format!("agent_spawn.{}", agent.as_str()),
                 "{agent:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_codex_accepts_an_advertised_persistent_level() {
+        for agent in SessionAgent::ALL {
+            let features = harness(agent).session_features();
+            assert_eq!(
+                features.accepts_advertised_effort(Effort::Persistent),
+                agent == SessionAgent::Codex,
+                "{agent:?}"
+            );
+            assert!(features.accepts_advertised_effort(Effort::High), "{agent:?}");
+            assert!(!harness(agent).usual_efforts().contains(&Effort::Persistent));
         }
     }
 

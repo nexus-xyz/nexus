@@ -72,8 +72,7 @@ pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) ->
         .iter()
         .copied()
         .filter(|(effort, _)| match model {
-            Some(_) if *effort == Effort::Persistent && !features.persistent_effort => false,
-            Some(model) => model.efforts.contains(effort),
+            Some(model) => features.accepts_advertised_effort(*effort) && model.efforts.contains(effort),
             None => harness(agent).usual_efforts().contains(effort),
         })
         .collect()

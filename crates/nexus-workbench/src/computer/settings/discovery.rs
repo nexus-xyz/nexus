@@ -44,9 +44,8 @@ fn valid_model(id: &str) -> bool {
 }
 // Deduplicating the finite Effort enum bounds the list without dropping a model's highest level.
 fn model_efforts(agent: SessionAgent, mut efforts: Vec<Effort>) -> Vec<Effort> {
-    if !crate::harness::harness(agent).session_features().persistent_effort {
-        efforts.retain(|level| *level != Effort::Persistent);
-    }
+    let features = crate::harness::harness(agent).session_features();
+    efforts.retain(|level| features.accepts_advertised_effort(*level));
     efforts.sort();
     efforts.dedup();
     efforts
