@@ -40,12 +40,16 @@ fn backoff(failures: u32) -> Duration {
 impl Workbench {
     /// One forwarding pass: a plan when a trusted device joined since the last one ([`super::Backend::forwardable`]),
     /// then up to [`MAX_THREADS`] planned or failed threads that are due ([`super::Backend::forward_keys`]). A failed
-    /// thread waits, then goes again.
+    /// thread waits, then goes again. Nothing runs in an organization that is not end-to-end: its personal threads have
+    /// no key to forward.
     pub(crate) async fn forward_keys_once(&self) {
         let Some(backend) = self.inner.host.session_sync() else {
             return;
         };
-        if !self.persistent() || !self.sync_current(backend.as_ref()) {
+        if !self.persistent()
+            || !self.sync_current(backend.as_ref())
+            || self.end_to_end_org(backend.identity()) == Some(false)
+        {
             return;
         }
         let mut forwarding = self.inner.session_forwarding.lock().await;

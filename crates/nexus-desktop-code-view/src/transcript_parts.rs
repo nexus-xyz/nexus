@@ -53,7 +53,7 @@ pub fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -
 pub fn render_receipt(
     seq: i64,
     receipt: Receipt,
-    agent: &'static str,
+    agent: &str,
     frame: Option<nexus_desktop_composer::message_actions::Frame>,
     palette: Palette,
 ) -> AnyElement {

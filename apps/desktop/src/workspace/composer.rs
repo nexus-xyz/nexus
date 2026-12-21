@@ -899,7 +899,7 @@ impl Workspace {
             if matches!(self.view, View::NewCode) {
                 PLACEHOLDER.into()
             } else if matches!(self.view, View::Code(_)) {
-                if self.code_running() {
+                if self.code_running() && self.code_can_steer() {
                     tr("Enter queues for after this turn · {now} sends now")
                         .replace("{now}", super::send_now::force_keys())
                         .into()

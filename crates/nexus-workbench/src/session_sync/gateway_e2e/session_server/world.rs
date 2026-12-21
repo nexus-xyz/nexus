@@ -294,8 +294,7 @@ impl World {
         }
     }
 
-    /// Gateway's record as the desktop reads it, with `x-nexus-serve: viewers-v1`: `{acceptedAt, endToEnd,
-    /// viewersReady}`.
+    /// Gateway's record as the desktop reads it, with `x-nexus-serve: viewers-v1`: `{acceptedAt, endToEnd}`.
     pub(super) async fn desktop_record(&self) -> Option<Value> {
         let mut headers = proof(&self.public, "consent", "", &self.desktop_device, &self.desktop_key);
         let (name, value) = nexus_link::serve::CONTRACT_HEADER;
@@ -327,19 +326,6 @@ impl World {
             ..ClientOptions::new(&self.public)
         });
         outcome(&client.get(&format!("/v1/computers/{}/serve", self.computer)).await)
-    }
-
-    /// Another device of the person, approved by the desktop as pairing approves a phone. Its id.
-    pub(super) async fn approved_device(&self, name: &str) -> String {
-        let key = DeviceKey::generate();
-        let id = register(&self.direct, &key, name).await;
-        approve_listed(&self.direct, (&self.desktop_device, &self.desktop_key), &id).await;
-        id
-    }
-
-    /// The desktop's own last word from Gateway on whether every phone reads the session server.
-    pub(super) fn desktop_viewers_ready(&self) -> bool {
-        self.desktop().wb.viewers_ready(self.host.backend.identity())
     }
 
     /// The desktop's client for `role`, with its device proof.

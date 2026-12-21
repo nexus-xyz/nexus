@@ -70,6 +70,17 @@ Every trusted device and recovery key gets a copy of every epoch, so a device pa
 A recovery key (a passkey or a recovery code) has no signing key: it receives copies and approves nothing.
 Bind encryption to the UUIDv7 thread identifier, key epoch, and zero-based event number, as ADR I1 specifies.
 
+## Organizations that are not end-to-end
+
+In an organization that is not end-to-end, the session server holds the person's sessions.
+Gateway says so in `GET /v1/computers/consent` (`endToEnd: false`), and by opening the `serve` socket.
+The engine then seals only a team session: team sharing is on here, and Gateway does not keep the thread private.
+Every other thread uploads usage only (`NeverLeaves`), so Gateway still counts it against budgets.
+Gateway refuses sealed content and key copies for such a thread (409 `sealed_sync_off`).
+Sealed rows staged before the change are staged again as usage only.
+No key moves: no backfill, no key wave, no forwarding, and an approval carries no key.
+An organization that Gateway has not named yet keeps sealed sync, as an end-to-end one does.
+
 ## Keys at approval
 
 A device that approves another one sends keys in the approval itself (`POST /v1/devices/{id}/approve`'s `keys`), as the
@@ -291,6 +302,9 @@ Under Gateway's trust any of the person's trusted devices may control the servic
 When the desktop app's own computer is awake with Remote control on, the service's host says `Host::serves_computer`
 false: it publishes one presence that says phone control is off, then none, and takes no request.
 `nexus devices serve --install` writes a per-user launchd agent on macOS or a systemd `--user` unit on Linux.
+On a computer with no desktop app store, the person's yes to Remote control writes and starts the same unit, with a
+marker in the service's folder (`devices_serve/opt_in.rs`). A no, `nexus devices control off` and `nexus auth logout`
+stop and remove a unit that has the marker. `--install` drops the marker, so the unit stays the person's.
 
 ## One archive on every device
 

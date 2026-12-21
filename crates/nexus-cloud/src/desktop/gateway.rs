@@ -435,8 +435,7 @@ impl GatewayCloud {
     }
 
     /// One page of thread `thread`'s history on machine `id`: the events the machine sent Gateway, readable
-    /// while it sleeps. Reading it never wakes the machine. A 404 (a Gateway without history yet, or a machine that is
-    /// not the person's) reads as nothing stored, so the app reads the machine as before.
+    /// while it sleeps. A 404 does not say whether the machine still exists or its history is empty.
     pub async fn history(&self, id: &str, thread: &str, page: Page, limit: usize) -> Result<HistoryPage> {
         let (id, thread) = (checked(id)?, checked(thread)?);
         let query = page.query(limit);
@@ -445,10 +444,7 @@ impl GatewayCloud {
             .map_err(error)
         {
             Ok(answer) => Ok(HistoryPage::from_json(&answer)),
-            Err(Error::NotFound) => Ok(HistoryPage {
-                enabled: true,
-                ..HistoryPage::default()
-            }),
+            Err(Error::NotFound) => Err(Error::Other("Nexus couldn't find this session's history.".into())),
             Err(error) => Err(error),
         }
     }

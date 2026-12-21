@@ -11,10 +11,14 @@ pub mod account;
 pub mod after_the_fact;
 pub mod agent_capabilities;
 pub mod agent_chat;
+#[cfg(unix)]
+pub mod agent_pty;
 pub mod agent_routes;
 pub mod agent_share;
 pub mod agent_trust;
 pub mod agents;
+#[cfg(unix)]
+pub mod antigravity_remote;
 pub mod antigravity_usage;
 pub mod app_actions;
 pub mod apps;
@@ -98,6 +102,7 @@ pub mod unanswered;
 pub mod update;
 mod usage;
 pub mod usage_signals;
+pub mod usage_tabs;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

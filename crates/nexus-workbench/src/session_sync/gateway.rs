@@ -1122,6 +1122,11 @@ impl Backend for GatewayBackend {
         })
     }
 
+    fn team_session(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let thread = thread_path(thread).map(str::to_string);
+        Box::pin(async move { GatewayBackend::team_session(self, &thread?).await })
+    }
+
     fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}/private"));
         Box::pin(async move {

@@ -10,6 +10,9 @@
 
 use std::ffi::OsString;
 
+mod board;
+
+const BOARD_URL: &str = "NEXUS_BOARD_URL";
 const CANON_KEYS: &str = "NEXUS_DESKTOP_CANON_KEYS";
 const CANON_TRANSCRIPT_ACTIONS: &str = "NEXUS_DESKTOP_CANON_TRANSCRIPT_ACTIONS";
 const CEF_OZONE: &str = "NEXUS_CEF_OZONE";
@@ -72,6 +75,7 @@ const WEB_URL: &str = "NEXUS_WEB_URL";
 
 /// Every setting read through this module.
 pub const NAMES: &[&str] = &[
+    BOARD_URL,
     CANON_KEYS,
     CANON_TRANSCRIPT_ACTIONS,
     CEF_OZONE,
@@ -463,6 +467,30 @@ pub fn local_acp_enabled() -> bool {
 }
 
 // Addresses and launch
+
+/// Released builds read only the beta's compiled configuration. Source builds can use a local test server.
+pub fn board_url(gateway: &str, org: &str) -> Option<String> {
+    use board::BoardTarget;
+
+    if let Some(configured) = gateway_url()
+        && configured.trim_end_matches('/') != gateway.trim_end_matches('/')
+    {
+        return None;
+    }
+    if !crate::channel::RELEASE_BUILD {
+        return BoardTarget::for_build(None, std::env::var(BOARD_URL).ok().as_deref(), None, None)
+            .workspace(gateway, org);
+    }
+    static TARGET: std::sync::LazyLock<BoardTarget> = std::sync::LazyLock::new(|| {
+        BoardTarget::for_build(
+            Some(crate::channel::VERSION),
+            None,
+            option_env!("NEXUS_DESKTOP_BETA_BOARD_ORIGIN"),
+            option_env!("NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256"),
+        )
+    });
+    TARGET.workspace(gateway, org)
+}
 
 /// `NEXUS_URL`: the Gateway to use at launch; unset or empty means none.
 pub fn gateway_url() -> Option<String> {
