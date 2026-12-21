@@ -472,7 +472,13 @@ impl Workspace {
                 meta.child(
                     super::sidebar::state_slot(None)
                         .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
+                        .debug_selector(|| {
+                            if session.profile_name.is_some() {
+                                format!("{selector}={name}")
+                            } else {
+                                selector
+                            }
+                        })
                         .tip_status(name)
                         .child(super::model_menu::maker_mark(
                             super::new_code::agent_maker(session.agent),

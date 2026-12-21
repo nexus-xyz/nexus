@@ -31,7 +31,7 @@ pub(super) fn session(thread: CustomThread) -> LocalSession {
             permission_mode: harness(agent).default_mode(),
             effort: None,
             fast: false,
-            via: Via::Subscription,
+            via: Via::Nexus,
             provider: None,
             account: None,
             status: match thread.status {

@@ -315,6 +315,7 @@ impl Workspace {
                                 .min_w(px(0.))
                                 .truncate()
                                 .text_color(palette.foreground)
+                                .debug_selector(|| format!("code-meter-{term}={value}"))
                                 .child(value),
                         )
                 })),

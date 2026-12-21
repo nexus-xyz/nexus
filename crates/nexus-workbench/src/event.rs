@@ -411,7 +411,7 @@ impl Worktree {
 /// provider and no billing provider of the agent's own. Its dollar cost is then only the agent's estimate at API prices,
 /// which the person does not pay, so the app shows the plan's usage instead.
 pub fn plan_billed(agent: SessionAgent, via: Via, provider: bool) -> bool {
-    via == Via::Subscription && agent != SessionAgent::Acp && !provider && agent.configured_provider().is_none()
+    via == Via::Subscription && !provider && agent.configured_provider().is_none()
 }
 
 impl ThreadSummary {

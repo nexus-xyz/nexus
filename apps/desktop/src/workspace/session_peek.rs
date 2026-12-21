@@ -369,7 +369,10 @@ impl Workspace {
                     .when_some(session.branch.clone(), |lines, branch| {
                         lines.child(line(Lucide::GitBranch, branch))
                     })
-                    .when(self.agent_known(session), |lines| lines.child(row(harness, agent))),
+                    .when(self.agent_known(session), |lines| {
+                        let selector = || format!("session-peek-agent={agent}");
+                        lines.child(row(harness, agent.clone()).debug_selector(selector))
+                    }),
             )
             .when_some(pull, |card, pull| {
                 card.child(div().pt(px(10.)).border_t_1().border_color(palette.border).child(pull))
