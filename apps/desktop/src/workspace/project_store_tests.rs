@@ -478,6 +478,7 @@ fn an_agent_link_retried_after_a_failed_save_reaches_the_file(cx: &mut TestAppCo
             project_id: "l-mine".into(),
             gateway_project_id: "web".into(),
             restore: false,
+            if_rev: None,
         };
         crate::workspace::sidebar_groups::FAIL_NEXT_SAVE.with(|fail| fail.set(true));
         assert!(workspace.on_window_command(&link, window, cx).is_err());
@@ -494,6 +495,51 @@ fn an_agent_link_retried_after_a_failed_save_reaches_the_file(cx: &mut TestAppCo
                 .unwrap()
                 .gateway_link("l-mine"),
             Some("web")
+        );
+    });
+}
+
+/// An undo carries the revision the change left the folder at (`if_rev`): after a newer move it changes nothing, and
+/// while the folder is as the change left it, it runs.
+#[gpui_kit::test]
+fn an_undo_after_a_newer_move_changes_nothing(cx: &mut TestAppContext) {
+    use nexus_workbench::app_actions::WindowCommand;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-undo", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-undo", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.load_groups("agent-undo", None);
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        let link = |gateway: &str| WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: gateway.into(),
+            restore: false,
+            if_rev: None,
+        };
+        let first = workspace.on_window_command(&link("web"), window, cx).expect("linked");
+        let first_rev = first["rev"].as_u64().expect("a revision");
+        // Another change moves the folder on: the first link's undo (out of every project) would undo it too.
+        let moved = workspace.on_window_command(&link("pay"), window, cx).expect("moved");
+        let moved_rev = moved["rev"].as_u64().expect("a revision");
+        let undo = |rev: u64| WindowCommand::UnlinkFolder {
+            project_id: "l-mine".into(),
+            if_rev: Some(rev),
+        };
+        assert!(workspace.on_window_command(&undo(first_rev), window, cx).is_err());
+        assert_eq!(
+            crate::project_groups::load("agent-undo")
+                .unwrap()
+                .gateway_link("l-mine"),
+            Some("pay"),
+            "the newer move stays"
+        );
+        let out = workspace
+            .on_window_command(&undo(moved_rev), window, cx)
+            .expect("the folder is as the move left it");
+        assert_eq!(
+            (out["was"].as_str(), out["changed"].as_bool()),
+            (Some("pay"), Some(true))
         );
     });
 }
@@ -515,6 +561,7 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
             project_id: "l-mine".into(),
             gateway_project_id: gateway.into(),
             restore: false,
+            if_rev: None,
         };
         let first = workspace.on_window_command(&link("web"), window, cx).expect("linked");
         assert_eq!(first["was"], Value::Null);
@@ -535,6 +582,7 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
         assert!(refused.is_err(), "an unlisted project");
         let unlink = WindowCommand::UnlinkFolder {
             project_id: "l-mine".into(),
+            if_rev: None,
         };
         let out = workspace.on_window_command(&unlink, window, cx).expect("unlinked");
         assert_eq!(
@@ -547,6 +595,7 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
             project_id: "l-mine".into(),
             gateway_project_id: "gone".into(),
             restore: true,
+            if_rev: None,
         };
         let back = workspace.on_window_command(&restore, window, cx).expect("restored");
         assert_eq!(back["changed"], true);

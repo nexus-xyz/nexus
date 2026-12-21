@@ -62,12 +62,14 @@ pub(super) fn refusal(
 }
 
 /// Link `local` to `gateway`, or unlink it with None. `restore` is an undo's: it puts back a pick whose project is no
-/// longer listed. Answers what changed and the project it was in before.
+/// longer listed. `if_rev` is an undo's too: the call changes nothing unless the folder's pick or drop is still at that
+/// revision. Answers what changed and the project it was in before.
 pub(super) fn link(
     workspace: &mut Workspace,
     local: &str,
     gateway: Option<&String>,
     restore: bool,
+    if_rev: Option<u64>,
     cx: &mut Context<Workspace>,
 ) -> Result<Value, OrchError> {
     let mode = workspace.org_scope.projects_mode.read(cx);
@@ -89,6 +91,15 @@ pub(super) fn link(
     // Another window may have changed the picks since this one read them: start from the file.
     if let Some(notice) = workspace.groups.reread(project_groups::load) {
         return Err(OrchError::new(OrchCode::Failed, notice));
+    }
+    // An undo puts the folder back only as the change it undoes left it: a newer pick or drop, from any window, stays.
+    if let Some(expected) = if_rev
+        && workspace.groups.groups.gateway_link_rev(local) != Some(expected)
+    {
+        return Err(OrchError::new(
+            OrchCode::Failed,
+            "The folder's project changed since that step, so this undo would put back an old pick. Nothing changed.",
+        ));
     }
     let was = workspace.groups.groups.gateway_link(local).map(str::to_string);
     let differs = was.as_deref() != gateway;
