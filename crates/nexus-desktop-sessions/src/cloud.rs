@@ -35,9 +35,12 @@ use nexus_remote::install::{Fetch, Source};
 use nexus_remote::machine::{Sink, Status};
 use serde_json::{Value, json};
 
+/// How ending a cloud session went (`endCloudSessions`): its machine is deleted, or it may hold work that is on no
+/// remote and waits for the person's answer.
+pub use nexus_cloud::desktop::Deleted as Ended;
 pub use nexus_cloud::desktop::{
     Cloud, CloudAccount, CloudClaudeAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState,
-    CloudStep, GITHUB_NOT_CONNECTED, Options, RECONNECTING, WAKING,
+    CloudStep, GITHUB_NOT_CONNECTED, Options, RECONNECTING, Unchecked, WAKING,
 };
 
 use crate::code_run::NewSession;
@@ -420,18 +423,10 @@ async fn running(
     }
 }
 
-/// How ending a cloud session went (`endCloudSessions`): its machine is deleted, or it holds commits that are on no
-/// remote and waits for the person's answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ended {
-    Gone,
-    /// The worktrees holding commits on no remote: nothing was deleted.
-    Unpushed(Vec<String>),
-}
-
-/// Ends a cloud session (archive or delete) by deleting its machine: unless `force`,
-/// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once. Its
-/// machine is gone before it could say that the session was archived, so an archive runs the person's hooks here.
+/// Ends a cloud session (archive or delete) by deleting its machine: unless `force`, a machine holding commits that
+/// are on no remote stays, and so does one that could not be checked without waking it. A deleted one leaves this
+/// computer's list at once. Its machine is gone before it could say that the session was archived, so an archive runs
+/// the person's hooks here.
 pub async fn end_session(
     machines: &Machines,
     cloud: &Cloud,
@@ -450,9 +445,9 @@ pub async fn end_session(
         .find(|view| view.id == machine)
         .and_then(|view| view.info.session_id)
         .filter(|session| session.starts_with("cs_"));
-    let unpushed = cloud.delete(machine, force).await?;
-    if !unpushed.is_empty() {
-        return Ok(Ended::Unpushed(unpushed));
+    let deleted = cloud.delete(machine, force).await?;
+    if deleted != Ended::Gone {
+        return Ok(deleted);
     }
     if let Some(session) = project_session
         && let Err(error) = cloud.stop_gateway_session(&session).await

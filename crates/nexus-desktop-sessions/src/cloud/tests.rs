@@ -756,7 +756,13 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
     let listed = only(&laptop);
     assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
 
-    // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
+    // The laptop never reached it, so archiving it there asks first instead of waking it to look for unpushed commits.
+    let ended = end_session(&laptop, &laptop_cloud, &listed.id, words::End::Archive, false).await;
+    assert_eq!(ended, Ok(Ended::Unchecked(Unchecked::NotRunning)));
+    assert!(!gateway.calls().iter().any(|call| call.path.ends_with("/wake")));
+    assert_eq!(laptop.cloud().len(), 1, "nothing deleted before the person answers");
+
+    // Archive anyway deletes the machine everywhere, still without waking it.
     let ended = end_session(&desktop, &desktop_cloud, &listed.id, words::End::Archive, true).await;
     assert_eq!(ended, Ok(Ended::Gone));
     assert!(desktop.cloud().is_empty());
