@@ -5,8 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
     <meta name="color-scheme" content="dark light" />
-    <!-- The app's addresses start here: "" is the origin's root (src/route.rs). -->
-    <meta name="nexus-base" content="" />
+    <!-- No <meta name="nexus-base">: that tag marks nexus.inc's own page, where Sign in and Sign out stay on the page's
+         origin. Here, on the bundle's own host, the app's addresses start at the root and both go to nexus.inc
+         (src/route.rs). -->
     <title>Nexus</title>
     <!-- build.sh fills in the hashed names, so both downloads start while this page parses. -->
     <link rel="modulepreload" href="/__NEXUS_JS__" />
@@ -14,13 +15,18 @@
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #18181a; }
       #nexus-shell { position: fixed; inset: 0; display: flex; background: #18181a; }
-      #nexus-shell > div { width: 256px; flex-shrink: 0; background: #1c1c1e; border-right: 1px solid #2e2e30; }
+      /* GPUI draws the border inside the 256 px (its last column, x = 255): border-box, or the edge sits 1 px right. */
+      #nexus-shell > div { box-sizing: border-box; width: 256px; flex-shrink: 0; background: #1c1c1e; border-right: 1px solid #2e2e30; }
       @media (prefers-color-scheme: light) {
         html, body, #nexus-shell { background: #fbfbfc; }
         #nexus-shell > div { background: #f2f2f4; border-right-color: #dcdcdf; }
       }
-      /* One column under 640 px wide, as in the app (app.rs, NARROW). */
-      @media (max-width: 639.98px) { #nexus-shell > div { display: none; } }
+      /* One column under 640 px wide, as in the app (app.rs, NARROW): the chat list's empty column on the home, the
+         page colour on a chat. boot.js sets data-list from the address before the app starts. */
+      @media (max-width: 639.98px) {
+        #nexus-shell > div { display: none; }
+        #nexus-shell[data-list] > div { display: block; width: 100%; }
+      }
     </style>
     <script type="module" src="/boot.js"></script>
   </head>

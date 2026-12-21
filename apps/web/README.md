@@ -29,6 +29,8 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
 - **Sign-in, onboarding and sign-out stay in nexus.inc.** Those flows already exist there (Clerk or Better Auth,
   the onboarding pages, billing). Sign in opens `/app/sign-in?redirect_url=<this address>`, which comes back here.
   Sign out opens the page the boot data names (below). Away from nexus.inc (the link above) both go to nexus.inc.
+  The app knows it is on nexus.inc's page by its `<meta name="nexus-base">` tag or its boot data, never by its host
+  or path. So a preview or a local run of nexus.inc's web app signs in and out on its own origin.
 - **Boot data.** nexus.inc's page puts JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
   only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token) and `signOut`
   (`src/route.rs`, `Boot` and `Links`). A page with no boot data under a base path (an older page) signs out at
@@ -66,7 +68,7 @@ a chat (`src/route.rs`). Opening a chat adds its address to the tab's history; B
 the tab's title is the chat's. The sample chats use the org `preview`.
 
 The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
-such as `/app/gpui` from that path. A page under `/app/gpui` with no tag (an older page) keeps that base. Every path under the base must serve the same page, or a reload on a
+such as `/app/gpui` from that path. Only nexus.inc's page has the tag: the bundle's own `web/index.html` has none. A page under `/app/gpui` with no tag (an older page) keeps that base. Every path under the base must serve the same page, or a reload on a
 chat's address finds nothing: `web/vercel.json` does this for the bundle's own host.
 
 ## In the browser
@@ -75,10 +77,18 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
   in the composer.
-- Under 640 px wide the window shows one column: the chat list, or the open chat with a way back.
-- Chinese, Japanese, Korean and emoji draw with the browser's fonts. Greek, Arabic, Thai, rarer Latin and Cyrillic
-  letters, arrows and symbols draw with Noto fallback fonts. The app fetches each one the first time a page shows one
-  of its characters (`src/fonts.rs`). Arabic joins and reads right to left within a line, but its paragraphs align left.
+- Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
+  opens on the list's column from the first frame; a chat's address on the chat.
+- An address that names someone else's organization says "You don't have access to <org>", with links to the
+  person's own workspace, the account picker and Sign out. A chat that is not there says "Chat not found" at the
+  same address.
+- Chinese, Japanese, Korean and emoji draw with the browser's fonts. Greek, Arabic, Hebrew, Thai, Devanagari,
+  Bengali, Tamil, rarer Latin and Cyrillic letters, arrows and symbols draw with Noto fallback fonts. The app fetches
+  each one the first time a page shows one of its characters (`src/fonts.rs`).
+- Arabic and Hebrew join and read right to left within a line. A message whose first letter is right to left aligns
+  right, as `dir="auto"` does in a browser (`src/direction.rs`). The whole message follows its first letter: GPUI Kit's
+  Markdown view has no direction per paragraph yet. A right-to-left paragraph longer than one line still wraps at
+  the wrong place: GPUI wraps the glyphs in display order, not reading order.
 - GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
 - A failed request or a dropped answer says so in one sentence (`src/notice.rs`).
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
@@ -94,7 +104,8 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
   it imports the glue. The browser compiles the WebAssembly while it streams in (`instantiateStreaming`, which needs the
   `application/wasm` content type).
 - **One steady frame.** The page draws the workspace's empty frame (`#nexus-shell`) before any script runs. The app's
-  first frame is the same frame (`Phase::Starting` in `app.rs`), so nothing jumps or flashes.
+  first frame is the same frame (`Phase::Starting` in `app.rs`), so nothing jumps or flashes. Under 640 px wide,
+  `boot.js` shows the chat list's empty column on a home address (`data-list`), as the app's first frame does.
 - **Failures.** `boot.js` shows a panel with a Reload button when the bundle can't load (offline, say), when the browser
   has neither WebGPU nor WebGL2, or after a panic (`lib.rs` reports it).
 - **Size.** `profile.web` (root `Cargo.toml`) builds with fat LTO, one codegen unit and `opt-level = "s"`. Measured
@@ -116,6 +127,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. Messages draw with Desktop's `nexus_desktop_ui::chat_message`. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
+| `src/direction.rs` | Which way a message reads: right-to-left messages align right. |
 | `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
@@ -143,8 +155,9 @@ Each item below moves code from "Desktop only" to "shared". Items 1 and 2 are do
    either leaves the feature out or does it through Gateway. Code sessions in the browser would run on cloud machines
    only.
 5. **Product gaps to decide.** Accessibility beyond the text copy (GPUI's accessibility tree needs a web output: buttons,
-   focus, actions), scripts with no fallback font yet (Hebrew, Devanagari and the other Indic scripts), right-to-left
-   paragraphs, and load time (3.3 MB to download before the first frame, once: it is cached).
+   focus, actions), scripts with no fallback font yet (Indic scripts beyond Devanagari, Bengali and Tamil; Ethiopic;
+   Armenian; Georgian), right-to-left direction per paragraph and list markers on the right (GPUI Kit's Markdown
+   view), and load time (3.3 MB to download before the first frame, once: it is cached).
 6. **Code highlighting.** tree-sitter grammars built for WebAssembly.
 
 What stays in Next.js: the public site, sign-in, onboarding, billing (Stripe) and the catalog and profile pages.

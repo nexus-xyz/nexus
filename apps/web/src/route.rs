@@ -106,8 +106,10 @@ impl Boot {
 /// The nexus.inc pages the app sends people to, and the session route it calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Links {
-    /// Whether nexus.inc's web app serves this page (it has boot data, or a base path under nexus.inc's `/app/`).
-    /// Else the bundle is on its own host and nexus.inc's pages are on [`NEXUS_ORIGIN`].
+    /// Whether nexus.inc's web app serves this page: it has a `nexus-base` meta tag or boot data (nexus.inc's page
+    /// always writes both), or an older page's base path under `/app/`. Then nexus.inc's pages are on this origin,
+    /// whatever its host (nexus.inc, a preview, a local run). Else the bundle is on its own host (`web/index.html`,
+    /// which has neither) and nexus.inc's pages are on [`NEXUS_ORIGIN`].
     on_nexus: bool,
     base: String,
     boot: Boot,
@@ -119,11 +121,40 @@ pub const NEXUS_ORIGIN: &str = "https://nexus.inc";
 const SIGN_IN: &str = "/app/sign-in";
 /// nexus.inc's session route, when the boot data names none.
 const SESSION: &str = "/app/api/session";
+/// nexus.inc's sign-out before its pages named one in their boot data.
+const LEGACY_SIGN_OUT: &str = "/app/gpui/sign-out";
+/// nexus.inc's way into the person's last workspace.
+const APP: &str = "/app";
+/// nexus.inc's account picker.
+const CHOOSE_ACCOUNT: &str = "/app/select-org";
+/// nexus.inc's page for a new person who needs an invitation.
+const INVITE: &str = "/app/invite";
+
+/// Where the page says it is: its `nexus-base` meta value (None when it has no such tag), its boot data's text and
+/// its path. nexus.inc's page has the meta tag and boot data; the bundle's own `web/index.html` has neither.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Page<'a> {
+    pub meta: Option<&'a str>,
+    pub boot: Option<&'a str>,
+    pub path: &'a str,
+}
+
+impl Page<'_> {
+    /// The base path, the route and nexus.inc's pages for this page.
+    pub fn read(&self) -> (String, Route, Links) {
+        let base = base(self.meta, self.path);
+        let route = Route::parse(&base, self.path);
+        let boot = self.boot.and_then(Boot::read);
+        let on_nexus = self.meta.is_some() || boot.is_some() || base.starts_with("/app/");
+        let links = Links::new(boot, &base, on_nexus);
+        (base, route, links)
+    }
+}
 
 impl Links {
-    pub fn new(boot: Option<Boot>, base: &str) -> Links {
+    pub fn new(boot: Option<Boot>, base: &str, on_nexus: bool) -> Links {
         Links {
-            on_nexus: boot.is_some() || base.starts_with("/app/"),
+            on_nexus,
             base: base.trim_end_matches('/').to_string(),
             boot: boot.unwrap_or_default(),
         }
@@ -144,13 +175,38 @@ impl Links {
         }
     }
 
-    /// nexus.inc's sign-out: the boot data's, else the sign-out under the page's base path.
+    /// nexus.inc's sign-out: the boot data's, else the sign-out under the page's base path (`/app/gpui`'s at the root).
     pub fn sign_out(&self) -> String {
         match (&self.boot.sign_out, self.on_nexus) {
             (Some(sign_out), _) => sign_out.clone(),
+            (None, true) if self.base.is_empty() => LEGACY_SIGN_OUT.to_string(),
             (None, true) => format!("{}/sign-out", self.base),
             (None, false) => format!("{NEXUS_ORIGIN}/app"),
         }
+    }
+
+    /// nexus.inc's page at `path`: on this origin when nexus.inc serves the page, else on [`NEXUS_ORIGIN`].
+    fn page(&self, path: &str) -> String {
+        if self.on_nexus {
+            path.to_string()
+        } else {
+            format!("{NEXUS_ORIGIN}{path}")
+        }
+    }
+
+    /// The person's own last workspace.
+    pub fn app(&self) -> String {
+        self.page(APP)
+    }
+
+    /// nexus.inc's account picker, for someone in an organization that is not theirs.
+    pub fn choose_account(&self) -> String {
+        self.page(CHOOSE_ACCOUNT)
+    }
+
+    /// nexus.inc's invitation page, for a new person Gateway does not let in yet.
+    pub fn invite(&self) -> String {
+        self.page(INVITE)
     }
 }
 
@@ -254,7 +310,7 @@ mod tests {
         let boot = Boot::read(
             r#"{"v":1,"org":"acme","base":"","route":"/sessions/cs_1","user":null,"session":"/app/api/session","signOut":"/out","bundle":"/b","owns":[]}"#,
         );
-        let links = Links::new(boot, "");
+        let links = Links::new(boot, "", true);
         assert_eq!(
             links.sign_in("/acme/sessions/cs_1?x=1#m-2"),
             "/app/sign-in?redirect_url=/acme/sessions/cs_1%3Fx%3D1%23m-2"
@@ -262,16 +318,38 @@ mod tests {
         assert_eq!(links.sign_out(), "/out");
         assert_eq!(links.session(), "/app/api/session");
         // An older page with no boot data, under a base path.
-        let legacy = Links::new(None, "/app/gpui");
+        let legacy = Links::new(None, "/app/gpui", true);
         assert_eq!(
             legacy.sign_in("/app/gpui/acme"),
             "/app/sign-in?redirect_url=/app/gpui/acme"
         );
         assert_eq!(legacy.sign_out(), "/app/gpui/sign-out");
         // The bundle's own host: nexus.inc is elsewhere.
-        let preview = Links::new(None, "");
+        let preview = Links::new(None, "", false);
         assert_eq!(preview.sign_in("/preview"), "https://nexus.inc/app");
         assert_eq!(preview.sign_out(), "https://nexus.inc/app");
+        assert_eq!(preview.choose_account(), "https://nexus.inc/app/select-org");
+    }
+
+    /// nexus.inc's page has the meta tag on any host: a preview or a local run signs in and out on its own origin,
+    /// not on nexus.inc. The bundle's own page has no meta tag.
+    #[test]
+    fn the_meta_tag_marks_a_nexus_page_on_any_host() {
+        let page = |meta, boot, path| Page { meta, boot, path }.read();
+        let (base, route, links) = page(Some(""), None, "/acme/sessions/cs_1");
+        assert_eq!((base.as_str(), route.chat.as_deref()), ("", Some("cs_1")));
+        assert_eq!(links.sign_in("/acme"), "/app/sign-in?redirect_url=/acme");
+        assert_eq!(links.sign_out(), "/app/gpui/sign-out");
+        assert_eq!(links.app(), "/app");
+        assert_eq!(links.choose_account(), "/app/select-org");
+        // nexus.inc's page with its boot data names its own sign-out.
+        let (_, _, links) = page(Some(""), Some(r#"{"v":1,"signOut":"/app/gpui/sign-out"}"#), "/acme");
+        assert_eq!(links.sign_out(), "/app/gpui/sign-out");
+        // The bundle's own host: no meta tag, no boot data, a root path.
+        let (base, _, links) = page(None, None, "/preview");
+        assert_eq!(base, "");
+        assert_eq!(links.sign_in("/preview"), "https://nexus.inc/app");
+        assert_eq!(links.invite(), "https://nexus.inc/app/invite");
     }
 
     #[test]

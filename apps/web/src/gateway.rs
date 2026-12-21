@@ -32,6 +32,12 @@ pub struct Tenant {
 pub enum Failure {
     /// No nexus.inc sign-in on this origin (or no session route: the app is not served by nexus.inc).
     SignedOut,
+    /// Signed in, but the organization in the address is not one of the person's (nexus.inc's `not_a_member`).
+    NoAccess,
+    /// A new person Gateway lets in only with an invitation (nexus.inc's `invite_required`).
+    InviteRequired,
+    /// No chat with that id: deleted, or a wrong link.
+    Missing,
     /// The connection broke while an answer streamed in. The part that came stays.
     Dropped,
     /// Anything else, as a sentence.
@@ -42,6 +48,9 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::SignedOut => f.write_str("Not signed in"),
+            Failure::NoAccess => f.write_str("Not a member of this organization"),
+            Failure::InviteRequired => f.write_str("An invitation is needed"),
+            Failure::Missing => f.write_str("No chat with that id"),
             Failure::Dropped => f.write_str("The answer stopped before its end"),
             Failure::Other(message) => f.write_str(message),
         }
@@ -65,12 +74,52 @@ pub fn signed_out(status: u16, content_type: Option<&str>) -> bool {
     content_type.is_some_and(|kind| kind.contains("text/html")) || matches!(status, 401 | 403 | 404 | 405 | 501)
 }
 
+/// What a refused session answer means, from its status, content type and body. None: it did not refuse.
+///
+/// nexus.inc's session route says why it refused a signed-in person in `error.code`: `not_a_member` (the address
+/// names someone else's organization), `invite_required` (a new person without an invitation). Every other refusal,
+/// and a host that has no session route, reads as signed out.
+pub fn session_refusal(status: u16, content_type: Option<&str>, body: &[u8]) -> Option<Failure> {
+    if (200..300).contains(&status) && !content_type.is_some_and(|kind| kind.contains("text/html")) {
+        return None;
+    }
+    if status == 403 {
+        #[derive(Deserialize)]
+        struct Answer {
+            error: Code,
+        }
+        #[derive(Deserialize)]
+        struct Code {
+            code: Option<String>,
+        }
+        let code = serde_json::from_slice::<Answer>(body)
+            .ok()
+            .and_then(|answer| answer.error.code);
+        return Some(match code.as_deref() {
+            Some("not_a_member") => Failure::NoAccess,
+            Some("invite_required") => Failure::InviteRequired,
+            _ => Failure::SignedOut,
+        });
+    }
+    if signed_out(status, content_type) {
+        return Some(Failure::SignedOut);
+    }
+    Some(session_failure(status, body))
+}
+
 /// Reads [`nexus_client_core::CoreError`]'s message for a failed session answer.
-#[cfg(target_family = "wasm")]
 fn session_failure(status: u16, body: &[u8]) -> Failure {
     let error: nexus_client_core::CoreError =
         nexus_client_core::error::failed_answer(status, &String::from_utf8_lossy(body));
     Failure::from(Error::from(error))
+}
+
+/// A failed chat read: 404 is a chat that is not there; anything else as [`Failure::from`] words it.
+pub fn chat_failure(error: Error) -> Failure {
+    match &error {
+        Error::Core(core) if core.status == 404 => Failure::Missing,
+        _ => error.into(),
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -245,11 +294,8 @@ mod browser {
             .iter()
             .find(|(name, _)| name == "content-type")
             .map(|(_, kind)| kind.as_str());
-        if signed_out(answer.status, kind) {
-            return Err(Failure::SignedOut);
-        }
-        if !(200..300).contains(&answer.status) {
-            return Err(session_failure(answer.status, &answer.body));
+        if let Some(refusal) = session_refusal(answer.status, kind, &answer.body) {
+            return Err(refusal);
         }
         serde_json::from_slice(&answer.body).map_err(|error| Failure::Other(format!("unreadable answer ({error})")))
     }
@@ -259,7 +305,7 @@ mod browser {
     }
 
     pub async fn chat(token: &str, id: &str) -> std::result::Result<ChatDetail, Failure> {
-        Ok(chat::open(&Fetch::signed_in(token), id).await?)
+        chat::open(&Fetch::signed_in(token), id).await.map_err(chat_failure)
     }
 
     pub async fn new_chat(token: &str) -> std::result::Result<ChatSummary, Failure> {
@@ -319,6 +365,50 @@ mod tests {
             error(402, r#"{"error":{"message":"Budget reached"}}"#),
             Failure::Other("Budget reached".into())
         );
+    }
+
+    #[test]
+    fn a_refused_session_says_why() {
+        let refusal = |status, body: &str| session_refusal(status, Some("application/json"), body.as_bytes());
+        assert_eq!(refusal(200, r#"{"token":"t"}"#), None);
+        assert_eq!(
+            refusal(
+                403,
+                r#"{"error":{"message":"You are not a member of beta","code":"not_a_member"}}"#
+            ),
+            Some(Failure::NoAccess)
+        );
+        assert_eq!(
+            refusal(403, r#"{"error":{"message":"invite","code":"invite_required"}}"#),
+            Some(Failure::InviteRequired)
+        );
+        assert_eq!(
+            refusal(403, r#"{"error":{"message":"no","code":"sign_in_refused"}}"#),
+            Some(Failure::SignedOut)
+        );
+        assert_eq!(refusal(403, "not json"), Some(Failure::SignedOut));
+        assert_eq!(refusal(401, "{}"), Some(Failure::SignedOut));
+        // The bundle's own host answers its HTML page, or nothing.
+        assert_eq!(
+            session_refusal(200, Some("text/html"), b"<!doctype html>"),
+            Some(Failure::SignedOut)
+        );
+        assert_eq!(session_refusal(404, None, b""), Some(Failure::SignedOut));
+        assert_eq!(
+            refusal(502, r#"{"error":{"message":"Gateway is down"}}"#),
+            Some(Failure::Other("Gateway is down".into()))
+        );
+    }
+
+    #[test]
+    fn a_chat_that_is_not_there_is_missing() {
+        let error =
+            |status, body: &str| chat_failure(Error::from(nexus_client_core::error::failed_answer(status, body)));
+        assert_eq!(
+            error(404, r#"{"error":{"message":"no chat session with that id"}}"#),
+            Failure::Missing
+        );
+        assert_eq!(error(401, r#"{"error":{"message":"expired"}}"#), Failure::SignedOut);
     }
 
     #[test]

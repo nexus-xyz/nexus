@@ -206,7 +206,9 @@ mod dom {
                     continue;
                 };
                 let who = element(&self.document, "h2", &[]);
-                let text = element(&self.document, "p", &[]);
+                // `dir="auto"`: the browser picks each paragraph's direction, so a screen reader reads Arabic or Hebrew
+                // as right to left.
+                let text = element(&self.document, "p", &[("dir", "auto")]);
                 if let (Some(who), Some(text)) = (who, text) {
                     who.set_text_content(Some(if line.mine { "You" } else { "Nexus" }));
                     text.set_text_content(Some(&line.text));

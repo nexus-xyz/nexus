@@ -16,13 +16,11 @@ use gpui_kit::{
 
 #[cfg(target_family = "wasm")]
 use crate::browser;
-use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
-#[cfg(target_family = "wasm")]
-use crate::route::Boot;
 use crate::route::{self, Links, PREVIEW_ORG, Route};
+use crate::{direction, fonts};
 #[cfg(target_family = "wasm")]
 use nexus_client_core::sse;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
@@ -37,6 +35,8 @@ pub enum Phase {
     Starting,
     /// No nexus.inc sign-in on this origin.
     SignedOut,
+    /// Signed in, but the organization in the address is not one of the person's.
+    NoAccess,
     /// Signed in, or the preview with sample chats.
     Ready,
 }
@@ -50,6 +50,8 @@ pub struct OpenChat {
     pub messages: Vec<Message>,
     /// The answer as it streams.
     pub streaming: Option<String>,
+    /// Gateway has no chat with this id (deleted, or a wrong link).
+    pub missing: bool,
 }
 
 pub struct NexusWeb {
@@ -71,7 +73,8 @@ pub struct NexusWeb {
     org: Option<String>,
     /// The tab's title as last set.
     shown_title: String,
-    /// In a narrow window, whether the chat list fills it (else the open chat does).
+    /// In a narrow window, whether the chat list fills it (else the open chat does). It starts true on a home
+    /// address, so a phone draws the list's empty column from the first frame, the same as the page's loading shell.
     list_open: bool,
     /// The window's text for screen readers and the browser's find.
     #[cfg(target_family = "wasm")]
@@ -93,6 +96,7 @@ impl NexusWeb {
             }
         });
         let (base, route, links) = address();
+        let list_open = route.chat.is_none();
         let mut this = NexusWeb {
             phase: Phase::Starting,
             session: None,
@@ -104,7 +108,7 @@ impl NexusWeb {
             links,
             org: None,
             shown_title: String::new(),
-            list_open: true,
+            list_open,
             #[cfg(target_family = "wasm")]
             mirror: crate::a11y::Mirror::new(),
             error: None,
@@ -174,11 +178,12 @@ impl NexusWeb {
         let error = self.error.as_ref().map(|error| error.to_string());
         if self.phase != Phase::Ready {
             return Snapshot {
-                title: "Nexus".into(),
+                title: self.no_access_title().unwrap_or_else(|| "Nexus".into()),
                 error,
                 ..Snapshot::default()
             };
         }
+        let error = error.or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
         Snapshot {
             title: self.open.title.clone(),
             chats: self
@@ -266,6 +271,12 @@ impl NexusWeb {
                         }
                     }
                     Err(Failure::SignedOut) => this.phase = Phase::SignedOut,
+                    Err(Failure::NoAccess) => {
+                        this.org = route.org.clone();
+                        this.phase = Phase::NoAccess;
+                    }
+                    // nexus.inc's invitation page, as its own workspace does. The loading frame stays meanwhile.
+                    Err(Failure::InviteRequired) => gateway::go(&this.links.invite()),
                     Err(error) => {
                         this.phase = Phase::SignedOut;
                         this.error = Some(crate::notice::explain(&error, online()).into());
@@ -374,11 +385,13 @@ impl NexusWeb {
             .unwrap_or_default();
         self.error = None;
         if self.preview {
+            let missing = !self.chats.iter().any(|chat| chat.id == id);
             self.open = OpenChat {
                 id: Some(id.clone()),
-                title,
+                title: if missing { NOT_FOUND.into() } else { title },
                 messages: crate::preview::messages(&id),
                 streaming: None,
+                missing,
             };
             self.transcript.scroll_to_bottom();
             cx.notify();
@@ -387,8 +400,7 @@ impl NexusWeb {
         self.open = OpenChat {
             id: Some(id.clone()),
             title,
-            messages: Vec::new(),
-            streaming: None,
+            ..OpenChat::default()
         };
         cx.notify();
         self.fetch_chat(id, cx);
@@ -409,6 +421,11 @@ impl NexusWeb {
                         this.open.messages = chat.messages;
                         this.transcript.scroll_to_bottom();
                     }
+                    // A page of its own, at the same address, as a missing page on the web keeps its URL.
+                    Err(Failure::Missing) => {
+                        this.open.missing = true;
+                        this.open.title = NOT_FOUND.into();
+                    }
                     Err(error) => this.fail(error),
                 }
                 cx.notify();
@@ -423,7 +440,7 @@ impl NexusWeb {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() || self.open.streaming.is_some() || self.phase != Phase::Ready {
+        if text.is_empty() || self.open.streaming.is_some() || self.open.missing || self.phase != Phase::Ready {
             return;
         }
         self.composer
@@ -591,6 +608,21 @@ impl NexusWeb {
         }
     }
 
+    /// Opens one of nexus.inc's pages (`route::Links`) with a full page load.
+    #[cfg_attr(not(target_family = "wasm"), allow(unused_variables))]
+    fn go(&self, target: String) {
+        #[cfg(target_family = "wasm")]
+        gateway::go(&target);
+    }
+
+    /// The heading when the address names someone else's organization. None in any other phase.
+    fn no_access_title(&self) -> Option<String> {
+        (self.phase == Phase::NoAccess).then(|| match &self.org {
+            Some(org) => format!("You don't have access to {org}"),
+            None => "You don't have access to this organization".to_string(),
+        })
+    }
+
     pub fn phase(&self) -> &Phase {
         &self.phase
     }
@@ -606,7 +638,10 @@ impl NexusWeb {
 
 impl Render for NexusWeb {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = route::title((self.phase == Phase::Ready).then_some(self.open.title.as_str()));
+        let title = match self.phase {
+            Phase::Ready => route::title(Some(self.open.title.as_str())),
+            _ => route::title(self.no_access_title().as_deref()),
+        };
         if title != self.shown_title {
             window.set_window_title(&title);
             self.shown_title = title;
@@ -630,8 +665,11 @@ impl Render for NexusWeb {
         match self.phase {
             // The empty workspace frame, the same as the page's loading shell (web/index.html), so the page shows one
             // steady frame from first paint until the chats arrive.
-            Phase::Starting => root.children((!narrow(window)).then(|| sidebar_frame(palette))),
+            // A narrow window on a home address starts on the chat list's empty column; on a chat, the page colour.
+            Phase::Starting if narrow(window) => root.children(self.list_open.then(|| sidebar_frame(palette).w_full())),
+            Phase::Starting => root.child(sidebar_frame(palette)),
             Phase::SignedOut => root.items_center().justify_center().child(self.signed_out(palette, cx)),
+            Phase::NoAccess => root.items_center().justify_center().child(self.no_access(palette, cx)),
             // A narrow window shows one column: the chat list, or the open chat with a way back to the list.
             Phase::Ready if narrow(window) && self.list_open => root.child(self.sidebar(palette, cx).w_full()),
             Phase::Ready if narrow(window) => root.child(self.main(palette, true, cx)),
@@ -660,6 +698,39 @@ impl NexusWeb {
             .child(
                 button("preview", "Look around with sample chats", false, palette)
                     .on_click(cx.listener(|this, _, _, cx| this.start_preview(cx))),
+            )
+    }
+
+    /// The address names an organization that is not the person's. The same words as nexus.inc's own page for it.
+    fn no_access(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(360.))
+            .px_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.no_access_title().unwrap_or_default()),
+            )
+            .child(
+                div()
+                    .text_color(palette.muted)
+                    .child("Switch to one of yours, or ask an admin there to invite you."),
+            )
+            .child(
+                button("workspace", "Go to your workspace", true, palette)
+                    .on_click(cx.listener(|this, _, _, _| this.go(this.links.app()))),
+            )
+            .child(
+                button("choose-account", "Choose an account", false, palette)
+                    .on_click(cx.listener(|this, _, _, _| this.go(this.links.choose_account()))),
+            )
+            .child(
+                button("no-access-sign-out", "Sign out", false, palette)
+                    .on_click(cx.listener(|this, _, _, _| this.go(this.links.sign_out()))),
             )
     }
 
@@ -781,7 +852,8 @@ impl NexusWeb {
             };
             rows.push(message_row(rows.len(), false, text, palette));
         }
-        let empty = rows.is_empty();
+        let empty = rows.is_empty() && !self.open.missing;
+        let missing = self.open.missing;
         div()
             .flex_1()
             .h_full()
@@ -858,6 +930,7 @@ impl NexusWeb {
                                     .text_color(palette.muted)
                                     .child("What can I help with?")
                             }))
+                            .children(missing.then(|| self.not_found(palette, cx)))
                             .children(rows),
                     ),
             )
@@ -871,7 +944,8 @@ impl NexusWeb {
                     .text_color(palette.destructive)
                     .child(error)
             }))
-            .child(
+            // A chat that is not there takes no message.
+            .children((!missing).then(|| {
                 div().mx_auto().max_w(px(CHAT_WIDTH)).w_full().px_4().pb_4().child(
                     div()
                         .p_2()
@@ -880,10 +954,31 @@ impl NexusWeb {
                         .border_1()
                         .border_color(palette.border)
                         .child(Input::new(&self.composer).appearance(false)),
-                ),
+                )
+            }))
+    }
+
+    /// The open chat's address names a chat Gateway does not have.
+    fn not_found(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .pt_24()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .text_center()
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(NOT_FOUND))
+            .child(div().max_w(px(360.)).text_color(palette.muted).child(NOT_FOUND_TEXT))
+            .child(
+                button("not-found-new-chat", "New chat", true, palette)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             )
     }
 }
+
+/// The heading and the sentence for a chat that is not there.
+const NOT_FOUND: &str = "Chat not found";
+const NOT_FOUND_TEXT: &str = "It may have been deleted, or the link is wrong. Your other chats are in the list.";
 
 /// Whether the browser thinks it is online. Native builds (the tests) are.
 fn online() -> bool {
@@ -896,16 +991,18 @@ fn online() -> bool {
 /// The base path and the route the page's address names, and nexus.inc's pages for it.
 #[cfg(target_family = "wasm")]
 fn address() -> (String, Route, Links) {
-    let path = browser::path();
-    let base = route::base(browser::base_meta().as_deref(), &path);
-    let route = Route::parse(&base, &path);
-    let links = Links::new(browser::boot_json().as_deref().and_then(Boot::read), &base);
-    (base, route, links)
+    let (path, meta, boot) = (browser::path(), browser::base_meta(), browser::boot_json());
+    route::Page {
+        meta: meta.as_deref(),
+        boot: boot.as_deref(),
+        path: &path,
+    }
+    .read()
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn address() -> (String, Route, Links) {
-    (String::new(), Route::default(), Links::new(None, ""))
+    route::Page::default().read()
 }
 
 /// A chat's title in the list.
@@ -941,17 +1038,21 @@ fn narrow(window: &Window) -> bool {
 /// One message as Desktop's chat draws it (`nexus_desktop_ui::chat_message`): the person's in its bubble on the
 /// right, an answer as Markdown.
 fn message_row(index: usize, mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
+    // Right-to-left text (Arabic, Hebrew, ...) aligns right, as a browser's `dir="auto"` does (`direction`).
+    let right = direction::right_to_left(&text);
     if mine {
+        let bubble = chat_message::question_bubble(palette).child(text);
         div()
             .flex()
             .justify_end()
-            .child(chat_message::question_bubble(palette).child(text))
+            .child(if right { bubble.text_right() } else { bubble })
             .into_any_element()
     } else {
         // A new fallback font changes the id, so the answer shapes again with it (fonts::loaded).
         let id = gpui_kit::ElementId::NamedInteger(format!("message-{}", fonts::loaded()).into(), index as u64);
         let view = external_link::message_markdown(id, text.into()).selectable(true);
-        chat_message::answer(view, palette).into_any_element()
+        let answer = chat_message::answer(view, palette);
+        if right { answer.text_right() } else { answer }.into_any_element()
     }
 }
 

@@ -6,6 +6,9 @@ use crate::gateway::Failure;
 pub fn explain(failure: &Failure, online: bool) -> String {
     match failure {
         Failure::SignedOut => "Your sign-in ended. Sign in again to keep going.".to_string(),
+        Failure::NoAccess => "You don't have access to this organization.".to_string(),
+        Failure::InviteRequired => "Nexus needs an invitation for this account.".to_string(),
+        Failure::Missing => "This chat isn't here. It may have been deleted, or the link is wrong.".to_string(),
         Failure::Dropped => dropped(online).to_string(),
         Failure::Other(message) if is_network(message) => network(online).to_string(),
         // Gateway's own sentence.
