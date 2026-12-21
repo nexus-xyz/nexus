@@ -676,7 +676,7 @@ impl Workspace {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let now_ms = code::now_ms();
         let filtering = self.filtering(sb);
         let listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)> = if filtering {
@@ -753,17 +753,9 @@ impl Workspace {
         // Until the first read lands, the sections wait with the projects under one skeleton (`sidebar_loading`), so
         // nothing shows empty and then fills, or pushes the rows below it down.
         if !filtering && self.sidebar_loading(cx) {
-            return v_flex().child(self.render_project_groups(
-                sb,
-                Vec::new(),
-                false,
-                false,
-                None,
-                now_ms,
-                palette,
-                window,
-                cx,
-            ));
+            return v_flex()
+                .child(self.render_project_groups(sb, Vec::new(), false, false, None, now_ms, palette, window, cx))
+                .into_any_element();
         }
         // The new design lists the sections and projects as one, in the order the person gave (`project_groups::mixed`).
         let mixed = (crate::paths::new_design() && !filtering).then(|| self.mixed_keys(listed.clone(), cx));
@@ -772,10 +764,17 @@ impl Workspace {
         let mixed = mixed.map(|keys| (keys, &mut sections));
         let group =
             self.render_project_groups(sb, listed, filtering, nothing_found, mixed, now_ms, palette, window, cx);
-        // The sections sit over the projects (board S1).
-        v_flex()
+        // The sections sit over the projects (board S1). Just after the first read lands, the list rises into the
+        // skeleton's place (`cold_start.rs`); a search, or a list drawn again later, shows in place.
+        let list = v_flex()
             .children(sections.into_iter().map(|(_, section)| section))
-            .child(group)
+            .child(group);
+        let landed = if filtering {
+            None
+        } else {
+            self.home_load.lanes.projects.arrived()
+        };
+        crate::motion::land(list, "sidebar-projects-landed", landed, 0)
     }
 
     /// The sidebar's lists wait for their first read: this computer's projects and sessions (`refresh_code_overview`),
@@ -828,7 +827,14 @@ impl Workspace {
             palette,
         ));
         if self.sidebar_loading(cx) && !self.filtering(sb) {
-            return group.child(super::gateway_rows::loading(palette));
+            // Still at first, then breathing: a read that answers within `HOLD_OFF` shows no loader moving.
+            let since = self.home_load.lanes.projects.wait();
+            return group.child(crate::motion::waiting(
+                div().child(super::gateway_rows::loading(palette)),
+                "sidebar-projects-waiting",
+                since,
+                cx,
+            ));
         }
         if let Some(error) = self.code_list.error.clone() {
             return group.child(note(error, palette.faint)).child(
