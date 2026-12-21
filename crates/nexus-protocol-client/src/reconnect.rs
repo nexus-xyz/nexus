@@ -5,6 +5,8 @@ use std::time::Duration;
 use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::hello::Limits;
 
+use crate::hello::{LONGEST, timing};
+
 /// Why a connection ended, or did not open.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct End {
@@ -41,11 +43,10 @@ impl Default for Waits {
 
 impl From<&Limits> for Waits {
     fn from(limits: &Limits) -> Self {
-        // A server that says 0 does not make its apps reconnect without a pause.
-        let base = Duration::from_millis(limits.reconnect_base_ms.max(100).into());
+        let base = timing(limits.reconnect_base_ms, Duration::from_millis(100));
         Waits {
             base,
-            max: Duration::from_millis(limits.reconnect_max_ms.into()).max(base),
+            max: timing(limits.reconnect_max_ms, base),
         }
     }
 }
@@ -106,7 +107,7 @@ impl Reconnect {
                 }
                 // On top of the server's own wait, so the apps it told the same do not come back together.
                 ErrorType::RateLimit | ErrorType::ServerError => {
-                    Next::After(retry_after(error).unwrap_or_default() + self.wait(jitter))
+                    Next::After(retry_after(error).unwrap_or_default().min(LONGEST) + self.wait(jitter))
                 }
                 _ => Next::Stop,
             };
@@ -164,7 +165,7 @@ mod tests {
     }
 
     /// The caps: a jitter of 1 waits as long as it may.
-    const LONGEST: f64 = 1.0;
+    const LONGEST_WAIT: f64 = 1.0;
 
     #[test]
     fn each_wait_is_random_up_to_a_cap_that_doubles() {
@@ -172,7 +173,7 @@ mod tests {
         assert_eq!(caps, [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0]);
         assert_eq!(Waits::default().cap(u32::MAX), Waits::default().max, "no overflow");
         let mut reconnect = Reconnect::default();
-        let waits = [0.0, 0.25, LONGEST].map(|jitter| secs(reconnect.after(&End::default(), jitter)));
+        let waits = [0.0, 0.25, LONGEST_WAIT].map(|jitter| secs(reconnect.after(&End::default(), jitter)));
         assert_eq!(waits, [0.0, 0.5, 4.0], "from nothing to the whole cap");
     }
 
@@ -180,7 +181,7 @@ mod tests {
     fn the_last_hello_sets_the_waits_and_when_they_start_over() {
         let mut reconnect = Reconnect::default();
         assert_eq!(
-            secs(reconnect.after(&code(1012), LONGEST)),
+            secs(reconnect.after(&code(1012), LONGEST_WAIT)),
             1.0,
             "before the first hello"
         );
@@ -191,16 +192,16 @@ mod tests {
         });
         reconnect.was_up(Duration::from_millis(9_999));
         assert_eq!(
-            secs(reconnect.after(&code(1012), LONGEST)),
+            secs(reconnect.after(&code(1012), LONGEST_WAIT)),
             6.0,
             "too short to start over"
         );
-        assert_eq!(secs(reconnect.after(&code(1012), LONGEST)), 10.0);
+        assert_eq!(secs(reconnect.after(&code(1012), LONGEST_WAIT)), 10.0);
         reconnect.was_up(Duration::from_secs(10));
-        assert_eq!(secs(reconnect.after(&code(1012), LONGEST)), 3.0);
+        assert_eq!(secs(reconnect.after(&code(1012), LONGEST_WAIT)), 3.0);
         reconnect.start_over();
         assert_eq!(
-            secs(reconnect.after(&code(1012), LONGEST)),
+            secs(reconnect.after(&code(1012), LONGEST_WAIT)),
             3.0,
             "the app's retry keeps the limits"
         );
@@ -217,8 +218,26 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_asks_for_days_gets_ten_minutes() {
+        let mut reconnect = Reconnect::default();
+        reconnect.accepted(&Limits {
+            reconnect_base_ms: u32::MAX,
+            reconnect_max_ms: u32::MAX,
+            ..Limits::default()
+        });
+        assert_eq!(secs(reconnect.after(&code(1012), LONGEST_WAIT)), 600.0);
+        reconnect.was_up(LONGEST);
+        let error = ErrorObject::new("rate_limited", "Too many.").with_detail("retryAfterMs", json!(u64::MAX));
+        let end = End {
+            code: Some(1008),
+            error: Some(Box::new(error)),
+        };
+        assert_eq!(secs(reconnect.after(&end, 0.0)), 600.0);
+    }
+
+    #[test]
     fn each_close_code_does_what_the_spec_says() {
-        let after = |end: &End| Reconnect::default().after(end, LONGEST);
+        let after = |end: &End| Reconnect::default().after(end, LONGEST_WAIT);
         for stops in [1000, 1008] {
             assert_eq!(after(&code(stops)), Next::Stop, "{stops}");
         }
@@ -226,10 +245,10 @@ mod tests {
             assert_eq!(secs(after(&code(reconnects))), 1.0, "{reconnects}");
         }
         let mut reconnect = Reconnect::default();
-        assert_eq!(secs(reconnect.after(&code(4001), LONGEST)), 0.0);
+        assert_eq!(secs(reconnect.after(&code(4001), LONGEST_WAIT)), 0.0);
         assert!(reconnect.fresh_token);
         assert_eq!(
-            secs(reconnect.after(&code(4001), LONGEST)),
+            secs(reconnect.after(&code(4001), LONGEST_WAIT)),
             2.0,
             "a server that keeps saying 4001 does not get a storm of connections"
         );
@@ -238,11 +257,11 @@ mod tests {
     #[test]
     fn a_refused_token_gets_one_new_token_then_stops() {
         let mut reconnect = Reconnect::default();
-        assert_eq!(secs(reconnect.after(&refusal("invalid_token"), LONGEST)), 0.0);
+        assert_eq!(secs(reconnect.after(&refusal("invalid_token"), LONGEST_WAIT)), 0.0);
         assert!(reconnect.fresh_token);
-        assert_eq!(reconnect.after(&refusal("invalid_token"), LONGEST), Next::Stop);
+        assert_eq!(reconnect.after(&refusal("invalid_token"), LONGEST_WAIT), Next::Stop);
         assert_eq!(
-            Reconnect::default().after(&refusal("protocol_unsupported"), LONGEST),
+            Reconnect::default().after(&refusal("protocol_unsupported"), LONGEST_WAIT),
             Next::Stop
         );
     }
@@ -255,6 +274,6 @@ mod tests {
             error: Some(Box::new(error)),
         };
         assert_eq!(secs(Reconnect::default().after(&end, 0.0)), 45.0);
-        assert_eq!(secs(Reconnect::default().after(&end, LONGEST)), 46.0);
+        assert_eq!(secs(Reconnect::default().after(&end, LONGEST_WAIT)), 46.0);
     }
 }

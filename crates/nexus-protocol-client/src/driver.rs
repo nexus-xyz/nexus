@@ -1,17 +1,21 @@
 //! The task that keeps the connection: it opens the socket, says hello, moves frames, and starts over when it drops.
 
+use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::channel::mpsc;
+use futures::future::{Either, select};
 use futures::{FutureExt, StreamExt};
+use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::{ClientHello, PROTOCOL_VERSION};
 use nexus_protocol::{ClientFrame, ServerFrame, ServerHello};
 
 use crate::config::Config;
 use crate::connection::{Command, Connection};
+use crate::hello::read_answer;
 use crate::marker::BoxFuture;
 use crate::reconnect::{End, Next, Reconnect};
 use crate::runtime::Runtime;
@@ -36,6 +40,13 @@ enum Waited<T> {
     Reconnect,
     /// The app closed the client, or dropped every handle.
     Close,
+}
+
+/// The server's answer to the hello.
+enum Answer {
+    Accepted(Socket, ServerHello),
+    /// The close comes after it.
+    Refused(Socket, Box<ErrorObject>),
 }
 
 /// How a connection ended.
@@ -163,27 +174,36 @@ impl Driver {
                 },
             };
             let mut outbox = serde_json::to_string(&hello).into_iter().collect();
-            let mut error = None;
             loop {
                 match poll_fn(|cx| socket.poll(cx, &mut outbox)).await {
-                    Some(Incoming::Text(text)) => match serde_json::from_str(&text) {
-                        Ok(ServerFrame::Hello { hello }) => return Ok((socket, hello)),
-                        // The server closes after its error: the close code comes next.
-                        Ok(ServerFrame::Error { error: refusal, .. }) => error = Some(Box::new(refusal)),
+                    Some(Incoming::Text(text)) => match read_answer(&text) {
+                        Ok(ServerFrame::Hello { hello }) => return Ok(Answer::Accepted(socket, hello)),
+                        Ok(ServerFrame::Error { error, .. }) => return Ok(Answer::Refused(socket, Box::new(error))),
                         _ => return Err(End::default()),
                     },
                     Some(Incoming::Activity) => {}
-                    Some(Incoming::Closed(code)) => return Err(End { code, error }),
-                    None => return Err(End { code: None, error }),
+                    Some(Incoming::Closed(code)) => return Err(End { code, error: None }),
+                    None => return Err(End::default()),
                 }
             }
         };
         let timeout = self.runtime.sleep(self.config.timings.connect);
         Box::pin(async move {
-            match futures::future::select(pin!(opening), timeout).await {
-                futures::future::Either::Left((opened, _)) => opened,
-                futures::future::Either::Right(_) => Err(End::default()),
-            }
+            let (mut socket, error, timeout) = match select(pin!(opening), timeout).await {
+                Either::Left((Ok(Answer::Refused(socket, error)), timeout)) => (socket, error, timeout),
+                Either::Left((Ok(Answer::Accepted(socket, hello)), _)) => return Ok((socket, hello)),
+                Either::Left((Err(end), _)) => return Err(end),
+                Either::Right(_) => return Err(End::default()),
+            };
+            // A server that never closes still said why it refused, and that says what to do next.
+            let code = match select(pin!(close_code(&mut socket)), timeout).await {
+                Either::Left((code, _)) => code,
+                Either::Right(_) => None,
+            };
+            Err(End {
+                code,
+                error: Some(error),
+            })
         })
     }
 
@@ -281,7 +301,7 @@ impl Driver {
         let mut outbox = std::mem::take(&mut self.connection.outbox);
         let closing = poll_fn(move |cx| socket.poll_close(cx, &mut outbox));
         let timeout = self.runtime.sleep(Duration::from_secs(1));
-        futures::future::select(pin!(closing), timeout).await;
+        select(pin!(closing), timeout).await;
     }
 
     fn obey(&mut self, command: Command) {
@@ -324,5 +344,17 @@ impl Driver {
             return Poll::Ready(AppEvent::Timer);
         }
         Poll::Pending
+    }
+}
+
+/// Waits for the server's close, and gives its code.
+async fn close_code(socket: &mut Socket) -> Option<u16> {
+    let mut outbox = VecDeque::new();
+    loop {
+        match poll_fn(|cx| socket.poll(cx, &mut outbox)).await {
+            Some(Incoming::Closed(code)) => return code,
+            Some(_) => {}
+            None => return None,
+        }
     }
 }
