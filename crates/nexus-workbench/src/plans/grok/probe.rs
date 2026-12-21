@@ -413,7 +413,9 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
     .await;
     match checked {
         Ok(Ok(Some(Ok(())))) => {}
-        Ok(Ok(Some(Err(error)))) => return Some(ProbeReply::Refused(error)),
+        Ok(Ok(Some(Err(nexus_local_agents::grok::CheckError::Sandbox(error))))) => {
+            return Some(ProbeReply::Refused(error.to_string()));
+        }
         _ => return Some(ProbeReply::Failed),
     }
     let spawn = match crate::agent_sandbox::wrapped(&spawn, SessionAgent::Grok, None) {
