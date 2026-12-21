@@ -481,7 +481,7 @@ fn a_snooze_ends_after_minutes_or_at_a_time_and_zero_wakes() {
 }
 
 impl Bench {
-    /// A schedule on the bench's project: on, added by the person (`by` None) or by an agent's session.
+    /// A schedule on the bench's project: on when the person added it (`by` None), off when an agent's session did.
     fn schedule(&self, by: Option<&str>) -> String {
         self.workbench
             .save_schedule(None, self.schedule_input(&self.project.id), by.map(String::from))
@@ -611,6 +611,8 @@ fn schedule_delete_undoes_once_and_brings_it_back_turned_off() {
     assert_eq!(deleted.undo[0].id, "schedule.restore");
     bench.undo(&deleted);
     assert_eq!(bench.enabled(&id), Some(false), "an undo never turns a schedule on");
+    let back = bench.workbench.schedule_view_of(&id).expect("back").schedule;
+    assert_eq!(back.turned_on, None, "nor records that the person turned it on");
     let twice = bench.run(deleted.undo[0].id, deleted.undo[0].args.clone());
     assert_eq!(twice.map_err(|error| error.code).err(), Some(OrchCode::BadInput));
     let forged = bench.run("schedule.restore", json!({"undo_token": "sd_made_up"}));
@@ -649,12 +651,21 @@ fn deleting_the_persons_schedule_asks_the_person_first() {
     )
     .expect("a card");
     assert!(card.0.contains("Triage the new issues"), "{}", card.0);
+    let turned_on = bench
+        .workbench
+        .schedule_view_of(&id)
+        .expect("listed")
+        .schedule
+        .turned_on;
     let deleted = bench
         .run("schedule.delete_person", json!({"schedule_id": id}))
         .expect("deleted");
     assert_eq!(bench.enabled(&id), None);
     bench.undo(&deleted);
     assert_eq!(bench.enabled(&id), Some(false));
+    // The undo records no new turn-on: the person turned it on once, in Settings, and it stays off now.
+    let back = bench.workbench.schedule_view_of(&id).expect("back").schedule;
+    assert_eq!(back.turned_on, turned_on);
 }
 
 /// A schedule that moved to a local bot is not deleted here: its bot would run on, listed nowhere.

@@ -74,7 +74,8 @@ pub(crate) const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessio
     tool you chose and why. Stop is a pause; archiving is the cleanup: see stop_session and archive_session. Never \
     archive or hand off this session unless the person asks. A saved memory that says to always do so counts as \
     asking. When the person states a standing preference, such as \"always archive\", save it with shared memory \
-    (`remember`), or say it is unavailable.";
+    (`remember`), or say it is unavailable. For recurring work, use schedule_session; to turn a schedule on, call \
+    request_schedule_enable, and the person turns it on with a click.";
 pub(crate) const TERMINAL_INSTRUCTIONS: &str = "Use terminal_run and terminal_read for commands shared with the person's \
     Terminal tab, and terminal_request_user for human handoffs. Terminal tools enforce the session's execution mode.";
 
@@ -792,6 +793,7 @@ mod tests {
             "Never archive or hand off this session unless the person asks.",
             "A saved memory that says to always do so counts as asking.",
             "save it with shared memory (`remember`), or say it is unavailable.",
+            "For recurring work, use schedule_session; to turn a schedule on, call request_schedule_enable",
         ] {
             assert!(CREW_INSTRUCTIONS.contains(phrase), "CREW_INSTRUCTIONS lack: {phrase}");
         }
