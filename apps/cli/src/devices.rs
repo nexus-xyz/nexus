@@ -118,6 +118,11 @@ pub fn qr_text(device_id: &str, key: &DeviceKey) -> String {
 /// The QR code in half blocks ([`nexus_client::qr::lines`]).
 pub use nexus_client::qr::lines as qr_lines;
 
+/// Whether `nexus devices {action}` was removed from this build ([`REMOVED_COMMANDS`]).
+pub(crate) fn removed(action: &str) -> bool {
+    !SYNC && REMOVED_COMMANDS.contains(&action)
+}
+
 pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     let action = args.first().map(String::as_str).unwrap_or("list");
     match action {
@@ -147,7 +152,7 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             crate::devices_serve::uninstall_command(cmd)
         }
         // Removed: one line, and success, so a script or a login item that still runs it goes on.
-        removed if REMOVED_COMMANDS.contains(&removed) => {
+        action if removed(action) => {
             if cmd.json {
                 return Ok(cmd.print(&json!({ "removed": true, "message": nexus_workbench::session_sync::REMOVED })));
             }

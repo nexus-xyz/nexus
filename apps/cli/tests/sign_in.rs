@@ -344,6 +344,13 @@ fn the_removed_device_commands_say_so_in_one_line_and_ask_gateway_nothing() {
         assert_eq!(err, "", "{command}");
         let answer = home.json(&["devices", command, "--json"]);
         assert_eq!(answer["removed"], true, "{command}");
+        // Signed out as well: a login item that still starts `serve` must not fail and restart.
+        let (code, out, err) = Home::new().nexus(&["devices", command]);
+        assert_eq!(
+            (code, out.as_str()),
+            (0, nexus_workbench::session_sync::REMOVED),
+            "{command}: {err}"
+        );
     }
     assert!(fake.seen.lock().expect("seen").is_empty(), "Gateway was asked");
 }
