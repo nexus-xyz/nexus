@@ -486,6 +486,8 @@ async fn answer(checked: Checked) -> Response<Body> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let arguments = params.get("arguments");
+            // Off Linux, `Caller` has only its built-in variant.
+            #[allow(clippy::infallible_destructuring_match)]
             let caller = match caller {
                 Caller::BuiltIn(caller) => caller,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]

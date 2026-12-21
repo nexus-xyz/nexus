@@ -1,3 +1,6 @@
+// The tests that run hooks need `sh`, so elsewhere their helpers go unused.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use std::sync::Mutex;
 use std::time::Instant;
 

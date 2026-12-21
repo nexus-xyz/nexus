@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use futures::StreamExt;
 
 use super::*;

@@ -63,6 +63,8 @@ fn assert_made_from(s: &Setup, child: &ThreadSummary, repo: &str) {
     assert_eq!(launch.cwd, path);
 }
 
+/// Unix only: the setup script is POSIX shell, and Windows runs setup scripts in `cmd`.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_named_repository_is_the_setup_scripts_root() {
     let s = multi("multi-named", &["api", "web"]);

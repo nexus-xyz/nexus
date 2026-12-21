@@ -22,8 +22,12 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdatePlan {
-    Run(UpdateCommand),
-    Show { text: String, command: Option<String> },
+    /// Boxed, as the command and its installation are much larger than `Show`.
+    Run(Box<UpdateCommand>),
+    Show {
+        text: String,
+        command: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,11 +75,11 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
         Agent::Antigravity | Agent::Grok | Agent::Opencode => managed(manager),
     };
     let run = |action| {
-        UpdatePlan::Run(UpdateCommand {
+        UpdatePlan::Run(Box::new(UpdateCommand {
             agent,
             installation: installation.clone(),
             action,
-        })
+        }))
     };
     let native = |expected, argument| {
         if agent != expected {

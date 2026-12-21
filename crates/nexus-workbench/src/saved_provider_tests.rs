@@ -621,12 +621,16 @@ async fn prove_credential_preparation(cwd: &Path) {
     ) -> Result<Launch> {
         let mut native = local_provider::NativeMcp::default();
         native.include("native-db");
-        let env = HashMap::from([
+        let mut env = HashMap::from([
             ("HOME".into(), request.cwd.display().to_string()),
             ("ANTHROPIC_API_KEY".into(), "old-credential".into()),
             ("OPENAI_API_KEY".into(), "old-credential".into()),
             ("NEXUS_OPENCODE_API_KEY".into(), "old-credential".into()),
         ]);
+        // Windows keeps managed MCP settings under Program Files: here, a folder with none.
+        if cfg!(windows) {
+            env.insert("ProgramFiles".into(), request.cwd.display().to_string());
+        }
         let local = provider::LocalProviders { keys: keys.clone() };
         local_provider::prepare(
             request,

@@ -275,6 +275,6 @@ fn agy_conversations(spawn: &crate::process::Spawn) -> Option<PathBuf> {
     Some(home.join(profile).join("conversations"))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "subscription_usage_tests.rs"]
 mod tests;

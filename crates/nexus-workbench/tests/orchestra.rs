@@ -130,8 +130,18 @@ struct Launched {
 }
 
 impl Launched {
+    /// The variable `name`. Windows names variables in any case, so a process there has one of `NO_PROXY` and
+    /// `no_proxy`, under either name.
     fn env(&self, name: &str) -> Option<&str> {
-        self.env.get(name).and_then(Value::as_str)
+        let found = match self.env.get(name) {
+            None if cfg!(windows) => self
+                .env
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value),
+            found => found,
+        };
+        found.and_then(Value::as_str)
     }
 }
 

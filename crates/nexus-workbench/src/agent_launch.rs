@@ -927,7 +927,7 @@ pub async fn launch(
     )
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "agent_launch/tools_key_tests.rs"]
 mod tools_key_tests;
 
@@ -947,10 +947,12 @@ mod conversation_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(unix)]
     use nexus_agents::Agent;
+    #[cfg(unix)]
     use nexus_client::agents::{LaunchOptions, Route};
 
     #[tokio::test]
@@ -1070,6 +1072,8 @@ pub(crate) mod tests {
         assert_eq!(env.get(variable).map(String::as_str), Some(local));
     }
 
+    /// A stand-in agent program, written as a shell script, that prints `status` as its sign-in answer.
+    #[cfg(unix)]
     fn fake_local_login(root: &Path, status: &str) -> crate::process::Spawn {
         let program = root.join(format!("agent-{}", uuid::Uuid::new_v4()));
         let launcher_token = crate::mcp_servers::APP_TOKEN_VAR;
@@ -1092,6 +1096,7 @@ pub(crate) mod tests {
 
     /// The sign-in check outlives its deadline: the start goes on, plan payer or not. An answer that says nothing known
     /// still stops a plan start.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_sign_in_check_with_no_answer_in_time_does_not_stop_the_start() {
         use crate::computer::BillingPayer;
@@ -1121,6 +1126,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn codex_login_probes_receive_no_launcher_grant() {
         let root = std::env::temp_dir().join(format!("nexus-codex-login-{}", uuid::Uuid::new_v4()));
@@ -1143,6 +1149,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn local_login_accepts_an_unknown_login_for_each_supported_agent_without_a_payer() {
         use crate::computer::BillingPayer;
@@ -1172,6 +1179,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn local_login_refuses_known_api_key_or_signed_out_status_and_accepts_a_plan() {
         use crate::computer::BillingPayer;
@@ -1202,6 +1210,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn catalog_probe_precedes_commit_marking_and_explicit_catalog_skips_it() {
         let dir = std::env::temp_dir().join(format!("nexus-launch-{}", uuid::Uuid::new_v4()));

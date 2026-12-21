@@ -10,9 +10,14 @@ mod acp;
 use crate::support;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
-use nexus_workbench::{Config, Halt, Limits, MessageEdit, MessageStatus, NewThread, OrchCode, StartChild, ThreadPatch};
-use support::watch::{budget_rows, marker, run_watched, wait_command_ended, watch_notices};
+use nexus_workbench::{Halt, Limits, MessageEdit, MessageStatus, OrchCode, StartChild, ThreadPatch};
 use support::*;
+// The tests that watch terminal commands run them in `sh`.
+#[cfg(unix)]
+use {
+    nexus_workbench::{Config, NewThread},
+    support::watch::{budget_rows, marker, run_watched, wait_command_ended, watch_notices},
+};
 
 fn started(events: &[StoredEvent]) -> bool {
     events.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))

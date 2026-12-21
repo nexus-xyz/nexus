@@ -32,6 +32,7 @@ mod linked_handoff;
 mod linked_inbox;
 mod linked_inbox_child;
 mod linked_inbox_notes;
+#[cfg(unix)]
 mod linked_inbox_send_token;
 mod linked_inbox_tools;
 mod linked_interrupt;

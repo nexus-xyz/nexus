@@ -200,6 +200,12 @@ impl Host for TestHost {
             program
         };
         let session_mcp = self.session_mcp.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        // The agent starts with only this environment. A Windows program needs these to open a socket; elsewhere they
+        // are not set.
+        let system = ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR"]
+            .into_iter()
+            .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)));
+        let env: HashMap<_, _> = env.into_iter().chain(system).chain(extra).collect();
         Box::pin(async move {
             if let Some(gate) = gate {
                 gate.acquire().await.expect("launch gate").forget();
@@ -213,7 +219,7 @@ impl Host for TestHost {
                 spawn: Spawn {
                     program,
                     args: request.args,
-                    env: env.into_iter().chain(extra).collect::<HashMap<_, _>>(),
+                    env,
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),

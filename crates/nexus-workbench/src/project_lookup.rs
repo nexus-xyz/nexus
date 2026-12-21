@@ -146,6 +146,15 @@ mod tests {
         found.map(|project| project.id.clone())
     }
 
+    /// `path` from `/` as a full path on this system: Windows needs a drive.
+    fn abs(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.into()
+        }
+    }
+
     #[test]
     fn finds_a_project_by_id() {
         assert_eq!(id(find_project(&projects(), "p3")), Ok("p3".into()));
@@ -154,12 +163,16 @@ mod tests {
 
     #[test]
     fn finds_the_deepest_project_holding_a_folder() {
-        let all = projects();
-        assert_eq!(id(find_project(&all, "/home/a/nexus/src")), Ok("p1".into()));
-        assert_eq!(id(find_project(&all, "/home/a/nexus/eng/sub/x")), Ok("p2".into()));
-        let missing = find_project(&all, "/home/a/nexusish").expect_err("no project holds it");
+        let all = projects().map(|mut project| {
+            project.path = abs(&project.path);
+            project
+        });
+        assert_eq!(id(find_project(&all, &abs("/home/a/nexus/src"))), Ok("p1".into()));
+        assert_eq!(id(find_project(&all, &abs("/home/a/nexus/eng/sub/x"))), Ok("p2".into()));
+        let outside = abs("/home/a/nexusish");
+        let missing = find_project(&all, &outside).expect_err("no project holds it");
         assert!(
-            missing.contains("No project in Nexus holds /home/a/nexusish"),
+            missing.contains(&format!("No project in Nexus holds {outside}")),
             "{missing}"
         );
     }
@@ -227,10 +240,10 @@ mod tests {
         assert_eq!(id(open_project(&both, "acme/web")), Ok("b".into()));
         // Nor does an archived project deeper in a folder hide the open one that holds it.
         let nested = [
-            project("top", "top", "/home/a/top", &[]),
-            archived(project("sub", "sub", "/home/a/top/sub", &[])),
+            project("top", "top", &abs("/home/a/top"), &[]),
+            archived(project("sub", "sub", &abs("/home/a/top/sub"), &[])),
         ];
-        assert_eq!(id(open_project(&nested, "/home/a/top/sub/x")), Ok("top".into()));
+        assert_eq!(id(open_project(&nested, &abs("/home/a/top/sub/x"))), Ok("top".into()));
     }
 
     /// Only when the one match is archived is the project called archived.
@@ -239,12 +252,12 @@ mod tests {
         let only = [archived(project(
             "old",
             "site",
-            "/home/a/site",
+            &abs("/home/a/site"),
             &["git@github.com:acme/site.git"],
         ))];
-        for query in ["acme/site", "site", "/home/a/site/src"] {
+        for query in ["acme/site".into(), "site".into(), abs("/home/a/site/src")] {
             assert_eq!(
-                id(open_project(&only, query)),
+                id(open_project(&only, &query)),
                 Err("The project site is archived in Nexus. Unarchive it in the app first.".into()),
                 "{query}"
             );

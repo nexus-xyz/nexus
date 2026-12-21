@@ -490,7 +490,6 @@ fn gateway(answer: Result<Value, nexus_client::Error>, what: &str) -> Result<Val
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -619,8 +618,6 @@ mod tests {
         assert!(worker_refusal(None, &[], 0).is_some());
     }
 
-    // The stand-in Gateway is Unix-only ([`crate::agent_launch::tests`]).
-    #[cfg(unix)]
     #[tokio::test]
     async fn start_worker_counts_open_workers_before_it_posts() {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -707,7 +704,6 @@ mod tests {
     }
 
     // A member is refused in words, and nothing is sent twice; an admin's change goes out as the MCP tools.
-    #[cfg(unix)]
     #[tokio::test]
     async fn set_bots_policy_is_admin_only_and_sent_as_the_mcp_tools() {
         let seen = Arc::new(Mutex::new(Vec::new()));

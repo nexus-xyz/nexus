@@ -786,7 +786,7 @@ impl AgentsPage {
                     button.opacity(0.5)
                 } else {
                     let agent = entry.agent.clone();
-                    let command = command.clone();
+                    let command = UpdateCommand::clone(command);
                     button.on_click(cx.listener(move |this, _, _, cx| {
                         this.update_agent(agent.clone(), command.clone(), cx);
                     }))

@@ -3138,6 +3138,8 @@ mod tests {
                 .all(|token| !token.contains("tok_") && token.starts_with(crate::orchestra::grant::HASH_PREFIX)),
             "{kept:?}"
         );
+        // Windows keeps an open database file from being removed.
+        drop(store);
         std::fs::remove_dir_all(&dir).map_err(sql)?;
         Ok(())
     }

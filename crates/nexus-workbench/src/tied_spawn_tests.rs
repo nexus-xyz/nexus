@@ -1,3 +1,6 @@
+// The agents here are `/bin/sh` scripts.
+#![cfg(unix)]
+
 use std::collections::HashMap;
 
 use super::*;

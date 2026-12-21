@@ -415,7 +415,11 @@ async fn another_build_cannot_recover_a_running_owners_session() {
     drop(owner);
     let next = nexus_workbench::owner::StoreOwner::take(&s.root).expect("next build may recover after exit");
     drop(next);
-    std::fs::remove_dir_all(&s.root).expect("remove fixture");
+    let removed = std::fs::remove_dir_all(&s.root);
+    // On Windows the stopped agent can still hold its folder for a moment.
+    if cfg!(unix) {
+        removed.expect("remove fixture");
+    }
 }
 
 #[tokio::test]

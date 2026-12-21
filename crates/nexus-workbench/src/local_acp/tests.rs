@@ -1,3 +1,6 @@
+// The tests that start an agent need a Unix script, so elsewhere their helpers go unused.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use super::*;
 use crate::event::Via;
 use crate::harness::Harness;

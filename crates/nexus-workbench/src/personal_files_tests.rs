@@ -118,11 +118,12 @@ fn skill_paths_stay_inside_the_folder() {
         "/etc/passwd",
         "a/../../b",
         "a/.git/config",
-        "a\\b/c",
         "",
     ] {
         assert!(!safe_skill_path(bad), "{bad}");
     }
+    // A `\` in a name is refused. On Windows `\` divides the parts, so `a\b/c` is three plain parts there.
+    assert_eq!(safe_skill_path("a\\b/c"), cfg!(windows));
 }
 
 #[test]

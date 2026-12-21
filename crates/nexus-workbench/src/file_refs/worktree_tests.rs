@@ -36,7 +36,7 @@ impl Worktrees {
         file.to_string_lossy().into_owned()
     }
 
-    /// The files under `folder`, as paths from it.
+    /// The files under `folder`, as paths from it with `/` between their parts, as the file list gives them.
     fn list(folder: &Path) -> Vec<String> {
         fn walk(base: &Path, folder: &Path, out: &mut Vec<String>) {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -44,12 +44,13 @@ impl Worktrees {
                 if path.is_dir() {
                     walk(base, &path, out);
                 } else if path.file_name().is_some_and(|name| name != ".git") {
-                    out.push(
-                        path.strip_prefix(base)
-                            .expect("under base")
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
+                    let parts: Vec<_> = path
+                        .strip_prefix(base)
+                        .expect("under base")
+                        .iter()
+                        .map(|part| part.to_string_lossy())
+                        .collect();
+                    out.push(parts.join("/"));
                 }
             }
         }
@@ -91,11 +92,11 @@ fn the_copy_the_agent_read_wins_over_the_same_path_in_the_session_folder() {
         locate(&root, "src/same.rs", &[], Worktrees::list),
         Some("src/same.rs".into())
     );
-    // The agent read the session's copy last: it opens.
+    // The agent read the session's copy last: it opens. Compared as paths: on Windows it comes as `src\same.rs`.
     let own = trees.root("a").join("src/same.rs").to_string_lossy().into_owned();
     assert_eq!(
-        locate(&root, "same.rs", &[own, read], Worktrees::list),
-        Some("src/same.rs".into())
+        locate(&root, "same.rs", &[own, read], Worktrees::list).map(PathBuf::from),
+        Some(PathBuf::from("src/same.rs"))
     );
 }
 
