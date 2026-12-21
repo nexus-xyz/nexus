@@ -34,7 +34,11 @@ const KEEPS: [(Keep, &str, &str); 6] = [
         "Browser work",
         "An agent driving a browser tab on the machine, or a tab you follow.",
     ),
-    (Keep::Mcp, "MCP tool calls", "A tool call that still runs on an MCP server."),
+    (
+        Keep::Mcp,
+        "MCP tool calls",
+        "A tool call that still runs on an MCP server.",
+    ),
     (
         Keep::Subagents,
         "Sub-agents and subsessions",
@@ -105,7 +109,11 @@ pub(crate) fn answer_wait_choices(settings: &Settings) -> Vec<Choice> {
     bounded(&ANSWER_WAIT, u32::MAX, current)
         .into_iter()
         .map(|minutes| Choice {
-            label: if minutes == 0 { "Off".into() } else { minutes_label(minutes) },
+            label: if minutes == 0 {
+                "Off".into()
+            } else {
+                minutes_label(minutes)
+            },
             current: minutes == current,
             change: Change::AnswerWait(minutes),
         })
@@ -403,6 +411,10 @@ impl Render for CloudKeepAwake {
                 self.settings(&settings, palette, cx)
             }
         };
-        body.children(self.problem.clone().map(|problem| ui::error_line(problem, palette).mt(px(12.))))
+        body.children(
+            self.problem
+                .clone()
+                .map(|problem| ui::error_line(problem, palette).mt(px(12.))),
+        )
     }
 }

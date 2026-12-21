@@ -10,6 +10,7 @@ use nexus_client::cloud_keep_awake::{Keep, Settings};
 use serde_json::{Value, json};
 
 use super::*;
+use core::prelude::v1::test;
 
 fn labels(choices: &[Choice]) -> Vec<&str> {
     choices.iter().map(|choice| choice.label.as_str()).collect()
@@ -120,13 +121,18 @@ impl Server {
 
     fn sent(&self, route: &str) -> Vec<Value> {
         let seen = self.seen.lock().unwrap();
-        seen.iter().filter(|(r, _)| r == route).map(|(_, body)| body.clone()).collect()
+        seen.iter()
+            .filter(|(r, _)| r == route)
+            .map(|(_, body)| body.clone())
+            .collect()
     }
 }
 
 /// One request's `METHOD path` and JSON body (null when none).
 fn read(stream: &mut std::net::TcpStream) -> (String, Value) {
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
     let mut data = Vec::new();
     let mut buffer = [0; 4096];
     let head_end = loop {
@@ -215,9 +221,9 @@ fn wait_for(
             return;
         }
         assert!(std::time::Instant::now() < deadline, "the tab's call did not settle");
-        server
-            .runtime
-            .block_on(tokio::time::sleep(std::time::Duration::from_millis(2)));
+        server.runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        });
     }
 }
 

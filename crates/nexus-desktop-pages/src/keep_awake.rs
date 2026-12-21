@@ -380,11 +380,12 @@ impl Render for KeepAwakePage {
         };
         let tabs = h_flex().mb(px(16.)).child(ui::tabs(palette).flex_none().children(
             [(Tab::Computer, "This computer"), (Tab::Cloud, "Cloud machines")].map(|(tab, label)| {
-                ui::tab(("keep-awake-tab", tab as usize), label, self.tab == tab, palette)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                ui::tab(("keep-awake-tab", tab as usize), label, self.tab == tab, palette).on_click(cx.listener(
+                    move |this, _, _, cx| {
                         this.tab = tab;
                         cx.notify();
-                    }))
+                    },
+                ))
             }),
         ));
         let body = match self.tab {
