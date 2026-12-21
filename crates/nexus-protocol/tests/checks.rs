@@ -75,6 +75,57 @@ fn a_field_apps_read_going_away_breaks() {
     );
 }
 
+/// A `$ref` with `null` beside it, as the schema writes an optional value.
+fn nullable(schema: &Value) -> Value {
+    json!({"anyOf": [schema, {"type": "null"}]})
+}
+
+#[test]
+fn a_value_apps_read_becoming_nullable_breaks() {
+    let old = protocol_json();
+    // `state` points to an enum, `where` to an object, `title` is a plain string.
+    for field in ["state", "where", "title"] {
+        let mut new = old.clone();
+        let property = &mut def(&mut new, "SessionRow")["properties"][field];
+        *property = nullable(property);
+        let breaks = breaking_changes(&old, &new);
+        let want = format!(".{field}: can now send type null");
+        assert!(breaks.iter().any(|b| b.contains(&want)), "{want} in {breaks:?}");
+    }
+}
+
+#[test]
+fn an_argument_becoming_nullable_does_not_break_but_the_reverse_does() {
+    let old = protocol_json();
+    let mut new = old.clone();
+    let property = &mut def(&mut new, "AnswerSessionPromptArgs")["properties"]["decision"];
+    *property = nullable(property);
+    assert_eq!(breaking_changes(&old, &new), Vec::<String>::new());
+    let breaks = breaking_changes(&new, &old);
+    assert!(
+        breaks
+            .iter()
+            .any(|b| b.contains(".decision: no longer accepts type null")),
+        "{breaks:?}"
+    );
+}
+
+#[test]
+fn a_change_inside_a_nullable_value_still_breaks() {
+    let old = protocol_json();
+    let mut new = old.clone();
+    // `getSession`'s `turn` is a nullable `Turn`. The new one points at a copy with no `state`.
+    let mut turn = def(&mut new, "Turn").clone();
+    turn["properties"].as_object_mut().expect("properties").remove("state");
+    new["$defs"]["OtherTurn"] = turn;
+    def(&mut new, "GetSessionAnswer")["properties"]["turn"] = json!({"$ref": "#/$defs/OtherTurn"});
+    let breaks = breaking_changes(&old, &new);
+    assert!(
+        breaks.iter().any(|b| b.contains("turn.state: the field went away")),
+        "{breaks:?}"
+    );
+}
+
 #[test]
 fn a_stable_operation_going_away_or_down_breaks() {
     let old = protocol_json();
