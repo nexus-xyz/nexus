@@ -102,6 +102,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-browser` | The session browser's rules: allowed addresses, dev-server checks, cookie import. | `nexus-client` |
 | `nexus-desktop-record` | Screen recordings for agents (macOS). | none |
 | `nexus-theme-rules` | The colour theme and layout rules every app shares, with fixtures for other languages. No UI, no I/O; builds for wasm. | none |
+| `nexus-protocol` | The core protocol's wire types, and the `protocol.json` schema made from them. No I/O; builds for wasm. | `nexus-session-types` |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
 | `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory` |
 

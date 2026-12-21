@@ -1,0 +1,2832 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The Nexus core protocol",
+  "description": "Generated from the nexus-protocol crate. Do not edit. The spec is docs/protocol/README.md.",
+  "protocol": 2,
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ClientFrame"
+    },
+    {
+      "$ref": "#/$defs/ServerFrame"
+    }
+  ],
+  "operations": [
+    {
+      "name": "ping",
+      "level": "stable",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": null,
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/PingAnswer"
+      }
+    },
+    {
+      "name": "refreshAuth",
+      "level": "stable",
+      "scope": null,
+      "servers": [
+        "gateway"
+      ],
+      "feature": null,
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RefreshAuthArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RefreshAuthAnswer"
+      }
+    },
+    {
+      "name": "unwatch",
+      "level": "stable",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": null,
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/UnwatchArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "whoami",
+      "level": "stable",
+      "scope": null,
+      "servers": [
+        "gateway"
+      ],
+      "feature": "account",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WhoamiAnswer"
+      }
+    },
+    {
+      "name": "listOrgs",
+      "level": "stable",
+      "scope": "org.read",
+      "servers": [
+        "gateway"
+      ],
+      "feature": "account",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListOrgsAnswer"
+      }
+    },
+    {
+      "name": "listProjects",
+      "level": "stable",
+      "scope": "projects.use",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": null,
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListProjectsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListProjectsAnswer"
+      }
+    },
+    {
+      "name": "watchAccount",
+      "level": "beta",
+      "scope": "org.read",
+      "servers": [
+        "gateway"
+      ],
+      "feature": "account",
+      "idempotencyKey": false,
+      "pushes": [
+        "accountChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "listSessions",
+      "level": "stable",
+      "scope": "sessions.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListSessionsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListSessionsAnswer"
+      }
+    },
+    {
+      "name": "watchSessions",
+      "level": "stable",
+      "scope": "sessions.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [
+        "sessionsChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/WatchSessionsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "getSession",
+      "level": "stable",
+      "scope": "sessions.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/GetSessionAnswer"
+      }
+    },
+    {
+      "name": "listSessionEvents",
+      "level": "stable",
+      "scope": "sessions.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListSessionEventsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListSessionEventsAnswer"
+      }
+    },
+    {
+      "name": "watchSession",
+      "level": "stable",
+      "scope": "sessions.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [
+        "sessionEvents",
+        "sessionLive",
+        "sessionDelta",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/WatchSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchSessionAnswer"
+      }
+    },
+    {
+      "name": "getTurn",
+      "level": "stable",
+      "scope": "sessions.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetTurnArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Turn"
+      }
+    },
+    {
+      "name": "listModels",
+      "level": "stable",
+      "scope": "models.use",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListModelsAnswer"
+      }
+    },
+    {
+      "name": "sendSessionMessage",
+      "level": "stable",
+      "scope": "sessions.steer",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SendSessionMessageArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SendSessionMessageAnswer"
+      }
+    },
+    {
+      "name": "changeQueuedMessage",
+      "level": "beta",
+      "scope": "sessions.steer",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeQueuedMessageArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "answerSessionPrompt",
+      "level": "stable",
+      "scope": "sessions.decide",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AnswerSessionPromptArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "interruptSession",
+      "level": "stable",
+      "scope": "sessions.steer",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionCommandArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "configureSession",
+      "level": "beta",
+      "scope": "sessions.steer",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ConfigureSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RowAnswer"
+      }
+    },
+    {
+      "name": "rewindSession",
+      "level": "beta",
+      "scope": "sessions.steer",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RewindSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "uploadAttachment",
+      "level": "beta",
+      "scope": "sessions.steer",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/UploadAttachmentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/UploadAttachmentAnswer"
+      }
+    },
+    {
+      "name": "createSession",
+      "level": "stable",
+      "scope": "sessions.start",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CreateSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/CreateSessionAnswer"
+      }
+    },
+    {
+      "name": "stopSession",
+      "level": "stable",
+      "scope": "sessions.steer",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionCommandArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "updateSession",
+      "level": "stable",
+      "scope": "sessions.steer",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/UpdateSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RowAnswer"
+      }
+    },
+    {
+      "name": "deleteSession",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionCommandArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "listAppActions",
+      "level": "beta",
+      "scope": "actions.use",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "actions",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListAppActionsAnswer"
+      }
+    },
+    {
+      "name": "runAppAction",
+      "level": "beta",
+      "scope": "actions.use",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "actions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RunAppActionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RunAppActionAnswer"
+      }
+    },
+    {
+      "name": "undoAppAction",
+      "level": "beta",
+      "scope": "actions.use",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "actions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/UndoAppActionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "answerUiRequest",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": null,
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AnswerUiRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    }
+  ],
+  "pushes": [
+    {
+      "name": "sessionEvents",
+      "payload": {
+        "$ref": "#/$defs/SessionEvents"
+      }
+    },
+    {
+      "name": "sessionLive",
+      "payload": {
+        "$ref": "#/$defs/SessionLive"
+      }
+    },
+    {
+      "name": "sessionDelta",
+      "payload": {
+        "$ref": "#/$defs/SessionDelta"
+      }
+    },
+    {
+      "name": "lagged",
+      "payload": {
+        "$ref": "#/$defs/Lagged"
+      }
+    },
+    {
+      "name": "subscriptionEnded",
+      "payload": {
+        "$ref": "#/$defs/SubscriptionEnded"
+      }
+    },
+    {
+      "name": "sessionsChanged",
+      "payload": {
+        "$ref": "#/$defs/SessionsChanged"
+      }
+    },
+    {
+      "name": "accountChanged",
+      "payload": {
+        "$ref": "#/$defs/AccountChanged"
+      }
+    },
+    {
+      "name": "uiRequest",
+      "payload": {
+        "$ref": "#/$defs/UiRequest"
+      }
+    }
+  ],
+  "errorCodes": [
+    {
+      "code": "protocol_unsupported",
+      "type": "invalid_request_error",
+      "meaning": "The server does not speak this version. Its hello follows under `nexus.hello`."
+    },
+    {
+      "code": "seq_ahead",
+      "type": "invalid_request_error",
+      "meaning": "`after` is past the session's last event."
+    },
+    {
+      "code": "subscription_limit",
+      "type": "rate_limit_error",
+      "meaning": "The connection has too many subscriptions."
+    },
+    {
+      "code": "prompt_not_open",
+      "type": "invalid_request_error",
+      "meaning": "The prompt already has an answer, or it closed."
+    },
+    {
+      "code": "turn_not_found",
+      "type": "not_found",
+      "meaning": "No such turn in the session."
+    },
+    {
+      "code": "ui_unavailable",
+      "type": "server_error",
+      "meaning": "No app can take the request, and the engine has no fallback."
+    },
+    {
+      "code": "start_refused",
+      "type": "invalid_request_error",
+      "meaning": "The caller may not use this value for a new session. `param` names the field."
+    },
+    {
+      "code": "engine_signed_out",
+      "type": "authentication_error",
+      "meaning": "The local engine has no sign-in."
+    },
+    {
+      "code": "access_revoked",
+      "type": "permission_error",
+      "meaning": "The person lost access to the session. It ends a subscription."
+    },
+    {
+      "code": "session_deleted",
+      "type": "not_found",
+      "meaning": "The session was deleted. It ends a subscription."
+    },
+    {
+      "code": "invalid_token",
+      "type": "authentication_error",
+      "meaning": "The hello's token is not valid. The server closes with code 1008."
+    },
+    {
+      "code": "unknown_call",
+      "type": "invalid_request_error",
+      "meaning": "This server has no such operation."
+    },
+    {
+      "code": "invalid_request",
+      "type": "invalid_request_error",
+      "meaning": "The arguments do not match the schema. `param` names the field."
+    },
+    {
+      "code": "session_not_found",
+      "type": "not_found",
+      "meaning": "This server holds no such session."
+    },
+    {
+      "code": "session_local",
+      "type": "invalid_request_error",
+      "meaning": "The session lives on a person's computer. Gateway does not serve it."
+    },
+    {
+      "code": "session_ended",
+      "type": "invalid_request_error",
+      "meaning": "The session stopped or failed. It takes no more commands."
+    },
+    {
+      "code": "host_offline",
+      "type": "server_error",
+      "meaning": "Gateway cannot reach the session's machine now."
+    },
+    {
+      "code": "idempotency_key_required",
+      "type": "invalid_request_error",
+      "meaning": "This operation needs `idempotencyKey`."
+    },
+    {
+      "code": "idempotency_key_reused",
+      "type": "invalid_request_error",
+      "meaning": "The key came before with other arguments."
+    },
+    {
+      "code": "confirmation_required",
+      "type": "permission_error",
+      "meaning": "The action needs the person to confirm."
+    },
+    {
+      "code": "client_scope",
+      "type": "permission_error",
+      "meaning": "The token's scopes do not allow this operation."
+    },
+    {
+      "code": "rate_limited",
+      "type": "rate_limit_error",
+      "meaning": "Too many calls. `nexus.retryAfterMs` says when to retry."
+    }
+  ],
+  "$defs": {
+    "AccountChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "default": false
+        },
+        "orgs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Org"
+          },
+          "default": []
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "default": []
+        },
+        "removedOrgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "removedProjects": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "description": "`accountChanged`: organizations and projects, in the same way as `sessionsChanged`."
+    },
+    "ActionTier": {
+      "type": "string",
+      "enum": [
+        "read",
+        "reversible",
+        "confirm"
+      ],
+      "x-nexus-open": true
+    },
+    "AgentModels": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's id, such as `claude`."
+        },
+        "name": {
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Model"
+          }
+        }
+      },
+      "required": [
+        "agent",
+        "name",
+        "models"
+      ],
+      "description": "An agent the person can pick, and its models."
+    },
+    "AnswerSessionPromptArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Words for the agent, such as why the person said no."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "requestId",
+        "decision",
+        "idempotencyKey"
+      ]
+    },
+    "AnswerUiRequestArgs": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string",
+          "description": "The `uiRequest`'s `id`."
+        },
+        "answer": {
+          "default": null
+        }
+      },
+      "required": [
+        "request"
+      ]
+    },
+    "AppAction": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "args": {
+          "description": "A JSON Schema of its arguments."
+        },
+        "tier": {
+          "$ref": "#/$defs/ActionTier"
+        },
+        "hints": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Display hints, such as a shortcut or a group."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "args",
+        "tier"
+      ],
+      "description": "One action of the shared catalog."
+    },
+    "Auth": {
+      "type": "object",
+      "properties": {
+        "person": {
+          "type": "string"
+        },
+        "org": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Call `refreshAuth` before then. At expiry, Gateway closes with code 4001."
+        }
+      },
+      "required": [
+        "person"
+      ],
+      "description": "Who the connection acts for, and when its token ends."
+    },
+    "Call": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "call": {
+          "type": "string",
+          "description": "An operation's name, such as `sendSessionMessage`."
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
+        }
+      },
+      "required": [
+        "id",
+        "call"
+      ],
+      "description": "One call. Missing `args` means `{}`."
+    },
+    "ChangeQueuedMessageArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string",
+          "description": "The queued message: its `turn` from `sendSessionMessage`."
+        },
+        "change": {
+          "$ref": "#/$defs/QueueChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "message",
+        "change",
+        "idempotencyKey"
+      ]
+    },
+    "ClientFrame": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hello": {
+              "$ref": "#/$defs/ClientHello"
+            }
+          },
+          "required": [
+            "hello"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Call"
+        }
+      ],
+      "description": "A frame from an app to a server."
+    },
+    "ClientHello": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The message format the app speaks: 2."
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A Gateway token, or the engine's token from its token file. Never in the URL."
+        },
+        "client": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who the app is, for the server's logs and for consent on an engine."
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Feature"
+          },
+          "description": "The optional parts the app takes, including the screen work it can do for the engine.",
+          "default": []
+        }
+      },
+      "required": [
+        "protocol"
+      ],
+      "description": "The app's hello."
+    },
+    "ClientInfo": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "description": "An app's name and version."
+    },
+    "ConfigureSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
+      ]
+    },
+    "CreateSessionAnswer": {
+      "type": "object",
+      "properties": {
+        "row": {
+          "$ref": "#/$defs/SessionRow"
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The first message's turn, when there was one."
+        }
+      },
+      "required": [
+        "row"
+      ]
+    },
+    "CreateSessionArgs": {
+      "type": "object",
+      "properties": {
+        "where": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to run it. Absent: the server's default (Gateway: a cloud machine; an engine: itself)."
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A repository to work in, such as `github.com/acme/app`."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The first message."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
+    "Decision": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "allowSession",
+        "allowAlways",
+        "deny"
+      ],
+      "x-nexus-open": true
+    },
+    "Delta": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "In UTF-16 code units: the length of a JavaScript string."
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The sub-agent's tool call the text belongs to. Absent: the main answer."
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "description": "Text of one item (an answer or a thinking block) before its final event, which carries the same `id`.\n\nNo `offset`: `text` is the whole text so far, or with empty `text`, the partial text goes away.\n`offset` n: `text` follows the first n UTF-16 units of the text so far, and anything after them drops."
+    },
+    "Empty": {
+      "type": "object",
+      "description": "No fields: `{}`."
+    },
+    "ErrorObject": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ErrorType",
+          "description": "The class of the error. Handle an unknown `code` by it."
+        },
+        "code": {
+          "type": "string",
+          "description": "Stable. The codes this protocol uses are in [`CODES`]."
+        },
+        "message": {
+          "type": "string",
+          "description": "For people. It can change at any time."
+        },
+        "param": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The argument at fault, when there is one."
+        },
+        "nexus": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "Details, when the error has any, such as `retryAfterMs`."
+        }
+      },
+      "required": [
+        "type",
+        "code",
+        "message"
+      ],
+      "description": "One error, as both servers and the REST API send it."
+    },
+    "ErrorType": {
+      "type": "string",
+      "enum": [
+        "invalid_request_error",
+        "authentication_error",
+        "permission_error",
+        "not_found",
+        "rate_limit_error",
+        "billing_error",
+        "server_error"
+      ],
+      "x-nexus-open": true
+    },
+    "EventBody": {
+      "type": "object",
+      "description": "An event's content. `kind` names it. The kinds are the session event types of nexus-session-types, plus `omitted` with its `bytes` and `reason`. Read an unknown kind as an unreadable event.",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "Feature": {
+      "type": "string",
+      "enum": [
+        "sessions",
+        "account",
+        "actions",
+        "browser",
+        "secret",
+        "window",
+        "consent",
+        "workspace",
+        "terminals"
+      ],
+      "x-nexus-open": true
+    },
+    "GetSessionAnswer": {
+      "type": "object",
+      "properties": {
+        "row": {
+          "$ref": "#/$defs/SessionRow"
+        },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OpenPrompt"
+          }
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Turn"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "row",
+        "prompts"
+      ]
+    },
+    "GetTurnArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "turn": {
+          "type": "string"
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Where the page of `result.text` starts, in UTF-16 units: the last answer's `nextOffset`. Absent: 0."
+        },
+        "waitMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Answer when the turn ends or this time passes, up to `limits.turnWaitMs`. Absent: answer now."
+        }
+      },
+      "required": [
+        "session",
+        "turn"
+      ]
+    },
+    "Lagged": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session, for a `watchSession` subscription."
+        },
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Seq"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last `seq` that reached the app on this `watchSession` subscription. A list watches again from the start."
+        }
+      },
+      "description": "`lagged`: the server ended this subscription because the app fell behind. Watch again from `after`."
+    },
+    "Limits": {
+      "type": "object",
+      "properties": {
+        "frameBytes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "A larger frame closes the connection with code 1009."
+        },
+        "pingIntervalMs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The server sends a WebSocket ping this often."
+        },
+        "quietTimeoutMs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The server closes a connection that reads nothing, or answers no ping, for this long."
+        },
+        "callsPerMinute": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "More calls in a minute get `rate_limited`."
+        },
+        "subscriptions": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "More subscriptions on the connection get `subscription_limit`."
+        },
+        "turnWaitMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The longest `waitMs` that `getTurn` honours."
+        },
+        "turnTextUnits": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most UTF-16 units of `result.text` in one `getTurn` answer."
+        }
+      },
+      "required": [
+        "frameBytes",
+        "pingIntervalMs",
+        "quietTimeoutMs"
+      ],
+      "description": "The limits and timings the server applies to this connection. Each server picks its own values."
+    },
+    "ListAppActionsAnswer": {
+      "type": "object",
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AppAction"
+          }
+        }
+      },
+      "required": [
+        "actions"
+      ]
+    },
+    "ListModelsAnswer": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentModels"
+          }
+        }
+      },
+      "required": [
+        "agents"
+      ]
+    },
+    "ListOrgsAnswer": {
+      "type": "object",
+      "properties": {
+        "orgs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Org"
+          }
+        }
+      },
+      "required": [
+        "orgs"
+      ]
+    },
+    "ListProjectsAnswer": {
+      "type": "object",
+      "properties": {
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Project"
+          }
+        }
+      },
+      "required": [
+        "projects"
+      ]
+    },
+    "ListProjectsArgs": {
+      "type": "object",
+      "properties": {
+        "org": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only this organization's projects."
+        }
+      }
+    },
+    "ListSessionEventsAnswer": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoredEvent"
+          }
+        },
+        "head": {
+          "$ref": "#/$defs/Seq",
+          "description": "The session's last stored `seq`."
+        }
+      },
+      "required": [
+        "events",
+        "head"
+      ]
+    },
+    "ListSessionEventsArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "after": {
+          "$ref": "#/$defs/Seq",
+          "description": "The last `seq` the app has, or 0 for none.",
+          "default": 0
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "At most 100 events, and at most 512 KiB."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "ListSessionsAnswer": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionRow"
+          }
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page. Absent on the last page."
+        }
+      },
+      "required": [
+        "rows"
+      ]
+    },
+    "ListSessionsArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionState"
+          },
+          "description": "Only rows in these states."
+        },
+        "archived": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "`true`: only archived rows. `false`: only rows not archived. Absent: both."
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "At most 200."
+        }
+      },
+      "description": "Which rows a list or a watch covers. Every filter is optional."
+    },
+    "Model": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "default": {
+          "type": "boolean",
+          "description": "The agent's default model.",
+          "default": false
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "One model of an agent."
+    },
+    "OpenPrompt": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PromptKind"
+        },
+        "summary": {
+          "type": "string",
+          "description": "One line for a person, such as \"Run `npm test`\"."
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptOption"
+          },
+          "description": "The decisions the agent accepts."
+        },
+        "feature": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Feature"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a `ui` prompt: the app feature it waits for. Only an app that offers it can answer."
+        }
+      },
+      "required": [
+        "requestId",
+        "kind",
+        "summary",
+        "options"
+      ],
+      "description": "A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.\nA `ui` prompt waits for an app that offers its `feature`."
+    },
+    "Org": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "handle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its handle in addresses, when it has one."
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "An organization."
+    },
+    "Person": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "The person a connection acts for."
+    },
+    "PingAnswer": {
+      "type": "object",
+      "properties": {
+        "now": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "now"
+      ]
+    },
+    "Place": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PlaceKind"
+        },
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The machine, for a cloud or server session."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "description": "Where a session runs."
+    },
+    "PlaceKind": {
+      "type": "string",
+      "enum": [
+        "cloud",
+        "local",
+        "server"
+      ],
+      "x-nexus-open": true
+    },
+    "Project": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "org": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "A project. On an engine, a local project is a folder."
+    },
+    "PromptKind": {
+      "type": "string",
+      "enum": [
+        "approval",
+        "question",
+        "ui"
+      ],
+      "x-nexus-open": true
+    },
+    "PromptOption": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "label": {
+          "type": "string",
+          "description": "For people."
+        },
+        "rule": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The rule that `allowAlways` adds, when it adds one."
+        }
+      },
+      "required": [
+        "decision",
+        "label"
+      ],
+      "description": "One decision a prompt accepts."
+    },
+    "Push": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "description": "The push's name, such as `sessionEvents`."
+        },
+        "sub": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "payload": true
+      },
+      "required": [
+        "event",
+        "payload"
+      ],
+      "description": "A message the server sends on its own. A push of a subscription carries its `sub`."
+    },
+    "QueueChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "edit"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "move"
+            },
+            "position": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "position"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hold"
+            },
+            "held": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "held"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sendNow"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ],
+      "description": "What to do to a queued message."
+    },
+    "RefreshAuthAnswer": {
+      "type": "object",
+      "properties": {
+        "expiresAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "RefreshAuthArgs": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ]
+    },
+    "RewindSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/Seq",
+          "description": "The `user` event to go back to: its `seq`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "to",
+        "idempotencyKey"
+      ]
+    },
+    "RowAnswer": {
+      "type": "object",
+      "properties": {
+        "row": {
+          "$ref": "#/$defs/SessionRow"
+        }
+      },
+      "required": [
+        "row"
+      ],
+      "description": "The answer that gives the session's row after the change."
+    },
+    "RunAppActionAnswer": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The run's id, for `undoAppAction`. Absent when the action cannot be undone."
+        },
+        "result": {
+          "default": null
+        }
+      }
+    },
+    "RunAppActionArgs": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
+        },
+        "confirm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `nexus.confirmToken` of a `confirmation_required` error, once the person agrees."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "idempotencyKey"
+      ]
+    },
+    "SendSessionMessageAnswer": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The id the message's turn has, or will have."
+        },
+        "queued": {
+          "type": "boolean",
+          "description": "The message waits in the queue."
+        },
+        "position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Its place in the queue, from 1, when it waits."
+        }
+      },
+      "required": [
+        "turn",
+        "queued"
+      ]
+    },
+    "SendSessionMessageArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Attachments from `uploadAttachment`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "text",
+        "idempotencyKey"
+      ]
+    },
+    "Seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "An event's number in its session. It starts at 1 and has no gaps."
+    },
+    "ServerFrame": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hello": {
+              "$ref": "#/$defs/ServerHello"
+            }
+          },
+          "required": [
+            "hello"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "ok": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "id",
+            "ok"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "error": {
+              "$ref": "#/$defs/ErrorObject"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "description": "An answer that failed. With no `id`, it refuses the hello (`protocol_unsupported`, or a refused token)."
+        },
+        {
+          "$ref": "#/$defs/Push"
+        }
+      ],
+      "description": "A frame from a server to an app."
+    },
+    "ServerHello": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The message format the server speaks on this connection."
+        },
+        "server": {
+          "$ref": "#/$defs/ServerInfo"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Feature"
+          },
+          "description": "The optional parts the server offers. An app uses a feature only when the server lists it.",
+          "default": []
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Auth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who the connection acts for. Absent on an engine that signs nobody in."
+        },
+        "now": {
+          "$ref": "#/$defs/Time",
+          "description": "The server's clock, for relative times."
+        }
+      },
+      "required": [
+        "protocol",
+        "server",
+        "limits",
+        "now"
+      ],
+      "description": "The server's hello."
+    },
+    "ServerInfo": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ServerKind"
+        },
+        "version": {
+          "type": "string"
+        },
+        "connection": {
+          "type": "string",
+          "description": "Names this connection in the server's logs. Show it in an app's diagnostics."
+        },
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "An engine names its machine."
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "connection"
+      ],
+      "description": "Which server answered, and the name of this connection in its logs."
+    },
+    "ServerKind": {
+      "type": "string",
+      "enum": [
+        "gateway",
+        "engine"
+      ],
+      "x-nexus-open": true
+    },
+    "SessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "SessionCommandArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
+      ],
+      "description": "A command on one session, with no other argument."
+    },
+    "SessionDelta": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "delta": {
+          "$ref": "#/$defs/Delta"
+        }
+      },
+      "required": [
+        "session",
+        "delta"
+      ],
+      "description": "`sessionDelta`: streamed text of one item, before its final event. Deltas are never stored."
+    },
+    "SessionEvents": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoredEvent"
+          }
+        }
+      },
+      "required": [
+        "session",
+        "events"
+      ],
+      "description": "`sessionEvents`: a page of stored events, in `seq` order with no gaps."
+    },
+    "SessionKind": {
+      "type": "string",
+      "enum": [
+        "code",
+        "chat"
+      ],
+      "x-nexus-open": true
+    },
+    "SessionLive": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "head": {
+          "$ref": "#/$defs/Seq",
+          "description": "The last stored `seq` now."
+        },
+        "partials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Delta"
+          },
+          "description": "The text that streams now, each item's whole text so far."
+        },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OpenPrompt"
+          }
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Turn"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "head",
+        "partials",
+        "prompts"
+      ],
+      "description": "`sessionLive`: the catch-up has ended. Live events and deltas follow."
+    },
+    "SessionRow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Opaque. Do not parse it."
+        },
+        "kind": {
+          "$ref": "#/$defs/SessionKind"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
+        "busy": {
+          "type": "boolean",
+          "description": "A turn is running."
+        },
+        "openPrompts": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The prompts that wait on a person."
+        },
+        "queued": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The messages that wait in the queue."
+        },
+        "where": {
+          "$ref": "#/$defs/Place"
+        },
+        "org": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent's id, such as `claude`. Kept as text: the catalog of agents grows."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session that started this one, when an agent delegated it."
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "state",
+        "busy",
+        "openPrompts",
+        "queued",
+        "where",
+        "archived",
+        "createdAt",
+        "updatedAt"
+      ],
+      "description": "One session, as lists and `getSession` give it."
+    },
+    "SessionState": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "running",
+        "stopped",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
+    "SessionsChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "default": false
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionRow"
+          },
+          "default": []
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "description": "`sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.\nLater pushes carry `rows` to add or replace and `removed` ids."
+    },
+    "StoredEvent": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "When the engine stored it."
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The turn it belongs to, when it is inside one."
+        },
+        "event": {
+          "$ref": "#/$defs/EventBody"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "event"
+      ],
+      "description": "One stored event and its place in the session."
+    },
+    "SubscriptionEnded": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "description": "`subscriptionEnded`: the server ended one subscription and keeps the connection open. Drop its state, and do\nnot watch again unless the person asks. Codes: `access_revoked`, `session_deleted`, and any code an app does not\nknow."
+    },
+    "Time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "An RFC 3339 time in UTC, such as 2026-12-21T07:00:00Z."
+    },
+    "Turn": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The id of the queued message the turn answers (`sendSessionMessage`'s `turn`)."
+        },
+        "state": {
+          "$ref": "#/$defs/TurnState"
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A finished turn's result."
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "description": "A turn's state and, once it ends, its result (`getTurn`)."
+    },
+    "TurnResult": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "One page of the answer. Long text comes in pages: see `nextOffset`."
+        },
+        "textLength": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The whole answer's length, in UTF-16 units."
+        },
+        "nextOffset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Call `getTurn` again with this `offset` for the next page. `null` on the last page.",
+          "default": null
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "costUsd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "description": "What a finished turn gave: the agent's last answer in it, its usage and its cost."
+    },
+    "TurnState": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "done",
+        "failed",
+        "interrupted"
+      ],
+      "x-nexus-open": true
+    },
+    "UiRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "feature": {
+          "$ref": "#/$defs/Feature"
+        },
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "feature",
+        "command"
+      ],
+      "description": "`uiRequest`: work that needs a screen and a person. One app that listed the feature gets it, and answers with\n`answerUiRequest`."
+    },
+    "UndoAppActionArgs": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "idempotencyKey"
+      ]
+    },
+    "UnwatchArgs": {
+      "type": "object",
+      "properties": {
+        "sub": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sub"
+      ]
+    },
+    "UpdateSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archived": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
+      ]
+    },
+    "UploadAttachmentAnswer": {
+      "type": "object",
+      "properties": {
+        "attachment": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The attachment's id for `sendSessionMessage`, after the last chunk."
+        }
+      }
+    },
+    "UploadAttachmentArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "upload": {
+          "type": "string",
+          "description": "The app's name for this upload: the same on each chunk."
+        },
+        "name": {
+          "type": "string"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "description": "The chunk's bytes, in base64. At most 512 KiB before encoding."
+        },
+        "done": {
+          "type": "boolean",
+          "description": "The last chunk."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "upload",
+        "name",
+        "mediaType",
+        "data",
+        "done",
+        "idempotencyKey"
+      ]
+    },
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheReadTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheWriteTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "cacheReadTokens",
+        "cacheWriteTokens"
+      ],
+      "description": "The tokens a turn used."
+    },
+    "WatchAnswer": {
+      "type": "object",
+      "properties": {
+        "sub": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sub"
+      ],
+      "description": "The answer to every `watch…` call: the new subscription's number."
+    },
+    "WatchSessionAnswer": {
+      "type": "object",
+      "properties": {
+        "sub": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "head": {
+          "$ref": "#/$defs/Seq",
+          "description": "The session's last stored `seq` when the watch began."
+        }
+      },
+      "required": [
+        "sub",
+        "head"
+      ]
+    },
+    "WatchSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "after": {
+          "$ref": "#/$defs/Seq",
+          "description": "The last `seq` the app has, or 0 for none. Above the session's last `seq`: `seq_ahead`.",
+          "default": 0
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "WatchSessionsArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionState"
+          },
+          "description": "Only rows in these states."
+        },
+        "archived": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "`true`: only archived rows. `false`: only rows not archived. Absent: both."
+        }
+      },
+      "description": "Which rows a list or a watch covers. Every filter is optional."
+    },
+    "WhoamiAnswer": {
+      "type": "object",
+      "properties": {
+        "person": {
+          "$ref": "#/$defs/Person"
+        },
+        "org": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Org"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "person"
+      ]
+    }
+  }
+}
