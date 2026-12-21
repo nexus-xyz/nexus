@@ -1184,9 +1184,9 @@ impl Workspace {
     }
 
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
-    /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
-    /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
-    /// name before the project and section truncate (`where_fit.rs`).
+    /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project" and the machine,
+    /// with no branch chip. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the
+    /// machine's name before the project and section truncate (`where_fit.rs`).
     pub(super) fn render_where_line(
         &self,
         plain: bool,
