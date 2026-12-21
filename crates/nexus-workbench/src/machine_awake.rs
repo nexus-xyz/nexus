@@ -9,7 +9,19 @@
 //!   [`Settings::answer_wait`]: 60 minutes unless the person chose another time, 0 for none. After it, the machine
 //!   sleeps as idle, and the agent's question waits in its session.
 //!
+//! - **The person's settings from Gateway** ([`cloud`]). They come with each heartbeat's answer. When present, their
+//!   answer wait replaces the machine's own, and they choose which work counts and how long it may hold the machine
+//!   ([`running`]).
+//!
 //! The state lives in one JSON file in the host's folder, so a host restart or a machine wake keeps it.
+
+mod cloud;
+pub mod running;
+
+pub use cloud::{
+    CloudSettings, DEFAULT_MACHINE_HOLD_MINUTES, DEFAULT_TASK_HOLD_MINUTES, Keeps, MACHINE_HOLD_MINUTES,
+    TASK_HOLD_MINUTES,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -93,6 +105,9 @@ struct State {
     settings: Settings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold: Option<Hold>,
+    /// Gateway's settings from the last heartbeat's answer. None: an older Gateway, or none heard yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keep_awake: Option<CloudSettings>,
 }
 
 /// The machine's hold and settings, kept in one file.
@@ -142,6 +157,36 @@ impl MachineAwake {
         self.save(&next)?;
         *state = next;
         Ok(())
+    }
+
+    /// Gateway's settings, as the last heartbeat's answer gave them. None: an older Gateway.
+    pub fn cloud_settings(&self) -> Option<CloudSettings> {
+        self.state().keep_awake
+    }
+
+    /// Applies a heartbeat answer's settings (None: the answer had none). True when they changed: the next heartbeat
+    /// then goes at once, so Gateway hears what they hold now.
+    pub fn apply_cloud_settings(&self, settings: Option<CloudSettings>) -> Result<bool, String> {
+        let mut state = self.state();
+        if state.keep_awake == settings {
+            return Ok(false);
+        }
+        let mut next = state.clone();
+        next.keep_awake = settings;
+        self.save(&next)?;
+        *state = next;
+        Ok(true)
+    }
+
+    /// The answer wait that applies: Gateway's when it sent one, else the machine's own.
+    pub fn applied_settings(&self) -> Settings {
+        let state = self.state();
+        match state.keep_awake {
+            Some(cloud) => Settings {
+                answer_wait_minutes: Some(cloud.answer_wait_minutes),
+            },
+            None => state.settings,
+        }
     }
 
     /// The hold that runs at `now`, if any.

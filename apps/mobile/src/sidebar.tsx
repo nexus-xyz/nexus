@@ -261,7 +261,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           error={history.error}
           unconfirmed={history.approver ? history.approver.name : undefined}
           onConfirm={() => go(CONFIRM_HREF)}
-          loading={history.loading}
+          loading={history.loading || history.opening}
           more={history.more}
           onRefresh={history.refresh}
           current={(session) => pathname === `/session/${session.id}`}

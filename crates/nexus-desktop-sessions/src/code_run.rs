@@ -47,6 +47,7 @@ use nexus_desktop_core::session_sync;
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::api::{AgentInfo, Api, CreateArgs, Machine, UpdateArgs, WorktreeArgs};
+use nexus_workbench::app_actions::acp_setup::{Review as AcpReview, Unavailable as AcpUnavailable};
 use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
@@ -69,6 +70,8 @@ pub use acp_runs::{AcpProfileStatus, AcpRunner};
 mod acp_proposals;
 #[cfg(all(feature = "test-support", target_os = "linux"))]
 pub use acp_proposals::PickerFixture;
+#[cfg(unix)]
+pub(crate) use acp_proposals::desktop_service_blocker;
 pub use acp_proposals::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface,
@@ -801,7 +804,7 @@ impl CodeRunner {
         gateway: &str,
         scope: &str,
         loops: Loops,
-        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Option<Arc<acp_proposals::Adapter>>,
+        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         // The Nexus app (or its background service) holds the lock while it runs: it keeps the sessions and runs the
         // schedules, and this build reads them.
@@ -1038,7 +1041,7 @@ impl CodeRunner {
             app: OnceLock::new(),
             mcp_setup: Default::default(),
             sync: Arc::default(),
-            acp_proposals: None,
+            acp_proposals: Err(desktop_service_blocker()),
         });
         host.start_draft_admission(&runtime);
         let mut local = local(&host)?;
@@ -1642,7 +1645,7 @@ impl CodeRunner {
                     message_id: Some(message_id),
                     text,
                     attachments,
-                    error,
+                    error: local_sessions::attachment_error_for_display(error),
                 },
             };
             let _ = events.unbounded_send(event);
@@ -2414,7 +2417,7 @@ pub struct GpuiHost {
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
     mcp_setup: mcp_setup::Slot,
-    acp_proposals: Option<Arc<acp_proposals::Adapter>>,
+    acp_proposals: Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
 }
@@ -2659,8 +2662,8 @@ impl Host for GpuiHost {
         self.local_acp_publication(f)
     }
 
-    fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
-        self.acp_proposals.clone().map(|review| review as _)
+    fn acp_setup(&self) -> Result<Arc<dyn AcpReview>, AcpUnavailable> {
+        self.acp_proposals.as_ref().map_err(|reason| *reason)?.review()
     }
 
     fn local_acp_profiles(&self) -> Result<Value, String> {
@@ -3297,7 +3300,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         app: OnceLock::new(),
         mcp_setup: Default::default(),
         sync: Arc::default(),
-        acp_proposals: None,
+        acp_proposals: Err(AcpUnavailable::NotReady),
     }
 }
 

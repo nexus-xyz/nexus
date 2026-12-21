@@ -304,7 +304,7 @@ async fn outside_tools_refuse_custom_sessions_without_a_local_runner() {
         true,
         fixture.bound.host.mcp_setup.clone(),
     )
-    .is_some();
+    .is_ok();
     for (enabled, keep_running) in [(opted_in, false), (true, true)] {
         let client = Client::new(fixture.outside(enabled, keep_running), Scope::Act);
         let catalog = client.request("tools/list", json!({})).await;

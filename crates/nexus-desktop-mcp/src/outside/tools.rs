@@ -126,6 +126,15 @@ pub fn pull_arg(args: &Map<String, Value>) -> Result<Option<PullKey>, String> {
     }
 }
 
+/// `send_message`'s `key`: a retry with the same key sends nothing again. None when not given.
+pub fn key_arg(args: &Map<String, Value>) -> Result<Option<&str>, String> {
+    match args.get("key") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(key)) if !key.is_empty() => Ok(Some(key.as_str())),
+        Some(_) => Err("key must be a non-empty string.".into()),
+    }
+}
+
 /// `send_message`'s and `list_sessions`' `as_session`: the session whose agent runs the command, and its run's send
 /// token. None when the person sends or lists.
 pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>, String> {
@@ -325,7 +334,9 @@ pub fn definitions(scope: Scope, custom_acp: bool) -> Vec<Value> {
                     "properties": {
                         "session_id": session_id,
                         "text": {"type": "string", "description": format!("The message, 1 to {MAX_TEXT} characters.")},
-                        "as_session": as_session_schema
+                        "as_session": as_session_schema,
+                        "key": {"type": "string",
+                            "description": "With as_session: a retry with the same key within 24 hours sends nothing again, and answers the first message's id and state."}
                     },
                     "required": ["session_id", "text"],
                     "additionalProperties": false

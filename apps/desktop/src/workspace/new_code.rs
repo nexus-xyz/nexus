@@ -52,7 +52,9 @@ pub(super) use nexus_desktop_new_session::form::{
     default_name, listed_pick_in, plan_only, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::{ModelPanelHost, NewSessionHost};
-use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, render_machine_menu};
+use nexus_desktop_new_session::machine_menu::{
+    DefaultPlace, MachineMenu, MachinePick, SetDefault, render_machine_menu,
+};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
 use nexus_desktop_new_session::model_panel::{
@@ -829,7 +831,7 @@ impl Workspace {
         self.open_new_code(window, cx);
         self.code_form.project = None;
         // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
-        // The project's own default applies afresh, as "Cloud by default for this project" does.
+        // The project's own default applies afresh, as picking the place tagged "Default" in Runs on does.
         self.leave_plain();
         self.leave_cloud(cx);
         self.cloud_ui.missing = None;
@@ -1268,6 +1270,7 @@ impl Workspace {
             plain,
             project: project_label,
             short_project: tier.short_project,
+            project_mark: (!plain).then(|| self.project_mark(cx)).flatten(),
             section: shows_section.then_some(section_icon),
             machine: shows_machine.then_some(place),
             default_label,
@@ -1280,28 +1283,27 @@ impl Workspace {
         render_where_line(self, look, palette, cx)
     }
 
-    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
+    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window. The
+    /// project's default (`cloud_default.rs`) tags its place and adds Set default…; No project has none.
     fn machine_menu(&self, cx: &mut Context<Self>) -> MachineMenu {
+        let (default, set_default) = if self.new_plain() {
+            (None, SetDefault::Hidden)
+        } else {
+            self.menu_default(cx)
+        };
         MachineMenu {
             place: run_place::place(self, cx),
-            // The project's default row is checked instead of Cloud while the session follows it.
-            following: !self.new_plain() && self.default_chip(cx).is_some(),
+            default,
             servers: run_place::server_rows(self, cx),
             running: run_place::running_rows(self, cx),
             cloud_closed: cloud_closed(self.cloud_ui.account.as_ref()),
+            set_default,
         }
     }
 
-    /// "Runs on" with the project's own choice (`projects_mode.rs`, `cloud_default.rs`) after Cloud.
     fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.machine_menu(cx);
-        let default_row = (!self.new_plain())
-            .then(|| {
-                let row = self.default_row(cx);
-                super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
-            })
-            .flatten();
-        render_machine_menu(self, &menu, default_row, palette, cx)
+        render_machine_menu(self, &menu, palette, cx)
     }
 
     /// Run the new session on this computer (None) or on server `server`: its latest project, as a server's + does.
@@ -1839,7 +1841,7 @@ impl Workspace {
 
     /// The agents an open session's panel would list if it could switch to any of them: listed here, offered on the
     /// session's machine, and installed. The ones it can't switch to show dim, with the reason.
-    fn session_offered_agents(&self) -> Vec<SessionAgent> {
+    pub(super) fn session_offered_agents(&self) -> Vec<SessionAgent> {
         let remote = self.picker_machine().is_some();
         SessionAgent::ALL
             .into_iter()
@@ -2273,6 +2275,9 @@ impl Workspace {
         if matches!(self.view, View::Code(_)) {
             self.refresh_picker_harness(cx);
         }
+        if super::acp_picker::custom_picker_session(self).is_some() {
+            return;
+        }
         self.reset_model_search(window, cx);
         self.composer.edit(cx, |composer, _| composer.picker.browse = false);
         // The pane opens on the model in use (`panel_state.rs`, Opened).
@@ -2377,6 +2382,9 @@ impl Workspace {
     /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
     /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(session) = super::acp_picker::custom_picker_session(self) {
+            return super::acp_picker::render_custom_session_picker(self, session, palette, cx);
+        }
         // The rows follow catalogs, machines, Favorites, the search and the organization's policy, which change in too
         // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
         self.sync_model_rows(cx);
@@ -2459,7 +2467,14 @@ impl Workspace {
                     favorite: false,
                     picked: launch.selected_profile == Some(profile.id),
                 };
-                render_model_row(self, launch.panel.rows.len() + ix, look, palette, cx)
+                nexus_desktop_new_session::model_row::render_model_row_with_subtitle(
+                    self,
+                    launch.panel.rows.len() + ix,
+                    look,
+                    Some(profile.command_label.clone()),
+                    palette,
+                    cx,
+                )
             }
             PanelItem::MoreModels => {
                 render_more_models_row(self, launch.panel.rows.len() + launch.profiles.len(), palette, cx)
@@ -2968,7 +2983,10 @@ impl Workspace {
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(palette.faint)
-                            .child(format!("{project} · {}", label(session.agent))),
+                            .child(format!(
+                                "{project} · {}",
+                                super::session_peek::session_agent_label(session, label)
+                            )),
                     )
                     .child(div().flex_1())
                     .child(
@@ -3186,6 +3204,10 @@ impl NewSessionHost for Workspace {
                 self.run_picked(false, cx);
                 self.run_on(None, window, cx);
             }
+            // Cloud tagged "Default": the session follows the project's default again, as it does with no pick.
+            MachinePick::Cloud if !self.new_plain() && self.menu_default(cx).0 == Some(DefaultPlace::Cloud) => {
+                self.pick_project_default(window, cx)
+            }
             MachinePick::Cloud => {
                 if !self.new_plain() {
                     self.run_picked(true, cx);
@@ -3202,6 +3224,8 @@ impl NewSessionHost for Workspace {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
                 return;
             }
+            // The page takes the focus, on where new sessions run.
+            MachinePick::SetDefault => return self.open_default_setting(window, cx),
         }
         // The picked row is gone, and a keyboard pick had the focus on it: the person goes on typing.
         if self.overlay.launch_menu().is_none() {

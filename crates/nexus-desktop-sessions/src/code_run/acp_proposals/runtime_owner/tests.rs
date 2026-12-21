@@ -46,7 +46,7 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("create a profile fixture directory");
         let mut host = crate::code_run::fixture_host(Arc::new(|| None));
         let adapter = Self::new_adapter(dir.path(), host.mcp_setup.clone());
-        host.acp_proposals = Some(Arc::new(adapter));
+        host.acp_proposals = Ok(Arc::new(adapter));
         *host.scope.write().expect("set fixture scope") = SCOPE.into();
         let host = Arc::new(host);
         let wb = Workbench::new(
@@ -183,6 +183,30 @@ fn profile(name: &str) -> LocalProfile {
     )
     .expect("parse the test profile");
     LocalProfile::new(profile, BTreeMap::new()).expect("create the test profile")
+}
+
+#[tokio::test]
+async fn listing_drops_a_revoked_profile() {
+    nexus_workbench::local_acp::install_launch_setup(|| Ok(()), || None);
+    let fixture = Fixture::new().await;
+    let adapter = fixture.adapter();
+    let (_surface, _receiver) = adapter.mount().expect("mount review surface");
+    let authority = adapter.authority().expect("current review authority");
+    let listed_as_launchable = || {
+        let entries = fixture.host.approved_acp_profiles().expect("list approved profiles");
+        entries["profiles"]
+            .as_array()
+            .expect("profile list")
+            .iter()
+            .any(|entry| entry["id"] == fixture.id.to_string() && entry["launchable"] == true)
+    };
+    assert!(listed_as_launchable());
+    let target = adapter
+        .revoke_target(&authority, fixture.id)
+        .expect("read target")
+        .expect("saved profile");
+    adapter.revoke_profile(&authority, &target).expect("revoke the profile");
+    assert!(!listed_as_launchable());
 }
 
 #[tokio::test]
@@ -422,6 +446,10 @@ async fn managed_policy_blocks_an_owner_prepared_under_unmanaged_policy() {
     let fixture = Fixture::new().await;
     let policy = fixture.owner().test_policy.as_ref().expect("fixture policy");
     policy.store(false, Ordering::SeqCst);
+    assert_eq!(
+        nexus_workbench::Host::acp_setup(fixture.host.as_ref()).err(),
+        Some(nexus_workbench::app_actions::acp_setup::Unavailable::ManagedInstall)
+    );
     let error = fixture
         .host
         .local_acp_owner(|_, _| panic!("admitted after policy changed"))

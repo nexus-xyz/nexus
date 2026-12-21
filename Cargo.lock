@@ -5848,6 +5848,7 @@ dependencies = [
  "keyring",
  "nexus-client",
  "nexus-credentials",
+ "nexus-desktop-values",
  "nexus-local-agents",
  "nexus-providers",
  "nexus-remote",
@@ -5914,6 +5915,7 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-board-client",
  "nexus-browser",
  "nexus-client",
  "nexus-cloud",
@@ -6371,6 +6373,7 @@ dependencies = [
  "image",
  "log",
  "nexus-desktop-core",
+ "nexus-desktop-values",
  "nexus-remote",
  "nexus-theme-rules",
  "nexus-workbench",
@@ -6387,6 +6390,7 @@ dependencies = [
  "sys-locale",
  "unicode-normalization",
  "url",
+ "web-time",
 ]
 
 [[package]]
@@ -6403,6 +6407,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+]
+
+[[package]]
+name = "nexus-desktop-values"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6629,6 +6641,7 @@ dependencies = [
 name = "nexus-theme-rules"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde_json",
  "unicode-properties",
 ]
@@ -6654,6 +6667,8 @@ dependencies = [
  "js-sys",
  "log",
  "nexus-client-core",
+ "nexus-desktop-ui",
+ "nexus-desktop-values",
  "serde",
  "serde_json",
  "uuid",
@@ -6697,6 +6712,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
+ "unicase",
  "url",
  "uuid",
 ]

@@ -191,7 +191,7 @@ pub fn tool_verb(name: &str) -> SharedString {
         "ExitPlanMode" => "Plan".into(),
         name => match mcp_tool(name) {
             Some(mcp) => mcp.label().into(),
-            None => name.to_string().into(),
+            None => nexus_workbench::tool_rows::display_name(name).to_string().into(),
         },
     }
 }

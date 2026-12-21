@@ -15,6 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_new_session::machine_menu::{DefaultPlace, SetDefault};
 use nexus_workbench::cloud_start::StepKind;
 use nexus_workbench::event::SessionAgent;
 
@@ -26,6 +27,7 @@ use super::cloud_starts::{CloudStarts, Starting};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
+use super::project_page::Tab;
 use super::queued_edit::WaitingPlace;
 use super::runs::Runs;
 use super::{SettingsSection, View, Workspace, glyph, row_exit};
@@ -78,6 +80,11 @@ pub(super) struct CloudUi {
     pub project: Option<super::cloud_default::InProject>,
     /// The person picked where this new session runs: the project's default no longer moves it.
     pub run_picked: bool,
+    /// Cloud was picked for a project, on the repository it brought along: GitHub's list says whether Cloud can reach
+    /// it (`cloud_check.rs`).
+    pub check: Option<super::cloud_check::CloudCheck>,
+    /// Why the project menu opened when Cloud was picked: the project can't run there. Its first line.
+    pub menu_reason: Option<SharedString>,
     pub(super) repos: GithubRead,
     pub(super) account_revision: CloudRevision,
     repos_revision: CloudRevision,
@@ -190,6 +197,8 @@ impl CloudUi {
         self.missing = None;
         self.project = None;
         self.repo = None;
+        self.check = None;
+        self.menu_reason = None;
         self.repos = None;
         self.refusal_note = None;
         self.kept = None;
@@ -220,6 +229,8 @@ impl CloudUi {
             missing: None,
             project: None,
             run_picked: false,
+            check: None,
+            menu_reason: None,
             repos: None,
             account_revision: CloudRevision::next(),
             repos_revision: CloudRevision::next(),
@@ -382,25 +393,84 @@ impl Workspace {
     pub(super) fn pick_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_launch_menu();
         self.cloud_ui.on = true;
+        self.cloud_ui.check = None;
+        self.cloud_ui.menu_reason = None;
         // The project picked on this computer goes to the cloud with its repository, or the one that had no copy here.
         // No project stays so: only the machine changes.
-        let here = (!self.code_form.plain)
+        let folder = (!self.code_form.plain)
             .then_some(self.code_form.project.as_deref())
             .flatten()
-            .and_then(|id| self.projects.iter().find(|project| project.id == id))
-            .and_then(super::repo_groups::cloud_repo_of);
-        if let Some(repo) = self.cloud_ui.take_missing_repo(cx).or(here) {
+            .and_then(|id| self.projects.iter().find(|project| project.id == id));
+        let here = folder.and_then(super::repo_groups::cloud_repo_of);
+        let folder_name = folder.map(|folder| folder.name.clone());
+        // A project's own folder holds all its repositories and has no remote: the cloud starts from the Gateway
+        // project's first repository, as its cloud default does (`CloudUi::follow_to_cloud`).
+        let project_repo = folder_name
+            .as_ref()
+            .and(self.cloud_ui.project.as_ref())
+            .and_then(|project| project.repo.clone());
+        let missing = self.cloud_ui.take_missing_repo(cx);
+        let brought = missing.is_none() && (here.is_some() || project_repo.is_some());
+        if let Some(repo) = missing.or(here).or(project_repo) {
             self.cloud_ui.repo = Some(repo);
         }
+        // What the project brought along is checked against GitHub's list; a repository picked from that list is not.
+        if brought {
+            let name = self
+                .cloud_ui
+                .project
+                .as_ref()
+                .map(|project| project.name.clone())
+                .or_else(|| folder_name.clone())
+                .unwrap_or_default();
+            self.cloud_ui.check = Some(super::cloud_check::CloudCheck { name: name.into() });
+        }
         self.load_cloud_account(window, cx);
-        if self.cloud_ui.repos.is_none() {
+        // A list that failed is read again: the check needs an answer.
+        if !matches!(self.cloud_ui.repos, Some(Ok(_))) {
             self.load_cloud_repos(window, cx);
         }
-        // With no repository yet, the project menu opens under its chip, with the GitHub repositories: the next thing
-        // to pick.
+        // With no repository, the project menu opens under its chip, with the GitHub repositories: the next thing to
+        // pick. Its first line says why the folder can't run in the cloud as it is.
         // No project is a choice of its own: it needs no repository.
         if self.cloud_ui.repo.is_none() && !self.code_form.plain {
+            self.cloud_ui.menu_reason = folder_name.map(|name| super::cloud_check::no_repository_line(&name).into());
             self.toggle_launch_menu(LaunchMenu::Project, window, cx);
+        }
+        self.settle_cloud_check(window, cx);
+        cx.notify();
+    }
+
+    /// Whether GitHub's list can be read for the check: this build runs the cloud, and someone is signed in.
+    fn check_reads(&self, cx: &App) -> bool {
+        cloud_runs() && self.cloud_identity(cx).is_some()
+    }
+
+    /// Why Send waits for Cloud's check of the project's repository, or can't go on (`cloud_check.rs`).
+    pub(super) fn cloud_check_blocker(&self, cx: &App) -> Option<SharedString> {
+        self.cloud_ui.check_blocker(self.code_form.plain, self.check_reads(cx))
+    }
+
+    /// The project chip's mark and hover while Cloud checks the project (`cloud_check.rs`).
+    pub(super) fn project_mark(&self, cx: &App) -> Option<(nexus_desktop_new_session::chips::ChipMark, SharedString)> {
+        self.cloud_ui.check_mark(self.code_form.plain, self.check_reads(cx))
+    }
+
+    /// The check began, or GitHub's list landed (`CloudUi::settle_check`): the window does what it asks.
+    pub(super) fn settle_cloud_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reads = self.check_reads(cx);
+        match self.cloud_ui.settle_check(self.code_form.plain, reads) {
+            super::cloud_check::Settled::Nothing => {}
+            super::cloud_check::Settled::Answered { waited } => {
+                if self.composer.state(cx).note.as_ref() == Some(&waited) {
+                    self.composer.edit(cx, |composer, _| composer.note = None);
+                }
+            }
+            super::cloud_check::Settled::OpenMenu => {
+                if self.overlay.launch_menu() != Some(LaunchMenu::Project) {
+                    self.toggle_launch_menu(LaunchMenu::Project, window, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -408,6 +478,8 @@ impl Workspace {
     /// "Run on this computer", or another machine picked: the session runs there.
     pub(super) fn leave_cloud(&mut self, cx: &mut Context<Self>) {
         self.cloud_ui.on = false;
+        self.cloud_ui.check = None;
+        self.cloud_ui.menu_reason = None;
         self.cloud_ui.approval = None;
         if !self.offers_agent(self.code_form.agent) {
             self.code_form.take_agent(super::new_code::CodeForm::default().agent);
@@ -517,7 +589,10 @@ impl Workspace {
             window,
             cx,
             async move { cloud.repository_list(None).await },
-            move |this, repos, _, cx| this.finish_repo_read(read, repos, cx),
+            move |this, repos, window, cx| {
+                this.finish_repo_read(read, repos, cx);
+                this.settle_cloud_check(window, cx);
+            },
         );
     }
 
@@ -587,7 +662,7 @@ impl Workspace {
     }
 
     /// Why a new cloud session cannot start now, as one line; None when it can.
-    pub(super) fn cloud_blocker(&self) -> Option<SharedString> {
+    pub(super) fn cloud_blocker(&self, cx: &App) -> Option<SharedString> {
         if !cloud_runs() {
             return Some(NOT_HERE.into());
         }
@@ -603,6 +678,8 @@ impl Workspace {
             Some(Ok(_)) if !self.cloud_missing().is_empty() => Some("Finish setting up Cloud first.".into()),
             // No project starts on an empty workspace: only a session in a project needs its repository.
             Some(Ok(_)) if self.cloud_ui.repo.is_none() && !self.code_form.plain => Some(PICK_FIRST.into()),
+            // The project's repository is still checked, or GitHub can't see it (`cloud_check.rs`).
+            Some(Ok(_)) if self.cloud_check_blocker(cx).is_some() => self.cloud_check_blocker(cx),
             Some(Ok(account)) if cloud_start_account::of(self, account) == Some(StartOn::Reading) => {
                 Some(cloud_start_account::READING.into())
             }
@@ -790,6 +867,9 @@ impl Workspace {
     /// The cloud session's repository, picked from the project menu: the menu closes and the composer takes the keys.
     pub(super) fn pick_repo(&mut self, repo: CloudRepo, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_ui.repo = Some(repo);
+        // Picked from GitHub's own list: nothing left to check, nor to explain.
+        self.cloud_ui.check = None;
+        self.cloud_ui.menu_reason = None;
         self.overlay.close_launch_menu();
         if self
             .composer
@@ -808,7 +888,7 @@ impl Workspace {
     /// message waits in the transcript, its machine's line shows above the composer, and the session takes its id
     /// once its agent has the message.
     pub(super) fn start_cloud(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(blocker) = self.cloud_blocker() {
+        if let Some(blocker) = self.cloud_blocker(cx) {
             // No repository yet: the project menu opens, as the way on.
             if self.cloud_ui.repo.is_none()
                 && blocker == PICK_FIRST
@@ -878,6 +958,8 @@ impl Workspace {
         let launch_motion = self.launch_motion.clone();
         // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
         let voice = self.code_state.voice.set_aside();
+        // Leaving New session forgets its section pick (`set_view`): the start keeps the one it was sent with.
+        let section = self.groups.section_pending.clone();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.open_chat
@@ -887,6 +969,7 @@ impl Workspace {
             pending.cloud = Some(start.clone());
         }
         let draft = view.id.clone();
+        self.groups.section_pending = section;
         self.hold_section_start(&draft, None);
         self.set_view(View::Code(view), cx);
         self.code_state.voice.bring_back(voice, &draft, cx);
@@ -1091,7 +1174,7 @@ impl Workspace {
         }
     }
 
-    /// "Cloud by default for this project" picked in Runs on: the kept pick goes, and the session follows the
+    /// Cloud picked in Runs on while it carries the "Default" tag: the kept pick goes, and the session follows the
     /// project's default again, on the project's own repository.
     pub(super) fn pick_project_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_launch_menu();
@@ -1108,20 +1191,34 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The project's row in Runs on, in a Gateway project.
-    pub(super) fn default_row(&self, cx: &mut Context<Self>) -> Option<super::projects_mode::DefaultRow> {
+    /// What Runs on shows of the project's default (`CloudUi::menu_default`): the place tagged "Default", and the
+    /// footer's Set default… with why the default can't apply now.
+    pub(super) fn menu_default(&self, cx: &App) -> (Option<DefaultPlace>, SetDefault) {
         let mode = self.org_scope.projects_mode.read(cx);
-        let (checked, blocked) = self.cloud_ui.default_row(mode, &self.groups.groups)?;
-        let this = cx.entity().downgrade();
-        Some(super::projects_mode::DefaultRow {
-            checked,
-            blocked,
-            pick: std::rc::Rc::new(move |window, cx| {
-                if let Err(error) = this.update(cx, |this, cx| this.pick_project_default(window, cx)) {
-                    eprintln!("nexus-desktop-gpui: cloud default: {error}");
-                }
-            }),
-        })
+        match self.cloud_ui.menu_default(mode, &self.groups.groups) {
+            None => (None, SetDefault::Hidden),
+            Some((place, why)) => (
+                place,
+                SetDefault::Shown {
+                    why: why.map(|why| super::cloud_default::why_line(why).into()),
+                },
+            ),
+        }
+    }
+
+    /// Set default… picked in Runs on: the project's settings on This computer, with the focus on where its new
+    /// sessions run.
+    pub(super) fn open_default_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        let Some(id) = self.cloud_ui.project.as_ref().map(|project| project.id.clone()) else {
+            return;
+        };
+        let row = format!("{}{id}", super::gateway_groups::GATEWAY_KEY);
+        self.open_project_page(&row, Tab::Computer, window, cx);
+        if let Some(page) = self.org_scope.project_ui.page().cloned() {
+            page.update(cx, |page, cx| page.focus_runs(window, cx));
+        }
+        cx.notify();
     }
 
     /// Gateway refused a project start (`cloud/project_start.rs`): New session opens again with the message, on this
@@ -1937,7 +2034,7 @@ pub(super) fn note_line(text: impl Into<SharedString>, palette: Palette) -> Div 
 }
 
 /// Whether this build runs the cloud machines ([`crate::cloud::get`]).
-fn cloud_runs() -> bool {
+pub(super) fn cloud_runs() -> bool {
     #[cfg(test)]
     if CLOUD_FOR_TEST.with(|here| here.get().unwrap_or(false)) {
         return true;

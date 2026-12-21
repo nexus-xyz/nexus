@@ -265,6 +265,9 @@ pub(crate) struct SendContext<'a> {
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
+    /// The subscription note this message carries (`linked::messages`): it becomes delivered in the transaction that
+    /// logs the `User` row.
+    note_id: Option<i64>,
     setup_authority: Option<app_actions::setup_rights::Authority>,
     /// The sender's id for the person's message ([`send_once`]): its `User` row is logged once per id.
     message_id: Option<&'a str>,
@@ -501,8 +504,10 @@ pub trait Host: Send + Sync + 'static {
         Err(app_actions::window::unavailable())
     }
     /// The local Desktop review adapter for custom ACP setup.
-    fn acp_setup(&self) -> Option<Arc<dyn app_actions::acp_setup::Review>> {
-        None
+    fn acp_setup(
+        &self,
+    ) -> std::result::Result<Arc<dyn app_actions::acp_setup::Review>, app_actions::acp_setup::Unavailable> {
+        Err(app_actions::acp_setup::no_desktop_review())
     }
     fn local_acp_profiles(&self) -> Result<serde_json::Value> {
         Err(local_acp::LOCAL_ONLY.into())
@@ -5350,6 +5355,7 @@ impl Workbench {
             typed_by_person,
             admitted_execution,
             inbox_ids,
+            note_id,
             setup_authority,
             message_id,
             by_nexus,
@@ -5507,7 +5513,10 @@ impl Workbench {
                     // A send with this id, made at the same time, logged it first.
                     None => return Ok(None),
                 },
-                None => self.append(thread_id, user)?.seq,
+                None => match note_id {
+                    Some(note) => self.log_note_delivery(thread_id, user, note)?.seq,
+                    None => self.append(thread_id, user)?.seq,
+                },
             },
         };
         if let Some(batch) = &batch {

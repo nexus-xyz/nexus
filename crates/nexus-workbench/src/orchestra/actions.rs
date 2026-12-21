@@ -115,6 +115,7 @@ fn find(args: &Map<String, Value>, full: bool, mcp_setup: bool, acp_setup: bool)
         .into_iter()
         .filter(|action| match action.runs {
             Runs::Mcp(_) => mcp_setup,
+            Runs::AcpSetup(app_actions::acp_setup::Action::Help) => true,
             Runs::AcpSetup(_) => acp_setup,
             Runs::Store(_) if action.id == app_actions::acp_setup::LIST_PROFILES => full && acp_setup,
             Runs::Store(_) | Runs::Window(_) | Runs::Undo => full,
@@ -148,7 +149,7 @@ fn run(
         ));
     };
     if let Runs::AcpSetup(action) = action.runs {
-        return Ok(action.run(workbench, caller, grant, args.get("args"), acp_turn));
+        return action.run(workbench, caller, grant, args.get("args"), acp_turn);
     }
     let args = args.get("args").unwrap_or(&Value::Null);
     if let Runs::Mcp(action) = action.runs {
