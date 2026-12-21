@@ -74,6 +74,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back.
 - Chinese, Japanese and Korean draw with the browser's fonts. Other scripts the bundled fonts lack draw as boxes.
 - A failed request or a dropped answer says so in one sentence (`src/notice.rs`).
+- Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
+  the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
 
 ## Loading
 
@@ -102,6 +104,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
 | `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. |
+| `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
@@ -129,8 +132,8 @@ to "shared", and the copy here goes away.
    embedded web views (CEF), the tray, global shortcuts, the updater, voice. Desktop implements it natively; the web
    either leaves the feature out or does it through Gateway. Code sessions in the browser would run on cloud machines
    only.
-5. **Product gaps to decide.** Accessibility (a canvas has nothing for a screen reader; GPUI's accessibility tree has
-   no web output yet), scripts other than Latin and CJK (fallback fonts), and load time (3.1 MB to download before the first frame, once: it is cached).
+5. **Product gaps to decide.** Accessibility beyond the text copy (GPUI's accessibility tree needs a web output: buttons,
+   focus, actions), scripts other than Latin and CJK (fallback fonts), and load time (3.1 MB to download before the first frame, once: it is cached).
 6. **Code highlighting.** tree-sitter grammars built for WebAssembly.
 
 What stays in Next.js: the public site, sign-in, onboarding, billing (Stripe) and the catalog and profile pages.

@@ -3,6 +3,7 @@
 //! The page (`web/index.html`, or nexus.inc's `/app/gpui`) loads `nexus_web.js`, which runs [`start`]. GPUI draws into
 //! the page's one canvas with WebGPU, else WebGL2.
 
+pub mod a11y;
 pub mod app;
 #[cfg(target_family = "wasm")]
 mod browser;

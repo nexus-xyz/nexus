@@ -64,6 +64,9 @@ pub struct NexusWeb {
     shown_title: String,
     /// In a narrow window, whether the chat list fills it (else the open chat does).
     list_open: bool,
+    /// The window's text for screen readers and the browser's find.
+    #[cfg(target_family = "wasm")]
+    mirror: Option<crate::a11y::Mirror>,
     error: Option<SharedString>,
     composer: Entity<InputState>,
     transcript: ScrollHandle,
@@ -90,6 +93,8 @@ impl NexusWeb {
             org: None,
             shown_title: String::new(),
             list_open: true,
+            #[cfg(target_family = "wasm")]
+            mirror: crate::a11y::Mirror::new(),
             error: None,
             composer,
             transcript: ScrollHandle::new(),
@@ -147,6 +152,49 @@ impl NexusWeb {
             chat: self.open.id.clone(),
         };
         Some(route.path(&self.base))
+    }
+
+    /// The window's text for the accessibility copy (`a11y`).
+    #[cfg(target_family = "wasm")]
+    fn snapshot(&self) -> crate::a11y::Snapshot {
+        use crate::a11y::{Line, Link, Snapshot};
+        let error = self.error.as_ref().map(|error| error.to_string());
+        if self.phase != Phase::Ready {
+            return Snapshot {
+                title: "Nexus".into(),
+                error,
+                ..Snapshot::default()
+            };
+        }
+        Snapshot {
+            title: self.open.title.clone(),
+            chats: self
+                .chats
+                .iter()
+                .map(|chat| Link {
+                    href: self.chat_path(&chat.id).unwrap_or_default(),
+                    title: chat_title(chat),
+                    current: self.open.id.as_deref() == Some(chat.id.as_str()),
+                })
+                .collect(),
+            chat: self.open.id.clone(),
+            messages: self
+                .open
+                .messages
+                .iter()
+                .map(|message| {
+                    let mine = message.role == "user";
+                    // Answers are Markdown; a person's own text stays as they typed it.
+                    let text = if mine {
+                        message.content.clone()
+                    } else {
+                        crate::a11y::plain(&message.content)
+                    };
+                    Line { mine, text }
+                })
+                .collect(),
+            error,
+        }
     }
 
     /// The address of chat `id`.
@@ -570,6 +618,13 @@ impl Render for NexusWeb {
             window.set_window_title(&title);
             self.shown_title = title;
         }
+        #[cfg(target_family = "wasm")]
+        {
+            let snapshot = self.snapshot();
+            if let Some(mirror) = self.mirror.as_mut() {
+                mirror.sync(snapshot);
+            }
+        }
         let palette = Palette::for_appearance(window.appearance());
         let root = div()
             .size_full()
@@ -623,11 +678,7 @@ impl NexusWeb {
         let rows = self.chats.iter().map(|chat| {
             let selected = self.open.id.as_deref() == Some(chat.id.as_str());
             let id = chat.id.clone();
-            let title = if chat.title.is_empty() {
-                "Untitled".to_string()
-            } else {
-                chat.title.clone()
-            };
+            let title = chat_title(chat);
             div()
                 .id(SharedString::from(format!("chat-{}", chat.id)))
                 .h(px(theme::ROW_HEIGHT))
@@ -854,6 +905,15 @@ fn address() -> (String, Route) {
 #[cfg(not(target_family = "wasm"))]
 fn address() -> (String, Route) {
     (String::new(), Route::default())
+}
+
+/// A chat's title in the list.
+fn chat_title(chat: &ChatSummary) -> String {
+    if chat.title.is_empty() {
+        "Untitled".to_string()
+    } else {
+        chat.title.clone()
+    }
 }
 
 /// The sidebar's empty column.
