@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use nexus_agent_memory::{Source, Store, tools};
 
+mod current_session;
 pub(super) mod project;
 use project::MemoryProject;
 use serde_json::Value;
@@ -15,6 +16,7 @@ use crate::{
     acp_profile::{ApprovedProfile, RunApproval, ToolGroup},
     driver::Protocol,
     harness::local_acp::APP_HTTP,
+    linked::OrchError,
     mcp_servers::{AppServers, SessionMcp},
     orchestra::{self, Grant, Toolsets},
     process::Spawn,
@@ -44,6 +46,11 @@ pub(super) fn reviewed_toolsets(profile: &ApprovedProfile<'_>) -> Result<Toolset
     })
 }
 
+pub(crate) enum ToolReply {
+    Answer(std::result::Result<Value, OrchError>),
+    Unknown,
+}
+
 pub(crate) struct Access {
     grant: Grant,
     tool_access: orchestra::AppToolAccess,
@@ -51,7 +58,12 @@ pub(crate) struct Access {
     run: Arc<Run>,
     stopping: watch::Receiver<bool>,
     store: Option<Store>,
+    /// The person's store, unpinned: it carries the call's deadline and write guard to the project's notes while
+    /// local memory is off.
+    base: Option<Store>,
     project: MemoryProject,
+    /// The synced project's memory as it stood when the run started (`project_memory_launch.rs`).
+    project_memory: Option<tools::ProjectMemory>,
     source: Source,
 }
 
@@ -72,7 +84,10 @@ impl Access {
         let tool_access = (APP_HTTP.tool_access)(spawn);
         grant.toolsets = tool_access.restrict(toolsets);
         let config = wb.config();
-        let project = MemoryProject::resolve(history, run.project_id(history)?, &spawn.cwd, &config)?;
+        let project_id = run.project_id(history)?;
+        let project_memory = crate::project_memory_launch::current(&project_id).and_then(|launch| launch.memory());
+        let project = MemoryProject::resolve(history, project_id, &spawn.cwd, &config)?;
+        let base = config.memory.clone();
         let store = config.memory.and_then(|store| {
             let generation = store.enable_generation().ok().flatten()?;
             store
@@ -91,7 +106,9 @@ impl Access {
             run,
             stopping,
             store,
+            base,
             project,
+            project_memory,
             source,
         }))
     }
@@ -117,6 +134,7 @@ impl Access {
         driver.use_app_http(&APP_HTTP);
     }
 
+    // Keep the launch lock order: account owner, Workbench store, then approval gate.
     fn with_owner<T>(&self, wb: &Workbench, call: impl FnOnce() -> Option<T>) -> Option<T> {
         if *self.stopping.borrow() {
             return None;
@@ -141,28 +159,54 @@ impl Access {
         self.with_owner(wb, || self.with_approval(call))
     }
 
-    pub(crate) fn call(&self, wb: &Workbench, name: &str, args: &Value) -> Option<Result<Value>> {
+    pub(crate) fn action_definitions(&self) -> Vec<Value> {
+        if self.grant.toolsets.memory {
+            current_session::definitions().into()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn call(&self, wb: &Workbench, name: &str, args: &Value) -> Option<ToolReply> {
+        if !self.grant.toolsets.memory {
+            return self.while_current(wb, || ToolReply::Unknown);
+        }
+        if let Some(action) = current_session::Tool::parse(name) {
+            return self.with_owner(wb, || {
+                let store = wb.store();
+                self.with_approval(|| ToolReply::Answer(action.call(&self.run, &store, args)))
+            });
+        }
+        if !tools::NAMES.contains(&name) {
+            return self.while_current(wb, || ToolReply::Unknown);
+        }
         self.with_owner(wb, || {
-            // Launch takes the Workbench store before the approval transaction.
             let sharing = self.project.sharing(wb);
-            self.with_approval(|| self.call_memory(sharing, name, args))
+            self.with_approval(|| ToolReply::Answer(self.call_memory(sharing, name, args).map_err(Into::into)))
         })
     }
 
     fn call_memory(&self, sharing: Result<nexus_agent_memory::Sharing>, name: &str, args: &Value) -> Result<Value> {
-        let store = self
-            .store
-            .as_ref()
-            .filter(|store| matches!(store.enabled(), Ok(true)))
-            .ok_or(MEMORY_UNAVAILABLE)?;
+        let local = self.store.as_ref().filter(|store| matches!(store.enabled(), Ok(true)));
+        // Project memory doesn't follow the person's local switch: with local memory off, the tools reach only the
+        // project's notes, as the MCP server's do (`tools::Session::from_mcp_env`).
+        let (store, sharing) = match (local, &self.project_memory) {
+            (Some(store), _) => (store.clone(), sharing?),
+            (None, Some(_)) => (
+                self.base.clone().ok_or(MEMORY_UNAVAILABLE)?,
+                nexus_agent_memory::Sharing::Off,
+            ),
+            (None, None) => return Err(MEMORY_UNAVAILABLE.into()),
+        };
         let stopping = self.stopping.clone();
         let approval = self.approval.clone();
         tools::Session {
-            store: store.clone(),
+            store,
             repository: self.project.repository.clone(),
             source: self.source.clone(),
-            sharing: sharing?,
+            sharing,
             copy: false,
+            project: self.project_memory.clone(),
         }
         .call_bounded(name, args, std::time::Duration::from_secs(1), move || {
             if *stopping.borrow() || approval.current().is_none() {

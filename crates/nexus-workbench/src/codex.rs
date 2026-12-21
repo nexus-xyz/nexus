@@ -42,7 +42,7 @@ mod tool_items;
 use approvals::{ApprovalKind, ApprovalRequest};
 use child_turns::{ChildTurns, Item as ChildItem, Start as ChildStart};
 use lead_replies::LeadReplies;
-use steer_echoes::SteerEchoes;
+use steer_echoes::{SteerBoundary, SteerEchoes};
 use tool_items::ToolKind;
 
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
@@ -771,6 +771,9 @@ impl Driver {
             Self::linked_steer_answer(input, true)
         });
         let mut out: Vec<_> = linked.into_iter().collect();
+        if let SteerBoundary::WithdrawDrafts = echo.boundary {
+            self.lead_replies.withdraw_at_steer(&mut out);
+        }
         out.push(Out::InputConfirmed {
             origins: vec![echo.origin],
         });
@@ -1526,7 +1529,7 @@ impl Protocol for Driver {
                         "mcpServerStatus/list",
                         json!({"threadId":self.thread,"cursor":cursor,"limit":100,"detail":"toolsAndAuthOnly"}),
                     ),
-                    "skills" => ("skills/list", json!({"cwds":[self.cwd],"forceReload":false})),
+                    "skills" => ("skills/list", crate::code_skills::codex_params(&self.cwd)),
                     _ => {
                         return vec![Out::Answered {
                             request_id: request,
@@ -2319,6 +2322,16 @@ mod tests {
         // Each turn Codex names is where a later revert would cut.
         let out = lines(&mut c, &[json!({"id":4,"result":{"turn":{"id":"turn_2b"}}})]);
         assert_eq!(out, [Out::Cursor("turn_2b".into())]);
+    }
+
+    #[test]
+    fn the_selected_skill_marker_reaches_the_app_server() {
+        let mut c = codex(false);
+        c.open();
+        lines(&mut c, &[json!({"id":2,"result":{"thread":{"id":"thr_1"}}})]);
+        let wire = written(&c.say(user("$fixture hello")));
+        assert_eq!(wire[0]["method"], "turn/start");
+        assert_eq!(wire[0]["params"]["input"][0]["text"], "$fixture hello");
     }
 
     /// Lines as `codex-cli` 0.163.0 wrote them (trimmed), from a recorded session: a command that asks first, then the

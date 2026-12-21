@@ -8,11 +8,11 @@
  * direct path ({@link DirectPath}): `ws` dials `hello.direct` (`ws://`, iOS); `tls` dials only `hello.directTls`
  * (`wss://` with the computer's certificate pinned, section 10.9, Android), never `ws://`, and stays on the relay when
  * the computer sent no `directTls`; `off` stays on the relay. The direct address that answered is remembered as
- * `{url, cert}`. Every transport after the first asks to resume the session (section 10), so a dropped connection
- * loses nothing. A transport that drops is reopened with
- * backoff (1 s, doubling to 30 s, jittered, reset once a link stayed up 60 s; a refusal's `Retry-After` is honoured).
- * On a network change, the live transport is pinged (3 s) while a resuming replacement is dialled. A replacement that
- * opens always takes over: the computer moves a resumed session to its newest link and closes the old one with
+ * `{url, cert}`, and forgotten when a relay `hello` offers none: the computer's direct path is opt-in, and off by
+ * default, so the relay is the default route. Every transport after the first asks to resume the session (section
+ * 10), so a dropped connection loses nothing. A transport that drops is reopened with backoff (1 s, doubling to 30
+ * s, jittered, reset once a link stayed up 60 s; a refusal's `Retry-After` is honoured). On a network change, the
+ * live transport is pinged (3 s) while a resuming replacement is dialled. A replacement that opens always takes over: the computer moves a resumed session to its newest link and closes the old one with
  * `replaced`. With no replacement, the live transport stays only if it answered. Going to the background closes
  * transports gracefully; the foreground resumes.
  *
@@ -77,7 +77,7 @@ export type LinkStatus = "idle" | "connecting" | "live" | "offline";
 /** Why a computer can't be reached, in terms the screens put in words (`computer-status.ts` `linkStateText`). */
 export type LinkProblem =
   | "revoked" | "remote_control_off" | "policy" | "computer_signed_out" | "taken_over" | "access_ended" | "phone_signed_out"
-  | "forbidden" | "not_found" | "auth" | "approval_required";
+  | "forbidden" | "not_found" | "auth" | "approval_required" | "not_allowed";
 
 /** A computer's link as the person sees it (section 10.4). */
 export type LinkState =
@@ -133,7 +133,7 @@ export interface ComputerLinksDeps {
    * The direct address that last worked, per computer, with its pin on the `tls` path (not secrets: a private network
    * address, and a hash the computer sends to any phone it links with).
    */
-  remembered: { get(computerId: string): DirectTarget | undefined; set(computerId: string, target: DirectTarget): void };
+  remembered: { get(computerId: string): DirectTarget | undefined; set(computerId: string, target: DirectTarget): void; forget(computerId: string): void };
   /** Gateway's clock now, for the proof's `issuedAt`. */
   gatewayNow(): number;
   verify: TransportOptions["verify"];
@@ -179,6 +179,8 @@ export function classifyEnd(error: LinkError): { problem?: LinkProblem; asleep?:
     case "revoked": return { problem: "revoked", stop: true };
     case "remote_control_off": return { problem: "remote_control_off", stop: true };
     case "policy": return { problem: "policy", stop: true };
+    // The computer asks its person now: keep trying, so the link opens once they allow this phone.
+    case "not_allowed": return { problem: "not_allowed" };
     case "signed_out": return { problem: "computer_signed_out", stop: true };
     case "shutting_down": return { offline: true };
     case "replaced": case "protocol": return {};
@@ -699,10 +701,14 @@ export class ComputerLinks {
     slot.asleep = false;
     slot.stopped = false;
     if (opened.via === "direct" && opened.target) this.deps.remembered.set(slot.computerId, opened.target);
+    const offered = opened.via === "relay" ? directTargets(opened.transport.hello, this.path) : [];
+    // A relay `hello` with no direct address: the computer's same-network switch is off, so the remembered address
+    // would only fail on every reconnect. The relay alone carries the link until the computer offers one again.
+    if (opened.via === "relay" && !offered.length) this.deps.remembered.forget(slot.computerId);
     slot.session.attach(opened.transport);
     this.setStatus(slot, "live");
     this.changed(slot);
-    if (opened.via === "relay" && directTargets(opened.transport.hello, this.path).length) void this.upgrade(slot, opened.transport);
+    if (offered.length) void this.upgrade(slot, opened.transport);
   }
 
   /**

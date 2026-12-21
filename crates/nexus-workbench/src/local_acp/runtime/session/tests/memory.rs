@@ -1,9 +1,14 @@
 use super::*;
 
+pub mod current_session;
+
 use crate::local_acp::memory_tools::{MEMORY_UNAVAILABLE, TURN_OFF_TOOLS};
 
 fn approved_memory() -> (Fixture, Workbench, nexus_agent_memory::Store, String) {
-    let mut fixture = Fixture::new();
+    approved_memory_fixture(Fixture::new())
+}
+
+fn approved_memory_fixture(mut fixture: Fixture) -> (Fixture, Workbench, nexus_agent_memory::Store, String) {
     fixture.values.insert("ACP_MEMORY".into(), "1".into());
     fixture.approve_profile(false, Some(&["memory"]));
     let store = nexus_agent_memory::Store::new(fixture.dir.path().join("memory"));
@@ -27,10 +32,13 @@ async fn call(process: &mut LocalProcess, fixture: &Fixture, script: &str) -> Va
         .expect("the fake peer recorded its MCP response")
 }
 
-#[tokio::test]
-async fn approved_memory_is_the_only_toolset_and_can_save_a_note() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn approved_memory_can_save_a_note() {
     let (fixture, wb, store, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
 
     let listed = call(&mut process, &fixture, "memory-list").await;
@@ -41,7 +49,13 @@ async fn approved_memory_is_the_only_toolset_and_can_save_a_note() {
         .iter()
         .map(|tool| tool["name"].as_str().expect("tool name"))
         .collect();
-    assert_eq!(names, nexus_agent_memory::tools::NAMES.into_iter().collect());
+    assert_eq!(
+        names,
+        nexus_agent_memory::tools::NAMES
+            .into_iter()
+            .chain(crate::orchestra::actions::NAMES)
+            .collect()
+    );
 
     let saved = call(&mut process, &fixture, "memory-remember").await;
     assert_eq!(saved["memory_status"], 200);
@@ -52,28 +66,28 @@ async fn approved_memory_is_the_only_toolset_and_can_save_a_note() {
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn enabled_tools_require_the_memory_group() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn enabled_tools_require_the_memory_group() {
     let fixture = Fixture::new();
     fixture.approve_profile(false, Some(&[]));
     let wb = fixture.workbench();
 
-    assert_eq!(fixture.try_fresh(&wb).err().as_deref(), Some(TURN_OFF_TOOLS));
+    assert_eq!(fixture.try_fresh(&wb).await.err().as_deref(), Some(TURN_OFF_TOOLS));
     assert!(fixture.trace().is_empty());
 }
 
-#[tokio::test]
-async fn a_second_tool_group_refuses_the_entire_launch() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_second_tool_group_refuses_the_entire_launch() {
     let fixture = Fixture::new();
     fixture.approve_profile(false, Some(&["memory", "app"]));
     let wb = fixture.workbench();
 
-    assert_eq!(fixture.try_fresh(&wb).err().as_deref(), Some(TURN_OFF_TOOLS));
+    assert_eq!(fixture.try_fresh(&wb).await.err().as_deref(), Some(TURN_OFF_TOOLS));
     assert!(fixture.trace().is_empty());
 }
 
-#[tokio::test]
-async fn withdrawn_memory_approval_refuses_a_selected_launch() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn withdrawn_memory_approval_refuses_a_selected_launch() {
     let (fixture, wb, _, project) = approved_memory();
     let mut profiles = fixture.registry();
     let selection = wb
@@ -85,15 +99,17 @@ async fn withdrawn_memory_approval_refuses_a_selected_launch() {
         .revoke(fixture.id, fixture.owner)
         .expect("withdraw the approval");
 
-    let result = wb.start_local_acp(
-        StartLocal::Fresh {
-            selection,
-            project_id: &project,
-            title: "Offline",
-        },
-        &mut profiles,
-        fixture.dir.path(),
-    );
+    let result = wb
+        .start_local_acp_fixture(
+            StartLocal::Fresh {
+                selection,
+                project_id: &project,
+                title: "Offline",
+            },
+            &mut profiles,
+            fixture.dir.path(),
+        )
+        .await;
     assert_eq!(
         result.err().as_deref(),
         Some("Approve this local ACP profile before starting a session.")
@@ -101,10 +117,13 @@ async fn withdrawn_memory_approval_refuses_a_selected_launch() {
     assert!(fixture.trace().is_empty());
 }
 
-#[tokio::test]
-async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
     let (fixture, wb, store, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     assert_eq!(call(&mut process, &fixture, "memory-list").await["memory_status"], 200);
 
@@ -123,14 +142,21 @@ async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
         call(&mut process, &fixture, "memory-remember").await["memory_status"],
         401
     );
+    assert_eq!(
+        call(&mut process, &fixture, "session-current").await["memory_status"],
+        401
+    );
     assert!(store.all_entries().expect("read the fixture store").entries.is_empty());
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn parallel_memory_requests_succeed_during_a_registry_write_transaction() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn parallel_memory_requests_succeed_during_a_registry_write_transaction() {
     let (fixture, wb, _, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     let writer = rusqlite::Connection::open(fixture.dir.path().join("approvals.db")).expect("open writer");
     writer
@@ -142,10 +168,13 @@ async fn parallel_memory_requests_succeed_during_a_registry_write_transaction() 
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn a_memory_token_cannot_start_a_subsession() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_memory_token_cannot_start_a_subsession() {
     let (fixture, wb, _, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     let reply = call(&mut process, &fixture, "memory-unknown").await;
     assert_eq!(reply["memory_response"]["error"]["code"], -32602);
@@ -157,34 +186,50 @@ async fn a_memory_token_cannot_start_a_subsession() {
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn a_stopped_peer_loses_its_memory_token() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_stopped_peer_loses_its_memory_token() {
     let (fixture, wb, _, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
+    assert_eq!(call(&mut process, &fixture, "memory-list").await["memory_status"], 200);
     let grant = process.control.memory.as_ref().expect("memory access").grant().clone();
-    let port = wb.orchestra().await.expect("loopback server");
     process.stop().await.expect("stop the fixture peer");
+    let response = call_with_grant(&wb, grant, "tools/list", json!({})).await;
+    assert_eq!(response.status(), 401);
+}
+
+async fn call_with_grant(
+    wb: &Workbench,
+    grant: crate::orchestra::Grant,
+    method: &str,
+    params: Value,
+) -> reqwest::Response {
+    let port = wb.orchestra().await.expect("loopback server");
     nexus_client::install_tls();
-    let response = reqwest::Client::builder()
+    reqwest::Client::builder()
         .no_proxy()
         .build()
         .expect("MCP client")
         .post(format!("http://127.0.0.1:{port}/mcp/{}", grant.agent_id))
         .bearer_auth(grant.token)
         .header("Content-Type", "application/json")
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .body(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string())
         .send()
         .await
-        .expect("call with the stopped peer's token");
-    assert_eq!(response.status(), 401);
+        .expect("call with the fixture peer's token")
 }
 
-#[tokio::test]
-async fn enabling_memory_after_launch_does_not_grant_store_access() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn enabling_memory_after_launch_does_not_grant_store_access() {
     let (fixture, wb, store, project) = approved_memory();
     store.set_enabled(false).expect("disable memory before launch");
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     store.set_enabled(true).expect("enable memory after launch");
     let reply = call(&mut process, &fixture, "memory-remember").await;
@@ -196,11 +241,72 @@ async fn enabling_memory_after_launch_does_not_grant_store_access() {
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn a_project_cannot_supply_the_memory_policy_for_another_checkout() {
+/// D106: project memory doesn't follow the person's local switch. With local memory off, the run reaches the synced
+/// project's notes and no local note.
+#[runtime_test(flavor = "current_thread")]
+pub async fn with_local_memory_off_the_tools_reach_only_the_project() {
+    use nexus_agent_memory::project::{Access, ProjectCache, ProjectNote};
+    let (fixture, wb, store, project) = approved_memory();
+    store.set_enabled(false).expect("local memory off");
+    let cache = ProjectCache::path(&fixture.dir.path().join("projects"), "gateway|person|org", "prj_1");
+    let mut synced = ProjectCache::open(&cache).expect("open the project cache");
+    let generation = synced.generation().expect("generation");
+    synced.set_access(generation, Access::Write).expect("write access");
+    synced.observe_memory_generation(1).expect("memory generation");
+    let note = ProjectNote {
+        id: "p1".into(),
+        revision: 1,
+        title: "Release steps".into(),
+        body: "Tag, then publish.".into(),
+        tags: Vec::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+        created_by: None,
+        updated_by: None,
+    };
+    synced
+        .apply_snapshot_then_changes(generation, &[note], &[], "c0")
+        .expect("sync");
+    let instance = synced.instance().expect("read instance").expect("an instance");
+    crate::project_memory_launch::set_project(
+        &project,
+        Some(crate::project_memory_launch::ProjectMemoryLaunch::Ready {
+            off: false,
+            cache: cache.clone(),
+            name: "Atlas".into(),
+            instance,
+        }),
+    );
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
+    ready(&mut process).await;
+
+    let recalled = call(&mut process, &fixture, "memory-recall").await;
+    let result = &recalled["memory_response"]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let notes: Value = serde_json::from_str(result["content"][0]["text"].as_str().expect("recall text")).expect("JSON");
+    assert_eq!(notes[0]["id"], "p1");
+    assert_eq!(notes[0]["scope"], "project");
+
+    let saved = call(&mut process, &fixture, "memory-remember").await;
+    assert_eq!(saved["memory_response"]["result"]["isError"], false, "{saved}");
+    assert_eq!(
+        ProjectCache::open(&cache).expect("reopen").pending().expect("pending"),
+        1
+    );
+    store.set_enabled(true).expect("read local notes");
+    assert!(store.all_entries().expect("read the local store").entries.is_empty());
+    crate::project_memory_launch::set_project(&project, None);
+    process.stop().await.expect("stop the fixture peer");
+}
+
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_project_cannot_supply_the_memory_policy_for_another_checkout() {
     let (fixture, wb, _, project) = approved_memory();
     let outside = tempfile::tempdir().expect("unrelated checkout");
-    let result = fixture.try_fresh_at(&wb, &project, outside.path());
+    let result = fixture.try_fresh_at(&wb, &project, outside.path()).await;
     assert_eq!(
         result.err().as_deref(),
         Some(crate::local_acp::memory_tools::project::OUTSIDE_PROJECT)
@@ -208,8 +314,8 @@ async fn a_project_cannot_supply_the_memory_policy_for_another_checkout() {
     assert!(fixture.trace().is_empty());
 }
 
-#[tokio::test]
-async fn a_review_worktree_saves_memory_to_its_repository() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_review_worktree_saves_memory_to_its_repository() {
     let (fixture, wb, store, project) = approved_memory();
     let repo = fixture.dir.path();
     let review = repo.join("reviews/pr-42");
@@ -243,6 +349,7 @@ async fn a_review_worktree_saves_memory_to_its_repository() {
     ]);
     let mut process = fixture
         .try_fresh_at(&wb, &project, &review)
+        .await
         .expect("start the review peer");
     ready(&mut process).await;
     let reply = call(&mut process, &fixture, "memory-remember").await;

@@ -1,0 +1,19 @@
+//! The Nexus API's portable client core: what every client of Nexus Gateway shares, whatever sends its requests.
+//! Nexus Desktop and the `nexus` CLI use it through `nexus-client` (reqwest on tokio); the browser app (`apps/web`)
+//! uses it directly, over the browser's `fetch`. It builds for every target, `wasm32-unknown-unknown` included.
+//!
+//! - [`url`]: paths and query strings encoded as the browser encodes them.
+//! - [`chat`]: Gateway's chat routes, each path named once, and the typed calls every client makes on them.
+//! - [`sse`]: the server-sent events decoder and the chat stream's outcome.
+//! - [`error`]: how a call fails ([`Error`]): Gateway's error ([`CoreError`]) or no answer ([`Transport`]).
+//! - [`http`]: the transport, as a trait ([`Http`]), and the JSON call every typed call is built on ([`http::call`]).
+
+pub mod chat;
+pub mod error;
+pub mod http;
+pub mod sse;
+pub mod url;
+
+pub use error::{CoreError, Error, Result, Transport};
+pub use http::{Exchange, Http, Method, Streamed};
+pub use sse::ChatOutcome;

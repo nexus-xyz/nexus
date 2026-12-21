@@ -14,10 +14,6 @@ use crate::event::{Sender, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{Live, LiveState, SteerSource, Workbench};
 
-/// Refusal text when `message_child` targets an archived child session.
-pub(crate) const ARCHIVED: &str = "That session is archived and cannot take messages. Restore it first, or start a \
-                                   new session.";
-
 /// Whether a session is idle, in a live turn, or unavailable for a message.
 pub(super) enum BusyState {
     /// No active turn, no pending input, not stopping, and not starting.
@@ -277,7 +273,7 @@ impl Workbench {
         started: crate::Result<Option<oneshot::Receiver<bool>>>,
     ) -> Result<SentMessage, OrchError> {
         let (this, child_id) = (self.clone(), child_id.to_owned());
-        let settle = tokio::spawn(async move {
+        let settle = nexus_task::spawn(async move {
             let taken = match started {
                 Ok(Some(answer)) => answer.await.unwrap_or(false),
                 Err(error) if super::halts::is_refusal(&error) => {
@@ -308,7 +304,7 @@ impl Workbench {
             if this
                 .reader()
                 .thread(&child_id)?
-                .is_some_and(|record| record.summary.archived)
+                .is_some_and(|record| record.summary.dormant())
             {
                 this.expire_inbox_of(&child_id, super::inbox::frame::Expiry::Archived);
             }
@@ -355,7 +351,7 @@ mod tests {
     async fn steer_reply_timeout_keeps_the_settlement_task_running() {
         let (finish, wait) = oneshot::channel();
         let (settled, receipt) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             wait.await.expect("finish settlement");
             settled.send(()).expect("report settlement");
             Ok(SentMessage {

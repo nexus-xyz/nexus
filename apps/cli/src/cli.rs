@@ -1500,8 +1500,8 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                     ctx.io.out("");
                     if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
                         ctx.io.out(&line);
-                        // Under Gateway's trust the phone can reach this computer now: one line says how it starts
-                        // sessions here. Nothing is installed.
+                        // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
+                        // Remote control, and a yes makes this computer start sessions for the phone.
                         let trusted = matches!(
                             &registered,
                             Ok(crate::this_computer::Registered {
@@ -1515,12 +1515,6 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                                 ..
                             })
                         );
-                        if let Some(hint) = trusted
-                            .then(|| crate::devices_serve::sign_in_hint(ctx, style))
-                            .flatten()
-                        {
-                            ctx.io.out(&hint);
-                        }
                         if trusted {
                             ctx.io.out("");
                             crate::remote_control::after_sign_in(ctx, &saved, &|line| ctx.io.out(&style.dim(line)));

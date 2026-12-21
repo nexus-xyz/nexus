@@ -74,6 +74,8 @@ pub fn reach(event: &CodeEvent) -> Reach {
     match event {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
+        | CodeEvent::LocalAcpAdmissionChanged
+        | CodeEvent::LocalAcpHistoryChanged
         | CodeEvent::Sent { .. }
         | CodeEvent::SendStep(_)
         | CodeEvent::Agents(_)
@@ -125,12 +127,17 @@ impl<W: Copy + PartialEq> Registry<W> {
     /// The window an agent's command goes to: of those that `show` its session, the one focused last; else the window
     /// focused last. None with no window open.
     pub fn target(&self, show: impl Fn(W) -> bool) -> Option<W> {
-        self.open
-            .iter()
-            .rev()
-            .copied()
-            .find(|window| show(*window))
-            .or_else(|| self.front())
+        self.target_matching(show, |_| true)
+    }
+
+    fn target_matching(&self, show: impl Fn(W) -> bool, eligible: impl Fn(W) -> bool) -> Option<W> {
+        let mut matching = self.open.iter().rev().copied().filter(|window| eligible(*window));
+        let front = matching.next()?;
+        if show(front) {
+            Some(front)
+        } else {
+            matching.find(|window| show(*window)).or(Some(front))
+        }
     }
 
     /// The open windows, the one focused last at the end.
@@ -933,6 +940,7 @@ fn arrived(arrival: Arrival, cx: &mut App) {
 pub fn focused(cx: &mut App, id: WindowId) {
     if cx.has_global::<Shell>() {
         cx.global_mut::<Shell>().order.focused(id);
+        acp_review::window_focused(id, cx);
     }
 }
 
@@ -1186,6 +1194,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                     let was_signed_in = std::mem::take(&mut signed_in);
                     if gateway.marker().is_none() {
                         crate::workspace::gateway_access::clear_workspace_services();
+                        cx.update(crate::services::project_memory::linked::sign_out);
                         let machines = crate::machines::get();
                         if local_providers_opt_in.enabled() {
                             machines.sync(&Default::default());
@@ -1308,6 +1317,20 @@ mod tests {
         // A window not open does not take the front.
         registry.focused(9);
         assert_eq!(registry.front(), Some(1));
+    }
+
+    #[test]
+    fn a_proposal_prefers_its_session_and_only_falls_back_to_a_matching_account() {
+        let mut registry = Registry::default();
+        for window in [1, 2, 3] {
+            registry.opened(window);
+        }
+        let matching = |window| window != 3;
+        assert_eq!(registry.target_matching(|window| window == 1, matching), Some(1));
+        assert_eq!(registry.target_matching(|window| window == 3, matching), Some(2));
+        registry.focused(1);
+        assert_eq!(registry.target_matching(|_| false, matching), Some(1));
+        assert_eq!(registry.target_matching(|_| true, |_| false), None);
     }
 
     #[test]

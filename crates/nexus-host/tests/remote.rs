@@ -33,6 +33,8 @@ enum Heard {
 struct Channel(mpsc::UnboundedSender<Heard>);
 
 impl Sink for Channel {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, push: &Pushed) {
         let _ = self.0.send(Heard::Push(push.clone()));
     }
@@ -818,7 +820,7 @@ async fn a_host_of_another_protocol_needs_an_update() {
     let socket = root.join("old.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
     let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    tokio::spawn({
+    nexus_task::spawn({
         let accepted = accepted.clone();
         async move {
             while let Ok((stream, _)) = listener.accept().await {

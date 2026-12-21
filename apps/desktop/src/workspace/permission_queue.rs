@@ -4,7 +4,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::Decision;
-use serde_json::json;
+use nexus_workbench::harness::harness;
 
 use super::code_dock::{Menu, answer_button, describe_all, reason_field, text_button};
 use super::code_view::{CodeView, CodeViewEvent};
@@ -73,7 +73,13 @@ fn quick_actions(request_id: &str, busy: bool, palette: Palette, cx: &mut Contex
 }
 
 impl Workspace {
-    fn toggle_permission_group(&mut self, review: bool, small: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_permission_group(
+        &mut self,
+        review: bool,
+        small: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let View::Code(view) = &mut self.view else { return };
         let queue = &mut view.dock.permissions;
         if queue.reviewing {
@@ -190,13 +196,7 @@ impl Workspace {
             return;
         }
         view.dock.menu = None;
-        let result = runs.call(
-            "wb_approve",
-            json!({
-                "threadId": thread, "requestId": id, "decision": decision,
-                "suggestion": suggestion, "message": message, "answers": null,
-            }),
-        );
+        let result = runs.approve_request(thread.clone(), id.clone(), decision, message, suggestion);
         cx.spawn(async move |this, cx| {
             let result = result
                 .await
@@ -235,6 +235,12 @@ impl Workspace {
         view.dock.permissions.compact.set(compact);
         let shown = !view.dock.permissions.collapsed && !compact;
         let agent = self.code_session().map(|session| session.agent);
+        let simple = agent
+            .or_else(|| {
+                nexus_workbench::local_acp::is_custom_thread_id(&view.id)
+                    .then_some(nexus_workbench::event::SessionAgent::Acp)
+            })
+            .is_some_and(|agent| harness(agent).session_features().uses_simple_approvals);
         let agent_label = agent.map_or("The agent", super::code_title::code_meter::agent_name);
         let mut footer = None;
         let rows: Vec<_> = pending
@@ -276,9 +282,9 @@ impl Workspace {
                     let allow = request_id.clone();
                     let session = request_id.clone();
                     let deny = request_id.clone();
-                    let rules = describe_all(suggestions);
-                    let for_session = session_suggestion(suggestions);
-                    let noting = view.dock.permissions.noting;
+                    let rules = if simple { Vec::new() } else { describe_all(suggestions) };
+                    let for_session = (!simple).then(|| session_suggestion(suggestions)).flatten();
+                    let noting = !simple && view.dock.permissions.noting;
                     row = row
                         .children(
                             description
@@ -315,7 +321,7 @@ impl Workspace {
                                         }),
                                     )
                                 })
-                                .when(!noting, |line| {
+                                .when(!simple && !noting, |line| {
                                     line.child(
                                         text_button(
                                             SharedString::from(format!("permission-reason-open-{request_id}")),
@@ -341,6 +347,10 @@ impl Workspace {
                                         !busy,
                                         palette,
                                     )
+                                    .debug_selector({
+                                        let selector = format!("permission-allow-{request_id}");
+                                        move || selector
+                                    })
                                     .track_focus(&view.dock.keys.allow)
                                     .when(!busy, |button| {
                                         button.on_click(cx.listener(move |this, _, _, cx| {
@@ -376,9 +386,13 @@ impl Workspace {
                                         palette,
                                     )
                                     .h(px(32.))
+                                    .debug_selector({
+                                        let selector = format!("permission-deny-{request_id}");
+                                        move || selector
+                                    })
                                     .when(!busy, |button| {
                                         button.on_click(cx.listener(move |this, _, window, cx| {
-                                            let message = if let View::Code(view) = &mut this.view {
+                                            let message = if !simple && let View::Code(view) = &mut this.view {
                                                 let message = view.dock.reason.read(cx).value().trim().to_string();
                                                 view.dock
                                                     .reason
@@ -401,7 +415,7 @@ impl Workspace {
                         )
                         .into_any_element(),
                     );
-                    if view.dock.menu == Some(Menu::Always) {
+                    if !simple && view.dock.menu == Some(Menu::Always) {
                         let mut list = v_flex().w_full().gap(px(6.));
                         for rule in rules {
                             let id = request_id.clone();
