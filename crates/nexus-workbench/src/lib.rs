@@ -103,6 +103,7 @@ pub mod machine_awake;
 pub mod markdown_indent;
 pub mod markdown_newline;
 pub mod mcp_bridge;
+mod mcp_calls;
 pub mod mcp_launch;
 pub mod mcp_servers;
 #[cfg(feature = "memory-mcp")]
@@ -162,7 +163,7 @@ mod rewind;
 pub mod rotate;
 pub mod run_job;
 pub mod run_mark;
-mod running_work;
+pub mod running_work;
 pub mod runs_as;
 pub mod schedules;
 pub mod scope_rename;
@@ -173,14 +174,14 @@ mod send_now_hold;
 pub mod send_once;
 pub mod send_step;
 pub mod session_choice;
-pub mod session_name;
+pub use nexus_session_types::session_name;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
-pub mod session_tree;
+pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
 pub mod setup_timeline;
@@ -230,8 +231,8 @@ pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
 use crate::driver::{Background, Out, Protocol, QueuedTurn, Say};
 use crate::event::{
     AgentCapabilities, Decision, Delta, Effort, Image, LimitStop, NoticeKind, Pending, PermissionMode, Project, Sender,
-    SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
-    Via, WbEvent, Worktree,
+    SessionAgent, SessionAgentExt, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary,
+    TurnStatus, Usage, Via, WbEvent, Worktree,
 };
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
@@ -1325,6 +1326,8 @@ struct LiveState {
     transcript: Option<claude_transcripts::Place>,
     /// The wake-up this run's agent set for itself ([`wake`]): it lives in this process, and ends with it.
     wake: Option<wake::Pending>,
+    /// The MCP tool calls this run has in flight ([`mcp_calls`]).
+    mcp_calls: mcp_calls::Calls,
 }
 
 impl LiveState {
@@ -1586,7 +1589,7 @@ struct Inner {
     /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
     reserved: Mutex<Option<lease::Reserved>>,
     /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
-    lease_sources: Mutex<Vec<lease::Source>>,
+    lease_sources: Mutex<Vec<lease::Claims>>,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
     reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
@@ -6751,6 +6754,7 @@ impl Workbench {
                 transcript: None,
                 paused: false,
                 wake: None,
+                mcp_calls: mcp_calls::Calls::default(),
             }),
         });
         let required_payer = self.store().computer_required_payer(&thread_id, &record.scope)?;
@@ -7551,6 +7555,7 @@ impl Workbench {
                 self.observe_native_terminal(thread_id, live, &event)?;
                 self.observe_browser_routing(thread_id, live, &event)?;
                 self.observe_wake(thread_id, live, &event);
+                live.state().mcp_calls.observe(&event, now_ms());
                 if let WbEvent::Commands { commands } = &event {
                     if let Some(native) = harness::harness(live.agent).session_features().native_commands
                         && let Some(capabilities) = &mut live.state().capabilities

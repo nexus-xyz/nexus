@@ -1,5 +1,5 @@
 //! A session's name: a short word a person, the CLI or `start_session` gives a session, unique among the
-//! store's sessions. Claude Code gets it as `--name` ([`crate::claude::args`]), so its cross-session tools (ListAgents
+//! store's sessions. Claude Code gets it as `--name` (`nexus_workbench::claude::args`), so its cross-session tools (ListAgents
 //! and SendMessage, which address a session by its `--name`) reach the session, and the CLIs and the outside tools
 //! accept it wherever an id goes. A session has none until someone sets one: nothing makes one up.
 //!
