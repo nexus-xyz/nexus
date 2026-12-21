@@ -147,7 +147,8 @@ fn slashed(file: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// `file`, an absolute path, as a path from `root` when it is in it; else as it is.
+/// `file`, an absolute path, as a path from `root` when it is in it; else as it is. A path from `root` has `/` between
+/// its parts on every system, as the folder's file list does.
 fn from_root(root: &Path, file: &str) -> String {
     let inside = |root: &Path| {
         Path::new(file)
@@ -157,7 +158,16 @@ fn from_root(root: &Path, file: &str) -> String {
     };
     inside(root)
         .or_else(|| root.canonicalize().ok().and_then(|root| inside(&root)))
-        .map_or_else(|| file.to_string(), |relative| relative.to_string_lossy().into_owned())
+        .map_or_else(
+            || file.to_string(),
+            |relative| {
+                let parts: Vec<_> = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect();
+                parts.join("/")
+            },
+        )
 }
 
 /// Where a click opens `path`. `local`: the session runs on this computer, so the system app can open its files.

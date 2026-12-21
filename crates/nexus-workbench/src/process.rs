@@ -189,11 +189,12 @@ fn pipe_command(spec: &Spawn, program: &Path, before: &[OsString]) -> std::proce
 pub(crate) fn start(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
-    // A missing working folder fails as a missing program does ("No such file or directory"): say which is missing.
+    // A missing working folder fails as a missing program does ("No such file or directory"), or on Windows as "The
+    // directory name is invalid": say which is missing.
     command.spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound && !spec.cwd.is_dir() {
+        if !spec.cwd.is_dir() {
             std::io::Error::new(
-                error.kind(),
+                std::io::ErrorKind::NotFound,
                 format!("The folder {} does not exist.", spec.cwd.display()),
             )
         } else {
@@ -468,14 +469,15 @@ pub(crate) mod tests {
         assert_eq!(below_the_app(Path::new("sh")), (PathBuf::from("sh"), Vec::new()));
     }
 
-    /// A session whose folder was deleted names the folder, not the agent that is still installed.
-    #[cfg(unix)]
+    /// A session whose folder was deleted names the folder, not the agent that is still installed, on every system:
+    /// Windows says "The directory name is invalid" instead of "No such file or directory".
     #[tokio::test]
     async fn a_missing_folder_is_named_as_the_folder() {
         let gone = std::env::temp_dir().join(format!("nexus-no-such-folder-{}", std::process::id()));
         let spawn = Spawn {
-            program: PathBuf::from("/bin/sh"),
-            args: vec!["-c".into(), "true".into()],
+            // A program that is surely installed: this test's own.
+            program: std::env::current_exe().expect("the test program"),
+            args: Vec::new(),
             env: HashMap::new(),
             cwd: gone.clone(),
         };

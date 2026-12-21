@@ -36,7 +36,7 @@ impl Worktrees {
         file.to_string_lossy().into_owned()
     }
 
-    /// The files under `folder`, as paths from it.
+    /// The files under `folder`, as paths from it with `/` between their parts, as the real file list has them.
     fn list(folder: &Path) -> Vec<String> {
         fn walk(base: &Path, folder: &Path, out: &mut Vec<String>) {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -44,12 +44,12 @@ impl Worktrees {
                 if path.is_dir() {
                     walk(base, &path, out);
                 } else if path.file_name().is_some_and(|name| name != ".git") {
-                    out.push(
-                        path.strip_prefix(base)
-                            .expect("under base")
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
+                    let relative = path.strip_prefix(base).expect("under base");
+                    let parts: Vec<_> = relative
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy())
+                        .collect();
+                    out.push(parts.join("/"));
                 }
             }
         }
@@ -107,6 +107,25 @@ fn a_touched_file_in_the_session_folder_never_hides_the_path_as_written() {
     assert_eq!(
         locate(&trees.root("a"), "README.md", &[nested], Worktrees::list),
         Some("README.md".into())
+    );
+}
+
+/// A touched file in the session folder comes back as a path from it with `/` between its parts, as the folder's file
+/// list has it, even when the tool call named it with `\` on Windows.
+#[test]
+fn a_touched_file_in_the_session_folder_comes_back_with_forward_slashes() {
+    let trees = Worktrees::new();
+    trees.at("a", "src/deep/only.rs");
+    let root = trees.root("a");
+    let touched = root
+        .join("src")
+        .join("deep")
+        .join("only.rs")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        locate(&root, "only.rs", &[touched], |_| Vec::new()),
+        Some("src/deep/only.rs".into())
     );
 }
 
