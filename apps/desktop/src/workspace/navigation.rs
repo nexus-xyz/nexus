@@ -533,7 +533,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open `place` as a visit would: back and forward, and the launch's last place.
+    /// Open `place` as a visit would: back and forward.
     pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {
             return;

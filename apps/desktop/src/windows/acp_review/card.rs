@@ -8,7 +8,7 @@ use super::state::{Decision, Pending, State};
 pub(crate) struct CardContent {
     pub(crate) origin: Option<String>,
     pub(crate) request: ActionRequest,
-    in_dock: bool,
+    load_failed: bool,
     actions: &'static [(&'static str, Decision)],
 }
 
@@ -50,7 +50,7 @@ impl CardContent {
                 ),
                 detail,
             },
-            in_dock: !matches!(pending.state, State::LoadFailed(_)),
+            load_failed: matches!(pending.state, State::LoadFailed(_)),
             actions: actions_for(&pending.state),
         }
     }
@@ -65,7 +65,7 @@ impl CardContent {
                 question: "Save ACP profile?".into(),
                 detail: "A profile".into(),
             },
-            in_dock: true,
+            load_failed: false,
             actions: actions_for(&State::<(), (), ()>::Ready(())),
         }
     }
@@ -74,8 +74,8 @@ impl CardContent {
         self.actions
     }
 
-    pub(crate) fn in_dock(&self) -> bool {
-        self.in_dock
+    pub(crate) fn retry_without_origin(&self) -> bool {
+        self.load_failed && self.origin.is_none()
     }
 }
 

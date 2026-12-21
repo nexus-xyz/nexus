@@ -6,7 +6,6 @@
 pub mod app;
 pub mod gateway;
 mod preview;
-pub mod sse;
 pub mod theme;
 
 /// The fonts the app draws with. The browser exposes no system fonts to GPUI.

@@ -45,23 +45,17 @@ pub fn segment(text: &str) -> String {
 
 /// A query string (`?a=1&b=2`, form-encoded as `URLSearchParams`) from the set, non-empty values.
 pub fn search(query: &[(&str, Option<String>)]) -> String {
-    let Ok(mut url) = reqwest::Url::parse("http://query.invalid/") else {
-        return String::new();
-    };
-    let mut any = false;
-    {
-        let mut pairs = url.query_pairs_mut();
-        for (key, value) in query {
-            if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
-                pairs.append_pair(key, value);
-                any = true;
-            }
-        }
-    }
-    if any {
-        format!("?{}", url.query().unwrap_or(""))
-    } else {
+    let pairs = query
+        .iter()
+        .filter_map(|(key, value)| {
+            let value = value.as_ref().filter(|value| !value.is_empty())?;
+            Some(format!("{}={}", form(key), form(value)))
+        })
+        .collect::<Vec<_>>();
+    if pairs.is_empty() {
         String::new()
+    } else {
+        format!("?{}", pairs.join("&"))
     }
 }
 

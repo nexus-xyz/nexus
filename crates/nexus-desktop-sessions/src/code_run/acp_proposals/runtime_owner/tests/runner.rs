@@ -63,23 +63,26 @@ impl RunnerFixture {
 }
 
 #[tokio::test]
-async fn runner_refuses_team_accounts_and_a_mismatched_gateway() {
-    let fixture = RunnerFixture::new();
-    let team = Account {
-        personal: false,
-        ..fixture.account.clone()
-    };
+async fn runner_admits_company_accounts() {
+    let mut fixture = RunnerFixture::new();
+    fixture.account.personal = false;
+    fixture.bind().await;
     fixture
         .runner
-        .set_acp_proposal_account(&team, GATEWAY, Some(fixture.credential()));
-    fixture.assert_unbound();
+        .host
+        .local_acp_owner(|_, _| ())
+        .expect("admit the company account");
+}
+
+#[tokio::test]
+async fn runner_refuses_a_mismatched_gateway() {
+    let fixture = RunnerFixture::new();
     fixture.runner.set_acp_proposal_account(
         &fixture.account,
         "https://other-gateway.invalid",
         Some(fixture.credential()),
     );
     fixture.assert_unbound();
-    fixture.bind().await;
 }
 
 #[tokio::test]

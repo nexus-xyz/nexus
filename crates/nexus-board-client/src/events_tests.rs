@@ -148,3 +148,20 @@ async fn a_timeout_or_rate_limit_keeps_the_cursor_and_recovers() {
         assert!(Error::from_answer(status, b"").is_final());
     }
 }
+
+#[tokio::test]
+async fn an_empty_successful_response_waits_before_reconnecting() {
+    let empty = Answer::Stream {
+        chunks: vec![],
+        end: true,
+    };
+    let server = Server::start(vec![empty, unauthorized()]).await;
+    let board = Board::new(&server.url, "t0k").expect("board");
+    let mut feed = Box::pin(board.events(None, Some("700".into())));
+    let start = tokio::time::Instant::now();
+    assert!(matches!(feed.next().await, Some(Err(Error::Unauthorized(_)))));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(500));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].header("last-event-id"), Some("700"));
+}

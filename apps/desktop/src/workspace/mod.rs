@@ -848,9 +848,6 @@ pub struct Workspace {
     pending_links: Vec<String>,
     /// A tray row asked of a window still signing in: done once it is ready (`dispatch.rs`).
     tray_pending: Option<dispatch::TrayPlace>,
-    /// The launch's last place, a Code session of this computer, waiting for the store's first read in its scope
-    /// (`last_place.rs`).
-    last_place_waiting: Option<last_place::Waiting>,
     /// The sign-in page's view: its form and the sidebar's collapse onto it (`sign_in_view.rs`).
     sign_in: sign_in::SignInSlot,
     /// First-run onboarding: its saved state, the flow on screen and the welcome mark (`onboarding.rs`).
@@ -1444,7 +1441,6 @@ impl Workspace {
                 crate::links::launch_links()
             },
             tray_pending: None,
-            last_place_waiting: None,
             link_note: None,
             stash_menu: Default::default(),
             sign_in: sign_in::SignInSlot::new(&sign_in_url, window, cx),
@@ -1758,12 +1754,7 @@ impl Workspace {
                 // The first account of the launch, which the dev hook below is for.
                 static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let launch = !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
-                let land = last_place::landing(
-                    before.as_deref(),
-                    &account.org,
-                    idle,
-                    launch || self.org_scope.had_account(cx),
-                );
+                let land = last_place::lands(before.as_deref(), &account.org, idle);
                 self.load_groups(&account.org, drawn.as_deref());
                 if before.as_deref() != Some(account.org.as_str()) {
                     self.enter_org_accounts(&account.org, cx);
@@ -1878,20 +1869,13 @@ impl Workspace {
                     }
                     // A tray row asked of the window while it signed in (`dispatch.rs`), in place of its landing.
                     _ if self.tray_ready(window, cx) => {}
-                    // After a sign-in to another Gateway or organization, the window opens on its last place
-                    // there (`last_place.rs`), else on New session, which takes the remembered project.
+                    // At launch and after a sign-in to another Gateway or organization, the window opens on New
+                    // session, which takes the remembered project (`last_place.rs`).
                     // A switch with the Assistant open lands on the same view of this account.
                     _ if self.land_after_switch(window, cx) => {}
                     _ if restored_primary => {}
-                    _ => match land {
-                        Some(last_place::Landing::LastPlace) => {
-                            if !self.open_last_place(window, cx) {
-                                self.start_new_session(window, cx)
-                            }
-                        }
-                        Some(last_place::Landing::NewSession) => self.start_new_session(window, cx),
-                        None => {}
-                    },
+                    _ if land => self.start_new_session(window, cx),
+                    _ => {}
                 }
                 // Links that came to a window opened later (`windows.rs`), once its account is known.
                 for url in std::mem::take(&mut self.pending_links) {
@@ -3525,7 +3509,7 @@ impl Render for Workspace {
             .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
-            .children(acp_review::window_card(self, shows_center, cx).map(|card| self.dock_column().child(card)))
+            .children(acp_review::retry_card(self, cx).map(|card| self.dock_column().child(card)))
             .when(
                 self.overlay.person_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
                 |root| {

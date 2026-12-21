@@ -60,6 +60,7 @@ impl Harness for Nexus {
             offers_workspace_choice: true,
             uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
