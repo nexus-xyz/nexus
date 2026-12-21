@@ -1150,7 +1150,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
 
     // With Phone control on, Codex's TUI runs as a client of an app-server the CLI owns, so the phone can
     // direct the run. Otherwise, or when that server cannot run, Codex runs as before.
-    #[cfg(unix)]
     let codex_server = if agent == Agent::Codex && log_start.is_some() {
         crate::codex_remote::for_run(ctx, &core, &config.url, &bin, &launch_args, &launch_env, &cwd, |line| {
             if !args.json {
@@ -1160,20 +1159,17 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     } else {
         None
     };
-    #[cfg(unix)]
-    let (launch_args, codex_socket) = match &codex_server {
+    let (launch_args, launch_env, codex_endpoint) = match &codex_server {
         Some(server) => (
-            crate::codex_remote::tui_args(server.socket(), &launch_args),
-            Some(server.socket().to_path_buf()),
+            crate::codex_remote::tui_args(server.endpoint(), &launch_args),
+            crate::codex_remote::tui_env(server.endpoint(), launch_env),
+            Some(server.endpoint().clone()),
         ),
-        None => (launch_args, None),
+        None => (launch_args, launch_env, None),
     };
-    #[cfg(not(unix))]
-    let codex_socket = None;
     // With Phone control on, Claude Code's own TUI runs in a terminal the CLI owns, with hooks that hand its approvals
     // to the run, so the phone can direct the run too (`claude_remote.rs`). Otherwise, or when that cannot start,
     // Claude Code runs as before.
-    #[cfg(unix)]
     let claude_host = if agent == Agent::Claude && log_start.is_some() {
         crate::claude_remote::for_run(ctx, &core, &config.url, &launch_args, |line| {
             if !args.json {
@@ -1183,7 +1179,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     } else {
         None
     };
-    #[cfg(unix)]
     let (launch_args, plain_args) = match &claude_host {
         Some(host) => (host.args(&launch_args), Some(launch_args)),
         None => (launch_args, None),
@@ -1219,21 +1214,22 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         None => (launch_args, launch_env),
     };
     // With Phone control on, Grok's TUI hosts its session in a leader on a socket the run owns, so the phone can direct
-    // the run through it (`grok_remote.rs`). Otherwise Grok runs without a leader, as before.
-    #[cfg(unix)]
+    // the run through it (`grok_remote.rs`). Otherwise, and on Windows, Grok runs without a leader, as before.
     let grok_leader = if agent == Agent::Grok && log_start.is_some() {
-        crate::grok_remote::for_run(ctx, &core, &config.url, &bin, &launch_args, &launch_env, &cwd)
+        crate::grok_remote::for_run(ctx, &core, &config.url, &bin, &launch_args, &launch_env, &cwd, |line| {
+            if !args.json {
+                ctx.io.err(&style.dim(line));
+            }
+        })
     } else {
         None
     };
-    #[cfg(unix)]
     let launch_args = match &grok_leader {
         Some(leader) => crate::grok_remote::tui_args(leader.socket(), &launch_args),
         None => launch_args,
     };
     // With Phone control on, Antigravity's own TUI runs in a terminal the CLI owns, so the phone can type into it
     // (`antigravity_remote.rs`). Otherwise, or when that terminal cannot be made, agy runs as before.
-    #[cfg(unix)]
     let agy_host = match &log_start {
         Some(start) if agent == Agent::Antigravity => {
             crate::antigravity_remote::for_run(ctx, &core, &config.url, &launch_args, &start.agent_home)
@@ -1241,13 +1237,10 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         _ => None,
     };
     if let Some(start) = log_start.as_mut() {
-        start.codex = codex_socket;
-        #[cfg(unix)]
-        {
-            start.claude = claude_host.as_ref().map(|host| host.control());
-            start.grok = grok_leader.as_ref().map(crate::grok_remote::Leader::client);
-            start.agy = agy_host.as_ref().map(crate::antigravity_remote::Host::control);
-        }
+        start.codex = codex_endpoint;
+        start.claude = claude_host.as_ref().map(|host| host.control());
+        start.grok = grok_leader.as_ref().map(crate::grok_remote::Leader::client);
+        start.agy = agy_host.as_ref().map(crate::antigravity_remote::Host::control);
         if let Some(server) = &opencode_server {
             start.opencode = Some(server.api());
             start.opencode_control = crate::phone_control::on(&core, ctx, &config.url);
@@ -1284,8 +1277,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             "The Codex batch command is too long. Shorten the forwarded arguments and try again.",
         ))
     } else {
-        #[cfg(unix)]
-        let ran = match &claude_host {
+        match &claude_host {
             Some(host) => {
                 let mut command = agent_command(&bin);
                 command.args(&launch_args);
@@ -1312,18 +1304,11 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                     }),
                 None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
             },
-        };
-        #[cfg(not(unix))]
-        let ran = run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive);
-        ran
+        }
     };
-    #[cfg(unix)]
     drop(codex_server);
-    #[cfg(unix)]
     drop(claude_host);
-    #[cfg(unix)]
     drop(grok_leader);
-    #[cfg(unix)]
     drop(agy_host);
     activity.stop();
     beating.stop();
@@ -1677,11 +1662,8 @@ fn session_log_start(
         codex: None,
         opencode: None,
         opencode_control: false,
-        #[cfg(unix)]
         claude: None,
-        #[cfg(unix)]
         grok: None,
-        #[cfg(unix)]
         agy: None,
     })
 }

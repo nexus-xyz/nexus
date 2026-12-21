@@ -60,8 +60,14 @@ nexus-workbench = { workspace = true, features = ["memory-mcp", "opencode"] }
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 tokio.workspace = true
 # On every platform: `nexus devices serve`'s host (src/devices_serve/host.rs) returns `BoxFuture`, and
-# src/codex_remote.rs streams Codex's WebSocket on Unix.
+# src/codex_remote.rs streams Codex's WebSocket.
 futures.workspace = true
+# `nexus codex` with phone control speaks to Codex's app-server: a WebSocket on a Unix socket, or on Windows on a
+# loopback port (src/codex_remote.rs).
+tokio-tungstenite.workspace = true
+# `nexus claude` and `nexus agy` with phone control run the agent's TUI in a terminal the CLI owns (src/agent_pty.rs),
+# with nexus-workbench's version.
+portable-pty = "=0.9.0"
 # `openable` parses links as browsers do.
 url.workspace = true
 
@@ -69,15 +75,13 @@ url.workspace = true
 # The workspace forbids unsafe code, so the call is this crate's.
 [target.'cfg(windows)'.dependencies]
 opener = { version = "=0.8.5", default-features = false }
+# `nexus claude` and `nexus agy` with phone control set the console to pass keys as a terminal does
+# (src/agent_pty/windows.rs), with crossterm's version.
+crossterm_winapi = "=0.9.1"
 
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
 nix.workspace = true
-# `nexus codex` with phone control speaks to Codex's app-server: a WebSocket on a Unix socket (src/codex_remote.rs).
-tokio-tungstenite.workspace = true
-# `nexus claude` with phone control runs Claude Code's TUI in a terminal the CLI owns (src/claude_remote/pty.rs), with
-# nexus-workbench's version.
-portable-pty = "=0.9.0"
 
 [dev-dependencies]
 axum.workspace = true

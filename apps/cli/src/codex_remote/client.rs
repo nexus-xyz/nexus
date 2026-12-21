@@ -22,8 +22,11 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
+use super::Endpoint;
 use crate::session_log::Performed;
 
+const UNREACHABLE: &str = "Codex's app-server is not reachable";
+const REFUSED: &str = "Codex's app-server refused the connection";
 /// How long a request to the app-server may take.
 const REQUEST: Duration = Duration::from_secs(10);
 const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -67,15 +70,45 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connects to the app-server at `socket` (a WebSocket on a Unix socket, as `codex --remote unix://` connects) and
-    /// initializes. The client's events go to `events`.
-    pub async fn connect(socket: &Path, events: mpsc::UnboundedSender<WbEvent>) -> Result<Arc<Client>, String> {
+    /// Connects to the app-server at `endpoint`, as the TUI does, and initializes. The client's events go to `events`.
+    pub async fn connect(endpoint: &Endpoint, events: mpsc::UnboundedSender<WbEvent>) -> Result<Arc<Client>, String> {
+        match endpoint {
+            Endpoint::Socket(socket) => Self::on_socket(socket, events).await,
+            Endpoint::Loopback { url, token } => Self::on_loopback(url, token, events).await,
+        }
+    }
+
+    /// A WebSocket on a Unix socket, as `codex --remote unix://` connects.
+    #[cfg(unix)]
+    async fn on_socket(socket: &Path, events: mpsc::UnboundedSender<WbEvent>) -> Result<Arc<Client>, String> {
         let stream = tokio::net::UnixStream::connect(socket)
             .await
-            .map_err(|_| "Codex's app-server is not reachable".to_string())?;
+            .map_err(|_| UNREACHABLE.to_string())?;
         let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
             .await
-            .map_err(|_| "Codex's app-server refused the connection".to_string())?;
+            .map_err(|_| REFUSED.to_string())?;
+        Self::start(ws, events).await
+    }
+
+    #[cfg(not(unix))]
+    async fn on_socket(_: &Path, _: mpsc::UnboundedSender<WbEvent>) -> Result<Arc<Client>, String> {
+        Err(UNREACHABLE.into())
+    }
+
+    /// A WebSocket on 127.0.0.1, with the run's token, as `codex --remote ws://… --remote-auth-token-env` connects.
+    async fn on_loopback(
+        url: &str,
+        token: &str,
+        events: mpsc::UnboundedSender<WbEvent>,
+    ) -> Result<Arc<Client>, String> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+        use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, HeaderValue};
+        let mut request = url.into_client_request().map_err(|_| UNREACHABLE.to_string())?;
+        let bearer = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| REFUSED.to_string())?;
+        request.headers_mut().insert(AUTHORIZATION, bearer);
+        let (ws, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .map_err(|_| REFUSED.to_string())?;
         Self::start(ws, events).await
     }
 

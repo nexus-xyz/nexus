@@ -5657,6 +5657,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "crossterm",
+ "crossterm_winapi",
  "futures",
  "hex",
  "nexus-agent-memory",

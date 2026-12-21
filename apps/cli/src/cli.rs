@@ -117,7 +117,6 @@ pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
         return crate::mcp::serve_memory(&argv[1..], ctx);
     }
     // Hidden: the hook a `nexus claude` run with phone control adds to Claude Code (`claude_remote/hook.rs`).
-    #[cfg(unix)]
     if argv.first().map(String::as_str) == Some("__claude_hook") {
         return crate::claude_remote::hook::serve(&argv[1..]);
     }

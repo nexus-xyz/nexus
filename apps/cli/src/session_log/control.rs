@@ -3,7 +3,6 @@
 //! devices control on`).
 
 use std::sync::Arc;
-#[cfg(unix)]
 use std::time::Duration;
 
 use nexus_workbench::Workbench;
@@ -12,7 +11,6 @@ use nexus_workbench::session_sync::control_loop::Performer;
 use tokio::sync::watch;
 
 /// How often the Codex client tries again to attach.
-#[cfg(unix)]
 const PASS: Duration = Duration::from_secs(2);
 
 /// What [`Performer::perform`] returns.
@@ -30,25 +28,7 @@ impl Performer for ReadOnly {
     }
 }
 
-/// A `nexus claude` run's phone control (`claude_remote`). None elsewhere than on Unix.
-#[cfg(unix)]
-pub type Claude = crate::claude_remote::control::Control;
-#[cfg(not(unix))]
-pub type Claude = std::convert::Infallible;
-
-/// How a `nexus grok` run joins its leader (`grok_remote`). None elsewhere than on Unix.
-#[cfg(unix)]
-pub type Grok = crate::grok_remote::Client;
-#[cfg(not(unix))]
-pub type Grok = std::convert::Infallible;
-
-/// A `nexus agy` run's phone control (`antigravity_remote`). None elsewhere than on Unix.
-#[cfg(unix)]
-pub type Agy = crate::antigravity_remote::control::Control;
-#[cfg(not(unix))]
-pub type Agy = std::convert::Infallible;
-
-/// The run's performer. With a Codex app-server socket, the CLI's client of that server (`codex_remote::client`): it
+/// The run's performer. With a Codex app-server, the CLI's client of that server (`codex_remote::client`): it
 /// attaches to the conversation once the log knows it, and its live events go to the run's thread. With Claude Code's
 /// phone control, that control (`claude_remote::control`), whose approvals go to the run's thread. Otherwise, or when
 /// the server is not reachable, the run is read-only from the phone. With OpenCode's server, the CLI's control of it
@@ -58,10 +38,10 @@ pub type Agy = std::convert::Infallible;
 /// it.
 #[allow(clippy::too_many_arguments)]
 pub async fn performer(
-    socket: Option<&std::path::Path>,
-    claude: Option<Claude>,
-    grok: Option<Grok>,
-    agy: Option<Agy>,
+    codex: Option<&crate::codex_remote::Endpoint>,
+    claude: Option<crate::claude_remote::control::Control>,
+    grok: Option<crate::grok_remote::Client>,
+    agy: Option<crate::antigravity_remote::control::Control>,
     opencode: Option<crate::opencode_remote::Api>,
     workbench: &Workbench,
     thread: watch::Receiver<Option<String>>,
@@ -75,14 +55,12 @@ pub async fn performer(
         tokio::spawn(control.clone().run(conversation, stop));
         return control;
     }
-    #[cfg(unix)]
     if let Some(claude) = claude {
         let (events, live) = tokio::sync::mpsc::unbounded_channel();
         claude.attach_events(events);
         tokio::spawn(log_live(workbench.clone(), thread, live));
         return Arc::new(claude);
     }
-    #[cfg(unix)]
     if let Some(grok) = grok {
         let (events, live) = tokio::sync::mpsc::unbounded_channel();
         let control = crate::grok_remote::control::Control::new(grok.cwd(), events);
@@ -90,7 +68,6 @@ pub async fn performer(
         tokio::spawn(control.clone().run(move || grok.connect(), conversation, stop));
         return control;
     }
-    #[cfg(unix)]
     if let Some(agy) = agy {
         let (events, live) = tokio::sync::mpsc::unbounded_channel();
         agy.attach_events(events);
@@ -98,17 +75,14 @@ pub async fn performer(
         tokio::spawn(agy.clone().run(conversation, stop));
         return Arc::new(agy);
     }
-    #[cfg(unix)]
-    if let Some(socket) = socket {
+    if let Some(endpoint) = codex {
         let (events, live) = tokio::sync::mpsc::unbounded_channel();
-        if let Ok(client) = crate::codex_remote::client::Client::connect(socket, events).await {
+        if let Ok(client) = crate::codex_remote::client::Client::connect(endpoint, events).await {
             tokio::spawn(log_live(workbench.clone(), thread, live));
             tokio::spawn(attach(client.clone(), conversation, stop));
             return client;
         }
     }
-    #[cfg(not(unix))]
-    let _ = (socket, claude, grok, agy, workbench, thread, conversation, stop);
     Arc::new(ReadOnly)
 }
 
@@ -128,7 +102,6 @@ async fn log_live(
 
 /// Attaches the client to the conversation once the log knows it. Codex refuses until the conversation's first turn
 /// wrote its rollout, so it tries again at each pass until the run ends.
-#[cfg(unix)]
 async fn attach(
     client: Arc<crate::codex_remote::client::Client>,
     mut conversation: watch::Receiver<Option<String>>,
