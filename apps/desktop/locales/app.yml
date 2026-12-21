@@ -143,15 +143,12 @@ _version: 2
 "Artifacts":
   es: "Artefactos"
   pt-BR: "Artefatos"
-"Board":
-  es: "Board"
-  pt-BR: "Board"
 "Expand Board":
-  es: "Expandir Board"
-  pt-BR: "Expandir Board"
+  es: "Expandir Tablero"
+  pt-BR: "Expandir Quadro"
 "Collapse Board":
-  es: "Contraer Board"
-  pt-BR: "Recolher Board"
+  es: "Contraer Tablero"
+  pt-BR: "Recolher Quadro"
 "Channels":
   es: "Canales"
   pt-BR: "Canais"

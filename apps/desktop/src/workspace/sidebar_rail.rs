@@ -1,7 +1,7 @@
 //! The sidebar's new design (Settings › Appearance › New design, `paths::new_design`). The card keeps its place and
 //! its glass; inside it a rail of tabs runs down the left edge, with a hairline between it and the list of the tab
 //! picked. Work holds the projects and sections (`sidebar_rail_work.rs`); Chat holds the chats; Inbox and Artifacts
-//! list their pages' views and open them; Board has nothing to list yet. The tabs and their rules are the sidebar
+//! list their pages' views and open them; Board lists workspace channels. The tabs and their rules are the sidebar
 //! crate's (`rail.rs`). With the setting off, none of this draws: `render_sidebar_panel` keeps today's sidebar.
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -40,7 +40,7 @@ pub(super) fn panel(
         RailTab::Work => super::rail_work::list(ws, sb, palette, window, cx),
         RailTab::Chat => chat_list(ws, sb, palette, cx),
         RailTab::Inbox => inbox_list(ws, palette, cx),
-        RailTab::Board => board_list(palette),
+        RailTab::Board => board_list(ws, sb, palette, cx),
         RailTab::Artifacts => artifacts_list(ws, palette, cx),
     };
     let selecting = ws.selecting(sb);
@@ -307,11 +307,25 @@ fn inbox_list(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> 
         .into_any_element()
 }
 
-/// Board: the app has no boards yet, so the tab says so.
-fn board_list(palette: Palette) -> AnyElement {
-    column("rail-board-list")
-        .child(list_head(tr("Board")))
-        .child(empty(tr("No boards yet."), palette))
+/// The workspace's Board and its channels share their account and view with the regular sidebar.
+fn board_list(ws: &Workspace, sb: &Sidebar, palette: Palette, cx: &Context<Workspace>) -> AnyElement {
+    let list = column("rail-board-list");
+    if !crate::workspace::channels::ChannelsOpen::available(ws, cx) {
+        return list
+            .child(list_head(tr("Board")))
+            .child(empty(tr("No boards yet."), palette))
+            .into_any_element();
+    }
+    let open = place_row(
+        "rail-open-board",
+        RailTab::Board.icon(),
+        tr("Board"),
+        ws.org_scope.active_board().is_some(),
+        palette,
+    )
+    .on_click(sb.ask(SidebarEvent::OpenChannels));
+    list.child(open)
+        .children(ws.org_scope.board.as_ref().map(|board| board.navigation()))
         .into_any_element()
 }
 

@@ -95,6 +95,7 @@ fn on_the_rail_draws_and_its_tabs_change_the_list(cx: &mut TestAppContext) {
 
     pick(&workspace, RailTab::Board, cx);
     assert!(drawn(cx, "rail-board-list"));
+    assert!(!drawn(cx, "rail-open-board"), "no Board endpoint for this account");
     workspace.read_with(cx, |workspace, cx| {
         assert_eq!(super::rail::showing(workspace, cx), RailTab::Board);
     });
