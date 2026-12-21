@@ -321,3 +321,49 @@ fn records_that_do_not_read_are_never_written_over() {
     let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
     assert_eq!(result(&retry), result(&first));
 }
+
+/// The queue at `root`, with its retry records on `disk` and its changes in `changes`.
+fn queue_on(root: &std::path::Path, changes: Box<dyn Changes>, disk: Arc<dyn Disk>) -> MemoryQueue {
+    MemoryQueue::on(
+        changes,
+        root.join("memory-queue.operations.json"),
+        disk,
+        root.join("memory-copy"),
+        Arc::new(|thread: &str| (thread == "t1").then(|| ("codex".to_string(), PathBuf::from("/nowhere")))),
+    )
+}
+
+#[test]
+fn a_crash_at_any_step_of_saving_the_retry_records_loses_no_kept_operation() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = || Box::new(ChangeQueue::new(tmp.path().join("memory-queue.json")));
+    let disk = Arc::new(fakes::CrashDisk::default());
+    let kept = queue_on(tmp.path(), changes(), disk.clone());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let before = disk.steps();
+    let mut second = write("op-2", true);
+    second["params"]["arguments"]["text"] = json!("Use the proxy");
+    kept.answer("t1", &second, false).expect("kept here");
+    let after = disk.steps();
+    assert!(after > before, "the second save took steps");
+
+    // The machine stops after each step of the second save: the first record always survives, whole, and the second
+    // one has once the save returned, before its change was queued.
+    for step in before..=after {
+        let crashed = queue_on(tmp.path(), changes(), Arc::new(disk.crashed_after(step)));
+        let known = crashed
+            .operations()
+            .unwrap_or_else(|error| panic!("a crash after step {step} left records that do not read: {error}"));
+        assert!(known.contains_key("op-1"), "a crash after step {step} lost op-1");
+        if step == after {
+            assert!(
+                known.contains_key("op-2"),
+                "the saved record of op-2 did not outlive a crash"
+            );
+            let retry = crashed
+                .answer("t1", &write("op-1", false), false)
+                .expect("answered here");
+            assert!(!result(&retry).1, "{retry}");
+        }
+    }
+}

@@ -25,6 +25,10 @@ use serde_json::{Value, json};
 use crate::files::Paths;
 use crate::server::{Peer, Server};
 
+#[path = "memory_queue_ports.rs"]
+pub(crate) mod ports;
+use ports::{Changes, Disk, Files};
+
 /// A session's agent and folder, by the session's id.
 pub type SessionOf = Arc<dyn Fn(&str) -> Option<(String, PathBuf)> + Send + Sync>;
 
@@ -36,9 +40,11 @@ pub(crate) const OTHER_CHANGE: &str =
 pub(crate) const UNKNOWN_RETRY: &str = "The outcome of that change is unknown. Recall to check whether it was saved, then make it again without operationId if needed.";
 
 pub struct MemoryQueue {
-    queue: ChangeQueue,
+    queue: Box<dyn Changes>,
     /// Each waiting change's `operationId`, and the answer it got: `memory-queue.operations.json`.
     operations: PathBuf,
+    /// Where [`Self::operations`] is read and written.
+    disk: Arc<dyn Disk>,
     /// The notes' read-only copy, which the agents' `recall` reads.
     copy: Store,
     session: SessionOf,
@@ -48,9 +54,28 @@ pub struct MemoryQueue {
 
 impl MemoryQueue {
     pub fn new(queue: PathBuf, copy: PathBuf, session: SessionOf) -> Self {
+        let operations = queue.with_extension("operations.json");
+        Self::on(
+            Box::new(ChangeQueue::new(queue)),
+            operations,
+            Arc::new(Files),
+            copy,
+            session,
+        )
+    }
+
+    /// The queue `queue`, with its records at `operations` on `disk`.
+    fn on(
+        queue: Box<dyn Changes>,
+        operations: PathBuf,
+        disk: Arc<dyn Disk>,
+        copy: PathBuf,
+        session: SessionOf,
+    ) -> Self {
         Self {
-            operations: queue.with_extension("operations.json"),
-            queue: ChangeQueue::new(queue),
+            queue,
+            operations,
+            disk,
             copy: Store::new(copy),
             session,
             held: Mutex::default(),
@@ -124,7 +149,7 @@ impl MemoryQueue {
     }
 
     fn operations(&self) -> std::io::Result<BTreeMap<String, Operation>> {
-        match std::fs::read(&self.operations) {
+        match self.disk.read(&self.operations) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(error) => Err(error),
@@ -160,15 +185,13 @@ impl MemoryQueue {
 
     /// Writes the records and syncs them to the disk, file and folder, so a machine crash keeps them.
     fn save(&self, known: &BTreeMap<String, Operation>) -> std::io::Result<()> {
-        use std::io::Write as _;
         let bytes = serde_json::to_vec(known).map_err(std::io::Error::other)?;
         let partial = self.operations.with_extension("partial");
-        let mut file = std::fs::File::create(&partial)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&partial, &self.operations)?;
+        self.disk.create(&partial, &bytes)?;
+        self.disk.sync(&partial)?;
+        self.disk.rename(&partial, &self.operations)?;
         if let Some(folder) = self.operations.parent() {
-            std::fs::File::open(folder)?.sync_all()?;
+            self.disk.sync_folder(folder)?;
         }
         Ok(())
     }
@@ -335,6 +358,10 @@ impl Server {
         Ok(json!({ "scope": relay.scope(), "next": next }))
     }
 }
+
+#[cfg(test)]
+#[path = "memory_queue_fakes.rs"]
+mod fakes;
 
 #[cfg(test)]
 #[path = "memory_queue_tests.rs"]

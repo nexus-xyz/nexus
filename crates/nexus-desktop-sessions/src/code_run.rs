@@ -145,6 +145,10 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
+    /// The local ACP owner began or finished changing its admission.
+    LocalAcpAdmissionChanged,
+    /// Only custom ACP history changed.
+    LocalAcpHistoryChanged,
     /// Session `thread_id`, here or on another machine, took message `message_id` (`Runs::send`). The UI also reads
     /// the store again.
     Sent { thread_id: String, message_id: String },
@@ -1880,6 +1884,16 @@ impl CodeRunner {
         self.run(move |_| async move { sessions.update(args).await.map(|_| None) });
     }
 
+    pub(crate) fn update_custom_session(&self, args: UpdateArgs) -> Answer<Value> {
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move { sessions.update(args).await.map(|_| Value::Null) })
+    }
+
+    pub(crate) fn delete_custom_session(&self, id: String) -> Answer<Value> {
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move { sessions.delete_custom(id).await.map(|()| Value::Null) })
+    }
+
     /// Take the session's worktree off the disk, unless that would lose work (`wb_worktree_remove`).
     pub fn remove_worktree(&self, thread_id: String) {
         self.run(move |api| async move { api.worktree_remove(&thread_id).await.map(|_| None) });
@@ -1999,11 +2013,26 @@ impl CodeRunner {
     }
 
     /// Replace `gateway`'s automatic links to its projects (`project_store.rs` makes them by git remote).
-    pub fn set_project_links(&self, gateway: String, links: Vec<nexus_workbench::project_links::ProjectLink>) {
+    /// Write the window's links for `gateway`. The answer says whether the store took them: a window keeps them to send
+    /// again until it does. `still` is read through any wait for the background service and as the write goes: once the
+    /// window writes for another account, or none, the write is dropped.
+    pub fn set_project_links(
+        &self,
+        gateway: String,
+        links: Vec<nexus_workbench::project_links::ProjectLink>,
+        still: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+        let (done, answer) = futures::channel::oneshot::channel();
         self.run(move |api| async move {
-            api.project_links_set(gateway, links).await?;
+            let written = api
+                .project_links_set(gateway, links, &*still)
+                .await
+                .map_err(|error| error.to_string());
+            let _ = done.send(written.clone());
+            written?;
             Ok(None)
         });
+        answer
     }
 
     /// Make a session and send its first message, for draft view `draft`: its answer names that view.

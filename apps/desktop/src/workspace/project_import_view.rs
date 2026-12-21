@@ -397,11 +397,7 @@ impl ImportSheet {
             let side: Option<AnyElement> = match (&row.outcome, review) {
                 (Outcome::Link { choices, .. }, true) if checked => {
                     let pick = sheet.pick(&row.local);
-                    let name = choices
-                        .iter()
-                        .find(|(id, _)| Some(id) == pick.as_ref())
-                        .map(|(_, name)| name.clone())
-                        .unwrap_or_else(|| "Pick a project".into());
+                    let (name, clickable) = crate::models::project_import::pick_label(choices, pick.as_deref());
                     let local = local.clone();
                     Some(
                         h_flex()
@@ -415,11 +411,11 @@ impl ImportSheet {
                             .border_color(palette.border)
                             .text_size(px(12.))
                             .text_color(palette.secondary)
-                            .when(choices.len() > 1, |pick| {
+                            .when(clickable, |pick| {
                                 pick.cursor_pointer().hover(|style| style.bg(palette.hover))
                             })
                             .child(name)
-                            .when(choices.len() > 1, |pick| {
+                            .when(clickable, |pick| {
                                 pick.child(glyph(Lucide::ChevronsUpDown, palette.icon).size(px(12.)))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {

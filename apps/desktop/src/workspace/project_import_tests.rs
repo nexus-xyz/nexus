@@ -54,9 +54,15 @@ fn sheet(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Im
     })
 }
 
-fn run(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    let sheet = sheet(workspace, cx);
-    sheet.update_in(cx, |sheet, _, cx| sheet.run(cx));
+/// Press the sheet's Import button, or Retry once it finished, as the person does (#2069 item 5).
+fn run(_workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    draw(cx);
+    let button = cx
+        .debug_bounds("import-run")
+        .or_else(|| cx.debug_bounds("import-retry"))
+        .expect("the Import or Retry button");
+    cx.simulate_click(button.center(), gpui_kit::Modifiers::none());
     cx.run_until_parked();
 }
 
@@ -83,8 +89,12 @@ fn import_links_makes_keeps_and_retries_only_the_failed_row(cx: &mut TestAppCont
         assert_eq!(rows, ["shared-ui", "checkout", "notes", "dotfiles"]);
         assert_eq!(sheet.checked.len(), 3, "what moves starts checked; dotfiles stays");
     });
-    // D142: shared-ui is in two projects, so nothing is picked for it, and Import waits for the person.
+    // D142: shared-ui is in two projects, so nothing is picked for it, and Import waits for the person: the button
+    // does nothing, and neither does the sheet's own run behind it.
     run(&workspace, cx);
+    assert!(!writes(&backend, PROBE_PATH));
+    sheet(&workspace, cx).update_in(cx, |sheet, _, cx| sheet.run(cx));
+    cx.run_until_parked();
     assert!(!writes(&backend, PROBE_PATH));
     sheet(&workspace, cx).read_with(cx, |sheet, _| {
         assert_eq!(
@@ -282,6 +292,9 @@ fn offline_import_is_off(cx: &mut TestAppContext) {
     open_sheet(&workspace, cx);
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, PROBE_PATH, offline(), cx);
+    // Every row has its pick, so only being offline keeps Import off.
+    sheet(&workspace, cx).update_in(cx, |sheet, _, cx| sheet.cycle_pick("shared-ui", cx));
+    sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.unpicked(), 0));
     run(&workspace, cx);
     assert!(!writes(&backend, PROBE_PATH));
     sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.phase, Phase::Review));
