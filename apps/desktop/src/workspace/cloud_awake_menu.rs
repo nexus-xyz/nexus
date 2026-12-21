@@ -12,6 +12,7 @@ use nexus_task::SpawnBoxed;
 use serde_json::{Value, json};
 
 use super::Workspace;
+use super::overlay::OverlaySlot;
 use crate::machines::NOT_HERE;
 
 /// One of the section's holds.
