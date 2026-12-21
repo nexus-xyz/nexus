@@ -6395,6 +6395,7 @@ dependencies = [
  "nexus-desktop-core",
  "nexus-desktop-services",
  "nexus-desktop-ui",
+ "nexus-session-types",
  "nexus-workbench",
  "serde",
  "serde_json",
@@ -7006,6 +7007,7 @@ dependencies = [
 name = "nexus-session-types"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "nexus-agents",
  "nexus-providers",
  "serde",

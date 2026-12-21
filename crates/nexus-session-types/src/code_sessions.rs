@@ -1,7 +1,8 @@
 //! A Code session and its project as the sidebar and the Workbench read them: the data the Code store builds from
-//! the workbench's thread summaries (`code.rs`), with no view. The app's `crate::code` re-exports these at their old paths.
+//! the workbench's thread summaries (`nexus-desktop-sessions`'s `code.rs`), with no view.
+//! `nexus_desktop_models::code_sessions` and the app's `crate::code` re-export it at their old paths.
 
-use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, ThreadStatus};
+use crate::event::{Effort, PermissionMode, SessionAgent, ThreadStatus};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeProject {
@@ -25,7 +26,7 @@ pub struct CodeProject {
 pub struct CodeSession {
     pub id: String,
     /// A linked session's whole summary; None for a session the person started.
-    pub linked: Option<std::sync::Arc<nexus_workbench::event::ThreadSummary>>,
+    pub linked: Option<std::sync::Arc<crate::event::ThreadSummary>>,
     pub title: String,
     /// Its unique name (`nexus_workbench::session_name`), which Claude Code gets as `--name`; None: no name.
     pub name: Option<String>,
@@ -65,18 +66,18 @@ pub struct CodeSession {
     /// What it cost so far, as the agent reports it, and how full its context is: the top bar's meter.
     pub cost_usd: f64,
     pub context: Option<(u64, u64)>,
-    pub pending: Option<nexus_workbench::event::Pending>,
-    pub via: nexus_workbench::event::Via,
+    pub pending: Option<crate::event::Pending>,
+    pub via: crate::event::Via,
     pub account: Option<String>,
-    pub connection: Option<Box<nexus_workbench::event::SessionConnection>>,
+    pub connection: Option<Box<crate::event::SessionConnection>>,
     pub native_commands: Option<Vec<String>>,
     /// The server it runs on (its machine id, `machines.rs`); None on this computer.
     pub machine: Option<String>,
     /// What its sidebar mark reads: its status and its last completion (`workspace/seen.rs`).
-    pub activity: nexus_workbench::attention::Activity,
+    pub activity: crate::attention::Activity,
     /// The person's plan stopped its last turn at a usage limit, and nothing runs: the row over the composer
     /// (`nexus_workbench::limit_stop`).
-    pub limited: Option<nexus_workbench::event::LimitStop>,
+    pub limited: Option<crate::event::LimitStop>,
     /// Its last turn was interrupted (the Continue row over the composer, `nexus_workbench::interrupt`).
     pub interrupted: bool,
     /// Its agent process runs: the summary carries its capabilities, so "Stop all" has a process to end.
@@ -85,19 +86,19 @@ pub struct CodeSession {
     /// (`nexus_workbench::session_tree`).
     pub parent: Option<String>,
     /// The session that handed its work to this one (`handoff_session`): the sidebar says "from a Codex session".
-    pub handoff_from: Option<nexus_workbench::event::HandoffFrom>,
+    pub handoff_from: Option<crate::event::HandoffFrom>,
     /// Its agent can move a running command to the background (`capabilities.background` holds "shell").
     pub background: bool,
-    /// Its agent waits on work past its turn (`nexus_workbench::attention::busy_in_background`).
+    /// Its agent waits on work past its turn (`crate::attention::busy_in_background`).
     pub background_busy: bool,
     /// What its agent left running, what it waits on first; empty from an older host (`ThreadSummary::background`).
-    pub background_work: Vec<nexus_workbench::event::BackgroundWork>,
+    pub background_work: Vec<crate::event::BackgroundWork>,
     /// How many things that work is in all, past the list's cap too (`ThreadSummary::background_total`).
     pub background_total: usize,
     /// The linked sessions its agent waits on.
     pub waits_on: Vec<String>,
     /// A wake-up its running agent set for itself (`ThreadSummary::wake`): it goes on by itself then.
-    pub wake: Option<nexus_workbench::event::Wake>,
+    pub wake: Option<crate::event::Wake>,
     pub source: Option<String>,
     pub has_worktree: bool,
     pub side_chat: bool,
@@ -109,36 +110,36 @@ pub struct CodeSession {
     pub at_depth_limit: bool,
     pub agent_started: bool,
     /// What the crew line under the composer reads (`nexus_workbench::crew_chips`).
-    pub crew: nexus_workbench::crew_chips::Facts,
-    pub start_choices: Vec<nexus_workbench::session_choice::StartChoice>,
+    pub crew: crate::crew_chips::Facts,
+    pub start_choices: Vec<crate::session_choice::StartChoice>,
     /// Its agent's app actions that wait for the person's answer (`workspace/action_card.rs`).
-    pub action_requests: Vec<nexus_workbench::app_actions::ActionRequest>,
+    pub action_requests: Vec<crate::app_actions::ActionRequest>,
 }
 
 /// What a side chat's state reads, kept on its parent session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SideChatActivity {
     pub id: String,
-    pub activity: nexus_workbench::attention::Activity,
+    pub activity: crate::attention::Activity,
     /// The plan stopped its last turn at a usage limit, and nothing runs (`nexus_workbench::limit_stop`).
-    pub limited: Option<nexus_workbench::event::LimitStop>,
+    pub limited: Option<crate::event::LimitStop>,
 }
 
 impl SideChatActivity {
-    pub fn of(thread: &nexus_workbench::event::ThreadSummary) -> SideChatActivity {
+    pub fn of(thread: &crate::event::ThreadSummary) -> SideChatActivity {
         SideChatActivity {
             id: thread.id.clone(),
-            activity: nexus_workbench::attention::Activity::of(thread),
-            limited: nexus_workbench::limit_stop::shown(thread.limited, thread.status),
+            activity: crate::attention::Activity::of(thread),
+            limited: crate::limit_stop::shown(thread.limited, thread.status),
         }
     }
 }
 
 impl CodeSession {
     /// Whether it runs on the person's plan subscription, so the app shows the plan's usage, not a dollar cost
-    /// ([`nexus_workbench::event::plan_billed`]).
+    /// ([`crate::event::plan_billed`]).
     pub fn plan_billed(&self) -> bool {
-        nexus_workbench::event::plan_billed(self.agent, self.via, self.saved_provider)
+        crate::event::plan_billed(self.agent, self.via, self.saved_provider)
     }
 
     /// Its side chat `id`, as the last overview read it.
@@ -170,7 +171,7 @@ impl CodeSession {
         self.activity.listed_at.unwrap_or(self.updated_at)
     }
 
-    pub fn of(thread: nexus_workbench::event::ThreadSummary) -> CodeSession {
+    pub fn of(thread: crate::event::ThreadSummary) -> CodeSession {
         CodeSession {
             saved_provider: thread.provider.is_some(),
             acted_at: thread.acted(),
@@ -189,8 +190,8 @@ impl CodeSession {
                 .is_some()
                 .then(|| std::sync::Arc::new(thread.clone())),
             machine: None,
-            activity: nexus_workbench::attention::Activity::of(&thread),
-            limited: nexus_workbench::limit_stop::shown(thread.limited, thread.status),
+            activity: crate::attention::Activity::of(&thread),
+            limited: crate::limit_stop::shown(thread.limited, thread.status),
             interrupted: thread.status == ThreadStatus::Interrupted,
             live: thread.capabilities.is_some(),
             parent: thread.parent_thread_id.clone(),
@@ -199,8 +200,8 @@ impl CodeSession {
                 .capabilities
                 .as_ref()
                 .is_some_and(|capabilities| capabilities.background.iter().any(|kind| kind == "shell")),
-            crew: nexus_workbench::crew_chips::Facts::of(&thread),
-            background_busy: nexus_workbench::attention::busy_in_background(&thread),
+            crew: crate::crew_chips::Facts::of(&thread),
+            background_busy: crate::attention::busy_in_background(&thread),
             background_work: thread.background.clone(),
             background_total: thread.background_total as usize,
             waits_on: thread.waits_on.clone(),
@@ -255,13 +256,8 @@ impl CodeSession {
         }
     }
 
-    pub fn picker_values(&self) -> nexus_workbench::picker_values::Values {
-        nexus_workbench::picker_values::Values::with_pending(
-            self.model.as_deref(),
-            self.effort,
-            self.mode,
-            self.pending.as_ref(),
-        )
+    pub fn picker_values(&self) -> crate::picker_values::Values {
+        crate::picker_values::Values::with_pending(self.model.as_deref(), self.effort, self.mode, self.pending.as_ref())
     }
 
     /// Fast mode as the composer shows it: a change the agent has not answered yet, over the saved one.
@@ -317,11 +313,11 @@ pub enum Status {
     NeedsYou,
     Failed,
     Idle,
-    /// The turn ended, and work its agent started still runs (`nexus_workbench::attention::Mark::Background`).
+    /// The turn ended, and work its agent started still runs (`crate::attention::Mark::Background`).
     Background,
     /// [`Status::Background`], and a reply the person has not read.
     BackgroundUnread,
-    /// The turn ended, nothing runs, and its agent set a wake-up (`nexus_workbench::attention::Mark::Scheduled`).
+    /// The turn ended, nothing runs, and its agent set a wake-up (`crate::attention::Mark::Scheduled`).
     Scheduled,
     /// [`Status::Scheduled`], and a reply the person has not read.
     ScheduledUnread,

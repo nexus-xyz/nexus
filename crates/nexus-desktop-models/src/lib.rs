@@ -25,7 +25,7 @@ pub mod bots_run_state;
 pub mod bots_triggers;
 pub mod code_blocks;
 pub mod code_picker;
-pub mod code_sessions;
+pub use nexus_session_types::code_sessions;
 pub mod code_turns;
 pub mod effort;
 pub mod gateway_project_delete;

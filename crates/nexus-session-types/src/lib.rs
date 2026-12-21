@@ -1,13 +1,21 @@
 //! The plain data of Code sessions: what the workbench reports ([`event`]), how linked sessions nest
-//! ([`session_tree`]), the rule for a session's name ([`session_name`]), and the small types those name.
+//! ([`session_tree`]), the rule for a session's name ([`session_name`]), what a session asks of the person
+//! ([`attention`], [`limit_stop`]), its crew line ([`crew_chips`], [`crew`]), a Code session and its project as the
+//! sidebar reads them ([`code_sessions`]), and the small types those name.
 //!
 //! No I/O: nothing here reads files, runs processes or opens connections, so the crate builds for every target,
 //! WebAssembly included. Desktop and the browser app share it. `nexus-workbench` re-exports each module at its old
 //! path, and keeps the methods that touch the computer as extension traits (`SessionAgentExt`, `HostOfRepo`).
 
 pub mod app_actions;
+pub mod attention;
 pub mod branch_changes;
+pub mod code_sessions;
+pub mod crew;
+pub mod crew_chips;
 pub mod event;
+pub mod limit_stop;
+pub mod picker_values;
 pub mod placement;
 pub mod session_choice;
 pub mod session_name;
