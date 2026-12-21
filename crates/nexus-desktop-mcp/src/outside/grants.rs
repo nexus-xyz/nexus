@@ -98,10 +98,10 @@ impl Grants {
             .collect()
     }
 
-    /// A new grant for `client` with a new token, which only the caller sees. It replaces the client's earlier grant.
+    /// A new grant for `client` with a new token, which only the caller sees. It never replaces another grant, even one
+    /// with the same name: clients name themselves, so a name proves nothing. The person revokes old grants in Settings.
     pub fn add(&mut self, client: &str, scope: Scope) -> Result<String, String> {
         let token = nexus_workbench::orchestra::grant::new_token();
-        self.grants.retain(|grant| grant.client != client);
         self.grants.push(Grant {
             id: uuid::Uuid::new_v4().simple().to_string(),
             client: client.into(),
@@ -183,13 +183,13 @@ mod tests {
     }
 
     #[test]
-    fn a_new_grant_replaces_the_clients_earlier_one() {
+    fn a_new_grant_under_the_same_name_keeps_the_earlier_one() {
         let mut grants = Grants::default();
         let first = grants.add("nexus CLI", Scope::Read).expect("add");
         let second = grants.add("nexus CLI", Scope::Act).expect("add");
-        assert!(grants.authorize(&first).is_none());
+        assert_eq!(grants.authorize(&first).map(|grant| grant.scope), Some(Scope::Read));
         assert_eq!(grants.authorize(&second).map(|grant| grant.scope), Some(Scope::Act));
-        assert_eq!(grants.views().len(), 1);
+        assert_eq!(grants.views().len(), 2);
     }
 
     #[test]

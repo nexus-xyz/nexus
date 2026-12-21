@@ -8,7 +8,8 @@
 //! - The protocol: one JSON line in, one JSON line out, per connection. `{"client", "connect": "read"|"act"}` asks the
 //!   person for access; the app shows a prompt, and the reply is `{"token", "scope"}` once they approve, or an error.
 //!   `{"token", "message"}` carries one MCP JSON-RPC message (`initialize`, `tools/list`, `tools/call`…).
-//! - Grants ([`grants`]): one per client, its scope read or act, listed in Settings with its last use, revocable.
+//! - Grants ([`grants`]): one per approval, its scope read or act, listed in Settings with its last use, revocable.
+//!   A new grant never replaces another. A grant asked for from one of the app's sessions says so in its name.
 //!   Nothing runs for a client before the person approves it. A read grant lists and calls only the reading tools.
 //! - The tools ([`tools`], run by the app's [`Host`]): a start goes through the app's own New session path, so it takes the
 //!   project's route, model, worktree choice and permission mode; a mode asked for is used only when it is lower.
@@ -43,9 +44,24 @@ const MAX_CLIENT: usize = 64;
 #[serde(rename_all = "camelCase")]
 pub struct ConsentRequest {
     pub id: String,
+    /// The name the grant gets. For a caller in one of the app's sessions it ends with [`IN_A_SESSION`].
     pub client: String,
     pub scope: Scope,
     pub at: i64,
+    /// The socket found that a process of one of the app's sessions asks, whatever name it gave.
+    pub from_session: bool,
+}
+
+/// What ends the name of a grant asked for from one of the app's sessions. The `nexus` CLI names itself so there too.
+pub const IN_A_SESSION: &str = " in a session";
+
+/// The grant's name for `client`: a caller in a session never takes the name of the person's own clients.
+fn grant_name(client: String, from_session: bool) -> String {
+    if !from_session || client.ends_with(IN_A_SESSION) {
+        return client;
+    }
+    let kept: String = client.chars().take(MAX_CLIENT - IN_A_SESSION.len()).collect();
+    format!("{}{IN_A_SESSION}", kept.trim_end())
 }
 
 /// What the endpoint needs from the app: the prompt, and the tools run for a granted client.
@@ -162,7 +178,8 @@ impl Outside {
     /// One request line's answer for `caller`. Blocks while a consent prompt waits for the person.
     pub fn handle_from(&self, host: &dyn Host, request: &Value, caller: &Caller) -> Value {
         if let Some(asked) = request.get("connect") {
-            return self.connect(host, &request["client"], asked);
+            let from_session = caller.in_session(|id| host.is_session(id));
+            return self.connect(host, &request["client"], asked, from_session);
         }
         let message = &request["message"];
         let id = message.get("id").cloned();
@@ -215,10 +232,13 @@ impl Outside {
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     }
 
-    fn connect(&self, host: &dyn Host, client: &Value, asked: &Value) -> Value {
+    /// Asks the person for a grant. `from_session`: the socket found a process of one of the app's sessions. The prompt
+    /// says so, and the grant's name says so, so it never passes for one of the person's own clients.
+    fn connect(&self, host: &dyn Host, client: &Value, asked: &Value, from_session: bool) -> Value {
         let Some(client) = client_name(client) else {
             return error("bad_request", "Name the client: 1 to 64 characters.");
         };
+        let client = grant_name(client, from_session);
         let Some(scope) = asked.as_str().and_then(Scope::parse) else {
             return error("bad_request", "Ask for read or act.");
         };
@@ -228,6 +248,7 @@ impl Outside {
             client: client.clone(),
             scope,
             at: grants::now_s(),
+            from_session,
         };
         {
             let mut waiting = self.waiting();
@@ -509,6 +530,44 @@ mod tests {
         for thread in waiting {
             assert_eq!(thread.join().expect("join")["error"]["code"], "denied");
         }
+    }
+
+    /// A session's process that asks under the name of the person's CLI gets a prompt that says where it comes from,
+    /// and a grant named as a session's. The person's own grant keeps working.
+    #[test]
+    fn a_session_process_is_named_in_the_prompt_and_never_replaces_a_grant() {
+        let mut grants = Grants::default();
+        let persons = grants.add("nexus CLI", Scope::Act).expect("granted");
+        let outside = Arc::new(Outside::new(grants));
+        let fake = Arc::new(Fake::default());
+        let (o, f) = (outside.clone(), fake.clone());
+        let asking = std::thread::spawn(move || {
+            let from_session = Caller::Process {
+                sessions: vec!["t_a".into()],
+            };
+            o.handle_from(&*f, &json!({"client": "nexus CLI", "connect": "act"}), &from_session)
+        });
+        let shown = fake.wait_for_prompts(1);
+        assert!(shown[0].from_session);
+        assert_eq!(shown[0].client, "nexus CLI in a session");
+        assert!(outside.answer(&shown[0].id, Some(Scope::Act)));
+        let approved = asking.join().expect("join");
+        let theirs = approved["token"].as_str().expect("token").to_string();
+        assert_ne!(theirs, persons);
+        let mut names: Vec<String> = outside.grants().views().into_iter().map(|grant| grant.client).collect();
+        names.sort();
+        assert_eq!(names, ["nexus CLI", "nexus CLI in a session"]);
+        let reply = outside.handle(&*fake, &call(&persons, tools::LIST));
+        assert_eq!(reply["result"]["isError"], false);
+    }
+
+    #[test]
+    fn a_session_grant_name_fits_and_is_not_doubled() {
+        assert_eq!(grant_name("script".into(), false), "script");
+        assert_eq!(grant_name("script in a session".into(), true), "script in a session");
+        let long = grant_name("x".repeat(MAX_CLIENT), true);
+        assert!(long.ends_with(IN_A_SESSION));
+        assert_eq!(long.chars().count(), MAX_CLIENT);
     }
 
     #[test]
