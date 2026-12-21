@@ -80,7 +80,7 @@ pub enum Runs {
     Undo,
     /// A disabled settings proposal or its status, scoped to a direct Desktop run.
     Mcp(mcp::Action),
-    /// Local custom ACP help, proposal or review status.
+    /// Local custom ACP help, proposals, review status and revocation.
     AcpSetup(acp_setup::Action),
 }
 
@@ -183,7 +183,7 @@ pub const CATALOG: &[Action] = &[
     },
     Action {
         id: acp_setup::HELP,
-        summary: "Help set up a custom ACP agent in Desktop. Show configuration examples and review steps.",
+        summary: "Help set up a custom ACP agent in Desktop. Show setup steps or explain why setup is unavailable.",
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::AcpSetup(acp_setup::Action::Help),
@@ -203,6 +203,14 @@ pub const CATALOG: &[Action] = &[
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::AcpSetup(acp_setup::Action::Status),
+        ui: None,
+    },
+    Action {
+        id: acp_setup::REVOKE_PROFILE,
+        summary: "Revoke a custom ACP agent profile. The person confirms in Desktop.",
+        args: acp_setup::Revocation::args,
+        tier: Tier::Confirm,
+        runs: Runs::AcpSetup(acp_setup::Action::Revoke),
         ui: None,
     },
     Action {

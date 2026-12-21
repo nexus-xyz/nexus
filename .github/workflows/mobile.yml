@@ -6,10 +6,10 @@ name: mobile
 
 on:
   pull_request:
-    paths: ["apps/mobile/**", "packages/kit/**", "crates/nexus-protocol/conformance/**", "package.json", "package-lock.json", "vitest.config.ts", "tsconfig.base.json", ".github/workflows/mobile.yml"]
+    paths: ["apps/mobile/**", "packages/kit/**", "package.json", "package-lock.json", "vitest.config.ts", "tsconfig.base.json", ".github/workflows/mobile.yml"]
   push:
     branches: [main]
-    paths: ["apps/mobile/**", "packages/kit/**", "crates/nexus-protocol/conformance/**", "package.json", "package-lock.json", "vitest.config.ts", "tsconfig.base.json", ".github/workflows/mobile.yml"]
+    paths: ["apps/mobile/**", "packages/kit/**", "package.json", "package-lock.json", "vitest.config.ts", "tsconfig.base.json", ".github/workflows/mobile.yml"]
 
 permissions:
   contents: read

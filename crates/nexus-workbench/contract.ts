@@ -1812,6 +1812,11 @@ export interface Commands {
     result: null;
   };
   /**
+   * The person closed a start card without an answer (×). The agent's waiting `start_session` call ends at once with
+   * an error, and no session starts. Refused once the request has an answer.
+   */
+  wb_session_start_dismiss: { args: { threadId: string; requestId: string }; result: null };
+  /**
    * The person's Undo on an agent's app action (`wb:app_action`): replays the change's undo steps once. Refused when
    * the undo is gone (used, expired after 30 minutes, or Nexus restarted).
    */

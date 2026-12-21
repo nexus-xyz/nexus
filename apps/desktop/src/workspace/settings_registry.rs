@@ -766,7 +766,7 @@ impl Dest {
                 ];
                 fields.push(field(
                     "New design",
-                    "Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts.",
+                    "Show a column of tabs beside the selected list in the sidebar.",
                     "new-design",
                     &["sidebar", "rail", "tabs", "layout", "redesign", "beta"],
                     S::Appearance,

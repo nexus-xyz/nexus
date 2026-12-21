@@ -1,5 +1,6 @@
 use super::{Declaration, Entry, LocalProfile, LocalScope, ProfileId, Profiles};
 use crate::acp_profile::Profile;
+use crate::acp_profile::setup::SaveError;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
@@ -216,6 +217,44 @@ impl Storage {
 
     pub(super) fn insert(&self, id: ProfileId, entry: &Entry) -> Result<(), &'static str> {
         let gate = self.write_gate()?;
+        self.insert_row(&gate, id, entry)?;
+        gate.commit().map_err(|_| STORAGE)
+    }
+
+    pub(super) fn insert_approved(&self, id: ProfileId, entry: &Entry, resolved: &Path) -> Result<(), SaveError> {
+        let gate = self.write_gate().map_err(SaveError::Retryable)?;
+        self.check_conflict(&gate, entry.local.profile(), resolved)?;
+        self.insert_row(&gate, id, entry).map_err(SaveError::Retryable)?;
+        gate.commit().map_err(|_| SaveError::Retryable(STORAGE))
+    }
+
+    fn check_conflict(&self, gate: &Connection, profile: &Profile, resolved: &Path) -> Result<(), SaveError> {
+        let storage_error = |_| SaveError::Retryable(STORAGE);
+        let mut query = gate
+            .prepare(
+                "select profile from acp_approvals
+             where scope=?1 and installation=?2 and owner=?3 and approved is not null order by id",
+            )
+            .map_err(storage_error)?;
+        let mut rows = query
+            .query(params![
+                self.scope,
+                self.owner.installation.as_bytes(),
+                self.owner.user.as_bytes()
+            ])
+            .map_err(storage_error)?;
+        let mut saved = Vec::new();
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let json: String = row.get(0).map_err(storage_error)?;
+            saved.push(Profile::parse(&json).map_err(|_| SaveError::Retryable(STORAGE))?);
+        }
+        match super::conflict::find(profile, Some(resolved), &saved) {
+            Some(conflict) => Err(SaveError::Conflict(conflict)),
+            None => Ok(()),
+        }
+    }
+
+    fn insert_row(&self, gate: &Connection, id: ProfileId, entry: &Entry) -> Result<(), &'static str> {
         let inserted = gate.execute(
             "insert into acp_approvals(scope,installation,owner,id,profile,revision,approved) values (?1,?2,?3,?4,?5,?6,?7)",
             params![
@@ -232,7 +271,7 @@ impl Storage {
         if inserted != 1 {
             return Err(STORAGE);
         }
-        gate.commit().map_err(|_| STORAGE)
+        Ok(())
     }
 
     pub(super) fn change(&self, id: ProfileId, old: Uuid, entry: Option<&Entry>) -> Result<(), &'static str> {

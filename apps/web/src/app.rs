@@ -13,9 +13,12 @@ use gpui_kit::{
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
-use crate::theme::{self, Palette};
 #[cfg(target_family = "wasm")]
 use nexus_client_core::sse;
+use nexus_desktop_ui::palette::{Palette, ThemeChoice};
+use nexus_desktop_ui::tokens;
+use nexus_desktop_ui::{buttons, chat_message, external_link};
+use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
 /// Where the app stands with the person's sign-in.
 #[derive(Debug, Clone, PartialEq)]
@@ -376,13 +379,14 @@ impl NexusWeb {
 
 impl Render for NexusWeb {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::for_appearance(window.appearance());
+        // Desktop's own palette, solid: the browser has no Transparency setting and no colour theme yet.
+        let palette = Palette::nexus(Palette::is_dark(ThemeChoice::System, window.appearance()));
         let root = div()
             .size_full()
             .flex()
             .bg(palette.background)
             .text_color(palette.foreground)
-            .font_family(theme::UI_FONT)
+            .font_family(tokens::UI_FONT)
             .text_sm();
         match self.phase {
             Phase::Starting => root
@@ -434,11 +438,11 @@ impl NexusWeb {
             };
             div()
                 .id(SharedString::from(format!("chat-{}", chat.id)))
-                .h(px(theme::ROW_HEIGHT))
+                .h(px(tokens::ROW_HEIGHT))
                 .px_2()
                 .flex()
                 .items_center()
-                .rounded(px(theme::ROW_RADIUS))
+                .rounded(px(tokens::ROW_RADIUS))
                 .when_selected(selected, palette.selected)
                 .hover(|style| style.bg(palette.hover))
                 .cursor_pointer()
@@ -447,7 +451,7 @@ impl NexusWeb {
                 .on_click(cx.listener(move |this, _, _, cx| this.open_chat(id.clone(), cx)))
         });
         div()
-            .w(px(theme::SIDEBAR))
+            .w(px(tokens::SIDEBAR))
             .h_full()
             .flex()
             .flex_col()
@@ -457,7 +461,7 @@ impl NexusWeb {
             .border_color(palette.border)
             .child(
                 div()
-                    .h(px(theme::HEAD))
+                    .h(px(tokens::HEAD))
                     .px_4()
                     .flex()
                     .items_center()
@@ -469,11 +473,11 @@ impl NexusWeb {
                 div().px_2().child(
                     div()
                         .id("new-chat")
-                        .h(px(theme::ROW_HEIGHT))
+                        .h(px(tokens::ROW_HEIGHT))
                         .px_2()
                         .flex()
                         .items_center()
-                        .rounded(px(theme::ROW_RADIUS))
+                        .rounded(px(tokens::ROW_RADIUS))
                         .hover(|style| style.bg(palette.hover))
                         .cursor_pointer()
                         .child("New chat")
@@ -503,11 +507,11 @@ impl NexusWeb {
                 div().p_2().border_t_1().border_color(palette.border).child(
                     div()
                         .id("sign-out")
-                        .h(px(theme::ROW_HEIGHT))
+                        .h(px(tokens::ROW_HEIGHT))
                         .px_2()
                         .flex()
                         .items_center()
-                        .rounded(px(theme::ROW_RADIUS))
+                        .rounded(px(tokens::ROW_RADIUS))
                         .text_color(palette.muted)
                         .hover(|style| style.bg(palette.hover))
                         .cursor_pointer()
@@ -522,7 +526,8 @@ impl NexusWeb {
             .open
             .messages
             .iter()
-            .map(|message| message_row(message.role == "user", message.content.clone(), palette))
+            .enumerate()
+            .map(|(index, message)| message_row(index, message.role == "user", message.content.clone(), palette))
             .collect();
         if let Some(answer) = &self.open.streaming {
             let text = if answer.is_empty() {
@@ -530,7 +535,7 @@ impl NexusWeb {
             } else {
                 answer.clone()
             };
-            rows.push(message_row(false, text, palette));
+            rows.push(message_row(rows.len(), false, text, palette));
         }
         let empty = rows.is_empty();
         div()
@@ -541,7 +546,7 @@ impl NexusWeb {
             .min_w_0()
             .child(
                 div()
-                    .h(px(theme::HEAD))
+                    .h(px(tokens::HEAD))
                     .px_4()
                     .flex()
                     .items_center()
@@ -563,7 +568,7 @@ impl NexusWeb {
                     .child(
                         div()
                             .mx_auto()
-                            .max_w(px(theme::CHAT_WIDTH))
+                            .max_w(px(CHAT_WIDTH))
                             .w_full()
                             .px_4()
                             .py_6()
@@ -584,7 +589,7 @@ impl NexusWeb {
             .children(self.error.clone().map(|error| {
                 div()
                     .mx_auto()
-                    .max_w(px(theme::CHAT_WIDTH))
+                    .max_w(px(CHAT_WIDTH))
                     .w_full()
                     .px_4()
                     .pb_2()
@@ -592,65 +597,41 @@ impl NexusWeb {
                     .child(error)
             }))
             .child(
-                div()
-                    .mx_auto()
-                    .max_w(px(theme::CHAT_WIDTH))
-                    .w_full()
-                    .px_4()
-                    .pb_4()
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded(px(theme::COMPOSER_RADIUS))
-                            .bg(palette.raised)
-                            .border_1()
-                            .border_color(palette.border)
-                            .child(Input::new(&self.composer).appearance(false)),
-                    ),
+                div().mx_auto().max_w(px(CHAT_WIDTH)).w_full().px_4().pb_4().child(
+                    div()
+                        .p_2()
+                        .rounded(px(tokens::radius::COMPOSER))
+                        .bg(palette.raised)
+                        .border_1()
+                        .border_color(palette.border)
+                        .child(Input::new(&self.composer).appearance(false)),
+                ),
             )
     }
 }
 
-fn message_row(mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
-    let body = div().child(text);
+/// One message as Desktop's chat draws it (`nexus_desktop_ui::chat_message`): the person's in its bubble on the
+/// right, an answer as Markdown.
+fn message_row(index: usize, mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
     if mine {
         div()
             .flex()
             .justify_end()
-            .child(
-                div()
-                    .max_w(px(520.))
-                    .px_3()
-                    .py_2()
-                    .rounded(px(18.))
-                    .bg(palette.bubble)
-                    .child(body),
-            )
+            .child(chat_message::question_bubble(palette).child(text))
             .into_any_element()
     } else {
-        div().child(body).into_any_element()
+        let view = external_link::message_markdown(("message", index), text.into()).selectable(true);
+        chat_message::answer(view, palette).into_any_element()
     }
 }
 
+/// Desktop's text buttons (`nexus_desktop_ui::buttons`).
 fn button(id: &'static str, label: &'static str, primary: bool, palette: Palette) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let (bg, fg) = if primary {
-        (palette.primary, palette.primary_foreground)
+    if primary {
+        buttons::primary_button(id, label, palette)
     } else {
-        (palette.hover, palette.foreground)
-    };
-    div()
-        .id(id)
-        .h(px(36.))
-        .px_4()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(10.))
-        .bg(bg)
-        .text_color(fg)
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .child(label)
+        buttons::button(id, label, palette)
+    }
 }
 
 trait StyledExt: Styled + Sized {
