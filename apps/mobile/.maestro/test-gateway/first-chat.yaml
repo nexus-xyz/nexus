@@ -1,0 +1,36 @@
+# After sign-in, the first chat message against the fake Gateway: the AI providers' consent (App Review 5.1.2(i)), an
+# answer, then an answer that fails and Retry answers it. The consent asks once.
+appId: ${APP_ID}
+---
+- runFlow: ../common/sign-in-with-key.yaml
+
+# action: chat.send-first-message
+- tapOn: "Build anything.*"
+- inputText: "hello from maestro"
+- tapOn: "Send"
+
+# action: chat.ai-consent
+- extendedWaitUntil:
+    visible: "Send your chats to AI providers\\?"
+    timeout: 30000
+- tapOn: "Allow"
+
+# action: chat.answer
+- extendedWaitUntil:
+    visible: "The fake Gateway answered: hello from maestro"
+    timeout: 60000
+
+# action: chat.answer-fails
+- tapOn: "Build anything.*"
+- inputText: "please fail once"
+- tapOn: "Send"
+- extendedWaitUntil:
+    visible: "The fake Gateway failed this answer\\."
+    timeout: 60000
+- assertNotVisible: "Send your chats to AI providers\\?"
+
+# action: chat.retry
+- tapOn: "Ask again"
+- extendedWaitUntil:
+    visible: "The fake Gateway answered: please fail once"
+    timeout: 60000

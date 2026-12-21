@@ -1,0 +1,17 @@
+# Passes once a browser has asked the fake Gateway for PAGE, carrying what SESSION says (page-opened.js). The browser
+# loads it in its own time, so this asks up to six times, about 5 s apart.
+appId: ${APP_ID}
+---
+- retry:
+    maxRetries: 5
+    commands:
+      # A pause: the text never shows, and `optional` lets the wait run out without failing.
+      - extendedWaitUntil:
+          visible: "a pause before the fake Gateway is asked"
+          timeout: 5000
+          optional: true
+      - runScript:
+          file: page-opened.js
+          env:
+            PAGE: ${PAGE}
+            SESSION: ${SESSION}

@@ -1,0 +1,92 @@
+# Sign-in on the phone, as far as a CI device goes with no real Google, Apple or email account: each platform's methods,
+# the sheet opens, closing it says nothing, and on Android the sheet's return reaches the app through
+# xyz.nexus.app:/auth.
+# It stops before the code exchange: that needs a code from a real sheet. auth.test.ts covers the exchange, the
+# Gateway's refusal of a code, "Nexus didn't answer" and the iOS 17.4+ HTTPS return.
+# The sheet loads Nexus's production sign-in page. The flow passes whether or not that page loads.
+appId: ${APP_ID}
+---
+# action: app.launch-signed-out
+- launchApp:
+    clearState: true
+    clearKeychain: true
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 300000
+
+# action: auth.see-sign-in-methods
+# Apple on the iPhone only (app-sign-in.ts `signInMethods`). Android's lack of it is half of the open bug "an account
+# made with Apple on the iPhone opens on no other device" (devices.test.ts).
+- assertVisible: "Continue with Google"
+- assertVisible: "Sign in with email"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - assertVisible: "Continue with Apple"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertNotVisible: "Continue with Apple"
+- tapOn: "I agree to the Customer Terms.*"
+
+# action: phone.open
+- tapOn: "Continue with Google"
+
+# action: phone.close
+# Android shows the sheet in a Custom Tab over the app; iOS in the authentication session's sheet, with Cancel.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          notVisible: "Sign in to Nexus"
+          timeout: 30000
+      - back
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: "Cancel"
+          timeout: 30000
+      - tapOn: "Cancel"
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 30000
+- assertNotVisible: "Opening sign-in…"
+- assertNotVisible: "Couldn.t.*"
+- assertVisible:
+    text: "Continue with Google"
+    enabled: true
+
+# action: phone.return
+# Android: the sheet returns to the app's scheme. This return is from another sign-in (wrong state), so the app reads
+# it and refuses it. That shows the return reached the sign-in that opened the sheet.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: "Sign in with email"
+      - extendedWaitUntil:
+          notVisible: "Sign in to Nexus"
+          timeout: 30000
+      - runFlow:
+          file: common/open-link.yaml
+          env:
+            LINK: xyz.nexus.app:/auth?code=nxa_e2e&state=another-sign-in
+      - extendedWaitUntil:
+          visible: "This sign-in did not start here. Try again."
+          timeout: 30000
+
+# action: auth.stray-return
+# A sign-in return with no sheet open leaves the app where it is: on sign-in, not on a missing route.
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: xyz.nexus.app:/auth?code=nxa_e2e&state=no-sign-in
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 30000
+- assertNotVisible: "Unmatched Route"

@@ -1,0 +1,20 @@
+# Signs in to the test Gateway at GATEWAY_URL with API_KEY (debug builds only), from a fresh install, and waits for
+# the new chat the app opens on. The signed-in flows in test-gateway/ start with it.
+appId: ${APP_ID}
+---
+# action: app.launch-signed-out
+- launchApp:
+    clearState: true
+    clearKeychain: true
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 300000
+
+# action: auth.key-sign-in
+- runFlow:
+    file: open-link.yaml
+    env:
+      LINK: nexus://dev/key-sign-in?gateway=${GATEWAY_URL}&key=${API_KEY}
+- extendedWaitUntil:
+    visible: "Build anything.*"
+    timeout: 60000

@@ -4,12 +4,16 @@ appId: ${APP_ID}
 # action: app.launch-signed-out
 - launchApp:
     clearState: true
+    clearKeychain: true
 - extendedWaitUntil:
     visible: "Sign in to Nexus"
     timeout: 300000
 
 # action: nav.open-settings
-- openLink: nexus://settings
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: nexus://settings
 - extendedWaitUntil:
     visible: "Sign in to Nexus"
     timeout: 30000
