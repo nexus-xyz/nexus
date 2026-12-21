@@ -255,6 +255,90 @@ fn a_report_puts_what_counts_first_and_keeps_at_most_fifty_short_labels() {
     assert_eq!(report[0].label.chars().count(), MAX_LABEL_CHARS);
 }
 
+fn item(kind: Kind, label: &str, counted: bool, since: Option<i64>) -> Running {
+    Running {
+        kind,
+        label: label.into(),
+        counted,
+        why: (!counted).then_some(Why::Off),
+        since,
+        session: String::new(),
+        turn: false,
+    }
+}
+
+/// Past fifty items the oldest go, but never a turn or a question.
+#[test]
+fn a_full_report_keeps_turns_and_questions_and_drops_the_oldest() {
+    let mut items: Vec<Running> = (0..60)
+        .map(|n| item(Kind::Command, &format!("c{n}"), true, Some(NOW - n * MIN)))
+        .collect();
+    items.push(item(Kind::Turn, "turn", true, Some(NOW - 600 * MIN)));
+    items.push(item(Kind::Question, "question", false, Some(NOW - 700 * MIN)));
+    items.push(item(Kind::Command, "unknown start", true, None));
+    let report = reported(&items);
+    let labels: Vec<&str> = report.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels.len(), MAX_REPORTED);
+    assert_eq!(&labels[..4], ["turn", "question", "unknown start", "c0"]);
+    assert_eq!(labels.last(), Some(&"c46"), "c47 to c59 are the oldest");
+}
+
+/// Gateway refuses a heartbeat whose label passes 200 characters, or whose counted item has a `why`.
+#[test]
+fn a_report_cuts_labels_on_a_character_and_says_why_only_when_not_counted() {
+    let long = "é".repeat(300);
+    let mut counted = item(Kind::Command, &long, true, Some(NOW));
+    counted.why = Some(Why::Limit);
+    let report = reported(&[counted, item(Kind::Command, "off", false, Some(NOW))]);
+    assert_eq!(report[0].label.chars().count(), MAX_LABEL_CHARS);
+    assert_eq!(report[0].why, None);
+    assert_eq!(report[1].why, Some(Why::Off));
+}
+
+/// Each kind goes out by a name in Gateway's list (`turn|question|command|preview|browser|mcp|subagent|agentRequest|
+/// sessionHold`).
+#[test]
+fn every_kind_goes_out_by_a_name_gateway_takes() {
+    const CONTRACT: [&str; 9] = [
+        "turn",
+        "question",
+        "command",
+        "preview",
+        "browser",
+        "mcp",
+        "subagent",
+        "agentRequest",
+        "sessionHold",
+    ];
+    // Exhaustive: a new kind fails to build here until it is added.
+    let named = |kind: Kind| match kind {
+        Kind::Turn
+        | Kind::Question
+        | Kind::Command
+        | Kind::Preview
+        | Kind::Browser
+        | Kind::Mcp
+        | Kind::Subagent
+        | Kind::AgentRequest
+        | Kind::SessionHold => serde_json::to_value(kind).expect("a kind").as_str().map(str::to_owned),
+    };
+    let all = [
+        Kind::Turn,
+        Kind::Question,
+        Kind::Command,
+        Kind::Preview,
+        Kind::Browser,
+        Kind::Mcp,
+        Kind::Subagent,
+        Kind::AgentRequest,
+        Kind::SessionHold,
+    ];
+    for kind in all {
+        let name = named(kind).expect("a name");
+        assert!(CONTRACT.contains(&name.as_str()), "{name}");
+    }
+}
+
 #[test]
 fn gateways_settings_take_defaults_and_move_into_range() {
     let answer = serde_json::json!({
