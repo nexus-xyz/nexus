@@ -14,7 +14,7 @@ license = "MIT"
 # Logos and maker marks shrunk once to device pixels (`logo.rs`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 smallvec = "1"
-# The error `open_window.rs` returns, as GPUI\'s own.
+# The error `open_window.rs` returns, as GPUI's own.
 anyhow = "=1.0.104"
 # Without `web-threads` (on by default), as in `apps/web`: `wasm_thread` needs nightly Rust.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
