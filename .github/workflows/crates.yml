@@ -102,17 +102,23 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings
       # The base's crates/nexus-protocol/protocol.json, for the breaking-change test in that crate (tests/checks.rs).
-      # A base without the file gets `{}`, which the test skips.
+      # A run without a base, or a base without the file, gets `{}`, which the test passes. A base that cannot be
+      # fetched fails the job: a check that did not run must not look green.
       - name: protocol.json on the base
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           out="$RUNNER_TEMP/protocol-base.json"
+          file=crates/nexus-protocol/protocol.json
           echo '{}' > "$out"
-          if [[ -n "$BASE" ]] && git fetch --quiet --depth=1 origin "$BASE"; then
-            git show "$BASE:crates/nexus-protocol/protocol.json" > "$out" 2>/dev/null || echo '{}' > "$out"
-          else
-            echo "::warning::Could not fetch $BASE: the protocol breaking-change check did not run."
+          if [[ -n "$BASE" ]]; then
+            git fetch --quiet --depth=1 origin "$BASE" || { sleep 10; git fetch --quiet --depth=1 origin "$BASE"; } || {
+              echo "::error::Could not fetch the base $BASE, so the protocol breaking-change check cannot run. Run the job again."
+              exit 1
+            }
+            if git cat-file -e "$BASE:$file" 2>/dev/null; then
+              git show "$BASE:$file" > "$out"
+            fi
           fi
           echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
       - name: cargo nextest
