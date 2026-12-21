@@ -55,7 +55,7 @@ python3 -m http.server -d apps/web/dist 8765   # open http://127.0.0.1:8765
 Served this way it has no nexus.inc session, so use "Look around with sample chats". To try it signed in, run
 nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and open `http://localhost:3000/app/gpui`.
 
-Tests (the SSE decoder and Gateway paths) run natively: `cargo test -p nexus-web-gpui`. CI (`.github/workflows/web.yml`)
+Tests (how a failed call reads) run natively: `cargo test -p nexus-web-gpui`. CI (`.github/workflows/web.yml`)
 lints the WebAssembly build, runs them and builds the bundle.
 
 ## Files
@@ -64,8 +64,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window. |
 | `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. |
-| `src/gateway.rs` | Gateway's chat API over the browser's `fetch`, and the nexus.inc session token. |
-| `src/sse.rs` | Reads a streamed answer (server-sent events). Same rules as `nexus-client`'s decoder. |
+| `src/gateway.rs` | The browser's `fetch` as `nexus-client-core`'s transport, and the nexus.inc session token. |
 | `src/theme.rs` | Desktop's palette and sizes, copied (see below). |
 | `src/preview.rs` | The sample chats. |
 | `web/` | `index.html`, `boot.js` and the static host's `vercel.json`, copied into `dist/`. |
@@ -75,10 +74,9 @@ lints the WebAssembly build, runs them and builds the bundle.
 Today this crate copies a little from Desktop instead of sharing it. Each item below moves code from "Desktop only"
 to "shared", and the copy here goes away.
 
-1. **`nexus-client` in the browser.** Desktop's Gateway client uses tokio and reqwest with native TLS, which do not
-   build for WebAssembly. Split it: the paths, request and response types, SSE decoding and errors in a portable core,
-   with the transport (reqwest natively, `fetch` in the browser) behind a trait. Then `gateway.rs` and `sse.rs` here
-   are deleted.
+1. **Done: the Gateway client is shared.** `crates/nexus-client-core` holds the paths, answer types, errors, the SSE
+   decoder and the chat calls, with the transport behind its `Http` trait. `nexus-client` implements it with reqwest
+   for Desktop and the CLI; `gateway.rs` here implements it with `fetch`. Only nexus.inc's session stays web-only.
 2. **`nexus-desktop-ui` without native crates.** The shared UI crate depends on `nexus-desktop-core`,
    `nexus-remote` and `nexus-workbench` for a few plain types (chat width, panel motion, title bar, machine status,
    workbench events). Move those types down into a small crate that builds everywhere, and `theme.rs` here is deleted.
