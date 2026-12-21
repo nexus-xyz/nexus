@@ -578,13 +578,16 @@ async fn upkeep(workbench: Workbench, tick: Duration) {
     workbench.end_lost_sessions().await;
     // A schedule's webhook listens from the start; its runs wait for the first tick.
     workbench.serve_triggers().await;
-    loop {
-        tokio::time::sleep(tick).await;
-        workbench.reap_idle();
-        workbench.continue_at_resets(nexus_workbench::now_ms()).await;
-        // Read the clock again: the resets can wait on Gateway for a while.
-        workbench.run_schedules(nexus_workbench::now_ms()).await;
-    }
+    let ticks = async {
+        loop {
+            tokio::time::sleep(tick).await;
+            workbench.reap_idle();
+            workbench.continue_at_resets(nexus_workbench::now_ms()).await;
+            // Read the clock again: the resets can wait on Gateway for a while.
+            workbench.run_schedules(nexus_workbench::now_ms()).await;
+        }
+    };
+    tokio::join!(ticks, workbench.delete_copies_until_shutdown());
 }
 
 /// The worktree sweep on this computer: after `sweep_first`, then every
