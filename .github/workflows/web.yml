@@ -78,4 +78,6 @@ jobs:
       - name: cargo test
         run: cargo test --locked -p nexus-web-gpui
       - name: Build the bundle
-        run: apps/web/scripts/build.sh
+        # install-action's cargo-binstall puts wasm-bindgen in ~/.cargo/bin. On runners whose cargo lives elsewhere
+        # (/usr/local/cargo), that folder is not on PATH.
+        run: PATH="$HOME/.cargo/bin:$PATH" apps/web/scripts/build.sh
