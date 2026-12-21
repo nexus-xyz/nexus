@@ -214,6 +214,9 @@ impl Workbench {
             .schedule(id)?
             .filter(|(scope, _)| self.in_scope(scope))
             .ok_or_else(|| "That schedule no longer exists.".to_string())?;
+        if schedule.moved.is_some() {
+            return Err("That schedule moved to a bot. It stays off here.".into());
+        }
         if Approved::of(&schedule) != *approved {
             return Err("The schedule changed after the card showed it, so it stays off. Ask again.".into());
         }

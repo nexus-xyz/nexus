@@ -688,6 +688,27 @@ fn a_schedule_that_moved_to_a_local_bot_is_not_deleted_here() {
     assert!(bench.enabled(&id).is_some(), "still listed");
 }
 
+/// A card shown before the schedule moved to a local bot does not turn it on here: its bot runs it now.
+#[test]
+fn a_stale_card_does_not_turn_on_a_schedule_that_moved_to_a_local_bot() {
+    let bench = bench();
+    let id = bench.schedule(Some("a"));
+    let mut schedule = bench.workbench.schedule_view_of(&id).expect("listed").schedule;
+    let approved = crate::schedules::approval::Approved::of(&schedule);
+    schedule.moved = Some(crate::schedules::to_bots::Moved {
+        bot_id: "bot_1".into(),
+        trigger_id: "tr_1".into(),
+        at: 0,
+    });
+    bench.workbench.store().save_schedule(SCOPE, &schedule).expect("moved");
+    let refused = bench
+        .workbench
+        .turn_on_from_card("a", &id, &approved)
+        .expect_err("refused");
+    assert!(refused.contains("moved to a bot"), "{refused}");
+    assert_eq!(bench.enabled(&id), Some(false));
+}
+
 #[test]
 fn schedule_open_names_the_schedule_on_the_schedules_page() {
     let open = |args: Value| match action("schedule.open").expect("open").runs {
