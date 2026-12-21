@@ -66,6 +66,8 @@ function fatal(title, detail) {
   panel.append(card);
   document.body.append(panel);
   document.querySelector("canvas")?.setAttribute("aria-hidden", "true");
+  // The app's text copy for screen readers (src/a11y.rs) would go on showing the stopped app's chats.
+  document.getElementById("nexus-a11y")?.remove();
   reload.focus();
 }
 
