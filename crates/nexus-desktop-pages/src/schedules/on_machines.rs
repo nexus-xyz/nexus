@@ -1,7 +1,7 @@
 //! The schedules kept on servers and cloud machines, for Settings › Scheduled sessions. Each machine's host keeps its
 //! own (`nexus_workbench::schedules`), and an agent there adds them turned off (`schedule_session`). This module reads
-//! them through the machine's relay (`wb_schedules`) and turns one on or off or deletes it there (`wb_schedule_save`,
-//! `wb_schedule_delete`), as [`Machines::call`] sends any workbench call.
+//! them through the machine's relay (`wb_schedules`) and turns one on (`wb_schedule_save`) or off
+//! (`wb_schedule_pause`), or deletes it there (`wb_schedule_delete`), as [`Machines::call`] sends any workbench call.
 //!
 //! The list reads only machines that are connected: `wb_schedules` does not wake a sleeping cloud machine
 //! (`nexus_remote::activity::NO_WAKE`). Turning a schedule on or off, or deleting it, is the person's action, and wakes it.
@@ -94,6 +94,11 @@ pub(crate) fn toggle(machines: Arc<Machines>, machine: String, id: String) -> Re
             .into_iter()
             .find(|view| view.schedule.id == id)
             .ok_or_else(|| "That schedule is gone.".to_string())?;
+        // Off only flips `enabled`, so it works whatever the project's state there.
+        if now.schedule.enabled {
+            return on_server::<ScheduleView>(&machines, &machine, "wb_schedule_pause", json!({ "scheduleId": id }))
+                .await;
+        }
         let args = json!({ "scheduleId": id, "schedule": super::toggled(&now.schedule) });
         on_server::<ScheduleView>(&machines, &machine, "wb_schedule_save", args).await
     })
@@ -105,24 +110,12 @@ pub(crate) fn delete(machines: Arc<Machines>, machine: String, id: String) -> Re
     Box::pin(async move { asked.await.map(|_| ()) })
 }
 
-/// The row's faint line: the project, when it runs, the agent, its state, the machine, and who added it.
-pub(crate) fn detail(on: &OnMachine, schedule: &Schedule) -> String {
-    let next = match (schedule.enabled, schedule.next_run_at) {
-        (false, _) => "Off".to_string(),
-        (true, Some(next)) => format!("Next: {}", super::at(next)),
-        (true, None) => "Runs when started".to_string(),
-    };
-    let by = if schedule.created_by.is_some() {
-        " · Added by an agent"
-    } else {
-        ""
-    };
+/// The row's faint line: the project, then what [`super::rows::detail`] says. `next` writes a next run's time.
+pub(crate) fn detail(on: &OnMachine, schedule: &Schedule, next: impl Fn(i64) -> String) -> String {
     format!(
-        "{} · {} · {} · {next} · On {}{by}",
+        "{} · {}",
         on.project(&schedule.project_id),
-        super::describe_when(&schedule.when),
-        nexus_workbench::driver::label(schedule.agent),
-        on.name,
+        super::rows::detail(schedule, next)
     )
 }
 

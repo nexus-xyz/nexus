@@ -266,6 +266,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_schedules",
     "wb_schedule_save",
     "wb_schedule_delete",
+    "wb_schedule_pause",
     "wb_schedule_run",
     "wb_schedule_webhook",
     "wb_setup_stop",
@@ -1223,6 +1224,10 @@ impl Api {
             "wb_schedule_delete" => {
                 let a: ScheduleArg = args_of(name, args)?;
                 json(self.schedule_delete(a.schedule_id).await)
+            }
+            "wb_schedule_pause" => {
+                let a: ScheduleArg = args_of(name, args)?;
+                json(self.schedule_pause(a.schedule_id).await)
             }
             "wb_schedule_run" => {
                 let a: ScheduleArg = args_of(name, args)?;
@@ -2344,6 +2349,17 @@ impl Api {
     pub async fn schedule_delete(&self, schedule_id: String) -> Result<()> {
         let wb = self.wb.clone();
         blocking(move || wb.delete_schedule(&schedule_id)).await
+    }
+
+    /// Turns the schedule off, whatever its project's state: only `enabled` changes, and never to on. Answers the
+    /// schedule as it is now.
+    pub async fn schedule_pause(&self, schedule_id: String) -> Result<ScheduleView> {
+        let wb = self.wb.clone();
+        blocking(move || {
+            wb.pause_schedule(&schedule_id)?;
+            wb.schedule_view_of(&schedule_id)
+        })
+        .await
     }
 
     /// Run now: the schedule's session starts at once, counted against its daily cap.

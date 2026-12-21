@@ -12,6 +12,7 @@
 //! the schedule says. A schedule starts at most `maxRunsPerDay` runs a local calendar day, whatever started them.
 
 pub mod agents;
+pub mod elsewhere;
 pub mod local_bots;
 pub mod to_bots;
 pub mod trigger;
@@ -315,6 +316,18 @@ impl Schedule {
         Ok(())
     }
 
+    /// Turns it off: it keeps everything else, and runs only when the person turns it on again.
+    pub fn pause(&mut self) {
+        self.enabled = false;
+        self.next_run_at = None;
+    }
+
+    /// An agent added it and it is still off: it runs only once the person turns it on. A schedule that moved to a
+    /// local bot is off here because its bot runs it.
+    pub fn waits_for_person(&self) -> bool {
+        self.created_by.is_some() && !self.enabled && self.moved.is_none()
+    }
+
     /// Remembers a run, newest first.
     pub fn record(&mut self, run: Run) {
         self.runs.insert(0, run);
@@ -451,6 +464,47 @@ impl Workbench {
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
         self.schedule_in_scope(id)?;
         self.store().delete_schedule(id)
+    }
+
+    /// Schedule `id` in the signed-in organization, as the app's window sees it.
+    pub fn schedule_view_of(&self, id: &str) -> Result<ScheduleView> {
+        Ok(self.schedule_view(self.schedule_in_scope(id)?))
+    }
+
+    /// Turns schedule `id` off, from what the store holds now (`wb_schedule_pause`, `schedule.pause`, Settings' Turn
+    /// off). Only `enabled` and the next run change: no full save, and no check of the project, so it works on a
+    /// closed or removed project too. It never turns a schedule on, and changes nothing when it is off already.
+    /// Answers the schedule as it was before.
+    pub fn pause_schedule(&self, id: &str) -> Result<Schedule> {
+        let store = self.store();
+        let (scope, before) = store
+            .schedule(id)?
+            .filter(|(scope, _)| self.in_scope(scope))
+            .ok_or_else(|| "That schedule no longer exists.".to_string())?;
+        if before.enabled {
+            let mut paused = before.clone();
+            paused.pause();
+            store.save_schedule(&scope, &paused)?;
+        }
+        Ok(before)
+    }
+
+    /// Puts back a schedule an undo kept, turned off: an undo never turns a schedule on. Its webhook's token went with
+    /// the delete, so its webhook stays off until the person adds a new one.
+    pub fn restore_schedule(&self, mut schedule: Schedule) -> Result<ScheduleView> {
+        let scope = self.config().scope;
+        let store = self.store();
+        if store.schedule(&schedule.id)?.is_some() {
+            return Err("That schedule is back already.".into());
+        }
+        if store.schedules(&scope)?.len() >= MAX_SCHEDULES {
+            return Err(format!("Nexus keeps at most {MAX_SCHEDULES} schedules."));
+        }
+        schedule.pause();
+        schedule.webhook = false;
+        store.save_schedule(&scope, &schedule)?;
+        drop(store);
+        Ok(self.schedule_view(schedule))
     }
 
     /// Turns the schedule's webhook on with a new token (which replaces any earlier one), or off. On: its address

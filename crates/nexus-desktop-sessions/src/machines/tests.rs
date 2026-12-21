@@ -50,7 +50,7 @@ pub struct Host {
     pub memory: Vec<(Value, usize)>,
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
-    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
+    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save`, `wb_schedule_pause` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
     events: Vec<Value>,
     events_reads: Vec<(String, i64)>,
@@ -383,6 +383,16 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             if saved["enabled"] == false {
                 saved["nextRunAt"] = Value::Null;
             }
+            Ok(saved.clone())
+        }
+        "wb_schedule_pause" => {
+            let saved = host
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule["id"] == args["scheduleId"])
+                .ok_or("That schedule no longer exists.")?;
+            saved["enabled"] = json!(false);
+            saved["nextRunAt"] = Value::Null;
             Ok(saved.clone())
         }
         "wb_schedule_delete" => {

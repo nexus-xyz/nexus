@@ -111,8 +111,8 @@ pub fn trigger_body(schedule: &Schedule, timezone: &str) -> Value {
     body
 }
 
-/// This computer's time zone, as an IANA name; UTC when it can't be read.
-fn local_timezone() -> String {
+/// This computer's time zone, as an IANA name; UTC when it can't be read. Settings › Schedules names it beside a time.
+pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into())
 }
 
