@@ -17,6 +17,8 @@ pub struct Pending {
     pub images: std::sync::Arc<Vec<nexus_desktop_sessions::code_media::ToolImage>>,
     /// Why the session could not be made; the view offers Try again and Edit.
     pub failed: Option<SharedString>,
+    /// The failure's Details are open: its raw words show under its sentence (`rows::start_failed`).
+    pub details: bool,
     /// Set when the session implements another one's plan: once it is made, the planning session is told to stop.
     pub moved_from: Option<MovedFrom>,
     /// A cloud session (the app's `cloud_view.rs`): its machine comes up first, under the message.

@@ -8,6 +8,24 @@ pub const PREVIEW_LINES: usize = 4;
 /// The most lines a written file or an input shows ([`clip`]).
 const MAX_LINES: usize = 400;
 
+const ACP_TITLE_PREFIX: &str = "acp::title::";
+
+/// Keep an ACP title from being interpreted as a known tool name in the transcript.
+pub(crate) fn acp_title_name(title: &str) -> String {
+    use crate::work_folds::{Kind, kind};
+
+    if kind(title) != Kind::Other || title.starts_with(ACP_TITLE_PREFIX) {
+        format!("{ACP_TITLE_PREFIX}{title}")
+    } else {
+        title.to_string()
+    }
+}
+
+/// The label for a tool name stored in the transcript.
+pub fn display_name(name: &str) -> &str {
+    name.strip_prefix(ACP_TITLE_PREFIX).unwrap_or(name)
+}
+
 /// An opened call's output, cut (`previewOutput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputPreview {

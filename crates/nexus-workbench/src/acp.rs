@@ -257,6 +257,11 @@ struct Asking {
     call: Option<String>,
 }
 
+/// A path from a location or diff, with blank values treated as absent.
+fn usable_file_path(location: &Value) -> Option<&str> {
+    field(location, "path").filter(|path| !path.trim().is_empty())
+}
+
 /// A tool call as its updates describe it so far.
 #[derive(Default)]
 struct Call {
@@ -1425,15 +1430,10 @@ impl Driver {
             .content
             .iter()
             .find(|entry| entry.get("type").and_then(Value::as_str) == Some("diff"));
-        let path = diff
-            .and_then(|diff| diff.get("path"))
-            .and_then(Value::as_str)
-            .map(String::from)
-            .or_else(|| call.path.clone())
-            .unwrap_or_default();
-        match call.kind.as_str() {
-            "read" => ("Read".into(), json!({ "file_path": path })),
-            "edit" => {
+        let path = diff.and_then(usable_file_path).or(call.path.as_deref());
+        match (call.kind.as_str(), path) {
+            ("read", Some(path)) => ("Read".into(), json!({ "file_path": path })),
+            ("edit", Some(path)) => {
                 let (old, new) = match &profile.tool_presentation {
                     Some(presentation) => (presentation.edit_text)(diff),
                     None => (
@@ -1451,6 +1451,11 @@ impl Driver {
                         json!({ "file_path": path, "content": new.unwrap_or("") }),
                     ),
                 }
+            }
+            (kind @ ("read" | "edit"), None) => {
+                let title = call.title.trim();
+                let name = if title.is_empty() { kind } else { title };
+                (crate::tool_rows::acp_title_name(name), call.raw_input.clone())
             }
             _ => {
                 let name = [&call.name, &call.title]
@@ -1550,8 +1555,12 @@ impl Driver {
         {
             call.status = status;
         }
-        if let Some(path) = update.pointer("/locations/0/path").and_then(Value::as_str) {
-            call.path = Some(path.to_string());
+        if let Some(locations) = update["locations"].as_array() {
+            if let Some(path) = locations.iter().find_map(usable_file_path) {
+                call.path = Some(path.to_string());
+            } else if locations.first().and_then(|location| field(location, "path")).is_some() {
+                call.path = None;
+            }
         }
         if let Some(input) = update.get("rawInput") {
             call.raw_input = input.clone();
