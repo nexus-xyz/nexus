@@ -408,6 +408,8 @@ fn main() {
         // Sign-out revokes this computer's notification device and withdraws its Remote control yes first, while the
         // token still works.
         gateway::set_before_sign_out(|url, client| Box::pin(windows::sign_out::before(url, client)));
+        // Once sign-out dropped the token, before any sign-in can come: the project memory cleanup is pending (#2083).
+        gateway::set_signed_out(services::project_memory::linked::mark_sign_out);
         // The OS will-sleep notice: the device link says goodbye to its phones.
         services::will_sleep::start();
         // Whether the person is at this computer, so Gateway holds their phone pushes (`services/phone_presence.rs`).

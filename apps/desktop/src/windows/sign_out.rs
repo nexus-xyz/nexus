@@ -21,9 +21,6 @@ pub(crate) fn runner(engine: Engine) {
 
 /// Runs before each sign-out.
 pub(crate) async fn before(gateway: &str, client: &Client) {
-    // First, under Gateway's credential lock: a sign-in that comes before the app handles the sign-out still finds
-    // the project memory cleanup pending (#2083).
-    crate::services::project_memory::linked::mark_sign_out();
     crate::path_notices::sign_out(gateway, client).await;
     let engine = RUNNER.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if let Some(engine) = engine {

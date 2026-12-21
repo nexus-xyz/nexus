@@ -39,8 +39,9 @@ pub fn sign_out(root: PathBuf) {
     retry(root);
 }
 
-/// A sign-out is under way: mark it now, under the cache gate with a new epoch, before the credential goes. A sign-in
-/// that comes before the app handles the sign-out then finds the cleanup pending, and no cache opens until it ran.
+/// A sign-out dropped the token: mark it now, under the cache gate with a new epoch, before any sign-in can come. A
+/// sign-in that comes before the app handles the sign-out then finds the cleanup pending, and no cache opens until it
+/// ran.
 pub fn mark_sign_out(root: PathBuf) {
     gate::advance(&root, |_| {
         if let Err(error) = mark(&root) {
@@ -50,8 +51,9 @@ pub fn mark_sign_out(root: PathBuf) {
     });
 }
 
-/// Whether a sign-out's cleanup is unfinished under `root`.
-pub fn sign_out_pending(root: &Path) -> bool {
+/// Whether a sign-out's cleanup is unfinished under `root`, for a test.
+#[cfg(test)]
+pub(super) fn sign_out_pending(root: &Path) -> bool {
     pending(root)
 }
 

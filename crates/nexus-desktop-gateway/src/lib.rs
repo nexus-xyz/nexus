@@ -65,6 +65,17 @@ async fn before_sign_out(gateway: &str, client: &Client) {
     }
 }
 
+/// Runs once a sign-out dropped the token, still under the credential lock and before `SignedOut` goes out: the app
+/// marks its project memory cleanup pending there. No sign-in comes before it, and nothing of the old one runs after.
+static SIGNED_OUT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets what runs once each sign-out dropped the token. Later calls are ignored.
+pub fn set_signed_out(hook: fn()) {
+    if SIGNED_OUT.set(hook).is_err() {
+        log::warn!("gateway: the signed-out hook was already set");
+    }
+}
+
 use crate::model::{AUTO, Message, ModelChoice, PageBlock, SessionSummary, text, title_from};
 use nexus_desktop_services::dictation::{self, Dictation, DictationEvent, Problem, Socket};
 
@@ -2116,10 +2127,20 @@ impl Gateway {
             gateway.cancel_all_device_sign_in();
             let client = gateway.client();
             crate::before_sign_out(&gateway.inner.url, &client).await;
-            crate::keychain::forget_token(&gateway.inner.url);
-            gateway.set_token(None);
-            gateway.send_all(|| Event::SignedOut);
+            let url = gateway.inner.url.clone();
+            gateway.drop_credential(|| crate::keychain::forget_token(&url));
         });
+    }
+
+    /// The end of a sign-out, under the credential lock: the saved token goes (`forget`), then the active one, then
+    /// the signed-out hook runs, then every window learns.
+    fn drop_credential(&self, forget: impl FnOnce()) {
+        forget();
+        self.set_token(None);
+        if let Some(hook) = SIGNED_OUT.get() {
+            hook();
+        }
+        self.send_all(|| Event::SignedOut);
     }
 
     /// The 50 most recent chat sessions, archived ones left out.
@@ -2712,6 +2733,41 @@ async fn switch_org_token(client: &Client, id: String) -> Option<Result<String, 
 
 #[cfg(test)]
 mod tests {
+    /// The gateway the signed-out hook test watches, and whether its token was gone when the hook ran.
+    static WATCHED: std::sync::Mutex<Option<super::Gateway>> = std::sync::Mutex::new(None);
+    static TOKEN_GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn record_signed_out() {
+        let gateway = WATCHED.lock().unwrap().clone().expect("watched gateway");
+        TOKEN_GONE.store(
+            gateway.client().options().api_key.is_none(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// #2083 item 2: a sign-out runs the signed-out hook once the token is gone, before any window hears of it.
+    #[test]
+    fn a_sign_out_runs_its_hook_after_the_token_goes_and_before_signed_out() {
+        nexus_client::install_tls();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (gateway, mut events) = super::Gateway::at(runtime.handle().clone(), "http://127.0.0.1:9");
+        gateway.restore_with(|| Some("nxc_saved".into()));
+        assert!(matches!(events.try_recv(), Ok(super::Event::SignedIn)));
+        *WATCHED.lock().unwrap() = Some(gateway.clone());
+        super::set_signed_out(record_signed_out);
+        let mut forgot = false;
+        gateway.drop_credential(|| forgot = true);
+        assert!(forgot, "the saved token goes first");
+        assert!(
+            TOKEN_GONE.load(std::sync::atomic::Ordering::SeqCst),
+            "the hook ran with the token gone"
+        );
+        assert!(matches!(events.try_recv(), Ok(super::Event::SignedOut)));
+    }
+
     use super::{Account, clean_suggestion};
     use serde_json::json;
 
