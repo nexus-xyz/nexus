@@ -4,7 +4,8 @@
 //!   (`install.sh`) still points at the same path. The old folder is removed at the next launch.
 //! - Windows: the NSIS installer. It runs silently with `/UPDATE` after this app quits, then starts the app again. The
 //!   thin installer first checks the installed CEF (`/CHECKCEF`) while this app runs, then keeps it (`/KEEPCEF`).
-//! - macOS: mount the verified `.dmg`, stage and validate its app bundle, then replace this bundle and relaunch it.
+//! - macOS: mount the verified `.dmg`, stage and validate its app bundle, then replace this bundle and relaunch it. A
+//!   thin image's app gets this bundle's CEF framework before the check.
 // Moved from the app, which allows `std::process::Command::new`. `nexus_workbench::process::command` would hide a
 // console window on Windows: a change of its own, not part of the move.
 #![allow(clippy::disallowed_methods)]
@@ -62,9 +63,9 @@ pub fn packaged(exe: &Path) -> bool {
 }
 
 /// Whether this platform installs a thin package (one without CEF) by reusing this copy's CEF: Linux grafts this
-/// folder's CEF files into the unpacked package (`cef::graft`), and the thin Windows installer keeps the installed
-/// ones (`thin_installer`). macOS turns it on in its install path.
-const REUSES_CEF: bool = cfg!(any(target_os = "linux", windows));
+/// folder's CEF files into the unpacked package (`cef::graft`), the thin Windows installer keeps the installed ones
+/// (`thin_installer`), and macOS copies this bundle's CEF framework into the staged app (`macos::graft`).
+const REUSES_CEF: bool = cfg!(any(target_os = "linux", windows, target_os = "macos"));
 
 /// The thin Windows installer's exit code when the installed CEF is not the one it needs (`CEF_MISMATCH` in
 /// packaging/windows/installer.nsi).
@@ -76,7 +77,12 @@ pub fn installed_cef(exe: &Path) -> Option<String> {
     if !REUSES_CEF {
         return None;
     }
-    match Files::read(exe.parent()?) {
+    // Beside the binary, but in the bundle's `Contents/Resources` on macOS.
+    #[cfg(target_os = "macos")]
+    let files = macos::installed_cef(exe);
+    #[cfg(not(target_os = "macos"))]
+    let files = Files::read(exe.parent()?);
+    match files {
         Ok(files) => files.map(|files| files.id().to_string()),
         Err(error) => {
             eprintln!("nexus-updates: no thin updates: {error}");
@@ -115,7 +121,7 @@ pub fn install(exe: &Path, bytes: &[u8], version: &str, thin: bool) -> Result<Re
     } else if cfg!(target_os = "macos") {
         #[cfg(target_os = "macos")]
         {
-            macos::install(exe, bytes, version)
+            macos::install(exe, bytes, version, thin)
         }
         #[cfg(not(target_os = "macos"))]
         unreachable!();
