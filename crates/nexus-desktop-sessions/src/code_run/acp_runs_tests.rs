@@ -45,6 +45,27 @@ impl SessionFixture {
         }
     }
 
+    fn outside(&self, enabled: bool, keep_running: bool) -> GpuiOutside {
+        let machine = Arc::new(GpuiMachine {
+            host: self.bound.host.clone(),
+            home: self.bound.dir.path().into(),
+        });
+        let api = Engine::here(Arc::new(Api::new(self.runner.wb.clone(), machine)));
+        GpuiOutside {
+            sessions: super::super::LocalSessions::new(
+                api.clone(),
+                enabled.then(|| self.runner.clone()),
+                Arc::new(move || keep_running),
+            ),
+            api,
+            runtime: self.runner.runtime.clone(),
+            org: Arc::new(String::new),
+            client: Arc::new(|| None),
+            local_plans: Default::default(),
+            changed: Arc::new(|| {}),
+        }
+    }
+
     pub(in crate::code_run) async fn approve(&self, peer: &'static str, needs_env: bool) -> ProfileId {
         self.change_profiles(move |owner, profiles| {
             let id = ProfileId::generate();
@@ -353,18 +374,7 @@ async fn the_custom_peer_receives_the_id_that_outside_access_refuses() {
         .await;
     assert_eq!(sent, id);
 
-    let machine = Arc::new(GpuiMachine {
-        host: fixture.bound.host.clone(),
-        home: fixture.bound.dir.path().into(),
-    });
-    let outside = GpuiOutside {
-        api: Engine::here(Arc::new(Api::new(fixture.runner.wb.clone(), machine))),
-        runtime: fixture.runner.runtime.clone(),
-        org: Arc::new(String::new),
-        client: Arc::new(|| None),
-        local_plans: Default::default(),
-        changed: Arc::new(|| {}),
-    };
+    let outside = fixture.outside(true, false);
     let outside = nexus_task::spawn_blocking(move || {
         assert!(outside.is_session(&sent));
         assert!(!outside.is_session(&Uuid::now_v7().to_string()));
@@ -380,3 +390,6 @@ async fn the_custom_peer_receives_the_id_that_outside_access_refuses() {
         .await
         .expect("the app still recognizes its session across account changes");
 }
+
+#[path = "outside_acp_tests.rs"]
+mod outside_acp;

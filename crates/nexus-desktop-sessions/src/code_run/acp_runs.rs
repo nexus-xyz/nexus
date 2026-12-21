@@ -8,7 +8,7 @@ use std::{
 
 use nexus_workbench::{
     Workbench,
-    acp_profile::{ProfileId, Profiles},
+    acp_profile::{LocalScope, ProfileId, Profiles},
     api::StartAuthority,
     event::WbEvent,
     local_acp::{History, LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, launch_configured},
@@ -47,41 +47,67 @@ pub struct AcpRunner {
 
 impl CodeRunner {
     pub fn acp_runner(&self) -> Option<AcpRunner> {
-        Some(AcpRunner {
-            adapter: self.host.acp_proposals.as_ref()?.clone(),
-            wb: self.api.workbench().clone(),
-            runtime: self.runtime.clone(),
-        })
+        AcpRunner::for_host(&self.host, &self.api, &self.runtime)
     }
 }
 
+impl super::GpuiHost {
+    pub(super) fn approved_acp_profiles(&self) -> Result<serde_json::Value, String> {
+        let adapter = self
+            .acp_proposals
+            .as_ref()
+            .ok_or(nexus_workbench::local_acp::LOCAL_ONLY)?;
+        let entries = adapter.with_profile_read(profile_status)?;
+        Ok(serde_json::json!({"profiles": entries.into_iter().map(|entry| {
+            serde_json::json!({
+                "id": entry.id.to_string(), "name": entry.name,
+                "launchable": entry.launchable(), "reason": entry.reason,
+            })
+        }).collect::<Vec<_>>() }))
+    }
+}
+
+fn profile_status(owner: LocalScope, profiles: &mut Profiles) -> Vec<AcpProfileStatus> {
+    let entries: Vec<_> = profiles
+        .approved_profiles(owner)
+        .map(|(id, profile)| (id, profile.name().to_owned(), !profile.environment_names().is_empty()))
+        .collect();
+    entries
+        .into_iter()
+        .map(|(id, name, needs_env)| {
+            let reason = if needs_env {
+                Some(ENV_UNAVAILABLE)
+            } else if !launch_configured() {
+                Some(UNAVAILABLE)
+            } else if profiles.resolve(id, owner).is_none() {
+                Some("Review and approve this profile before launching it.")
+            } else {
+                None
+            };
+            AcpProfileStatus { id, name, reason }
+        })
+        .collect()
+}
+
 impl AcpRunner {
+    pub(super) fn for_host(
+        host: &super::GpuiHost,
+        api: &nexus_remote::engine::Engine,
+        runtime: &Handle,
+    ) -> Option<Self> {
+        Some(Self {
+            adapter: host.acp_proposals.as_ref()?.clone(),
+            wb: api.workbench().clone(),
+            runtime: runtime.clone(),
+        })
+    }
+
     pub async fn profiles(&self) -> Result<Vec<AcpProfileStatus>, String> {
         self.adapter
             .use_profiles(
                 &self.runtime,
                 |_, _| BTreeMap::new(),
-                |_, _, owner, profiles| {
-                    let entries: Vec<_> = profiles
-                        .approved_profiles(owner)
-                        .map(|(id, profile)| (id, profile.name().to_owned(), !profile.environment_names().is_empty()))
-                        .collect();
-                    Ok(entries
-                        .into_iter()
-                        .map(|(id, name, needs_env)| {
-                            let reason = if needs_env {
-                                Some(ENV_UNAVAILABLE)
-                            } else if !launch_configured() {
-                                Some(UNAVAILABLE)
-                            } else if profiles.resolve(id, owner).is_none() {
-                                Some("Review and approve this profile before launching it.")
-                            } else {
-                                None
-                            };
-                            AcpProfileStatus { id, name, reason }
-                        })
-                        .collect())
-                },
+                |_, _, owner, profiles| Ok(profile_status(owner, profiles)),
             )
             .await
     }
@@ -237,6 +263,16 @@ impl AcpRunner {
                     runner.runtime.block_on(process.stop())?;
                 }
                 Ok(())
+            })
+            .await
+    }
+
+    pub(super) async fn pending_approvals(&self, id: String) -> Result<Vec<String>, String> {
+        self.adapter
+            .run_operation(&self.runtime, move |adapter, epoch, _| {
+                adapter.with_runs(epoch, |runs| {
+                    Ok(runs.get(&id).map(LocalProcess::pending_approvals).unwrap_or_default())
+                })
             })
             .await
     }
