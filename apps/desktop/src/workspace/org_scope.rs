@@ -732,7 +732,8 @@ impl Workspace {
     }
 
     /// Send the window's `changed` links to the store through `runner`. Links found before the runner held the store
-    /// (the window was read-only then) are written once it does: the next call with a runner sends them, once.
+    /// (the window was read-only then), or that the store didn't take, are written again: the next call with a runner
+    /// sends them, once. They stay pending until the store answers that it took them.
     pub(super) fn send_links(
         &mut self,
         changed: Option<(String, Vec<crate::models::project_store::AutoLink>)>,
@@ -754,8 +755,20 @@ impl Workspace {
         let (Some((scope, links)), Some(runner)) = (changed, runner) else {
             return;
         };
-        let rows = link_rows(links, &self.groups.groups, crate::code::now_ms());
-        runner.set_project_links(scope, rows);
+        let rows = link_rows(links.clone(), &self.groups.groups, crate::code::now_ms());
+        let answer = runner.set_project_links(scope.clone(), rows);
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(())) = answer.await {
+                return;
+            }
+            log::warn!("project links: the store didn't take them; the next chance writes them again");
+            let _ = this.update(cx, |this, cx| {
+                this.org_scope
+                    .projects_mode
+                    .update(cx, |mode, _| mode.mark_unwritten_if_sent(&scope, &links));
+            });
+        })
+        .detach();
     }
 
     /// How the project cloud parts are drawn (`projects_mode.rs`); `None` with no account in Local mode.
@@ -914,12 +927,21 @@ fn link_rows(
 
 /// Where the window's links go: the runner, which writes them to the store (`project_links`).
 pub(super) trait LinkSink {
-    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>);
+    /// Write `rows` for `scope`. The answer says whether the store took them; a dropped answer is a failure.
+    fn set_project_links(
+        &self,
+        scope: String,
+        rows: Vec<nexus_workbench::project_links::ProjectLink>,
+    ) -> futures::channel::oneshot::Receiver<Result<(), String>>;
 }
 
 impl LinkSink for crate::code_run::CodeRunner {
-    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>) {
-        crate::code_run::CodeRunner::set_project_links(self, scope, rows);
+    fn set_project_links(
+        &self,
+        scope: String,
+        rows: Vec<nexus_workbench::project_links::ProjectLink>,
+    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows)
     }
 }
 

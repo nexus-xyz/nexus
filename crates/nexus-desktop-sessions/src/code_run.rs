@@ -1994,11 +1994,24 @@ impl CodeRunner {
     }
 
     /// Replace `gateway`'s automatic links to its projects (`project_store.rs` makes them by git remote).
-    pub fn set_project_links(&self, gateway: String, links: Vec<nexus_workbench::project_links::ProjectLink>) {
+    /// Write the window's links for `gateway`. The answer says whether the store took them: a window keeps them to send
+    /// again until it does.
+    pub fn set_project_links(
+        &self,
+        gateway: String,
+        links: Vec<nexus_workbench::project_links::ProjectLink>,
+    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+        let (done, answer) = futures::channel::oneshot::channel();
         self.run(move |api| async move {
-            api.project_links_set(gateway, links).await?;
+            let written = api
+                .project_links_set(gateway, links)
+                .await
+                .map_err(|error| error.to_string());
+            let _ = done.send(written.clone());
+            written?;
             Ok(None)
         });
+        answer
     }
 
     /// Make a session and send its first message, for draft view `draft`: its answer names that view.

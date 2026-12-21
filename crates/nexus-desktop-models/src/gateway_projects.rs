@@ -379,11 +379,67 @@ impl ProjectsMode {
         self.store.unwritten = self.store.sent.is_some();
     }
 
-    /// The last links returned, once, when they were never written ([`Self::mark_unwritten`]).
+    /// The store didn't take `links` for `scope`. When they are still the last links returned, the next
+    /// [`Self::take_unwritten`] gives them again; newer ones replace them anyway.
+    pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
+        if self
+            .store
+            .sent
+            .as_ref()
+            .is_some_and(|(sent, last)| sent == scope && last == links)
+        {
+            self.store.unwritten = true;
+        }
+    }
+
+    /// The last links returned, once, when they were never written ([`Self::mark_unwritten`]). None once the window
+    /// left Gateway mode or that account: links pending then are dropped.
     pub fn take_unwritten(&mut self) -> Option<(String, Vec<AutoLink>)> {
         if !std::mem::take(&mut self.store.unwritten) {
             return None;
         }
-        self.store.sent.clone()
+        let (scope, links) = self.store.sent.clone()?;
+        if !self.mode().gateway() || self.scope.as_deref() != Some(scope.as_str()) {
+            return None;
+        }
+        Some((scope, links))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects_mode::Mode;
+
+    /// Links the store didn't take are given again, once, while they are the last ones, in Gateway mode, for the
+    /// same account. Otherwise they are dropped.
+    #[test]
+    fn links_the_store_did_not_take_wait_until_gateway_mode_or_the_account_ends() {
+        let links = vec![AutoLink {
+            gateway_project_id: "web".into(),
+            repo_key: "github.com/acme/web".into(),
+            local_project_id: "l-web".into(),
+            manual: true,
+        }];
+        let mut mode = ProjectsMode {
+            scope: Some("s".into()),
+            mode: Mode::Gateway,
+            ..Default::default()
+        };
+        mode.store.sent = Some(("s".into(), links.clone()));
+        mode.mark_unwritten_if_sent("s", &links);
+        assert_eq!(mode.take_unwritten(), Some(("s".into(), links.clone())));
+        assert_eq!(mode.take_unwritten(), None, "once");
+        // A failed write of links since replaced: the newer ones went anyway.
+        mode.mark_unwritten_if_sent("s", &[]);
+        assert_eq!(mode.take_unwritten(), None);
+        // Gateway mode ended, or another account: dropped.
+        mode.mark_unwritten_if_sent("s", &links);
+        mode.mode = Mode::Local;
+        assert_eq!(mode.take_unwritten(), None);
+        mode.mode = Mode::Gateway;
+        mode.mark_unwritten_if_sent("s", &links);
+        mode.scope = Some("t".into());
+        assert_eq!(mode.take_unwritten(), None);
     }
 }

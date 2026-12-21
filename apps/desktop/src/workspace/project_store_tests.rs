@@ -651,15 +651,60 @@ fn links_found_before_the_runner_are_written_once_it_holds_the_store(cx: &mut Te
     });
 }
 
-/// The runner's side of the window's links, for a test.
+/// A write the store didn't take is sent again at the next chance; one it took is not.
+#[gpui_kit::test]
+fn links_the_store_did_not_take_are_written_again(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("refused", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("refused", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    let sink = std::rc::Rc::new(Sink::default());
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        workspace.groups.groups.set_gateway_link("l-mine", "web");
+        workspace.link_project_folders(cx);
+        workspace.send_links(None, Some(sink.clone()), cx);
+    });
+    assert_eq!(sink.writes.borrow().len(), 1);
+    sink.answer(Err("database is locked".into()));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.send_links(None, Some(sink.clone()), cx)
+    });
+    assert_eq!(sink.writes.borrow().len(), 2, "sent again");
+    sink.answer(Ok(()));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.send_links(None, Some(sink.clone()), cx)
+    });
+    assert_eq!(sink.writes.borrow().len(), 2, "taken: nothing to send");
+}
+
+/// The runner's side of the window's links, for a test. Each write's answer waits for [`Sink::answer`].
 #[derive(Default)]
 struct Sink {
     writes: std::cell::RefCell<Vec<(String, Vec<nexus_workbench::project_links::ProjectLink>)>>,
+    answers: std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Result<(), String>>>>,
+}
+
+impl Sink {
+    /// Answer the oldest write still waiting.
+    fn answer(&self, result: Result<(), String>) {
+        let waiting = self.answers.borrow_mut().remove(0);
+        let _ = waiting.send(result);
+    }
 }
 
 impl super::LinkSink for Sink {
-    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>) {
+    fn set_project_links(
+        &self,
+        scope: String,
+        rows: Vec<nexus_workbench::project_links::ProjectLink>,
+    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         self.writes.borrow_mut().push((scope, rows));
+        let (done, answer) = futures::channel::oneshot::channel();
+        self.answers.borrow_mut().push(done);
+        answer
     }
 }
 
