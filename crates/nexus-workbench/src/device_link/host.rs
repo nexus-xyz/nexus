@@ -135,7 +135,7 @@ pub(super) fn ended(before: Option<&State>, after: Result<&State, Absent>) -> Op
 }
 
 /// Whether the direct listener runs: the computer takes phones now, and the person turned on the same-network path.
-fn listens(state: Option<&State>, same_network: bool) -> bool {
+pub(super) fn listens(state: Option<&State>, same_network: bool) -> bool {
     same_network && state.is_some_and(|state| state.enabled)
 }
 
