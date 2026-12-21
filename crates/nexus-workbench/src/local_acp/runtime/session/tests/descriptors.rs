@@ -8,7 +8,27 @@ use super::*;
 pub async fn custom_peer_inherits_only_standard_descriptors() {
     let mut fixture = Fixture::new();
     fixture.values.insert("ACP_REPORT_FDS".into(), "1".into());
-    fixture.approve(false);
+    let path = std::env::var("PATH").expect("read the test runner PATH");
+    let interpreter = process::command("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .expect("locate the test runner Python");
+    assert!(interpreter.status.success(), "{interpreter:?}");
+    let interpreter = Path::new(
+        std::str::from_utf8(&interpreter.stdout)
+            .expect("UTF-8 Python path")
+            .trim(),
+    )
+    .canonicalize()
+    .expect("resolve the test runner Python");
+    let wrapper = fixture.dir.path().join("descriptor-peer");
+    process::write_fake_script(&wrapper, "#!/bin/sh\nexec \"$@\"\n");
+    let script = peer_path(false);
+    let args = [
+        interpreter.to_str().expect("UTF-8 Python path"),
+        script.to_str().expect("UTF-8 peer script path"),
+    ];
+    fixture.approve_command(&wrapper, &args, None);
     let wb = fixture.workbench();
 
     let control_trace = fixture.dir.path().join("unprotected.jsonl");
@@ -19,11 +39,11 @@ pub async fn custom_peer_inherits_only_standard_descriptors() {
 
     // Run the same peer without the ACP launcher to prove Python sees the sentinel.
     let control = process::Spawn {
-        program: peer_path(false),
-        args: Vec::new(),
+        program: wrapper,
+        args: args.into_iter().map(Into::into).collect(),
         cwd: fixture.dir.path().into(),
         env: [
-            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("PATH".into(), path),
             (
                 "ACP_TRACE".into(),
                 control_trace.to_str().expect("UTF-8 trace path").into(),
