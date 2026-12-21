@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::buttons::focusable;
-use gpui_kit::component::tooltip::Tooltip;
+use crate::ui::tooltip::{self, Tip as _};
 
 pub(super) fn canvas_color(p: Palette) -> Hsla {
     if p.dark { p.background } else { p.raised }
@@ -30,7 +30,10 @@ pub(super) fn tool(
 ) -> Stateful<Div> {
     let hint = hint.into();
     focusable(h_flex().id(id.into()), p)
-        .aria_label(hint.clone())
+        .map(|button| match icon {
+            Lucide::X => button.aria_label(hint),
+            _ => button.tip_icon(hint),
+        })
         .size(px(crate::ui::buttons::CONTROL_HEIGHT))
         .flex_none()
         .justify_center()
@@ -39,7 +42,6 @@ pub(super) fn tool(
         .text_color(p.icon)
         .hover(move |style| style.bg(p.hover).text_color(p.strong))
         .active(move |style| style.bg(p.selected))
-        .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
         .child(glyph(icon, p.icon).size(px(15.)))
 }
 
@@ -132,5 +134,9 @@ pub(super) fn nav_row(id: impl Into<SharedString>, text: impl Into<SharedString>
 }
 
 pub(super) fn nav_label(text: impl Into<SharedString>) -> Div {
-    div().flex_1().min_w_0().truncate().child(text.into())
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(tooltip::truncated("board-nav-label", text))
 }

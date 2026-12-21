@@ -143,7 +143,6 @@ impl Channels {
                     action("copy-email", email.clone(), p)
                         .truncate()
                         .aria_label("Copy email address")
-                        .tooltip(|w, cx| Tooltip::new("Copy email address").build(w, cx))
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))),
                 );
         }

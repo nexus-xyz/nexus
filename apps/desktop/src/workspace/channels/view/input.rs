@@ -327,7 +327,6 @@ impl Channels {
                 .bg(p.primary)
                 .when(enabled, |b| b.cursor_pointer().hover(|s| s.opacity(0.85)))
                 .when(!enabled, |s| s.cursor_default())
-                .tooltip(move |w, cx| Tooltip::new(send).build(w, cx))
                 .child(
                     glyph(
                         if editing { Lucide::Check } else { Lucide::ArrowRight },

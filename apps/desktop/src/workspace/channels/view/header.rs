@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::tooltip::Tip as _;
 
 impl Channels {
     fn recent_people(&self, p: Palette) -> Div {
@@ -26,8 +27,7 @@ impl Channels {
                     .rounded(px(tokens::ROW_RADIUS))
                     .px(px(6.))
                     .py(px(3.))
-                    .aria_label(format!("{count} recent contributors"))
-                    .tooltip(move |w, cx| Tooltip::new(format!("Recent contributors · {names}")).build(w, cx))
+                    .tip_status(format!("{count} recent contributors · {names}"))
                     .child(stack(people.into_iter(), 20., p))
                     .child(label(count.to_string(), p).font_family(tokens::CODE_FONT)),
             )
@@ -204,6 +204,8 @@ impl Channels {
     }
 
     fn nexus_button(&self, width: f32, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
+        let show_label = width >= 345.;
+        let name = "Ask Nexus privately";
         crate::ui::buttons::focusable(h_flex().id("board-nexus"), p)
             .flex_none()
             .h(px(30.))
@@ -214,11 +216,16 @@ impl Channels {
             .border_color(p.control_ring(false))
             .cursor_pointer()
             .hover(move |r| r.bg(p.hover))
-            .aria_label("Ask Nexus privately")
             .debug_selector(|| "board-nexus".into())
-            .tooltip(|w, cx| Tooltip::new("Ask Nexus privately").build(w, cx))
+            .map(|button| {
+                if show_label {
+                    button.aria_label(name)
+                } else {
+                    button.tip_icon(name)
+                }
+            })
             .child(crate::motion::breathing_mark("board-nexus-mark", 14., p.strong).breathing(false))
-            .when(width >= 345., |r| {
+            .when(show_label, |r| {
                 r.child(
                     label("Nexus", p)
                         .text_color(p.strong)

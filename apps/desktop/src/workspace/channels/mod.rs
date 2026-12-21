@@ -128,8 +128,10 @@ fn resolve_board(configured: Option<String>, discovered: Option<&str>, org: &str
 impl ChannelsOpen {
     fn target(workspace: &Workspace, cx: &App) -> Option<(AccountGateway, String)> {
         let account = workspace.org_scope.account(cx)?;
-        account.user_id.as_ref()?;
         let gateway = workspace.account_gateway()?;
+        if account.user_id.as_deref()?.trim().is_empty() || !gateway.current() {
+            return None;
+        }
         if let Some(configured) = crate::services::config::gateway_url()
             && configured.trim_end_matches('/') != gateway.url().trim_end_matches('/')
         {
@@ -202,7 +204,7 @@ impl ChannelsOpen {
         let Some(open) = workspace.org_scope.board.clone() else {
             return;
         };
-        if open.entity.read(cx).board().is_none() {
+        if !Self::available(workspace, cx) || open.entity.read(cx).board().is_none() {
             return;
         }
         workspace.close_overlay();

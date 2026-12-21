@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::buttons::focusable;
+use crate::ui::tooltip::Tip as _;
 use chrono::Local;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 
@@ -198,8 +199,7 @@ impl Channels {
             let image = feed::emoji_image(&self.directory.emoji, name)
                 .map(|url| crate::workspace::logo::logo(url.to_owned(), 16.));
             let chip = focusable(h_flex().id(SharedString::from(format!("react-{name}"))), p)
-                .aria_label(format!("{tip}, {}", ids.len()))
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tip_icon(format!("{tip}, {}", ids.len()))
                 .h(px(26.))
                 .max_w_full()
                 .px(px(9.))

@@ -17,7 +17,7 @@ use crate::{palette::Palette, tokens, workspace::glyph};
 pub(super) use display::reaction_key;
 use display::*;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use parts::*;
 pub(super) use resize::Split;
 
