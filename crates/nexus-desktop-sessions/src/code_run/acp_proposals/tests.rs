@@ -324,7 +324,7 @@ fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review(
     let composer = admitted.composer_authority.as_deref().unwrap();
     let (outcome, signal) = fixture
         .adapter
-        .enqueue(&admitted, composer, run.clone(), proposal("Draft"))
+        .enqueue(&admitted, composer, run.clone(), Ok(proposal("Draft")))
         .unwrap();
     assert!(matches!(notify_pending(outcome, &signal), Outcome::Pending));
     fixture

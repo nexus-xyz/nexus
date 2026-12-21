@@ -530,3 +530,25 @@ async fn the_link_lets_in_only_a_device_allowed_here_and_a_browser_only_while_th
     );
     assert!(asked().is_empty());
 }
+
+/// The relay is the default: with Remote control on, the direct listener opens no port until the person turns on the
+/// same-network switch, and stops when Remote control is off or no one is signed in.
+#[test]
+fn the_direct_listener_runs_only_once_the_same_network_switch_is_on() {
+    let wb = workbench();
+    let taking_phones = state();
+    assert!(
+        !super::host::listens(Some(&taking_phones), wb.same_network()),
+        "no listener by default"
+    );
+    wb.set_same_network(true).expect("switch on");
+    assert!(super::host::listens(Some(&taking_phones), wb.same_network()));
+    let remote_control_off = State {
+        enabled: false,
+        ..state()
+    };
+    assert!(!super::host::listens(Some(&remote_control_off), wb.same_network()));
+    assert!(!super::host::listens(None, wb.same_network()), "signed out");
+    wb.set_same_network(false).expect("switch off");
+    assert!(!super::host::listens(Some(&taking_phones), wb.same_network()));
+}

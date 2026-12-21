@@ -41,7 +41,7 @@ pub(super) struct MenuOffer {
     /// Rename and Pin.
     pub change: bool,
     /// What needs the session as its machine reports it: Select, Copy branch name, Move to section, Snooze, Settle,
-    /// Fork, Share, Export, Archive with subsessions and the top bar's own rows.
+    /// Fork, Share, Export, the Archive page (with subsessions or not) and the top bar's own rows.
     pub read: bool,
     /// Actions backed by the built-in session engine.
     pub engine_actions: bool,

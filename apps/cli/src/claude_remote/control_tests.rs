@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::{Answer, Control};
+use crate::agent_pty::Relay as _;
 
 /// The terminal's input, kept for the test to read.
 #[derive(Clone, Default)]
