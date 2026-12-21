@@ -3,7 +3,7 @@
 The desktop app is drawn with GPUI, a Rust UI framework. GPUI also runs in a browser: the app is compiled to
 WebAssembly and GPUI paints the whole page into one `<canvas>` with WebGPU, or WebGL2 when the browser has no WebGPU.
 This crate is the first step toward one codebase for Desktop and the web: the same framework, components (gpui-kit),
-fonts and colors as Desktop, running at `nexus.inc/app/gpui`.
+fonts and colors as Desktop, running as nexus.inc's signed-in workspace (`nexus.inc/<org>`, `nexus.inc/<org>/sessions/<id>`).
 
 It is early. Today it does chats: the sidebar lists your chats, a chat opens with its messages, and a message streams
 its answer from Gateway. Everything else in Desktop is not here yet ("What is left" below).
@@ -15,7 +15,7 @@ way.
 ## How it fits with nexus.inc
 
 ```text
-browser ── nexus.inc/app/gpui ──────────── nexus.inc web app (Next.js)
+browser ── nexus.inc/<org>/... ─────────── nexus.inc web app (Next.js)
               │  sign-in, onboarding,          • signed out? sends you to /app/sign-in, then back
               │  sign-out stay Next.js pages   • serves the page that loads the bundle
               │                                • /app/gpui-bundle/* → this bundle's static host
@@ -27,9 +27,12 @@ browser ── nexus.inc/app/gpui ──────────── nexus.inc
 - **Served from nexus.inc, not its own domain.** Gateway answers browsers on nexus.inc's origin only (no CORS), and
   the session cookie belongs to nexus.inc. On that origin the app reuses both: no new sign-in flow, no Gateway change.
 - **Sign-in, onboarding and sign-out stay in nexus.inc.** Those flows already exist there (Clerk or Better Auth,
-  the onboarding pages, billing). The app goes to `/app/gpui` to sign in (nexus.inc's gate sends a signed-out person
-  to its sign-in page and back) and to `/app/gpui/sign-out` to sign out. Away from nexus.inc (the link above) those
-  buttons go to nexus.inc.
+  the onboarding pages, billing). Sign in opens `/app/sign-in?redirect_url=<this address>`, which comes back here.
+  Sign out opens the page the boot data names (below). Away from nexus.inc (the link above) both go to nexus.inc.
+- **Boot data.** nexus.inc's page puts JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
+  only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token) and `signOut`
+  (`src/route.rs`, `Boot` and `Links`). A page with no boot data under a base path (an older page) signs out at
+  `<base>/sign-out`.
 - **Single-threaded.** Multithreaded WebAssembly needs nightly Rust and cross-origin isolation headers on the page.
   Single-threaded builds on the repo's pinned Rust and needs neither.
 - **No code highlighting.** gpui-kit's `tree-sitter-languages` feature does not build for WebAssembly yet, so this
@@ -53,7 +56,8 @@ python3 -m http.server -d apps/web/dist 8765   # open http://127.0.0.1:8765
 ```
 
 Served this way it has no nexus.inc session, so use "Look around with sample chats". To try it signed in, run
-nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and open `http://localhost:3000/app/gpui`.
+nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and open a workspace, such as
+`http://localhost:3000/<org>`.
 
 ## Addresses
 
@@ -61,8 +65,8 @@ Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new c
 a chat (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
 the tab's title is the chat's. The sample chats use the org `preview`.
 
-The page names the base: `<meta name="nexus-base" content="">` serves the app from the root, `/app/gpui` from that path.
-A page under `/app/gpui` with no tag keeps that base. Every path under the base must serve the same page, or a reload on a
+The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
+such as `/app/gpui` from that path. A page under `/app/gpui` with no tag (an older page) keeps that base. Every path under the base must serve the same page, or a reload on a
 chat's address finds nothing: `web/vercel.json` does this for the bundle's own host.
 
 ## In the browser
