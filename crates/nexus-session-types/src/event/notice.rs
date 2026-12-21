@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::WbEvent;
 
-pub(crate) mod legacy;
+pub mod legacy;
 
 #[cfg(test)]
 mod tests;

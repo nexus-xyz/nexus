@@ -47,8 +47,9 @@ pub const PAIRING_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// How often a running host checks its own device.
 pub const WATCH: Duration = Duration::from_secs(30);
 
+/// Never in this build ([`nexus_workbench::session_sync::AVAILABLE`]): the switch is ignored.
 pub fn enabled() -> bool {
-    std::env::var(SWITCH).is_ok_and(|value| value == "1")
+    nexus_workbench::session_sync::AVAILABLE && std::env::var(SWITCH).is_ok_and(|value| value == "1")
 }
 
 // What `serve` logs. Fixed texts: none carries a session's content, a key or a path.
@@ -798,7 +799,6 @@ impl HostSync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     fn folder(name: &str) -> Paths {
         let dir = std::env::temp_dir().join(format!("nh-sync-{name}-{}", std::process::id()));
@@ -808,9 +808,13 @@ mod tests {
         paths
     }
 
-    fn mode(path: &Path) -> u32 {
-        std::fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    /// The mode bits (`0o777`). None on Windows, which has no modes.
+    fn mode(path: &Path) -> Option<u32> {
+        crate::files::permission_bits(&std::fs::metadata(path).expect("metadata")).map(|mode| mode & 0o777)
     }
+
+    /// A private file's mode: 0600 on Unix, none on Windows.
+    const PRIVATE: Option<u32> = if cfg!(unix) { Some(0o600) } else { None };
 
     #[test]
     fn the_key_file_is_private_and_reads_back() {
@@ -819,14 +823,14 @@ mod tests {
         assert_eq!(path, paths.token().with_file_name("device-key"), "beside the token");
         assert!(load_key(&path).expect("no file").is_none());
         let made = Public::of(&create_key(&path).expect("made"));
-        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&path), PRIVATE);
         assert_eq!(Public::of(&load_key(&path).expect("read").expect("a key")), made);
         assert_eq!(made.code().len(), 16);
 
         // A file others could read is made private again.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        crate::files::chmod(&path, 0o644).expect("chmod");
         assert_eq!(Public::of(&load_key(&path).expect("read").expect("a key")), made);
-        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&path), PRIVATE);
 
         // A file that is not a key is an error, and stays as it was.
         std::fs::write(&path, "not a key\n").expect("write");
@@ -1151,7 +1155,7 @@ mod tests {
             let new = Public::of(&load_key(&paths.device_key()).expect("read").expect("a key"));
             assert_ne!(new, old, "{state}");
             assert_eq!(paired.code, new.code());
-            assert_eq!(mode(&paths.device_key()), 0o600);
+            assert_eq!(mode(&paths.device_key()), PRIVATE);
             assert!(key_store_files(&paths).iter().all(|file| !file.exists()), "{state}");
             let _ = std::fs::remove_dir_all(&paths.dir);
         }

@@ -386,6 +386,7 @@ fn help() -> Value {
         "guidance": [
             "Send the profile as JSON text in args.profile. Use version 1 and protocol acp.",
             "Use the absolute path to an installed executable that speaks ACP over stdin and stdout.",
+            "Optional icon: an absolute path to a local SVG or PNG file.",
             "Replace the example path with the exact local path. Use the agent executable directly.",
             "Pass args as an array of literal strings. Avoid shell commands, pipes, and variable expansion.",
             ENV_GUIDANCE,
