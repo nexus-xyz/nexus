@@ -74,6 +74,19 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
         assert!(v.directory.channels.is_empty(), "use a fresh test board")
     });
     click(cx, "board-start");
+    wait_for(cx, "the first empty channel", |cx| {
+        view.read_with(cx, |v, _| {
+            v.destination.path.as_deref() == Some("general") && !v.loading
+        })
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.problem, None);
+        assert!(v.roots.is_empty());
+    });
+    let channels = runtime()
+        .block_on(peer.channels(Some("general"), None))
+        .expect("channel list");
+    assert!(channels.channels.iter().any(|channel| channel.path == "general"));
     type_text(cx, &view, "A post with a file");
     let dir = tempfile::tempdir().expect("scratch directory");
     let upload = dir.path().join("note.txt");
@@ -103,6 +116,17 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
     });
 
     type_text(cx, &view, "Channel draft");
+    for trigger in ["board-author-name", "board-author-avatar"] {
+        click(cx, trigger);
+        view.update_in(cx, |v, window, cx| {
+            let profile = v.conversations.profile.as_ref().expect("author profile");
+            assert_eq!(profile.actor, v.roots[0].message.by.actor);
+            v.escape(window, cx);
+            assert!(v.conversations.mode.is_none());
+            assert!(v.conversations.profile.is_none());
+            assert_eq!(v.channel_box.input.read(cx).value().to_string(), "Channel draft");
+        });
+    }
     click(cx, "board-open-thread");
     wait_for(cx, "open thread", |cx| view.read_with(cx, |v, _| v.thread.len() == 1));
     type_text(cx, &view, "My reply");

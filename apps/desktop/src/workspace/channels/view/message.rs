@@ -450,6 +450,7 @@ impl Channels {
                     .text_color(p.strong)
                     .child(name.to_string())
                     .id("author-name")
+                    .debug_selector(|| "board-author-name".into())
                     .when(!bot, |el| self.profile_trigger(el, m, cx).hover(|s| s.underline())),
             )
             .when(bot && !receipt, |h| {
@@ -559,6 +560,7 @@ impl Channels {
                 r.child(
                     avatar(name, &m.by.actor, bot, face, p)
                         .id("author-avatar")
+                        .debug_selector(|| "board-author-avatar".into())
                         .when(!bot, |el| self.profile_trigger(el, m, cx)),
                 )
             })
