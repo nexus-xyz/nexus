@@ -491,7 +491,7 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
         );
         assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("web"));
         // This window read its picks before another one linked the folder: the next change starts from the file.
-        workspace.groups.groups.remove_gateway_link("l-mine");
+        workspace.groups.groups = crate::project_groups::Groups::default();
         let moved = workspace.on_window_command(&link("pay"), window, cx).expect("moved");
         assert_eq!(moved["was"], "web");
         let again = workspace.on_window_command(&link("pay"), window, cx).expect("the same");

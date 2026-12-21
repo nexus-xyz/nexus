@@ -117,6 +117,10 @@ pub struct Groups {
     /// The folders whose pick or drop changed here since the last save. Never saved.
     #[serde(skip)]
     changed_picks: std::collections::BTreeSet<String>,
+    /// The folder made a Gateway project's one copy here since the last save, by the project's id
+    /// ([`Groups::replace_gateway_link`]). The save drops the other folders the file has in that project. Never saved.
+    #[serde(skip)]
+    replace_intents: BTreeMap<String, String>,
     /// Gateway projects whose new sessions the person set to run on this computer (or a server) instead of their
     /// cloud default, by id (`workspace/cloud_default.rs`). Only a pick the person made is kept.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -468,21 +472,22 @@ impl Groups {
     pub fn remove_gateway_link(&mut self, local: &str) -> Option<String> {
         self.gateway_linked_at.remove(local);
         self.changed_picks.insert(local.to_string());
+        self.replace_intents.retain(|_, copy| copy != local);
         self.gateway_links.remove(local)
     }
 
-    /// Make `local` Gateway project `gateway`'s one copy here: any other folder put in it before leaves it.
+    /// Make `local` Gateway project `gateway`'s one copy here: any other folder put in it before leaves it. The save
+    /// decides which folders those are from the file, not from this window's copy, which another window may have
+    /// changed since ([`Groups::merge_picks`]).
     pub fn replace_gateway_link(&mut self, local: &str, gateway: &str) {
-        let others: Vec<String> = self
-            .gateway_links
-            .iter()
-            .filter(|(other, linked)| *linked == gateway && *other != local)
-            .map(|(other, _)| other.clone())
-            .collect();
-        for other in others {
-            self.remove_gateway_link(&other);
-        }
+        drop_other_copies(&mut self.gateway_links, &mut self.gateway_linked_at, local, gateway);
         self.set_gateway_link(local, gateway);
+        self.replace_intents.insert(gateway.to_string(), local.to_string());
+    }
+
+    /// Whether a pick or drop changed here since the last save.
+    pub fn has_changed_picks(&self) -> bool {
+        !self.changed_picks.is_empty()
     }
 
     /// Takes the Gateway picks `before` made into these groups: where each folder was put or taken out, and the
@@ -493,6 +498,10 @@ impl Groups {
         for local in &before.changed_picks {
             self.take_pick(before, local);
             self.changed_picks.insert(local.clone());
+        }
+        for (gateway, copy) in &before.replace_intents {
+            self.replace_intents.insert(gateway.clone(), copy.clone());
+            drop_other_copies(&mut self.gateway_links, &mut self.gateway_linked_at, copy, gateway);
         }
         self.import_dismissed.extend(before.import_dismissed.iter().cloned());
     }
@@ -541,6 +550,25 @@ impl Groups {
                 merged.gateway_link_revs.remove(&local);
             }
         }
+        // A replace drops the other folders the file has in that project now, each as a change of its own.
+        for (gateway, copy) in std::mem::take(&mut self.replace_intents) {
+            if merged.gateway_links.get(&copy) != Some(&gateway) {
+                continue;
+            }
+            let others: Vec<String> = merged
+                .gateway_links
+                .iter()
+                .filter(|(other, linked)| **linked == gateway && **other != copy)
+                .map(|(other, _)| other.clone())
+                .collect();
+            for other in others {
+                merged.pick_rev += 1;
+                merged.gateway_links.remove(&other);
+                merged.gateway_linked_at.remove(&other);
+                merged.gateway_link_revs.remove(&other);
+                merged.gateway_drops.insert(other, merged.pick_rev);
+            }
+        }
         self.gateway_links = merged.gateway_links;
         self.gateway_linked_at = merged.gateway_linked_at;
         self.gateway_link_revs = merged.gateway_link_revs;
@@ -563,6 +591,23 @@ impl Groups {
         let key = Home::Plain(id.to_string()).key();
         self.filed.retain(|_, home| *home != key);
     }
+}
+
+/// Takes every folder but `copy` out of Gateway project `gateway` in `links`, on screen only: the save records the
+/// drops ([`Groups::merge_picks`]).
+fn drop_other_copies(
+    links: &mut BTreeMap<String, String>,
+    linked_at: &mut BTreeMap<String, u64>,
+    copy: &str,
+    gateway: &str,
+) {
+    links.retain(|other, linked| {
+        let keep = linked != gateway || other == copy;
+        if !keep {
+            linked_at.remove(other);
+        }
+        keep
+    });
 }
 
 /// The new design's one list: `sections` and `projects` (keys, each in its own order) in the `saved` mixed order. With
@@ -1027,5 +1072,43 @@ mod tests {
         // Revisions 1 and 2 went to the file's picks; the early ones take 3 and 4, by folder id.
         assert_eq!(back.gateway_link_rev("l-old"), Some(3));
         assert_eq!(back.gateway_link_rev("l-web"), Some(4));
+    }
+
+    /// A replace drops the folders the file has in that project when it saves, not those this window last read.
+    #[test]
+    fn a_replace_drops_the_copies_the_file_has_not_those_a_stale_window_saw() {
+        let (file, _gone) = picks_file("replace");
+        let mut first = Groups::default();
+        first.set_gateway_link("l-old", "web");
+        save_at(&file, "org", &first).unwrap();
+        // Both windows read l-old in Web. A moves it to Pay; B, still showing it in Web, makes l-new Web's copy.
+        let mut a = load_at(&file, "org").unwrap();
+        let mut b = load_at(&file, "org").unwrap();
+        a.set_gateway_link("l-old", "pay");
+        save_at(&file, "org", &a).unwrap();
+        b.replace_gateway_link("l-new", "web");
+        assert_eq!(b.gateway_link("l-old"), None, "gone from Web on screen at once");
+        let back = save_at(&file, "org", &b).unwrap();
+        assert_eq!(
+            (back.gateway_link("l-old"), back.gateway_link("l-new")),
+            (Some("pay"), Some("web"))
+        );
+        // C read before l-old went back to Web elsewhere: its replace still leaves Web one copy.
+        let mut c = load_at(&file, "org").unwrap();
+        let mut d = load_at(&file, "org").unwrap();
+        d.set_gateway_link("l-old", "web");
+        save_at(&file, "org", &d).unwrap();
+        c.replace_gateway_link("l-third", "web");
+        save_at(&file, "org", &c).unwrap();
+        let back = load_at(&file, "org").unwrap();
+        let in_web: Vec<&str> = ["l-old", "l-new", "l-third"]
+            .into_iter()
+            .filter(|local| back.gateway_link(local) == Some("web"))
+            .collect();
+        assert_eq!(in_web, ["l-third"]);
+        // Each drop is saved with a revision after the pick it undid, so no window's older copy brings it back.
+        let third = back.gateway_link_rev("l-third").unwrap();
+        assert!(back.gateway_link_rev("l-old").is_some_and(|rev| rev > third));
+        assert!(back.gateway_link_rev("l-new").is_some_and(|rev| rev > third));
     }
 }
