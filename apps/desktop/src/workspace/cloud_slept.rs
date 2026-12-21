@@ -62,8 +62,8 @@ pub(super) fn notice(
 /// "4-hour", or "90-minute" for a limit that is not whole hours.
 fn limit(minutes: u32) -> String {
     match minutes % 60 {
-        0 => format!("{}-hour", minutes / 60),
-        _ => format!("{minutes}-minute"),
+        0 => tr("{n}-hour").replace("{n}", &(minutes / 60).to_string()),
+        _ => tr("{n}-minute").replace("{n}", &minutes.to_string()),
     }
 }
 
