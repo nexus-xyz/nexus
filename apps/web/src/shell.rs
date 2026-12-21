@@ -1,0 +1,360 @@
+//! Desktop's window in the browser: its frame, its head and its sidebar, drawn by the crates Desktop draws them with
+//! (`nexus_desktop_ui::window_head`, `nexus-desktop-sidebar`). The browser has the person's cloud chats and no local
+//! sessions, so the sidebar shows the places and rows the browser can act on: New session, and the chats in the
+//! default section, "General". What Desktop shows on top of that (Search, Inbox, Artifacts, projects, Code sessions)
+//! comes as each view moves to a crate that builds for the browser.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_client_core::chat::{SessionSummary, epoch_day, epoch_ms};
+use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
+use nexus_desktop_sidebar::filter::SidebarFilter;
+use nexus_desktop_sidebar::host::SidebarHost;
+use nexus_desktop_sidebar::panel::{self, Panel};
+use nexus_desktop_sidebar::rows::place_row;
+use nexus_desktop_sidebar::session_drop::Place;
+use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
+use nexus_desktop_sidebar::{chat_rows, sessions_list};
+use nexus_desktop_ui::frost::{self, Frost, Look};
+use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::menu::menu_box;
+use nexus_desktop_ui::palette::{Palette, ThemeChoice};
+use nexus_desktop_ui::status_marks::Marks;
+use nexus_desktop_ui::tokens;
+use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
+
+use crate::app::NexusWeb;
+use crate::gateway::ChatSummary;
+
+/// The default section's name, as Desktop's sidebar shows the section that holds the chats in no project.
+const GENERAL: &str = "General";
+/// The default section's id (`project_groups::DEFAULT_SECTION`).
+const SECTION: &str = "general";
+
+/// The browser app as the sidebar's host: what the sidebar's view needs from its window.
+struct WebHost(WeakEntity<NexusWeb>);
+
+impl SidebarHost for WebHost {
+    fn observe(&self, cx: &mut Context<Sidebar>) -> Option<Subscription> {
+        let app = self.0.upgrade()?;
+        Some(cx.observe(&app, |_, _, cx| cx.notify()))
+    }
+
+    fn render_panel(&self, sidebar: &Sidebar, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let app = self.0.upgrade()?;
+        Some(app.update(cx, |app, cx| {
+            let palette = palette(window);
+            app.render_sidebar_panel(sidebar, palette, window, cx)
+        }))
+    }
+
+    fn theme(&self, _: &App) -> Option<ThemeChoice> {
+        Some(ThemeChoice::System)
+    }
+
+    // The browser has no find field yet.
+    fn filtering(&self, _: &App) -> bool {
+        false
+    }
+
+    // Chats do not wait on the person, so there is never a waiting row to point at.
+    fn edge_cue(&self, _: &Snapshot, _: &App) -> Option<Cue> {
+        None
+    }
+
+    fn go_to_waiting(&self, _: &Target, _: &ScrollHandle, _: &mut Window, _: &mut App) {}
+
+    fn unfold(&self, place: &Place, cx: &mut App) {
+        let Some(app) = self.0.upgrade() else { return };
+        if let Place::Section(id) = place {
+            let sidebar = app.read(cx).shell.sidebar.clone();
+            sidebar.update(cx, |sidebar, cx| sidebar.fold_section(id, false, cx));
+        }
+    }
+}
+
+/// Desktop's palette, solid: the browser has no Transparency setting and no colour theme yet.
+pub fn palette(window: &Window) -> Palette {
+    Palette::nexus(Palette::is_dark(ThemeChoice::System, window.appearance()))
+}
+
+/// What the window holds for its frame: the sidebar's view, and whether it and the person's menu are open.
+pub struct Shell {
+    pub sidebar: Entity<Sidebar>,
+    pub open: bool,
+    pub person_menu: bool,
+    marks: Entity<nexus_desktop_ui::status_marks::Overlay>,
+    edge_cue: Entity<EdgeCue>,
+}
+
+impl Shell {
+    pub fn new(window: &mut Window, cx: &mut Context<NexusWeb>) -> (Shell, Subscription) {
+        let host: Rc<dyn SidebarHost> = Rc::new(WebHost(cx.weak_entity()));
+        let filter = SidebarFilter::default();
+        let marks = Marks::new(&filter.scroll, cx);
+        let edge_cue = EdgeCue::new(host.clone(), &marks, &filter.scroll, cx);
+        let overlay = marks.overlay();
+        let sidebar = cx.new(|cx| Sidebar::new(host, filter, marks, edge_cue.clone(), cx));
+        let subscription = cx.subscribe_in(&sidebar, window, |app, _, event: &SidebarEvent, window, cx| {
+            app.on_sidebar_event(event, window, cx)
+        });
+        let shell = Shell {
+            sidebar,
+            open: true,
+            person_menu: false,
+            marks: overlay,
+            edge_cue,
+        };
+        (shell, subscription)
+    }
+}
+
+/// A chat as the sidebar's rows read it.
+pub fn summary(chat: &ChatSummary) -> SessionSummary {
+    let title = chat.title.trim();
+    SessionSummary {
+        id: chat.id.clone(),
+        title: if title.is_empty() {
+            "Untitled".into()
+        } else {
+            title.into()
+        },
+        day: epoch_day(&chat.updated_at),
+        at_ms: epoch_ms(&chat.updated_at),
+    }
+}
+
+impl NexusWeb {
+    fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            SidebarEvent::NewSession => self.new_chat(window, cx),
+            SidebarEvent::OpenChat(chat) => self.open_chat(chat.id.clone(), cx),
+            _ => {}
+        }
+    }
+
+    /// The window under the page: Desktop's wash, the sidebar's card, the head, and the sidebar beside `main`.
+    pub fn render_frame(&self, palette: Palette, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::at(Frost::OPAQUE, &palette);
+        let open = self.shell.open;
+        let width = tokens::SIDEBAR;
+        v_flex()
+            .id("window")
+            .relative()
+            .size_full()
+            .text_color(palette.foreground)
+            .font_family(tokens::UI_FONT)
+            .child(frost::ground(look, |window, paint| paint(window)))
+            .when(open, |root| {
+                root.child(panel::card().w(px(width)).child(frost::panel(look)))
+            })
+            .child(self.render_head(palette, cx))
+            .child(
+                div().flex_1().min_h(px(0.)).child(
+                    h_flex()
+                        .relative()
+                        .size_full()
+                        .when(open, |row| {
+                            let mut style = StyleRefinement::default();
+                            style.size.width = Some(px(width).into());
+                            style.size.height = Some(relative(1.).into());
+                            row.child(
+                                panel::frame()
+                                    .w(px(width + frost::GUTTER))
+                                    .child(self.shell.sidebar.clone().cached(style))
+                                    .child(self.shell.marks.clone())
+                                    .child(self.shell.edge_cue.clone()),
+                            )
+                        })
+                        .child(window_head::under_head(palette).child(main)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_head(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.shell.open;
+        let name = if open { "Hide sidebar" } else { "Show sidebar" };
+        let head = window_head::head(open, true, tokens::SIDEBAR)
+            .child(
+                bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
+                    .aria_label(name)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.shell.open = !this.shell.open;
+                        cx.notify();
+                    })),
+            )
+            .when(!open, |head| {
+                head.child(
+                    bar_button("title-new-chat", Lucide::SquarePen, palette)
+                        .aria_label("New session")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
+                )
+                .child(div().w(px(4.)).flex_none())
+            })
+            .when(open, |head| head.child(div().flex_1()))
+            // The browser's own Back and Forward move between pages; the app keeps no history of its own yet.
+            .child(nav_button("back", Lucide::ArrowLeft, false, palette).aria_label("Back"))
+            .child(nav_button("forward", Lucide::ArrowRight, false, palette).aria_label("Forward"));
+        // GPUI Kit's bar inks its text from the kit's theme, which the browser app leaves light: the title takes the
+        // palette's ink, so it reads in dark.
+        window_head::bar().child(
+            window_head::content().text_color(palette.foreground).child(head).child(
+                h_flex().flex_1().min_w(px(0.)).h_full().overflow_hidden().child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(self.open().title.clone()),
+                ),
+            ),
+        )
+    }
+
+    /// The sidebar's panel, which the sidebar's view draws through its host.
+    fn render_sidebar_panel(
+        &self,
+        sb: &Sidebar,
+        palette: Palette,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let new_selected = self.open().id.is_none();
+        let places = vec![
+            place_row(
+                "new-session",
+                Lucide::SquarePen,
+                tr("New session"),
+                new_selected,
+                palette,
+            )
+            .on_click(sb.ask(SidebarEvent::NewSession))
+            .into_any_element(),
+        ];
+        let (name, org) = self.org_name();
+        let label = panel::org_label(org.clone().into(), false, palette);
+        let mark = div()
+            .size(px(16.))
+            .flex_none()
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(palette.selected)
+            .text_size(px(8.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(panel::initials(&org))
+            .into_any_element();
+        Panel {
+            width: tokens::SIDEBAR,
+            org: panel::org_plain(mark, label),
+            places,
+            selecting: false,
+            above_list: Vec::new(),
+            below_list: Vec::new(),
+            person: self.render_person(name, palette, cx).into_any_element(),
+        }
+        .render(sb, palette, || vec![self.render_general(sb, palette, cx)])
+    }
+
+    /// Who is signed in, and the organization's name: the preview's sample names without a sign-in.
+    fn org_name(&self) -> (SharedString, String) {
+        match self.session() {
+            Some(session) => ("You".into(), session.tenant.name.clone()),
+            None => ("Preview".into(), "Personal".into()),
+        }
+    }
+
+    /// The default section: its head, which folds it, and the chats in it, newest first, five and the open one until
+    /// "Show N more".
+    fn render_general(&self, sb: &Sidebar, palette: Palette, _: &mut Context<Self>) -> AnyElement {
+        let folded = sb.folded_sections.contains(SECTION);
+        let mut chats: Vec<SessionSummary> = self.chats().iter().map(summary).collect();
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
+        let open = self.open().id.clone();
+        let keep: Vec<bool> = chats.iter().map(|chat| Some(&chat.id) == open.as_ref()).collect();
+        let (shown, hidden) = sessions_list::limited(&keep, sb.section_show_all.contains(SECTION));
+        let head = chat_rows::section_head(SECTION, palette)
+            .cursor_pointer()
+            .on_click(sb.on(|sb, _, _, cx| {
+                let folded = sb.folded_sections.contains(SECTION);
+                sb.fold_section(SECTION, !folded, cx);
+            }))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(tr(GENERAL)));
+        let rows = chats
+            .iter()
+            .zip(shown)
+            .filter(|(_, shown)| *shown && !folded)
+            .map(|(chat, _)| {
+                let selected = Some(&chat.id) == open.as_ref();
+                let answering = selected && self.open().streaming.is_some();
+                chat_rows::chat_row(sb, chat, selected, answering, false, None, true, palette)
+                    .on_click(sb.ask(SidebarEvent::OpenChat(chat.clone())))
+                    .into_any_element()
+            });
+        let more = (hidden > 0 && !folded).then(|| {
+            chat_rows::show_more_link("section-show-more-general".into(), palette)
+                .on_click(sb.on(|sb, _, _, cx| {
+                    sb.section_show_all.insert(SECTION.into());
+                    cx.notify();
+                }))
+                .child(div().underline().child(sessions_list::show_more_label(hidden)))
+        });
+        let empty = self.chats().is_empty().then(|| {
+            div()
+                .px(px(8.))
+                .pt(px(4.))
+                .pb(px(8.))
+                .text_size(px(12.5))
+                .text_color(palette.faint)
+                .child(tr("Your chats show here."))
+        });
+        v_flex()
+            .mt(px(nexus_desktop_sidebar::rows::HEAD_GAP))
+            .child(head)
+            .children(rows)
+            .children(more)
+            .children(empty)
+            .into_any_element()
+    }
+
+    /// The person at the foot, as Desktop's: their row opens their menu, which signs out. The browser has no settings
+    /// page yet, so the gear beside it is left out.
+    fn render_person(&self, name: SharedString, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = panel::person_row(name, self.shell.person_menu, palette).on_click(cx.listener(|this, _, _, cx| {
+            this.shell.person_menu = !this.shell.person_menu;
+            cx.notify();
+        }));
+        let leave = if self.is_preview() {
+            tr("Leave preview")
+        } else {
+            tr("Sign out")
+        };
+        panel::person_foot(row, div()).when(self.shell.person_menu, |foot| {
+            let menu = menu_box("person-menu", tokens::menu::PERSON_WIDTH, palette).child(
+                nexus_desktop_sidebar::rows::menu_row("menu-sign-out", Lucide::LogOut, leave, palette).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.shell.person_menu = false;
+                        this.sign_out(cx);
+                    }),
+                ),
+            );
+            foot.child(
+                div().absolute().top_0().left(px(8.)).child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::BottomLeft)
+                            .offset(point(px(0.), px(-4.)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(menu),
+                    )
+                    .with_priority(1),
+                ),
+            )
+        })
+    }
+}

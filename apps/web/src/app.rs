@@ -1,4 +1,5 @@
-//! The app's one window: the chat list on the left, the open chat on the right, the composer under it.
+//! The app's one window: Desktop's frame, head and sidebar (`shell.rs`), the open chat beside them, the composer under
+//! it.
 //!
 //! Sign-in, sign-up, onboarding and sign-out stay nexus.inc's own pages: the page that serves this app is behind
 //! nexus.inc's sign-in, and Sign out goes to nexus.inc's sign-out (`/app/gpui/sign-out`). Served anywhere else (a
@@ -16,7 +17,7 @@ use crate::gateway::{ChatSummary, Failure, Message, Session};
 #[cfg(target_family = "wasm")]
 use nexus_client_core::sse;
 use nexus_desktop_ui::buttons;
-use nexus_desktop_ui::palette::{Palette, ThemeChoice};
+use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens;
 use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
@@ -52,6 +53,8 @@ pub struct NexusWeb {
     error: Option<SharedString>,
     composer: Entity<InputState>,
     transcript: ScrollHandle,
+    /// Desktop's frame and sidebar (`shell.rs`).
+    pub(crate) shell: crate::shell::Shell,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -63,6 +66,7 @@ impl NexusWeb {
                 this.submit(window, cx);
             }
         });
+        let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
         let mut this = NexusWeb {
             phase: Phase::Starting,
             session: None,
@@ -72,7 +76,8 @@ impl NexusWeb {
             error: None,
             composer,
             transcript: ScrollHandle::new(),
-            _subscriptions: vec![subscription],
+            shell,
+            _subscriptions: vec![subscription, sidebar_events],
         };
         this.start(cx);
         this
@@ -160,14 +165,14 @@ impl NexusWeb {
         self.error = Some(error.to_string().into());
     }
 
-    fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_chat_draft();
         self.error = None;
         self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         cx.notify();
     }
 
-    fn open_chat(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_chat(&mut self, id: String, cx: &mut Context<Self>) {
         if self.open.streaming.is_some() {
             return;
         }
@@ -351,7 +356,7 @@ impl NexusWeb {
         gateway::go("/app/gpui");
     }
 
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
         if self.preview {
             self.preview = false;
             self.phase = Phase::SignedOut;
@@ -375,12 +380,19 @@ impl NexusWeb {
     pub fn open(&self) -> &OpenChat {
         &self.open
     }
+
+    pub(crate) fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    pub(crate) fn is_preview(&self) -> bool {
+        self.preview
+    }
 }
 
 impl Render for NexusWeb {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Desktop's own palette, solid: the browser has no Transparency setting and no colour theme yet.
-        let palette = Palette::nexus(Palette::is_dark(ThemeChoice::System, window.appearance()));
+        let palette = crate::shell::palette(window);
         let root = div()
             .size_full()
             .flex()
@@ -394,9 +406,10 @@ impl Render for NexusWeb {
                 .justify_center()
                 .child(div().text_color(palette.muted).child("Opening Nexus…")),
             Phase::SignedOut => root.items_center().justify_center().child(self.signed_out(palette, cx)),
-            Phase::Ready => root
-                .child(self.sidebar(palette, cx))
-                .child(self.main(palette, window, cx)),
+            Phase::Ready => {
+                let main = self.main(palette, window, cx).into_any_element();
+                root.child(self.render_frame(palette, main, cx))
+            }
         }
     }
 }
@@ -422,105 +435,6 @@ impl NexusWeb {
             )
     }
 
-    fn sidebar(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let who = match (&self.session, self.preview) {
-            (_, true) => "Preview".to_string(),
-            (Some(session), _) => session.tenant.name.clone(),
-            (None, _) => String::new(),
-        };
-        let rows = self.chats.iter().map(|chat| {
-            let selected = self.open.id.as_deref() == Some(chat.id.as_str());
-            let id = chat.id.clone();
-            let title = if chat.title.is_empty() {
-                "Untitled".to_string()
-            } else {
-                chat.title.clone()
-            };
-            div()
-                .id(SharedString::from(format!("chat-{}", chat.id)))
-                .h(px(tokens::ROW_HEIGHT))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded(px(tokens::ROW_RADIUS))
-                .when_selected(selected, palette.selected)
-                .hover(|style| style.bg(palette.hover))
-                .cursor_pointer()
-                .overflow_hidden()
-                .child(div().truncate().child(title))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_chat(id.clone(), cx)))
-        });
-        div()
-            .w(px(tokens::SIDEBAR))
-            .h_full()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .bg(palette.sidebar)
-            .border_r_1()
-            .border_color(palette.border)
-            .child(
-                div()
-                    .h(px(tokens::HEAD))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Nexus"))
-                    .child(div().text_xs().text_color(palette.muted).truncate().child(who)),
-            )
-            .child(
-                div().px_2().child(
-                    div()
-                        .id("new-chat")
-                        .h(px(tokens::ROW_HEIGHT))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded(px(tokens::ROW_RADIUS))
-                        .hover(|style| style.bg(palette.hover))
-                        .cursor_pointer()
-                        .child("New chat")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
-                ),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(palette.muted)
-                    .child("Chats"),
-            )
-            .child(
-                div()
-                    .id("chats")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .flex()
-                    .flex_col()
-                    .children(rows),
-            )
-            .child(
-                div().p_2().border_t_1().border_color(palette.border).child(
-                    div()
-                        .id("sign-out")
-                        .h(px(tokens::ROW_HEIGHT))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded(px(tokens::ROW_RADIUS))
-                        .text_color(palette.muted)
-                        .hover(|style| style.bg(palette.hover))
-                        .cursor_pointer()
-                        .child(if self.preview { "Leave preview" } else { "Sign out" })
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
-                ),
-            )
-    }
-
     fn main(&self, palette: Palette, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let mut rows: Vec<gpui_kit::AnyElement> = self
             .open
@@ -543,21 +457,6 @@ impl NexusWeb {
             .flex()
             .flex_col()
             .min_w_0()
-            .child(
-                div()
-                    .h(px(tokens::HEAD))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(palette.border)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(self.open.title.clone()),
-                    ),
-            )
             .child(
                 div()
                     .id("transcript")
@@ -638,14 +537,6 @@ fn button(id: &'static str, label: &'static str, primary: bool, palette: Palette
         buttons::button(id, label, palette)
     }
 }
-
-trait StyledExt: Styled + Sized {
-    fn when_selected(self, selected: bool, colour: gpui_kit::Hsla) -> Self {
-        if selected { self.bg(colour) } else { self }
-    }
-}
-
-impl<T: Styled> StyledExt for T {}
 
 /// Opens the app's window, filling the page's canvas.
 pub fn open(cx: &mut App) {

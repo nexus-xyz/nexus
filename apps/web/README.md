@@ -63,7 +63,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | File | What it is |
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window. |
-| `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. |
+| `src/app.rs` | The one view: signed-out card, transcript, composer. |
+| `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/gateway.rs` | The browser's `fetch` as `nexus-client-core`'s transport, and the nexus.inc session token. |
 | `src/preview.rs` | The sample chats. |
 | `web/` | `index.html`, `boot.js` and the static host's `vercel.json`, copied into `dist/`. |

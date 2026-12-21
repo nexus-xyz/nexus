@@ -7051,6 +7051,7 @@ dependencies = [
  "js-sys",
  "log",
  "nexus-client-core",
+ "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-desktop-values",
  "serde",
