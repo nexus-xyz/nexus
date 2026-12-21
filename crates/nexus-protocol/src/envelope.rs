@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::error::ErrorObject;
 use crate::hello::{ClientHello, ServerHello};
+use crate::ops::{Operation as _, RefreshAuth};
 
 /// A call's number: the app picks it, unique on its connection. Answers can come back in any order.
 pub type CallId = u64;
@@ -23,8 +24,8 @@ pub enum ClientFrame {
     Call(Call),
 }
 
-/// One call. Missing `args` means `{}`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// One call. Missing `args` means `{}`. `Debug` leaves out the arguments of `refreshAuth`: they hold a token.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Call {
     #[schemars(range(max = 9_007_199_254_740_991u64))]
     pub id: CallId,
@@ -32,6 +33,17 @@ pub struct Call {
     pub call: String,
     #[serde(default)]
     pub args: Map<String, Value>,
+}
+
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut call = f.debug_struct("Call");
+        call.field("id", &self.id).field("call", &self.call);
+        if self.call == RefreshAuth::INFO.name {
+            return call.finish_non_exhaustive();
+        }
+        call.field("args", &self.args).finish()
+    }
 }
 
 /// A frame from a server to an app.
