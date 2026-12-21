@@ -326,6 +326,17 @@ impl Spend {
     }
 }
 
+/// Overview's "Active people" figure: the people with a session started in the range, as the web counts active
+/// engineers, so a person on their own plan with no metered spend counts. None when the sessions read failed, is not
+/// the organization's, or has no count: the figure then leaves the board, never a 0.
+pub(super) fn active_people(sessions: &Load<Option<SessionStats>>) -> Option<String> {
+    match sessions {
+        Load::Loading => Some("…".into()),
+        Load::Ready(Some(stats)) if !stats.member => stats.people.map(ui::count),
+        _ => None,
+    }
+}
+
 /// One person's limit this month (`PersonBudget`).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Person {

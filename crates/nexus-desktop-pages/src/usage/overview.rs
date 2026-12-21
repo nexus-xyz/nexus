@@ -272,13 +272,10 @@ impl UsagePage {
         ));
         match ready(&self.budgets) {
             Some(b) if b.scope == "org" => {
-                let active = b.people.iter().filter(|p| p.spent > 0.).count();
                 let (at, near, ..) = b.counts();
-                rows.push((
-                    "Active people".into(),
-                    format!("{} / {}", ui::count(active as u64), ui::count(b.people.len() as u64)),
-                    format!("{} idle", ui::count((b.people.len() - active) as u64)),
-                ));
+                if let Some(active) = active_people(&self.org.sessions) {
+                    rows.push(("Active people".into(), active, "with an agent session".into()));
+                }
                 rows.push((
                     "At their limit".into(),
                     ui::count(at as u64),

@@ -285,3 +285,23 @@ fn the_budget_period_names_overview_and_limits() {
         assert_eq!(iso_day(spend.period_start(today)), start, "{period}");
     }
 }
+
+/// "Active people" counts who started a session, not who spent: two people ran sessions, one on their own plan with
+/// $0 metered, and both count.
+#[test]
+fn active_people_count_sessions_not_spend() {
+    let sessions = |scope: &str, people: Value| {
+        let totals =
+            json!({ "started": 3, "succeeded": 2, "failed": 0, "interrupted": 0, "lost": 0, "people": people });
+        Load::Ready(Some(
+            SessionStats::parse(&json!({ "scope": scope, "totals": totals, "groups": [], "series": [] })).unwrap(),
+        ))
+    };
+    assert_eq!(active_people(&sessions("org", json!(2))).as_deref(), Some("2"));
+    // No count from an older Gateway, a member's own sessions, an unserved route or a failed read: the figure leaves
+    // the board.
+    assert_eq!(active_people(&sessions("org", Value::Null)), None);
+    assert_eq!(active_people(&sessions("member", json!(1))), None);
+    assert_eq!(active_people(&Load::Ready(None)), None);
+    assert_eq!(active_people(&Load::Failed("timed out".into())), None);
+}
