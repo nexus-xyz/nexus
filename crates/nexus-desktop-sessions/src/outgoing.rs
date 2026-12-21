@@ -195,14 +195,14 @@ impl Outgoing {
             .map(|message| message.session.as_str())
     }
 
-    fn on_its_way<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a Message> {
+    fn on_its_way<'a>(&'a self, session: &str) -> impl Iterator<Item = &'a Message> {
         self.messages
             .iter()
             .filter(move |message| message.session == session && message.delivery != Delivery::Taken)
     }
 
     /// The messages still on their way to `session`, oldest first.
-    pub fn waiting<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a str> {
+    pub fn waiting<'a>(&'a self, session: &str) -> impl Iterator<Item = &'a str> {
         self.on_its_way(session).map(|message| message.text.as_str())
     }
 

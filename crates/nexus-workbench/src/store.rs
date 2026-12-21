@@ -15,6 +15,7 @@ use crate::event::{
 };
 use crate::orchestra::grant::hash_token;
 use crate::schedules::Schedule;
+use crate::source_host::HostOfRepo;
 
 #[path = "session_sync/storage.rs"]
 mod session_sync;

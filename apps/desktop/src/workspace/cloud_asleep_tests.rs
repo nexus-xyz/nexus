@@ -98,6 +98,7 @@ fn the_row_gives_way_to_a_wake_and_to_a_message_on_its_way(cx: &mut TestAppConte
         error: None,
         code: None,
         wake: false,
+        retry: None,
     });
     set_machine(&workspace, cx, waking);
     assert!(

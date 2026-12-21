@@ -54,6 +54,7 @@ fn failed_wake() -> CloudView {
         error: Some("The provider said no.".into()),
         code: None,
         wake: true,
+        retry: None,
     });
     waking
 }
