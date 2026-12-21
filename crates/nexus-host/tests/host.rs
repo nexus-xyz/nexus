@@ -411,6 +411,7 @@ async fn serve_keeps_its_files_private_and_stops_cleanly() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(target_os = "linux")]
 /// `nexus-host serve` for the folder `dir`, through `sh -c <script>` so a test can set what the shell knows only once it
 /// runs (its own process id). The script ends with `exec "$0" serve`.
 fn serve_process(root: &std::path::Path, dir: &std::path::Path, script: &str) -> tokio::process::Child {
@@ -426,6 +427,7 @@ fn serve_process(root: &std::path::Path, dir: &std::path::Path, script: &str) ->
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
+#[cfg(target_os = "linux")]
 /// The first line a host prints: where it listens. The reader stays open, so a later line does not meet a closed pipe.
 async fn listening_line(host: &mut tokio::process::Child) -> tokio::io::BufReader<tokio::process::ChildStdout> {
     use tokio::io::AsyncBufReadExt as _;
@@ -440,8 +442,10 @@ async fn listening_line(host: &mut tokio::process::Child) -> tokio::io::BufReade
 }
 
 /// The home folder is swapped under a running `nexus-host serve` (#2180): its lock is now on a retired copy, and the
-/// folder at its path has the new copy's files, the database open in WAL mode. A host started there ends the old
-/// host, which runs no shutdown: the new folder's database, its `-wal` and the new host's socket stay.
+/// folder at its path has the new copy's files, the database open in WAL mode. The swap came between the old host's
+/// two locks, so it holds the new folder's store lock. A host started there ends the old host, which runs no shutdown:
+/// the new folder's database, its `-wal` and the new host's socket stay.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_new_host_ends_the_host_whose_folder_was_replaced() {
     let root = root("swapped");
@@ -451,6 +455,8 @@ async fn a_new_host_ends_the_host_whose_folder_was_replaced() {
 
     std::fs::rename(&paths.dir, root.join("h-retired")).unwrap_or_else(|e| panic!("{e}"));
     std::fs::create_dir_all(paths.run()).unwrap_or_else(|e| panic!("{e}"));
+    let store_lock = root.join("h-retired").join("run").join("workbench.lock");
+    std::fs::rename(store_lock, paths.run().join("workbench.lock")).unwrap_or_else(|e| panic!("{e}"));
     let database = paths.dir.join("workbench.sqlite3");
     let copy = rusqlite::Connection::open(&database).unwrap_or_else(|e| panic!("{e}"));
     let wal = copy
@@ -485,8 +491,24 @@ async fn a_new_host_ends_the_host_whose_folder_was_replaced() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The exit status of a `serve` started by `script` for the folder `dir`, within 30 s.
+#[cfg(target_os = "linux")]
+async fn exit_code(root: &std::path::Path, dir: &std::path::Path, script: &str) -> Option<i32> {
+    let mut host = serve_process(root, dir, script);
+    tokio::time::timeout(Duration::from_secs(30), host.wait())
+        .await
+        .unwrap_or_else(|_| panic!("a second host kept running"))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .code()
+}
+
+/// systemd starts `serve` as its unit's main process.
+#[cfg(target_os = "linux")]
+const AS_SYSTEMD: &str = r#"SYSTEMD_EXEC_PID=$$ exec "$0" serve"#;
+
 /// A unit with `Restart=on-failure` starts a host while another host serves its folder (#2189). As systemd's main
 /// process, it ends with status 0, so the unit does not retry every few seconds. Started any other way, it still fails.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_host_systemd_starts_beside_a_serving_host_ends_without_an_error() {
     let root = root("restarted");
@@ -494,21 +516,40 @@ async fn a_host_systemd_starts_beside_a_serving_host_ends_without_an_error() {
     let mut serving = serve_process(&root, &paths.dir, r#"exec "$0" serve"#);
     let out = listening_line(&mut serving).await;
 
-    let ends = |script: &'static str| {
-        let mut second = serve_process(&root, &paths.dir, script);
-        async move {
-            tokio::time::timeout(Duration::from_secs(20), second.wait())
-                .await
-                .unwrap_or_else(|_| panic!("a second host kept running"))
-                .unwrap_or_else(|e| panic!("{e}"))
-                .code()
-        }
-    };
-    assert_eq!(ends(r#"SYSTEMD_EXEC_PID=$$ exec "$0" serve"#).await, Some(0));
-    assert_eq!(ends(r#"exec "$0" serve"#).await, Some(1));
+    assert_eq!(exit_code(&root, &paths.dir, AS_SYSTEMD).await, Some(0));
+    assert_eq!(exit_code(&root, &paths.dir, r#"exec "$0" serve"#).await, Some(1));
     // A process id that is not this one is an inherited setting, not systemd starting this host.
-    assert_eq!(ends(r#"SYSTEMD_EXEC_PID=1 exec "$0" serve"#).await, Some(1));
+    assert_eq!(
+        exit_code(&root, &paths.dir, r#"SYSTEMD_EXEC_PID=1 exec "$0" serve"#).await,
+        Some(1)
+    );
     drop((out, serving));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Under systemd, a start fails, so the unit tries again, when no host answers: a probe holds a shared lock, or the
+/// holder lets go of its lock before it listens.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_host_systemd_starts_still_fails_when_no_host_answers() {
+    let root = root("unanswered");
+    let paths = Paths::at(root.join("h"));
+    std::fs::create_dir_all(paths.run()).unwrap_or_else(|e| panic!("{e}"));
+    let alive = nix::unistd::getppid().as_raw();
+    std::fs::write(paths.lock(), format!("{alive}\n")).unwrap_or_else(|e| panic!("{e}"));
+    let probe = std::fs::File::open(paths.lock()).unwrap_or_else(|e| panic!("{e}"));
+    probe.lock_shared().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(exit_code(&root, &paths.dir, AS_SYSTEMD).await, Some(1), "a probe");
+    drop(probe);
+
+    let lock = nexus_host::files::Lock::take(&paths.lock()).unwrap_or_else(|e| panic!("{e}"));
+    let start = exit_code(&root, &paths.dir, AS_SYSTEMD);
+    let fails_before_listening = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(lock);
+    };
+    let (code, ()) = tokio::join!(start, fails_before_listening);
+    assert_eq!(code, Some(1), "a holder that never listened");
     let _ = std::fs::remove_dir_all(&root);
 }
 

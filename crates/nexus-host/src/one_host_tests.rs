@@ -18,7 +18,7 @@ fn a_host_that_holds_the_live_lock_ends_only_its_folders_replaced_hosts() {
         host(2, "/home/u/.nexus/host", RETIRED),
         host(3, "/srv/other", RETIRED),
     ];
-    assert_eq!(replaced(&hosts, 1, Path::new("/home/u/.nexus/host/"), LIVE), vec![2]);
+    assert_eq!(replaced(&hosts, 1, Path::new("/home/u/.nexus/host"), LIVE), vec![2]);
 }
 
 #[test]
@@ -47,22 +47,34 @@ fn the_folder_is_nexus_host_dir_else_under_home() {
 }
 
 #[test]
-fn only_a_held_lock_of_a_live_process_is_another_host() {
+fn a_relative_folder_or_a_link_resolves_to_the_folder_itself() {
+    let root = tempfile::tempdir().expect("root");
+    let (a, b) = (root.path().join("a"), root.path().join("b"));
+    for dir in [&a, &b] {
+        std::fs::create_dir_all(dir.join("host")).expect("folder");
+    }
+    std::os::unix::fs::symlink(a.join("host"), root.path().join("link")).expect("link");
+    let a_host = resolved(Path::new("/"), &a.join("host"));
+    assert_ne!(resolved(&a, Path::new("host")), resolved(&b, Path::new("host")));
+    assert_eq!(resolved(&a, Path::new("host")), a_host);
+    assert_eq!(resolved(root.path(), Path::new("link")), a_host);
+}
+
+#[test]
+fn only_an_exclusive_lock_of_another_live_process_is_a_holder() {
     let folder = tempfile::tempdir().expect("folder");
     let path = folder.path().join("host.lock");
+    let other = nix::unistd::getppid().as_raw();
     // A probe holds a shared lock, and the file names a live process.
-    std::fs::write(&path, format!("{}\n", nix::unistd::getppid())).expect("file");
-    let probe = nix::fcntl::Flock::lock(
-        std::fs::File::open(&path).expect("open"),
-        nix::fcntl::FlockArg::LockShared,
-    )
-    .unwrap_or_else(|(_, e)| panic!("{e}"));
-    assert!(!another_serves(&path), "a probe");
+    std::fs::write(&path, format!("{other}\n")).expect("file");
+    let probe = File::open(&path).expect("open");
+    probe.lock_shared().expect("shared lock");
+    assert_eq!(holder(&path), None, "a probe");
     drop(probe);
 
-    let lock = Lock::take(&path).expect("lock");
-    assert!(!another_serves(&path), "this process");
-    std::fs::write(&path, format!("{}\n", nix::unistd::getppid())).expect("another host's id");
-    assert!(another_serves(&path));
+    let lock = crate::files::Lock::take(&path).expect("lock");
+    assert_eq!(holder(&path), None, "this process");
+    std::fs::write(&path, format!("{other}\n")).expect("another host's id");
+    assert_eq!(holder(&path), Some(other));
     drop(lock);
 }
