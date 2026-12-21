@@ -508,17 +508,31 @@ impl Workbench {
         }
     }
 
-    fn peer_owned(&self, id: &str) -> crate::Result<bool> {
+    pub(crate) fn peer_owned(&self, id: &str) -> crate::Result<bool> {
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };
         // A current run speaks for itself. A session that is not running has the account of its last
-        // signed-in run (`store::reach`); one that never ran signed in since Nexus kept it stays unreachable.
+        // signed-in run (`store::reach`), or the person an earlier version synced it for; one with neither stays
+        // unreachable.
         if let Some(live) = self.live(id) {
             return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
         }
-        let owner = self.reader().owner_identity(id, &self.config().scope)?;
-        Ok(owner == Some(active_identity))
+        let scope = self.config().scope;
+        let owner = self.reader().owner_identity(id, &scope)?;
+        if owner.as_ref() == Some(&active_identity) {
+            return Ok(true);
+        }
+        // Each sign-in makes a new account fingerprint, so another one may still be the same person. Only a person
+        // Gateway named on both sides counts.
+        let Some(active) = self.reader().sign_in_person(&active_identity)?.flatten() else {
+            return Ok(false);
+        };
+        let person = match owner {
+            Some(identity) => self.reader().sign_in_person(&identity)?.flatten(),
+            None => self.reader().synced_owner(id, &scope)?,
+        };
+        Ok(person == Some(active))
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
