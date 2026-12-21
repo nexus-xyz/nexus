@@ -20,6 +20,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
 - `gpui_platform_apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
   finishes launching. Later queries still see installed fonts and fonts registered in memory.
+- `gpui_platform_apple/src/text_system.rs`: glyphs draw without CoreGraphics font smoothing. Smoothing thickens strokes by
+  the text colour's luminance, so SF looked bolder than in Chromium apps that set `-webkit-font-smoothing: antialiased`.
 - `gpui/src/scene.rs`: `PaintSurface` has a `texture` field on platforms other than macOS and iOS. Its type is
   the renderer's, unknown to this crate.
 - `gpui/src/window.rs`: `Window::paint_surface(bounds, texture)` on those platforms.

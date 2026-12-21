@@ -34,7 +34,7 @@ pub fn validate(json: &str) -> Result<Proposal, String> {
     let profile = Profile::parse(json).map_err(|error| {
         // The portable import diagnostic can name an unknown key supplied by the caller.
         if error.starts_with("unknown field ") {
-            return "Remove unknown fields. Use version, name, protocol, command, args, env, and nexusTools. In nexusTools, use enabled and groups.".into();
+            return "Remove unknown fields. Use version, name, protocol, command, args, env, icon, and nexusTools. In nexusTools, use enabled and groups.".into();
         }
         error
     })?;
@@ -109,6 +109,7 @@ pub struct Preview {
     environment_names: Vec<String>,
     requested_groups: Vec<ToolGroup>,
     declaration: Result<Declaration, &'static str>,
+    icon: super::IconPreview,
 }
 
 impl Preview {
@@ -127,6 +128,10 @@ impl Preview {
 
     pub fn requested_groups(&self) -> &[ToolGroup] {
         &self.requested_groups
+    }
+
+    pub fn icon(&self) -> &super::IconPreview {
+        &self.icon
     }
 
     /// Environment values are absent. Display the requested names separately.
