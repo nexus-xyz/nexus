@@ -1,0 +1,17 @@
+# Launches the app as a fresh install, signed out.
+# Android clears the app's data here. On iOS, Maestro 2.13's `clearState` restarts its driver mid-flow and then loses
+# it ("Device became unreachable during setPermissions"), so apps/mobile/scripts/e2e.sh reinstalls the app and resets
+# the Simulator's Keychain before each iOS flow instead.
+appId: ${APP_ID}
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - launchApp:
+          clearState: true
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - launchApp

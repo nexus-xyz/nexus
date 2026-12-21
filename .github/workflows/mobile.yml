@@ -210,6 +210,8 @@ jobs:
         working-directory: apps/mobile
         env:
           CI: "1"
+          # Hides a debug build's warning toast, which covers what a flow taps (src/app/_layout.tsx).
+          EXPO_PUBLIC_NEXUS_E2E: "on"
         run: |
           mkdir -p "$RUNNER_TEMP/maestro"
           nohup npx --no-install expo start --port 8081 > "$RUNNER_TEMP/maestro/metro.log" 2>&1 &
@@ -264,6 +266,8 @@ jobs:
       MAESTRO_CLI_NO_ANALYTICS: "1"
       # No store account: a placeholder bundle id, as android-debug's application id.
       NEXUS_MOBILE_IOS_BUNDLE_ID: com.example.nexus
+      # Maestro installs its XCTest driver on the first run, which takes longer than its default wait on a CI runner.
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: "300000"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -314,6 +318,8 @@ jobs:
         working-directory: apps/mobile
         env:
           CI: "1"
+          # Hides a debug build's warning toast, which covers what a flow taps (src/app/_layout.tsx).
+          EXPO_PUBLIC_NEXUS_E2E: "on"
         run: |
           mkdir -p "$RUNNER_TEMP/maestro"
           nohup npx --no-install expo start --port 8081 > "$RUNNER_TEMP/maestro/metro.log" 2>&1 &
@@ -334,6 +340,8 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" apps/mobile/build/Nexus.app
       - name: Run the flows
+        env:
+          IOS_APP: apps/mobile/build/Nexus.app
         run: bash apps/mobile/scripts/e2e.sh ios com.example.nexus "$RUNNER_TEMP/maestro"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

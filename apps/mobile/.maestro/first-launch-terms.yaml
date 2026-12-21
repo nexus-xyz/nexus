@@ -4,9 +4,7 @@
 appId: ${APP_ID}
 ---
 # action: app.launch-signed-out
-- launchApp:
-    clearState: true
-    clearKeychain: true
+- runFlow: common/launch-fresh.yaml
 - extendedWaitUntil:
     visible: "Sign in to Nexus"
     timeout: 300000

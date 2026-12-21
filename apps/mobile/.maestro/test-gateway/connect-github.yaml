@@ -16,9 +16,12 @@ appId: ${APP_ID}
 
 # action: cloud.connect-github
 - tapOn: "GitHub account"
-- extendedWaitUntil:
-    visible: "Connect GitHub"
+# The account choice opens under the prompt, below the fold.
+- scrollUntilVisible:
+    element: "Connect GitHub"
+    direction: DOWN
     timeout: 30000
+    centerElement: true
 - tapOn: "Connect GitHub"
 - runFlow:
     file: ../common/page-opened.yaml

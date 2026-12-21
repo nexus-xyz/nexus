@@ -21,6 +21,7 @@ appId: ${APP_ID}
 - scrollUntilVisible:
     element: "Sign-in methods"
     direction: DOWN
+    centerElement: true
 - tapOn: "Sign-in methods"
 - runFlow:
     file: ../common/page-opened.yaml

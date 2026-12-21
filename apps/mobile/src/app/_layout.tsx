@@ -33,6 +33,9 @@ LogBox.ignoreLogs(["[Reanimated] Dependencies should only be used on the web"]);
 // Expo's DOM components (expo 58) send their props as they mount, before the web view exists, and that call fails;
 // Expo sends them again once the page is ready. The diagram renderer (`DiagramRenderer`) logs it each time it mounts.
 LogBox.ignoreLogs(["Unable to find the 'DomWebView' view"]);
+// The end-to-end flows (apps/mobile/scripts/e2e.sh) run a debug build with Metro started with EXPO_PUBLIC_NEXUS_E2E=on.
+// There, a debug build's warning toast would cover the rows and the composer a flow taps. Release builds never show it.
+if (__DEV__ && process.env.EXPO_PUBLIC_NEXUS_E2E === "on") LogBox.ignoreAllLogs();
 restoreAppearance();
 installReporting();
 // The phone's trust checks remember revocations and verified devices across launches.
