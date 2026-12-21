@@ -5991,7 +5991,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "nexus-task",
- "reqwest",
+ "reqwest 0.13.5",
  "rustls",
  "serde",
  "serde_json",
