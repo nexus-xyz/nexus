@@ -121,7 +121,12 @@ fn pick(workspace: &Entity<Workspace>, selector: &'static str, cx: &mut VisualTe
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Machine));
         cx.notify();
     });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // A menu opens below its chip on its first frame and takes its measured side after (`menu_side.rs`): a menu that
+    // doesn't fit below moves above it, so the click waits for the settled frame.
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
     let row = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"));
     cx.simulate_click(row.center(), Modifiers::none());
     cx.run_until_parked();

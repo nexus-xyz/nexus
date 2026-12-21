@@ -46,7 +46,7 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("create a profile fixture directory");
         let mut host = crate::code_run::fixture_host(Arc::new(|| None));
         let adapter = Self::new_adapter(dir.path(), host.mcp_setup.clone());
-        host.acp_proposals = Some(Arc::new(adapter));
+        host.acp_proposals = Ok(Arc::new(adapter));
         *host.scope.write().expect("set fixture scope") = SCOPE.into();
         let host = Arc::new(host);
         let wb = Workbench::new(
@@ -446,6 +446,10 @@ async fn managed_policy_blocks_an_owner_prepared_under_unmanaged_policy() {
     let fixture = Fixture::new().await;
     let policy = fixture.owner().test_policy.as_ref().expect("fixture policy");
     policy.store(false, Ordering::SeqCst);
+    assert_eq!(
+        nexus_workbench::Host::acp_setup(fixture.host.as_ref()).err(),
+        Some(nexus_workbench::app_actions::acp_setup::Unavailable::ManagedInstall)
+    );
     let error = fixture
         .host
         .local_acp_owner(|_, _| panic!("admitted after policy changed"))

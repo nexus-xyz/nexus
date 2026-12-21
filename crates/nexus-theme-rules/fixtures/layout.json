@@ -45,6 +45,12 @@
     { "name": "a short IPv4 form", "input": { "focus": { "tool": "browser", "url": "https://127.1" } }, "expect": { "ok": false, "code": "bad_url" } },
     { "name": "a backslash after the host", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org\\path" } }, "expect": { "ok": false, "code": "bad_url" } },
     { "name": "a scheme without slashes", "input": { "focus": { "tool": "browser", "url": "https:arxiv.org" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a backslash in the path", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org/list\\3c" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a tab in the path", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org/list\t" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a control character in the path", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org/list\u0001" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a space in the query", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org/find?q=a b" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "white space before the page", "input": { "focus": { "tool": "browser", "url": " https://arxiv.org" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a null character after the page", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org\u0000" } }, "expect": { "ok": false, "code": "bad_url" } },
     {
       "name": "a focused tool the layout hides",
       "input": { "focus": { "tool": "browser" }, "sidePane": { "tabs": ["artifacts", "agents", "side-chat"] } },

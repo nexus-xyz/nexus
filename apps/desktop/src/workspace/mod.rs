@@ -201,6 +201,7 @@ mod fork_points;
 mod fork_tests;
 pub(crate) mod gateway_access;
 pub(crate) use crate::ui::glass;
+mod cold_start;
 mod harness;
 mod image_viewer;
 mod inbox_marks;
@@ -371,6 +372,7 @@ mod session_accounts;
 use nexus_desktop_sidebar::session_order;
 mod session_peek;
 mod session_peek_background;
+mod session_peek_frame;
 mod session_peek_pull;
 mod session_peek_wake;
 use nexus_desktop_sidebar::session_sections;
@@ -697,9 +699,9 @@ pub struct Workspace {
     code_state: code_session::CodeSessionState,
     /// The Code session row under the pointer: its actions, and its card once the pointer rests.
     peek: session_peek::Peek,
-    /// New session opened before the projects were read: it picks Code or a chat again once they are
-    /// (`new_code.rs`, `settle_new_session`).
-    new_session_unsettled: bool,
+    /// New session while what it shows still loads: opened before the projects were read, and at a cold start before
+    /// the account (`cold_start.rs`).
+    home_load: cold_start::HomeLoad,
     /// This build's hold on the Code sessions (`code_run.rs`), shared by every window (`windows.rs`): `None` while the
     /// Nexus app owns them, and then the sessions are read-only here and `owner` says why.
     runner: Option<Rc<CodeRunner>>,
@@ -1292,6 +1294,8 @@ impl Workspace {
                 this.on_code_view_event(event, cx)
             }),
         );
+        // Test windows are built signed in on the chat, as most fixtures expect: they are not a launch.
+        let home_first = cold_start::opens_home(panel, matches!(first_auth, Auth::SignedIn)) && !cfg!(test);
         let mut workspace = Workspace {
             returns: Default::default(),
 
@@ -1311,7 +1315,8 @@ impl Workspace {
             },
             #[cfg(test)]
             account_view_fixture: false,
-            view: View::Chat,
+            // Signed in at launch, the first frame is New session; the account's arrival opens it for real.
+            view: if home_first { View::NewCode } else { View::Chat },
             org_scope: org_scope::OrgWindow::new(org, projects_mode, bots),
             terminal_identity: None,
             title_bar,
@@ -1330,7 +1335,7 @@ impl Workspace {
             projects: Vec::new(),
             code_state: code_session::CodeSessionState::new(code_transcript, window),
             peek: session_peek::Peek::default(),
-            new_session_unsettled: false,
+            home_load: cold_start::HomeLoad::new(home_first, cx),
             runner: None,
             machine_source: machines.clone(),
             servers: machines.servers(),
@@ -1738,6 +1743,11 @@ impl Workspace {
                     && self.open_chat.head(cx).id().is_some()
                 {
                     self.reset_chat(cx);
+                }
+                // A launch drew New session ahead of its account: it lands as an idle window does, so the home opens
+                // for real with this organization's form (`cold_start.rs`).
+                if self.home_load.take_early() && matches!(self.view, View::NewCode) {
+                    self.set_view(View::Chat, cx);
                 }
                 // The panel is Ask Nexus: it stays on its chat and never lands on New session.
                 let idle = !self.panel && matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();

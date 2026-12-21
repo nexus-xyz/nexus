@@ -15,6 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_new_session::machine_menu::{DefaultPlace, SetDefault};
 use nexus_workbench::cloud_start::StepKind;
 use nexus_workbench::event::SessionAgent;
 
@@ -26,6 +27,7 @@ use super::cloud_starts::{CloudStarts, Starting};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
+use super::project_page::Tab;
 use super::queued_edit::WaitingPlace;
 use super::runs::Runs;
 use super::{SettingsSection, View, Workspace, glyph, row_exit};
@@ -45,6 +47,9 @@ use crate::ui::format::elapsed_clock;
 
 /// Why a cloud session cannot start while it has no repository.
 const PICK_FIRST: &str = "Pick a repository first.";
+
+/// The failure line's text line height: the alert icon centers in a box this tall, on the reason's first line.
+const FAILURE_LINE: f32 = 20.;
 
 /// The Cloud settings link belongs to a specific refusal, not to other notes that mention GitHub.
 fn github_setup_refusal(line: &str) -> bool {
@@ -956,6 +961,8 @@ impl Workspace {
         let launch_motion = self.launch_motion.clone();
         // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
         let voice = self.code_state.voice.set_aside();
+        // Leaving New session forgets its section pick (`set_view`): the start keeps the one it was sent with.
+        let section = self.groups.section_pending.clone();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.open_chat
@@ -965,6 +972,7 @@ impl Workspace {
             pending.cloud = Some(start.clone());
         }
         let draft = view.id.clone();
+        self.groups.section_pending = section;
         self.hold_section_start(&draft, None);
         self.set_view(View::Code(view), cx);
         self.code_state.voice.bring_back(voice, &draft, cx);
@@ -1169,7 +1177,7 @@ impl Workspace {
         }
     }
 
-    /// "Cloud by default for this project" picked in Runs on: the kept pick goes, and the session follows the
+    /// Cloud picked in Runs on while it carries the "Default" tag: the kept pick goes, and the session follows the
     /// project's default again, on the project's own repository.
     pub(super) fn pick_project_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_launch_menu();
@@ -1186,20 +1194,34 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The project's row in Runs on, in a Gateway project.
-    pub(super) fn default_row(&self, cx: &mut Context<Self>) -> Option<super::projects_mode::DefaultRow> {
+    /// What Runs on shows of the project's default (`CloudUi::menu_default`): the place tagged "Default", and the
+    /// footer's Set default… with why the default can't apply now.
+    pub(super) fn menu_default(&self, cx: &App) -> (Option<DefaultPlace>, SetDefault) {
         let mode = self.org_scope.projects_mode.read(cx);
-        let (checked, blocked) = self.cloud_ui.default_row(mode, &self.groups.groups)?;
-        let this = cx.entity().downgrade();
-        Some(super::projects_mode::DefaultRow {
-            checked,
-            blocked,
-            pick: std::rc::Rc::new(move |window, cx| {
-                if let Err(error) = this.update(cx, |this, cx| this.pick_project_default(window, cx)) {
-                    eprintln!("nexus-desktop-gpui: cloud default: {error}");
-                }
-            }),
-        })
+        match self.cloud_ui.menu_default(mode, &self.groups.groups) {
+            None => (None, SetDefault::Hidden),
+            Some((place, why)) => (
+                place,
+                SetDefault::Shown {
+                    why: why.map(|why| super::cloud_default::why_line(why).into()),
+                },
+            ),
+        }
+    }
+
+    /// Set default… picked in Runs on: the project's settings on This computer, with the focus on where its new
+    /// sessions run.
+    pub(super) fn open_default_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        let Some(id) = self.cloud_ui.project.as_ref().map(|project| project.id.clone()) else {
+            return;
+        };
+        let row = format!("{}{id}", super::gateway_groups::GATEWAY_KEY);
+        self.open_project_page(&row, Tab::Computer, window, cx);
+        if let Some(page) = self.org_scope.project_ui.page().cloned() {
+            page.update(cx, |page, cx| page.focus_runs(window, cx));
+        }
+        cx.notify();
     }
 
     /// Gateway refused a project start (`cloud/project_start.rs`): New session opens again with the message, on this
@@ -1715,6 +1737,7 @@ impl Workspace {
                 } else {
                     error
                 };
+                let retries = words::retries_note(machine.as_ref().and_then(|machine| machine.progress.as_ref()));
                 let stopped = is_stopped(pending);
                 if stopped && self.cloud_ui.start_again.as_deref() == Some(view.id.as_str()) {
                     return Some(start_again_question(palette, cx));
@@ -1738,18 +1761,30 @@ impl Workspace {
                             .min_w(px(0.))
                             .gap(px(8.))
                             .items_start()
+                            // The icon sits in a box one text line tall, so it centers on the reason's first line
+                            // however many lines the reason wraps to.
                             .child(
-                                div()
+                                h_flex()
                                     .debug_selector(|| "cloud-start-failure-icon".into())
                                     .flex_none()
+                                    .h(px(FAILURE_LINE))
+                                    .items_center()
                                     .child(glyph(Lucide::CircleAlert, palette.destructive)),
                             )
                             .child(
-                                div()
-                                    .debug_selector(|| "cloud-start-failure-text".into())
+                                v_flex()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .child(reason),
+                                    .line_height(px(FAILURE_LINE))
+                                    .child(div().debug_selector(|| "cloud-start-failure-text".into()).child(reason))
+                                    .children(retries.map(|note| {
+                                        div()
+                                            .debug_selector(|| "cloud-start-failure-retries".into())
+                                            .text_xs()
+                                            .line_height(px(16.))
+                                            .text_color(palette.faint)
+                                            .child(note)
+                                    })),
                             ),
                     )
                     .child(

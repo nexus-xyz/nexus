@@ -2,7 +2,7 @@ import type { PhoneInvitation } from "@nexus/kit/computer-types";
 import { formatCode, PAIRING_QR_PREFIX, readPairingInput, type PairingInput } from "@nexus/kit/pairing";
 import { parsePhoneInvitation } from "@nexus/kit/phone-link";
 import * as Clipboard from "expo-clipboard";
-import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { Redirect, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, AppState, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -16,13 +16,23 @@ import { ConnectedComputer } from "@/connected-computer";
 import { connectionIntent, consumeRunOnContinuation, forgetConnectionIntent, watchConnectionIntent } from "@/connection-intent";
 import { TextInput } from "@/controls";
 import { haptic } from "@/haptics";
+import { COMPUTER_SESSIONS_ON_PHONE } from "@/phone-sessions";
 import { Icon } from "@/icon";
 import { font, text, useTheme } from "@/theme";
 import { EXPIRED, usePhoneConnection } from "@/use-phone-connection";
 
 type Method = "scan" | "link" | "manual";
 type ConnectionCode = { kind: "invitation"; invitation: PhoneInvitation } | { kind: "approval"; input: PairingInput };
+/**
+ * Pairing and approving a computer: only while the phone shows computer sessions (`phone-sessions.ts`). Otherwise an old
+ * link or button lands on Settings, or on a new chat.
+ */
 export default function Connect({ fromSettings = false }: { fromSettings?: boolean }) {
+  if (!COMPUTER_SESSIONS_ON_PHONE) return <Redirect href={fromSettings ? "/settings" : "/session/new"} />;
+  return <ConnectScreen fromSettings={fromSettings} />;
+}
+
+function ConnectScreen({ fromSettings }: { fromSettings: boolean }) {
   const params = useLocalSearchParams<{ from?: string; returnOnly?: string; approve?: string; confirm?: string }>();
   const from = fromSettings ? "settings" : params.from;
   const { returnOnly, approve: approval } = params;
