@@ -4,8 +4,8 @@
 //! and a reload or a copied link opens it again.
 //!
 //! Sign-in, sign-up, onboarding and sign-out stay nexus.inc's own pages: the page that serves this app is behind
-//! nexus.inc's sign-in, and Sign out goes to nexus.inc's sign-out (`/app/gpui/sign-out`). Served anywhere else (a
-//! static preview), the app has no sign-in and offers a preview with sample chats instead.
+//! nexus.inc's sign-in, and its boot data says where Sign out goes (`route::Links`). Served anywhere else (a static
+//! preview), the app has no sign-in and offers a preview with sample chats instead.
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -18,7 +18,9 @@ use crate::browser;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
-use crate::route::{self, PREVIEW_ORG, Route};
+#[cfg(target_family = "wasm")]
+use crate::route::Boot;
+use crate::route::{self, Links, PREVIEW_ORG, Route};
 #[cfg(target_family = "wasm")]
 use nexus_client_core::sse;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
@@ -60,6 +62,9 @@ pub struct NexusWeb {
     turn: u64,
     /// The base path of the app's addresses (`route::base`).
     base: String,
+    /// nexus.inc's sign-in, sign-out and session route for this page. Native builds sign in nowhere.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    links: Links,
     /// The org slug in the address. None until nexus.inc names it.
     org: Option<String>,
     /// The tab's title as last set.
@@ -78,7 +83,7 @@ impl NexusWeb {
                 this.submit(window, cx);
             }
         });
-        let (base, route) = address();
+        let (base, route, links) = address();
         let mut this = NexusWeb {
             phase: Phase::Starting,
             session: None,
@@ -87,6 +92,7 @@ impl NexusWeb {
             open: OpenChat::default(),
             turn: 0,
             base,
+            links,
             org: None,
             shown_title: String::new(),
             error: None,
@@ -184,8 +190,9 @@ impl NexusWeb {
             return;
         }
         let org = route.org.clone().or_else(|| gateway::query("org"));
+        let session = self.links.session().to_string();
         cx.spawn(async move |this, cx| {
-            let signed_in = gateway::sign_in(org.as_deref()).await;
+            let signed_in = gateway::sign_in(&session, org.as_deref()).await;
             this.update(cx, |this, cx| {
                 match signed_in {
                     Ok(session) => {
@@ -506,7 +513,7 @@ impl NexusWeb {
 
     fn sign_in(&mut self, _: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
-        gateway::go("/app/gpui");
+        gateway::go(&self.links.sign_in(&browser::here()));
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -521,7 +528,7 @@ impl NexusWeb {
             cx.notify();
         } else {
             #[cfg(target_family = "wasm")]
-            gateway::go("/app/gpui/sign-out");
+            gateway::go(&self.links.sign_out());
         }
     }
 
@@ -782,18 +789,19 @@ impl NexusWeb {
     }
 }
 
-/// The base path and the route the page's address names.
+/// The base path and the route the page's address names, and nexus.inc's pages for it.
 #[cfg(target_family = "wasm")]
-fn address() -> (String, Route) {
+fn address() -> (String, Route, Links) {
     let path = browser::path();
     let base = route::base(browser::base_meta().as_deref(), &path);
     let route = Route::parse(&base, &path);
-    (base, route)
+    let links = Links::new(browser::boot_json().as_deref().and_then(Boot::read), &base);
+    (base, route, links)
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn address() -> (String, Route) {
-    (String::new(), Route::default())
+fn address() -> (String, Route, Links) {
+    (String::new(), Route::default(), Links::new(None, ""))
 }
 
 /// The sidebar's empty column.

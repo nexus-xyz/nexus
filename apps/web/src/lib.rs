@@ -1,6 +1,6 @@
 //! Nexus in the browser: GPUI on its web platform, built to WebAssembly (README.md).
 //!
-//! The page (`web/index.html`, or nexus.inc's `/app/gpui`) loads `nexus_web.js`, which runs [`start`]. GPUI draws into
+//! The page (`web/index.html`, or nexus.inc's workspace page) loads `nexus_web.js`, which runs [`start`]. GPUI draws into
 //! the page's one canvas with WebGPU, else WebGL2.
 
 pub mod app;
