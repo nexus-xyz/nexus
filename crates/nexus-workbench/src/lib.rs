@@ -39,6 +39,7 @@ pub mod attribution;
 pub mod awake;
 pub mod branch_changes;
 pub mod browser_routing;
+pub mod cache_report;
 pub mod changes_source;
 pub mod chat_queue;
 mod checkpoint_scope;
