@@ -668,6 +668,17 @@ impl Workspace {
             .collect()
     }
 
+    /// Every known session's parent, the archived ones too, so a family keeps its section when its parent is archived
+    /// alone (`session_sections::split`).
+    pub(super) fn known_parents(&self) -> std::collections::HashMap<&str, &str> {
+        super::session_sections::parents(
+            self.projects
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .chain(&self.code_list.archived),
+        )
+    }
+
     /// Code projects and their sessions (`WorkbenchSidebar`).
     /// A project row folds its sessions and shows session and menu actions on hover.
     fn render_projects(
@@ -723,7 +734,8 @@ impl Workspace {
         } else {
             self.unread_by_section()
         };
-        let (mut filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        let known = self.known_parents();
+        let (mut filed, mut listed) = super::session_sections::split(&self.groups.groups, listed, &known);
         for filed in &mut filed {
             if let Some(unread) = unread.get(&filed.section.id) {
                 filed.sessions = self.with_unread(std::mem::take(&mut filed.sessions), unread);

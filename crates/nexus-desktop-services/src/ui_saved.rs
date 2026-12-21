@@ -1,6 +1,6 @@
 //! The interface's choices in this app's settings files (`ui/saved.rs`): the zoom, reduce motion, the theme and the
 //! last appearance in this build's `settings.json` (`paths.rs`), the chat width and the language in the settings the
-//! Nexus app shares (`desktop_settings.rs`). `main` installs it before the ui reads a choice.
+//! Nexus app shares (`desktop_settings.rs`). Desktop's platform hands it to the ui ([`crate::ui_platform`]).
 
 use nexus_desktop_core::chat_width::ChatWidth;
 
@@ -59,11 +59,6 @@ impl Saved for Files {
         })
         .map(|_| ())
     }
-}
-
-/// Install [`Files`] as the interface's store (`ui::saved::install`).
-pub fn install() {
-    nexus_desktop_ui::saved::install(&Files);
 }
 
 #[cfg(test)]
