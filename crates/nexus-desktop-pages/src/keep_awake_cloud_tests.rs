@@ -64,7 +64,11 @@ fn holds_stop_at_the_longest_run_and_answer_wait_can_be_off() {
 }
 
 /// A fake Gateway: an answer per `METHOD path`, and the bodies it was sent.
+<<<<<<< HEAD
 pub(crate) struct Server {
+=======
+struct Server {
+>>>>>>> origin/main
     runtime: tokio::runtime::Runtime,
     url: String,
     answers: Arc<Mutex<HashMap<String, (u16, Value)>>>,
@@ -72,7 +76,11 @@ pub(crate) struct Server {
 }
 
 impl Server {
+<<<<<<< HEAD
     pub(crate) fn new(answers: &[(&str, u16, Value)]) -> Server {
+=======
+    fn new(answers: &[(&str, u16, Value)]) -> Server {
+>>>>>>> origin/main
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let answers = Arc::new(Mutex::new(
@@ -115,11 +123,19 @@ impl Server {
         }
     }
 
+<<<<<<< HEAD
     pub(crate) fn answer(&self, route: &str, status: u16, body: Value) {
         self.answers.lock().unwrap().insert(route.into(), (status, body));
     }
 
     pub(crate) fn sent(&self, route: &str) -> Vec<Value> {
+=======
+    fn answer(&self, route: &str, status: u16, body: Value) {
+        self.answers.lock().unwrap().insert(route.into(), (status, body));
+    }
+
+    fn sent(&self, route: &str) -> Vec<Value> {
+>>>>>>> origin/main
         let seen = self.seen.lock().unwrap();
         seen.iter()
             .filter(|(r, _)| r == route)
@@ -167,10 +183,14 @@ fn read(stream: &mut std::net::TcpStream) -> (String, Value) {
     (route, body)
 }
 
+<<<<<<< HEAD
 pub(crate) fn open<'a>(
     cx: &'a mut TestAppContext,
     server: &Server,
 ) -> (Entity<CloudKeepAwake>, &'a mut VisualTestContext) {
+=======
+fn open<'a>(cx: &'a mut TestAppContext, server: &Server) -> (Entity<CloudKeepAwake>, &'a mut VisualTestContext) {
+>>>>>>> origin/main
     cx.update(gpui_kit::init);
     let gateway = crate::gateway::Gateway::for_view_test(server.runtime.handle().clone())
         .switched(&server.url)
@@ -211,7 +231,11 @@ pub(crate) fn open<'a>(
     })
 }
 
+<<<<<<< HEAD
 pub(crate) fn wait_for(
+=======
+fn wait_for(
+>>>>>>> origin/main
     server: &Server,
     tab: &Entity<CloudKeepAwake>,
     cx: &mut VisualTestContext,
