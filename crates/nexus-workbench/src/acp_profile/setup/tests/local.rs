@@ -558,3 +558,5 @@ fn refusal_and_queue_contention_leave_no_row_and_require_another_guard() {
 }
 
 mod ordering;
+
+mod icons;
