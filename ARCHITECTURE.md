@@ -89,11 +89,13 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-providers` | How an agent's session is reached and paid: plain values, no I/O. | `nexus-agents` |
 | `nexus-agent-memory` | Local coding-agent memory, shared by the desktop app and the CLI. | none |
 | `nexus-local-agents` | Which agents this machine has installed, their versions and their sign-ins. | `nexus-agents`, `nexus-providers`, `nexus-agent-memory` |
-| `nexus-client` | The Gateway client: HTTP (async and blocking), device sign-in, the config file, streaming chat. | `nexus-agents`, `nexus-providers`, `nexus-local-agents` |
+| `nexus-client-core` | The portable Gateway client: paths, answer types, errors, the chat stream, the transport trait. Builds for WebAssembly. | none |
+| `nexus-client` | The Gateway client: HTTP (async and blocking), device sign-in, the config file, streaming chat. | `nexus-client-core`, `nexus-agents`, `nexus-providers`, `nexus-local-agents` |
 | `nexus-workbench` | Runs Claude Code and Codex sessions as child processes and keeps their event logs. | `nexus-client`, `nexus-agents`, `nexus-providers`, `nexus-local-agents`, `nexus-agent-memory` |
 | `nexus-desktop-updates` | The updater: reads a channel's feed and checks signatures. | none |
 | `nexus-remote` | The desktop side of a remote machine: installs and reaches `nexus-host` over SSH. | `nexus-workbench`, `nexus-desktop-updates` |
-| `nexus-desktop-core` | Desktop settings, managed policy, keychain secrets and the device key. No UI toolkit. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-providers`, `nexus-local-agents` |
+| `nexus-desktop-values` | Plain Desktop values the browser app shares: chat width, panel motion, the title bar's double click. Builds for WebAssembly. | none |
+| `nexus-desktop-core` | Desktop settings, managed policy, keychain secrets and the device key. No UI toolkit. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-providers`, `nexus-local-agents`, `nexus-desktop-values` |
 | `nexus-host` | The headless workbench for a server. Also a binary. | `nexus-workbench`, `nexus-client`, `nexus-remote`, `nexus-desktop-core`, `nexus-agent-memory` |
 | `nexus-cloud` | Cloud machines: a provider client and the link that reaches a machine's host. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-desktop-core` |
 | `nexus-pull-requests` | Pull requests through `gh` and `glab`, and the watch that reports changes. | `nexus-workbench`, `nexus-remote`, `nexus-desktop-core` |
