@@ -33,6 +33,19 @@ pub const PROJECT_PAUSED_ENV: &str = "NEXUS_MEMORY_PROJECT_PAUSED";
 /// What each answer says while a sign-out's cleanup is unfinished ([`ProjectCache::sign_out_pending`]).
 pub const PAUSED: &str = "Project memory is paused: data from a signed-out account is still being removed from this computer. This session reads and saves local notes only until it is.";
 
+/// What each project notice says the session still does; untrue while local memory is off too ([`with_local_off`]).
+const LOCAL_ONLY: &str = "reads and saves local notes only";
+
+/// The answer when local memory is off ([`tools::PROJECT_OFF`]) and the project's notes are out of reach too
+/// (`notice`): two paragraphs, one per switch, and the project's no longer offers local notes.
+pub(crate) fn with_local_off(notice: &str) -> String {
+    format!(
+        "{}\n\n{}",
+        tools::PROJECT_OFF,
+        notice.replace(LOCAL_ONLY, "reads and saves no notes")
+    )
+}
+
 const NO_PROJECT: &str = "This session has no project memory. Save the note without a scope.";
 const UNAVAILABLE: &str = "Project memory isn't available in this session now. The person may have signed out, or lost access to the project.";
 const BAD_VERSION: &str = "That version is not one recall gave. Recall the note again.";

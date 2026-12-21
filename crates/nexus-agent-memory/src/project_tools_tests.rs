@@ -190,6 +190,30 @@ fn a_session_with_local_memory_off_still_has_project_memory() {
     assert_eq!(off, PROJECT_OFF);
 }
 
+/// Build 370 note B: with local memory off and the project's memory off too, the answer gives each switch its own
+/// paragraph, and the project's no longer says the session keeps local notes.
+#[test]
+fn local_and_project_memory_both_off_answer_in_two_paragraphs() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("project tools");
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    handle.set_memory_off(generation).expect("off");
+
+    let both = format!(
+        "{PROJECT_OFF}\n\nProject memory is off for this project (Atlas), so this session reads and saves no notes. \
+         Its notes come back when the project turns memory on again."
+    );
+    let recalled = tools.call("recall", &json!({})).expect_err("nothing to read");
+    assert_eq!(recalled, both);
+    let saved = tools
+        .call("remember", &json!({"text": "fact"}))
+        .expect_err("nothing to save to");
+    assert_eq!(saved, both);
+}
+
 /// D100: a session started before the project's memory first synced has no project notes, and says so in each
 /// answer rather than seem to have none.
 #[test]

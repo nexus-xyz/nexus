@@ -391,6 +391,7 @@ impl Session {
             }
             Ok(other) => Ok(other),
             Err(error) if error == notice => Err(error),
+            Err(error) if error == PROJECT_OFF => Err(crate::project_tools::with_local_off(&notice)),
             Err(error) => Err(format!("{error} {notice}")),
         }
     }
