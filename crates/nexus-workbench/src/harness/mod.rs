@@ -23,6 +23,7 @@ pub(crate) mod grok;
 pub(crate) mod local_acp;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
+#[cfg(feature = "opencode")]
 mod opencode_launch;
 mod opencode_mcp;
 
