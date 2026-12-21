@@ -2,7 +2,7 @@
 # It reuses the shared Rust client and the desktop crates (README.md).
 [package]
 name = "nexus-desktop-gpui"
-version = "0.15.2"
+version = "0.15.3"
 edition = "2024"
 rust-version.workspace = true
 publish = false
@@ -24,6 +24,7 @@ default = ["grok"]
 grok = ["nexus-desktop-sessions/grok", "nexus-desktop-pages/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
 
 [dependencies]
+nexus-task = { path = "../../crates/nexus-task" }
 nexus-board-client = { path = "../../crates/nexus-board-client" }
 nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions" }
 # The native pages: Settings, Overview, Usage and the pull request page (`src/pages` before step 8).

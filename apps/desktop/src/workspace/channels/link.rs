@@ -65,12 +65,16 @@ impl Channels {
         self.link.job = Some(cx.spawn_in(window, async move |this, cx| {
             let mut problem = None;
             let mut result = match action {
-                Action::Inspect | Action::Retry => runtime().spawn(async move { board.slack_link().await }).await,
-                Action::Disconnect => runtime().spawn(async move { board.disconnect_slack().await }).await,
+                Action::Inspect | Action::Retry => runtime().spawn_boxed(async move { board.slack_link().await }).await,
+                Action::Disconnect => {
+                    runtime()
+                        .spawn_boxed(async move { board.disconnect_slack().await })
+                        .await
+                }
                 Action::Connect => {
                     let client = board.clone();
                     let started = runtime()
-                        .spawn(async move { client.start_slack_link_with_session_access().await })
+                        .spawn_boxed(async move { client.start_slack_link_with_session_access().await })
                         .await;
                     match started {
                         Ok(Ok(attempt)) => {
@@ -107,7 +111,7 @@ impl Channels {
                 let Some(client) = this.update_in(cx, |view, _, _| view.board()).ok().flatten() else {
                     return;
                 };
-                result = runtime().spawn(async move { client.slack_link().await }).await;
+                result = runtime().spawn_boxed(async move { client.slack_link().await }).await;
             }
             if !gateway.current() {
                 return;
@@ -184,7 +188,7 @@ async fn poll(
         }
         let client = board.clone();
         let (result, pending) = runtime()
-            .spawn(async move { (client.complete_slack_link(&attempt).await, attempt) })
+            .spawn_boxed(async move { (client.complete_slack_link(&attempt).await, attempt) })
             .await?;
         match result {
             Ok(Some(link)) => return Ok(Ok(link)),

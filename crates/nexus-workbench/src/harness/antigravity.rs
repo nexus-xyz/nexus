@@ -46,14 +46,14 @@ const SANDBOX_FLAG: &str = "--sandbox";
 const APP_HTTP_SINCE: (u64, u64, u64) = (1, 5, 24);
 
 static APP_HTTP: AppHttp = AppHttp {
-    prepare: |_, spawn| {
+    prepare: Some(|_, spawn| {
         Box::pin(async {
             let probe = super::acp_http::probe_spawn(spawn);
             super::acp_http::check_http(&probe)
                 .await
                 .ok_or_else(|| crate::acp::app_http_unchecked("Antigravity"))
         })
-    },
+    }),
     // agy accepts authenticated HTTP servers without advertising the ACP capability.
     supports: |_, version| version.is_some_and(|version| !nexus_local_agents::older_than(version, APP_HTTP_SINCE)),
     tool_access: |spawn| {
@@ -388,20 +388,24 @@ impl Harness for Antigravity {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _reported_commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some(LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
             cursor_starts_turn: false,
             local_only: true,
@@ -451,6 +455,14 @@ impl Harness for Antigravity {
 
     fn native_model(&self, id: &str) -> String {
         self.provider_model_id(id)
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -570,6 +582,10 @@ impl Harness for Antigravity {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

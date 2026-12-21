@@ -20,6 +20,7 @@ use composer::{Composer, Pane};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{prelude::*, *};
 use nexus_board_client::{Board, Message, ThreadSummary};
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 
 #[derive(Clone)]
@@ -326,7 +327,7 @@ impl Channels {
     }
 
     fn metadata(&mut self, board: Board, cx: &mut Context<Self>) {
-        let metadata = runtime().spawn(async move { tokio::join!(board.slack_channels(), board.slack_emoji()) });
+        let metadata = runtime().spawn_boxed(async move { tokio::join!(board.slack_channels(), board.slack_emoji()) });
         self._metadata = Some(cx.spawn(async move |this, cx| {
             let Ok((channels, emoji)) = metadata.await else { return };
             if this
@@ -469,7 +470,7 @@ impl Channels {
         self.loading = true;
         self.problem = None;
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
-        runtime().spawn(feed::run(board, load, tx));
+        runtime().spawn_boxed(feed::run(board, load, tx));
         self.feed = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(update) = rx.recv().await {
                 if this

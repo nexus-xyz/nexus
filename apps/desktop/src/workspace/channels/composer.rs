@@ -128,7 +128,7 @@ async fn run(board: Board, action: Action) -> Result<Written, String> {
         Action::React(id, emoji, false) => board.react(&id, &emoji).await,
         Action::Upload(path) => {
             let name = path.file_name().ok_or("Select a file.")?.to_string_lossy().into_owned();
-            let data = tokio::task::spawn_blocking(move || read_file(path))
+            let data = nexus_task::spawn_blocking(move || read_file(path))
                 .await
                 .map_err(|_| "Could not read the file.")??;
             let mime = crate::attachments::image_type(&name)
@@ -375,7 +375,7 @@ impl Channels {
             cx.notify();
             return;
         }
-        let job = runtime().spawn(run(board, action));
+        let job = runtime().spawn_boxed(run(board, action));
         self.pane_mut(pane).editor.problem = None;
         self.deleting = None;
         self.writing = Some(cx.spawn_in(window, async move |this, cx| {

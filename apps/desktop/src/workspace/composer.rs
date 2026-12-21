@@ -131,10 +131,8 @@ impl Workspace {
             ComposerEvent::PickModel(row) => self.pick_model_row(row.clone(), window, cx),
             ComposerEvent::PickAnyAgent => self.pick_auto_any(window, cx),
             // The window's subscription keeps the draft first (`Workspace::new`).
-            ComposerEvent::Edited => {
-                self.chat_skills_typed(cx);
-                self.slash_recent_typed(cx);
-            }
+            // The slash menu starts its own skill read as it draws (`render_slash_menu`), so typing reads nothing.
+            ComposerEvent::Edited => self.chat_skills_typed(cx),
         }
     }
 
@@ -901,7 +899,7 @@ impl Workspace {
             if matches!(self.view, View::NewCode) {
                 PLACEHOLDER.into()
             } else if matches!(self.view, View::Code(_)) {
-                if self.code_running() {
+                if self.code_running() && self.code_can_steer() {
                     tr("Enter queues for after this turn · {now} sends now")
                         .replace("{now}", super::send_now::force_keys())
                         .into()

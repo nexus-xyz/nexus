@@ -10,6 +10,8 @@ const ALLOWED: &[&str] = &[
     "nexus-agents",
     "nexus-cli",
     "nexus-client",
+    // The transport-free half of nexus-client (URLs, chat calls, SSE, errors), shared with the browser app: client code.
+    "nexus-client-core",
     "nexus-credentials",
     // Parses local setup files and MCP proposals. MIT, with no Nexus dependencies.
     "nexus-importers",
@@ -22,6 +24,8 @@ const ALLOWED: &[&str] = &[
     // Reads this computer's processes and disk use (the workbench's Resources actions): client code, MIT.
     "nexus-resources",
     "nexus-agent-memory",
+    // Starts tokio tasks boxed, so tokio's task code compiles once: client code, MIT, only tokio.
+    "nexus-task",
     "nexus-workbench",
 ];
 

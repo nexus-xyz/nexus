@@ -121,6 +121,7 @@ pub(in crate::workspace) fn pending_code_view(
             &new.attachments,
         ))),
         new,
+        profile: None,
         failed: None,
         moved_from: None,
         cloud: None,
@@ -194,6 +195,10 @@ impl Workspace {
     /// Send the composer's text to the open Code session, or start a new one with it. `queued`: while the session's turn
     /// runs, the message waits for it to end (a chip in the dock) instead of joining it.
     pub(super) fn submit_code(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(profile) = super::acp_picker::selected_profile(self, cx).map(|row| row.id) {
+            super::acp_picker::validate_send(self, profile, prompt, queued, window, cx);
+            return;
+        }
         if self.is_local()
             && matches!(self.view, View::NewCode)
             && let Some(id) = self.code_form.provider.clone()
@@ -252,12 +257,18 @@ impl Workspace {
         self.submit_code_checked(prompt, queued, window, cx);
     }
 
-    fn compose_code_prompt(&self, text: &str) -> String {
+    pub(super) fn compose_code_prompt(&self, text: &str) -> String {
         let prompt = super::stacked_replies::message(self.pending_replies(), text);
         nexus_workbench::diff_comment::prompt_text(self.pending_diff_comments(), &prompt)
     }
 
-    fn submit_code_checked(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_code_checked(
+        &mut self,
+        prompt: String,
+        queued: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.submit_code_in(prompt, queued, None, window, cx);
     }
 
@@ -270,6 +281,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let profile = crate::workspace::acp_picker::selected_profile(self, cx).map(|row| row.id);
+        let queued = queued || !self.code_can_steer();
         // No project on this computer: the session runs in the empty workspace, made first when missing, whatever
         // project was picked before.
         if matches!(self.view, View::NewCode)
@@ -285,7 +298,11 @@ impl Workspace {
                     .await
                     .unwrap_or_else(|_| Err("This computer's runner stopped.".into()));
                 this.update_in(cx, |this, window, cx| {
-                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.cloud_ui.on {
+                    if !matches!(this.view, View::NewCode)
+                        || !this.code_form.plain
+                        || this.cloud_ui.on
+                        || super::acp_picker::selected_profile(this, cx).map(|row| row.id) != profile
+                    {
                         return;
                     }
                     match made {
@@ -337,19 +354,12 @@ impl Workspace {
             if !self.hold_for_key(cx) {
                 let note = self.blocked_send_note(cx);
                 self.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
-                // The Enter that tried to send is not part of the draft: it leaves the text as it was typed.
-                let typed = self.composer.text.read(cx).value().to_string();
-                if let Some(kept) = typed.strip_suffix('\n') {
-                    let kept = kept.to_string();
-                    self.composer
-                        .text
-                        .update(cx, |state, cx| state.set_value(kept, window, cx));
-                }
+                super::refused_enter::drop_refused_enter(&self.composer.text, window, cx);
             }
             cx.notify();
             return;
         }
-        self.note_setup_start();
+        self.note_setup_start(cx);
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
             self.cancel_dictation();
@@ -445,30 +455,11 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     let there = matches!(runs, super::runs::Runs::There(_));
-                    // On a cloud machine, behind a message on its way, it stays here, where it can still be
-                    // rewritten, and goes once nothing is ahead of it (`outgoing.rs`). Files in pieces go at
-                    // once, as does any message to a server, which answers at once.
-                    let mut send = Some((prompt, draft));
-                    if there
-                        && self.cloud_delivering(&id)
-                        && send.as_ref().is_some_and(|(_, draft)| !draft.sends_in_pieces())
-                        && self.cloud_ui.outgoing.holds_back(&id)
-                        && let Some((text, attachments)) = send.take()
-                    {
-                        let message = crate::cloud::waiting::Message {
-                            id: 0,
-                            text,
-                            attachments,
-                            queued,
-                            ..Default::default()
-                        };
-                        // A full queue: this one goes now, behind the others on their way.
-                        if let crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) =
-                            self.cloud_ui.outgoing.hold_back(&id, message)
-                        {
-                            send = Some((message.text, message.attachments));
-                        }
-                    }
+                    let send = if there {
+                        self.hold_behind(&id, prompt, draft, queued)
+                    } else {
+                        Some((prompt, draft))
+                    };
                     if let Some((prompt, mut draft)) = send {
                         self.begin_upload(&mut draft, &prompt, window, cx);
                         // The message shows at once: in the transcript, with the now line under it, until the session
@@ -498,7 +489,10 @@ impl Workspace {
                     cx.notify();
                     return;
                 };
-                if self.code_form.review.on && self.code_form.review.number.is_none() {
+                if crate::workspace::acp_picker::composer_launch_options(self, cx).workspace
+                    && self.code_form.review.on
+                    && self.code_form.review.number.is_none()
+                {
                     self.composer.edit(cx, |composer, _| {
                         composer.note = Some("Choose the pull request to review, under Review a pull request.".into())
                     });
@@ -508,14 +502,18 @@ impl Workspace {
                 let mut attachments = std::mem::take(&mut self.draft);
                 let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
                 self.begin_upload(&mut attachments, &prompt, window, cx);
-                Some(self.new_session(project_id, prompt, attachments))
+                let mut new = self.new_session(project_id, prompt, attachments);
+                if profile.is_some() {
+                    super::acp_picker::apply_profile_options(&mut new);
+                }
+                Some(new)
             }
             _ => return,
         };
         self.cancel_dictation();
         if let Some(new) = new {
             self.replace_diff_comments(Vec::new(), cx);
-            self.start_pending(new, submitted.as_ref(), window, cx);
+            self.start_pending_with_profile(new, profile, submitted.as_ref(), window, cx);
         }
         self.upload_view();
         self.composer.edit(cx, |composer, _| composer.note = None);
@@ -535,12 +533,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_pending_with_profile(new, None, submitted, window, cx);
+    }
+
+    fn start_pending_with_profile(
+        &mut self,
+        new: NewSession,
+        profile: Option<nexus_workbench::acp_profile::ProfileId>,
+        submitted: Option<&super::drafts::Submission>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(runs) = self.runs(&new.project_id) else {
             return;
         };
         self.begin_launch_motion(cx);
         let title = new.text.lines().next().unwrap_or("Code session").to_string();
-        let view = crate::workspace::code_view::pending_code_view(new.clone(), window, cx);
+        let mut view = pending_code_view(new.clone(), window, cx);
+        if let Some(pending) = &mut view.pending {
+            pending.profile = profile;
+        }
         if self.is_local() {
             let provider_start = submitted.filter(|_| new.provider.is_some()).map(|submission| {
                 super::local_mode::PendingProviderStart {
@@ -552,14 +564,16 @@ impl Workspace {
         }
         self.code_form.starting = Some(view.id.clone());
         // New session's Speed Fast goes to the session once it is made (`runs.rs`).
-        let fast = matches!(self.view, View::NewCode) && self.form_fast();
+        let fast = nexus_workbench::driver::fast_allowed(new.agent, new.via)
+            && matches!(self.view, View::NewCode)
+            && self.form_fast();
         self.code_form.fast_start = fast.then(|| view.id.clone());
         // Fast is for this session only: the next one starts at Standard.
         self.code_form.fast = false;
         self.hold_section_start(&view.id, Some(&new.project_id));
         // The organization's API for one session: the next one asks again.
         self.code_form.api_once = false;
-        runs.create(view.id.clone(), new);
+        runs.create_with_profile(view.id.clone(), new, profile);
         let launch_motion = self.launch_motion.clone();
         // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
         let voice = self.code_state.voice.set_aside();
@@ -616,7 +630,7 @@ impl Workspace {
         pending.failed = None;
         view.working_since = Some(Instant::now());
         self.code_form.starting = Some(view.id.clone());
-        runs.create(view.id.clone(), pending.new.clone());
+        runs.create_with_profile(view.id.clone(), pending.new.clone(), pending.profile);
         cx.notify();
     }
 
@@ -929,12 +943,7 @@ impl Workspace {
                         self.ide_active(),
                     )))
                     .child(
-                        div()
-                            .w_full()
-                            .max_w(px(self.composer_width()))
-                            .mx_auto()
-                            .px(px(24.))
-                            .pb(px(28.))
+                        self.dock_column()
                             .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
                     ),
             )
@@ -2521,6 +2530,34 @@ impl Workspace {
         for (ix, text) in outgoing.into_iter().enumerate() {
             tail.push(self.render_outgoing_message(&view.id, ix, text, waiting, palette, cx));
         }
+        // A message its machine refused: the bubble stays, with "Not sent", why, Try again and Edit.
+        for (ix, refused) in self.cloud_ui.outgoing.refused(&view.id).iter().enumerate() {
+            let line = super::cloud_outgoing::refused_line(
+                ix,
+                &refused.error,
+                palette,
+                cx.listener(move |this, _, _, cx| this.retry_refused(ix, cx)),
+                cx.listener(move |this, _, window, cx| this.edit_refused(ix, window, cx)),
+            );
+            tail.push(
+                v_flex()
+                    .w_full()
+                    .items_end()
+                    .gap(px(4.))
+                    .pt(px(10.))
+                    .debug_selector(move || format!("refused-message-{ix}"))
+                    .child(user_prompt(
+                        refused.text.clone(),
+                        Vec::new(),
+                        None,
+                        palette,
+                        Some(self.artifact_actions(cx)),
+                        Some(self.sent_file_opener(cx)),
+                    ))
+                    .child(line)
+                    .into_any_element(),
+            );
+        }
         // Cloud startup has its own status line.
         if !cloud {
             tail.extend(
@@ -2783,6 +2820,7 @@ impl Workspace {
 
     /// The composer; the question the agent waits on, in its place; or why it is read-only.
     fn render_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // Keep the dock's availability in sync with acp_review::Dock::for_workspace.
         if let Some(switch) = &view.agent_switch {
             return self.render_agent_switch(switch, palette, cx);
         }
@@ -2811,6 +2849,15 @@ impl Workspace {
         }
     }
 
+    pub(super) fn dock_column(&self) -> Div {
+        div()
+            .w_full()
+            .max_w(px(self.composer_width()))
+            .mx_auto()
+            .px(px(24.))
+            .pb(px(28.))
+    }
+
     /// What the dock holds: a secret request, the question or approval the agent waits on, or the composer.
     fn render_code_dock_card(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(session) = self.code_session()
@@ -2822,7 +2869,7 @@ impl Workspace {
         if let Some(session) = self.code_session()
             && let Some(request) = session.action_requests.first()
         {
-            return super::action_card::render_action_card(
+            return super::action_card::render_app_action_card(
                 &view.action_card,
                 request,
                 session.action_requests.len(),
@@ -2841,11 +2888,10 @@ impl Workspace {
             Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
                 self.render_plan(view, input, palette, cx)
             }
-            _ => v_flex()
-                .w_full()
-                .gap(px(8.))
-                .child(self.render_code_composer(view, palette, cx))
-                .into_any_element(),
+            _ => super::acp_review::dock_card(self, cx).map_or_else(
+                || self.render_code_composer(view, palette, cx).into_any_element(),
+                |card| card.into_any_element(),
+            ),
         }
     }
 }

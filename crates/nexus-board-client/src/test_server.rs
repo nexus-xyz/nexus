@@ -62,10 +62,10 @@ impl Server {
         let url = format!("http://{}/api/board", listener.local_addr().expect("address"));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let mut script = script.into_iter();
             while let Ok((socket, _)) = listener.accept().await {
-                tokio::spawn(serve(socket, script.next(), Arc::clone(&recorded)));
+                nexus_task::spawn(serve(socket, script.next(), Arc::clone(&recorded)));
             }
         });
         Server { url, requests }

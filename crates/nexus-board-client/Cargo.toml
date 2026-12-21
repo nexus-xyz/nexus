@@ -19,5 +19,8 @@ futures.workspace = true
 # The wait before the event feed reconnects after a failure.
 tokio = { workspace = true, features = ["time"] }
 
+[dev-dependencies]
+nexus-task = { path = "../nexus-task" }
+
 [lints]
 workspace = true

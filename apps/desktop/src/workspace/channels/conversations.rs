@@ -8,6 +8,7 @@ use super::{
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use nexus_board_client::{DirectMessage, SearchResults};
+use nexus_task::SpawnBoxed;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
@@ -269,7 +270,7 @@ impl Channels {
         panel.error = None;
         panel.results = None;
         panel.submitted = (mode == Mode::Search).then(|| query.clone());
-        let job = runtime().spawn(async move {
+        let job = runtime().spawn_boxed(async move {
             match mode {
                 Mode::Channel => board
                     .create_channel(&query)

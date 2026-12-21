@@ -134,6 +134,10 @@ impl Host for Desktop {
         self.surface.load(Ordering::SeqCst).then(|| self.queue.clone() as _)
     }
 
+    fn local_acp_profiles(&self) -> Result<Value> {
+        Ok(json!({"profiles": []}))
+    }
+
     fn session_choice_identity(&self) -> Option<String> {
         Some(self.choice_identity.lock().expect("choice identity").clone())
     }
@@ -504,6 +508,28 @@ async fn assert_hidden(client: &Client) {
 }
 
 #[tokio::test]
+async fn acp_setup_profile_discovery_and_execution_use_the_same_gate() {
+    let fixture = Fixture::new();
+    let client = fixture.arm().await;
+    for remote in [false, true] {
+        fixture.host.remote.store(remote, Ordering::SeqCst);
+        let found = client.find(LIST_PROFILES).await;
+        let visible = found["actions"]
+            .as_array()
+            .expect("action list")
+            .iter()
+            .any(|action| action["id"] == LIST_PROFILES);
+        assert_eq!(visible, !remote);
+        let response = client.action(LIST_PROFILES, json!({})).await;
+        if remote {
+            assert_status(response, "unavailable");
+        } else {
+            assert_eq!(response["result"]["profiles"], json!([]));
+        }
+    }
+}
+
+#[tokio::test]
 async fn acp_setup_refuses_unavailable_and_policy_blocked_origins() {
     let fixture = Fixture::new();
     let client = fixture.arm().await;
@@ -788,7 +814,7 @@ async fn acp_setup_refuses_queue_contention_and_keeps_submission_retryable() {
     let queue = fixture.host.queue.clone();
     let (locked, ready) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    let holder = tokio::task::spawn_blocking(move || {
+    let holder = nexus_task::spawn_blocking(move || {
         let slot = queue.draft.lock().expect("queue");
         locked.send(()).expect("notify test");
         let _ = released.blocking_recv();

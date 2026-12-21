@@ -3,18 +3,19 @@
 //! message sessions, on the app's workbench or its background service. Each app starts a session its own way.
 
 use nexus_remote::engine::Engine;
-use nexus_workbench::api::UpdateArgs;
 use nexus_workbench::event::{PermissionMode, Project, StoredEvent, ThreadSummary, TurnStatus, WbEvent};
 use nexus_workbench::harness::RunFacts;
 use nexus_workbench::runs_as::runs_as;
 use serde_json::{Map, Value, json};
 
 use super::grants::Scope;
+use super::pull_owner::{PullKey, pull_key};
 
 pub const LIST: &str = "list_sessions";
 pub const SHOW: &str = "show_session";
 pub const START: &str = "start_session";
 pub const SEND: &str = "send_message";
+pub const ANSWER_APPROVAL: &str = "answer_approval";
 pub const STOP: &str = "stop_session";
 pub const NAME: &str = "name_session";
 pub const ADD_PROJECT: &str = "add_project";
@@ -23,7 +24,7 @@ pub const FIND: &str = "find_app_action";
 pub const DO: &str = "do_app_action";
 
 /// The most events `show_session` reads back for a session's latest turns.
-const SHOW_EVENTS: usize = 400;
+pub const SHOW_EVENTS: usize = 400;
 
 /// The most a message or a prompt may hold, in characters: what a session's own message may hold.
 pub const MAX_TEXT: usize = nexus_workbench::linked::MAX_PROMPT;
@@ -33,15 +34,23 @@ const MAX_TURN_TEXT: usize = 8_000;
 /// The characters in one page of a turn's text.
 const TURN_PAGE: usize = 32_000;
 
-/// Runs `list_sessions`, `show_session`, `send_message`, `stop_session`, `name_session`, `add_project` and the app
-/// actions on `engine`: the app's workbench, or the background service while it runs the sessions. None for any other
-/// tool: `start_session` is each app's own.
-pub async fn run(engine: &Engine, name: &str, args: &Map<String, Value>) -> Option<Result<Value, String>> {
+/// Runs project and app actions on the store owner. Desktop dispatches session tools through its session layer.
+pub async fn run(
+    engine: &Engine,
+    name: &str,
+    args: &Map<String, Value>,
+    custom_acp: bool,
+) -> Option<Result<Value, String>> {
     match name {
-        FIND => Some(find_actions(args)),
+        FIND => Some(find_actions_for(args, custom_acp)),
+        DO if !custom_acp
+            && args.get("id").and_then(Value::as_str)
+                == Some(nexus_workbench::app_actions::acp_setup::LIST_PROFILES) =>
+        {
+            Some(Err(nexus_workbench::local_acp::LOCAL_ONLY.into()))
+        }
         DO => Some(do_action(engine, args).await),
         ADD_PROJECT => Some(add_project(engine, args).await),
-        LIST | SHOW | SEND | STOP | NAME => Some(run_reading(engine, name, args).await),
         _ => None,
     }
 }
@@ -52,7 +61,7 @@ pub const CLIENT_ARG: &str = "_client";
 
 /// `find_app_action`: the catalog's actions that match `query`, all for none. Each with its id, summary, tier and
 /// args schema.
-pub fn find_actions(args: &Map<String, Value>) -> Result<Value, String> {
+pub fn find_actions_for(args: &Map<String, Value>, custom_acp: bool) -> Result<Value, String> {
     let query = match args.get("query") {
         None | Some(Value::Null) => None,
         Some(Value::String(query)) => Some(query.as_str()),
@@ -60,6 +69,7 @@ pub fn find_actions(args: &Map<String, Value>) -> Result<Value, String> {
     };
     let actions: Vec<Value> = nexus_workbench::app_actions::find_outside(query)
         .iter()
+        .filter(|action| custom_acp || action.id != nexus_workbench::app_actions::acp_setup::LIST_PROFILES)
         .map(|action| action.describe())
         .collect();
     Ok(json!({ "actions": actions }))
@@ -105,86 +115,19 @@ pub fn path_arg(args: &Map<String, Value>) -> Result<String, String> {
     Ok(path.to_string())
 }
 
-async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
-    let (threads, projects, facts) = engine.sessions().await?;
-    let facts = facts.as_ref();
-    let session = || {
-        args.get("session_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let lookup = |word: &str| find(&threads, word).cloned();
-    match name {
-        LIST => {
-            let project = match args.get("project").and_then(Value::as_str) {
-                Some(query) => Some(find_project(&projects, query)?.id.clone()),
-                None => None,
-            };
-            let archived = args.get("archived").and_then(Value::as_bool).unwrap_or(false);
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 200) as usize;
-            let sessions: Vec<Value> = listed(threads.clone(), project.as_deref(), archived, limit)
-                .iter()
-                .map(|thread| summary(thread, &projects, facts))
-                .collect();
-            Ok(json!({"sessions": sessions}))
-        }
-        SHOW => {
-            let thread = lookup(&session())?;
-            let id = thread.id.clone();
-            let count = args.get("turns").and_then(Value::as_u64).unwrap_or(3).clamp(1, 20) as usize;
-            let page = page_args(args)?;
-            let events = engine.latest_events(id, SHOW_EVENTS).await?;
-            let mut shown = summary(&thread, &projects, facts);
-            match page {
-                Some((turn, part, offset)) => shown["page"] = turn_page(&events, turn, part, offset)?,
-                None => shown["turns"] = Value::Array(turns(&events, count)),
-            }
-            Ok(shown)
-        }
-        SEND => {
-            let thread = lookup(&session())?;
-            if let Some(project) = projects.iter().find(|project| project.id == thread.project_id) {
-                in_sight(project)?;
-            }
-            let id = thread.id;
-            let text = text_arg(args, "text")?;
-            if let Some((from, token)) = as_session(args)? {
-                // An agent's command: the target's inbox, as that session's, never the person's path.
-                let sent = engine.send_as_session(&from, &token, &id, &text).await?;
-                return Ok(json!({"sent": true, "sessionId": id, "from": from,
-                                 "messageId": sent["messageId"], "status": sent["status"]}));
-            }
-            engine.send_files(&id, &text, vec![], vec![]).await?;
-            Ok(json!({"sent": true, "sessionId": id}))
-        }
-        NAME => {
-            let id = lookup(&session())?.id;
-            // A string sets it; "" or null clears it. The workbench refuses an invalid name or another session's.
-            let name = match args.get("name") {
-                None | Some(Value::Null) => String::new(),
-                Some(Value::String(name)) => name.clone(),
-                Some(_) => return Err("name must be a string.".into()),
-            };
-            let thread = engine
-                .thread_update(UpdateArgs {
-                    thread_id: id,
-                    name: Some(name),
-                    ..UpdateArgs::default()
-                })
-                .await?;
-            Ok(summary(&thread, &projects, facts))
-        }
-        _ => {
-            let id = lookup(&session())?.id;
-            engine.interrupt(&id).await?;
-            Ok(json!({"stopped": true, "sessionId": id}))
-        }
+/// `list_sessions`' `pull_request`: the pull request it names. None when not given.
+pub fn pull_arg(args: &Map<String, Value>) -> Result<Option<PullKey>, String> {
+    match args.get("pull_request") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => pull_key(text)
+            .map(Some)
+            .ok_or_else(|| format!("{text} names no pull request: give its link or owner/repo#N.")),
+        Some(_) => Err("pull_request must be a string.".into()),
     }
 }
 
-/// `send_message`'s `as_session`: the session whose agent runs the command, and its run's send token. None when the
-/// person sends.
+/// `send_message`'s and `list_sessions`' `as_session`: the session whose agent runs the command, and its run's send
+/// token. None when the person sends or lists.
 pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>, String> {
     let Some(value) = args.get("as_session").filter(|value| !value.is_null()) else {
         return Ok(None);
@@ -197,7 +140,16 @@ pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>,
             .map(str::to_string)
             .ok_or_else(|| format!("as_session needs {name}."))
     };
-    Ok(Some((field("session_id")?, field("token")?)))
+    let id = field("session_id")?;
+    reject_custom_as_session(&id)?;
+    Ok(Some((id, field("token")?)))
+}
+
+pub fn reject_custom_as_session(id: &str) -> Result<(), String> {
+    if nexus_workbench::local_acp::is_custom_thread_id(id) {
+        return Err("Custom ACP sessions cannot use as_session.".into());
+    }
+    Ok(())
 }
 
 /// Whether a call of `name` with `args` acts as the person: a start, a stop, or a message without `as_session`. A
@@ -205,7 +157,7 @@ pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>,
 /// the tool's own error.
 pub fn person_acts(name: &str, args: &Map<String, Value>) -> bool {
     match name {
-        START | STOP => true,
+        START | STOP | ANSWER_APPROVAL => true,
         SEND => matches!(as_session(args), Ok(None)),
         _ => false,
     }
@@ -213,7 +165,7 @@ pub fn person_acts(name: &str, args: &Map<String, Value>) -> bool {
 
 /// Whether `name` changes something, and so needs a grant that may act.
 pub fn acts(name: &str) -> bool {
-    matches!(name, START | SEND | STOP | NAME | ADD_PROJECT | DO)
+    matches!(name, START | SEND | STOP | NAME | ADD_PROJECT | DO | ANSWER_APPROVAL)
 }
 
 /// Whether a call of `name` with `args` changes something. An app action that only reads (its tier is Read) needs only
@@ -258,22 +210,34 @@ pub fn name_arg(args: &Map<String, Value>) -> Result<Option<String>, String> {
 }
 
 /// The tools a grant of `scope` may call, as `tools/list` gives them.
-pub fn definitions(scope: Scope) -> Vec<Value> {
+pub fn definitions(scope: Scope, custom_acp: bool) -> Vec<Value> {
     let session_id = json!({"type": "string", "description": "A session's id or name, from list_sessions."});
     let name = json!({"type": "string", "description": "A unique name: 1 to 40 letters, digits, dots, dashes or \
                       underscores, not starting with t_. Claude Code's ListAgents and SendMessage reach the session by it."});
+    let as_session_schema = json!({"type": "object",
+        "description": "Set by a command a session's agent runs: NEXUS_SESSION_ID and NEXUS_SESSION_SEND_TOKEN from its environment.",
+        "properties": {"session_id": {"type": "string"}, "token": {"type": "string"}},
+        "required": ["session_id", "token"],
+        "additionalProperties": false});
     let mut tools = vec![
         json!({
             "name": LIST,
             "title": "List sessions",
             "description": "Lists the Code sessions in Nexus for desktop, newest first: id, name, title, project, agent, \
-                            model, status, permission mode and cost.",
+                            model, status, permission mode, cost, parentId, worktree (path, branch, base), \
+                            pullRequests and createdPullRequests (the ones its agent created: it owns them). With \
+                            pull_request, only the sessions that hold it, its owner first: the creator (or the live \
+                            session a handoff gave it to), then the sessions that attached it; live before archived. \
+                            Each then says its pullRole. With as_session, each says its reach: ok, or why a message \
+                            from that session would be refused.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "description": "Only this project: its id, folder, GitHub owner/repo or name."},
-                    "archived": {"type": "boolean", "description": "Include archived sessions. Default false."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}
+                    "archived": {"type": "boolean", "description": "Include archived sessions. Default false. With pull_request, archived holders are always listed, last."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                    "pull_request": {"type": "string", "description": "A pull request's link, or owner/repo#N."},
+                    "as_session": as_session_schema.clone()
                 },
                 "additionalProperties": false
             },
@@ -361,11 +325,7 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
                     "properties": {
                         "session_id": session_id,
                         "text": {"type": "string", "description": format!("The message, 1 to {MAX_TEXT} characters.")},
-                        "as_session": {"type": "object",
-                            "description": "Set by a command a session's agent runs: NEXUS_SESSION_ID and NEXUS_SESSION_SEND_TOKEN from its environment.",
-                            "properties": {"session_id": {"type": "string"}, "token": {"type": "string"}},
-                            "required": ["session_id", "token"],
-                            "additionalProperties": false}
+                        "as_session": as_session_schema
                     },
                     "required": ["session_id", "text"],
                     "additionalProperties": false
@@ -415,11 +375,31 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
             }),
         ]);
     }
+    if custom_acp && scope == Scope::Act {
+        if let Some(start) = tools.iter_mut().find(|tool| tool["name"] == START) {
+            start["inputSchema"]["properties"]["profile_id"] = json!({
+                "type": "string",
+                "description": "An approved custom ACP profile ID from acp.profiles.list. Omit model, permission_mode, worktree and name."
+            });
+        }
+        tools.push(json!({
+            "name": ANSWER_APPROVAL,
+            "title": "Answer a custom ACP approval",
+            "description": "Allows or denies a pending approval shown by show_session.",
+            "inputSchema": {"type": "object", "properties": {
+                "session_id": session_id, "request_id": {"type": "string"},
+                "decision": {"type": "string", "enum": ["allow", "deny"]}
+            }, "required": ["session_id", "request_id", "decision"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
+        }));
+    }
     tools
 }
 
 /// A session as `list_sessions`, `show_session` and `start_session` give it. `permissionMode` is the mode asked for;
 /// `runsAs` is the agent's own settings for it on the store owner's runs (`facts`), null when the owner did not say.
+/// `pullRequests` are the links it holds, oldest first; `createdPullRequests` are those its agent created, so it owns
+/// them.
 pub fn summary(thread: &ThreadSummary, projects: &[Project], facts: Option<&RunFacts>) -> Value {
     let project = projects.iter().find(|project| project.id == thread.project_id);
     let runs_as = facts.map(|facts| {
@@ -434,13 +414,16 @@ pub fn summary(thread: &ThreadSummary, projects: &[Project], facts: Option<&RunF
         "name": thread.name,
         "title": thread.title,
         "project": project.map(|project| json!({"id": project.id, "name": project.name, "path": project.path})),
-        "agent": thread.agent,
+        "agent": thread.agent.as_str(),
         "model": thread.model,
         "permissionMode": thread.permission_mode,
         "runsAs": runs_as,
         "status": thread.status,
         "costUsd": thread.cost_usd,
-        "worktree": thread.worktree.as_ref().map(|worktree| json!({"path": worktree.path, "branch": worktree.branch})),
+        "worktree": thread.worktree.as_ref().map(|worktree| json!({"path": worktree.path, "branch": worktree.branch, "base": worktree.base})),
+        "pullRequests": thread.pulls(),
+        "createdPullRequests": thread.created_pulls(),
+        "parentId": thread.parent_thread_id,
         "archived": thread.archived,
         "updatedAt": thread.updated_at,
     })
@@ -468,7 +451,7 @@ fn cut(text: &str) -> String {
 }
 
 /// `show_session`'s page arguments: the turn (1 is the latest), the part and the character offset. None without `turn`.
-fn page_args(args: &Map<String, Value>) -> Result<Option<(usize, &str, usize)>, String> {
+pub fn page_args(args: &Map<String, Value>) -> Result<Option<(usize, &str, usize)>, String> {
     let Some(turn) = args.get("turn") else {
         return Ok(None);
     };
@@ -654,13 +637,13 @@ mod tests {
 
     #[test]
     fn a_read_grant_lists_no_tool_that_acts() {
-        let read: Vec<String> = definitions(Scope::Read)
+        let read: Vec<String> = definitions(Scope::Read, false)
             .iter()
             .map(|tool| tool["name"].as_str().unwrap_or_default().to_string())
             .collect();
         assert_eq!(read, [LIST, SHOW, FIND, DO]);
         assert!(read.iter().filter(|name| *name != DO).all(|name| !acts(name)));
-        assert_eq!(definitions(Scope::Act).len(), 9);
+        assert_eq!(definitions(Scope::Act, false).len(), 9);
         assert!(acts(START) && acts(SEND) && acts(STOP) && acts(NAME) && acts(ADD_PROJECT) && acts(DO));
     }
 
@@ -686,15 +669,15 @@ mod tests {
         assert!(call_acts(DO, &Map::new()));
         assert!(!call_acts(FIND, &Map::new()));
         assert!(call_acts(SEND, &Map::new()));
-        let found = find_actions(&args(json!({"query": "archive"}))).expect("found");
+        let found = find_actions_for(&args(json!({"query": "archive"})), false).expect("found");
         assert_eq!(found["actions"][0]["id"], "session.archive");
-        assert!(find_actions(&args(json!({"query": 1}))).is_err());
-        let all = find_actions(&Map::new()).expect("all");
+        assert!(find_actions_for(&args(json!({"query": 1})), false).is_err());
+        let all = find_actions_for(&Map::new(), true).expect("all");
         assert_eq!(
             all["actions"].as_array().map(Vec::len),
             Some(nexus_workbench::app_actions::find_outside(None).len())
         );
-        let mcp = find_actions(&args(json!({"query": "mcp.add"}))).expect("outside discovery");
+        let mcp = find_actions_for(&args(json!({"query": "mcp.add"})), false).expect("outside discovery");
         assert!(
             mcp["actions"]
                 .as_array()
@@ -870,7 +853,7 @@ mod tests {
         assert!(name_arg(&args(json!("t_abc"))).is_err());
         assert!(name_arg(&args(json!("two words"))).is_err());
         assert!(name_arg(&args(json!(7))).is_err());
-        let start = definitions(Scope::Act)
+        let start = definitions(Scope::Act, false)
             .into_iter()
             .find(|tool| tool["name"] == START)
             .unwrap_or_default();

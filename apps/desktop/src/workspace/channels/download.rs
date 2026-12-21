@@ -1,5 +1,6 @@
 use super::{Channels, Context, Task, runtime};
 use nexus_board_client::Attachment;
+use nexus_task::SpawnBoxed;
 
 /// A remote filename can suggest a name in the save dialog, never a directory.
 pub(super) fn save_name(name: &str) -> &str {
@@ -23,7 +24,7 @@ impl Channels {
         }
         let Some(board) = self.board() else { return };
         let id = attachment.id.clone();
-        let job = runtime().spawn(async move { board.download(&id).await });
+        let job = runtime().spawn_boxed(async move { board.download(&id).await });
         let name = save_name(&attachment.name).to_owned();
         let pane = self.active_pane();
         self.pane_mut(pane).editor.problem = None;
