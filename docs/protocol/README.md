@@ -153,6 +153,8 @@ The Scope column names the OAuth scope that a third-party token needs.
 A Nexus app's token carries the person's own permissions.
 New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 
+<!-- protocol.json: operations -->
+
 | Operation | What it does | Servers | Scope | Level |
 | --- | --- | --- | --- | --- |
 | `ping` | Answers `{now}`. | both | none | stable |
@@ -188,7 +190,11 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
 
+<!-- /protocol.json -->
+
 Workspace operations, under the `workspace` feature:
+
+<!-- protocol.json: workspace -->
 
 | Operation | What it does | Scope | Level |
 | --- | --- | --- | --- |
@@ -202,8 +208,14 @@ Workspace operations, under the `workspace` feature:
 | `getSessionGit` | Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests. | `workspace.read` | beta |
 | `runSessionGit` | Commits, fetches, pulls, creates a branch or switches branch. | none | internal |
 
+<!-- /protocol.json -->
+
+<!-- protocol.json: terminals -->
+
 Terminal operations, under the `terminals` feature, are all internal:
 `listTerminals`, `openTerminal`, `watchTerminal`, `writeTerminal`, `resizeTerminal`, `closeTerminal` and `changeTerminal`.
+
+<!-- /protocol.json -->
 
 - A server that does not offer an operation answers `unknown_call`.
 - A server asked about a session it does not hold answers `session_not_found`.
