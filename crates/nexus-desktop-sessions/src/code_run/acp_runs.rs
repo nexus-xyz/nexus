@@ -12,12 +12,12 @@ use nexus_workbench::{
     api::StartAuthority,
     event::WbEvent,
     local_acp::{History, LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, launch_configured},
-    store::custom::{CustomEvent, CustomThread},
+    store::custom::{CustomEvent, CustomThread, CustomThreadStatus},
 };
 use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
 use uuid::Uuid;
 
-use super::{CodeRunner, acp_proposals::Adapter};
+use super::{CodeRunner, acp_proposals::Adapter, local_sessions::EXPIRED};
 use crate::services::{browser_calls::Guard, model::title_from};
 
 pub(super) type Runs = HashMap<String, LocalProcess>;
@@ -87,7 +87,7 @@ impl AcpRunner {
     }
 
     pub async fn start(&self, profile: ProfileId, project: String, prompt: String) -> Result<String, String> {
-        self.start_thread(profile, project, prompt, None)
+        self.start_thread(profile, project, prompt, None, None)
             .await
             .map(|thread| thread.id)
     }
@@ -98,6 +98,7 @@ impl AcpRunner {
         project: String,
         prompt: String,
         source: Option<StartAuthority>,
+        current: Option<Guard>,
     ) -> Result<CustomThread, String> {
         let runner = self.clone();
         self.adapter
@@ -105,6 +106,7 @@ impl AcpRunner {
                 &self.runtime,
                 |_, _| BTreeMap::new(),
                 move |_, epoch, owner, profiles| {
+                    require_current(current.as_ref())?;
                     if let Some(source) = &source {
                         runner.wb.check_start_scope(source)?;
                     }
@@ -130,6 +132,7 @@ impl AcpRunner {
                         profiles,
                         Path::new(&project.path),
                         prompt,
+                        current.as_ref(),
                     )?;
                     runner.wb.custom_acp_history().thread(&id)
                 },
@@ -143,6 +146,9 @@ impl AcpRunner {
             .run_operation(&self.runtime, move |adapter, epoch, installation| {
                 let history = runner.wb.custom_acp_history();
                 let thread = history.thread(&id)?;
+                if let CustomThreadStatus::Unsupported(_) = thread.status {
+                    return Err("This version of Nexus cannot continue this session.".into());
+                }
                 let pending = adapter.with_runs(epoch, |runs| match runs.get(&id) {
                     Some(process) => {
                         process.prompt(text)?;
@@ -159,10 +165,13 @@ impl AcpRunner {
                         &mut profiles,
                         Path::new(&project.path),
                         text,
+                        None,
                     )?;
                 }
-                if thread.archived {
-                    history.set_archived(&id, false)?;
+                if thread.archived
+                    && let Err(error) = history.set_archived(&id, false)
+                {
+                    log::warn!("Could not unarchive local ACP session {id} after accepting its prompt: {error}");
                 }
                 Ok(())
             })
@@ -193,6 +202,7 @@ impl AcpRunner {
         archived: Option<bool>,
         pinned: Option<bool>,
         name: Option<Option<String>>,
+        title: Option<String>,
     ) -> Result<CustomThread, String> {
         let wb = self.wb.clone();
         let runtime = self.runtime.clone();
@@ -203,6 +213,7 @@ impl AcpRunner {
                     archived,
                     pinned,
                     name.as_ref().map(|name| name.as_deref()),
+                    title.as_deref(),
                 )?;
                 if archived == Some(true)
                     && let Some(process) = adapter.with_runs(epoch, |runs| Ok(runs.remove(&id)))?
@@ -213,6 +224,19 @@ impl AcpRunner {
                     return wb.custom_acp_history().thread(&id);
                 }
                 Ok(thread)
+            })
+            .await
+    }
+
+    pub(super) async fn stop(&self, id: String) -> Result<(), String> {
+        let runner = self.clone();
+        self.adapter
+            .run_operation(&self.runtime, move |adapter, epoch, _| {
+                runner.wb.custom_acp_history().thread(&id)?;
+                if let Some(process) = adapter.with_runs(epoch, |runs| Ok(runs.remove(&id)))? {
+                    runner.runtime.block_on(process.stop())?;
+                }
+                Ok(())
             })
             .await
     }
@@ -232,10 +256,8 @@ impl AcpRunner {
             .run_operation(&self.runtime, move |adapter, epoch, _| {
                 wb.custom_acp_history().thread(&id)?;
                 adapter.with_runs(epoch, |runs| {
-                    if !valid() {
-                        return Err("This command's original source authority expired.".into());
-                    }
-                    runs.get(&id).map_or(Ok(()), LocalProcess::interrupt)
+                    require_current(Some(&valid))?;
+                    runs.get(&id).ok_or(NO_PROCESS)?.interrupt()
                 })
             })
             .await
@@ -260,6 +282,7 @@ impl AcpRunner {
         profiles: &mut Profiles,
         cwd: &Path,
         prompt: String,
+        current: Option<&Guard>,
     ) -> Result<String, String> {
         self.runtime.block_on(async {
             let mut process = self.wb.start_local_acp(request, profiles, cwd).await?;
@@ -270,6 +293,7 @@ impl AcpRunner {
             let id = process.id().to_owned();
             let mut pending = Some(process);
             let result = self.adapter.with_runs(epoch, |runs| {
+                require_current(current)?;
                 let process = pending.as_ref().expect("pending launch");
                 process.prompt(prompt)?;
                 runs.insert(id.clone(), pending.take().expect("admitted launch"));
@@ -281,6 +305,13 @@ impl AcpRunner {
             result
         })
     }
+}
+
+fn require_current(current: Option<&Guard>) -> Result<(), String> {
+    if current.is_some_and(|valid| !valid()) {
+        return Err(EXPIRED.into());
+    }
+    Ok(())
 }
 
 async fn stop_unadmitted(process: &LocalProcess) {

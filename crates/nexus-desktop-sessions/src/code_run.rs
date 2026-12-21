@@ -1904,7 +1904,8 @@ impl CodeRunner {
 
     /// End the agent process; the next message starts it again.
     pub fn stop(&self, thread_id: String) {
-        self.run(move |api| async move { api.stop(&thread_id).await.map(|()| None) });
+        let sessions = self.local_sessions();
+        self.run(move |_| async move { sessions.stop(thread_id).await.map(|()| None) });
     }
 
     /// Add a folder as a project.
@@ -2016,8 +2017,9 @@ impl CodeRunner {
         let sessions = self.local_sessions();
         self.run(move |api| async move {
             let made = async move {
-                let current =
-                    || original() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker;
+                let current: crate::services::browser_calls::Guard = Arc::new(move || {
+                    original() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker
+                });
                 if guarded && !current() {
                     return Err("The account changed before the session could start.".into());
                 }
@@ -2064,7 +2066,7 @@ impl CodeRunner {
                     },
                     prefix,
                     guarded.then_some(&source),
-                    guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
+                    guarded.then_some(current),
                 );
                 let thread = nexus_workbench::app_actions::mcp::with_desktop_input(authority, create).await?;
                 Ok::<_, String>(thread.summary.id)

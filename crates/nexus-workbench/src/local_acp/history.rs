@@ -414,8 +414,9 @@ impl History<'_> {
         archived: Option<bool>,
         pinned: Option<bool>,
         name: Option<Option<&str>>,
+        title: Option<&str>,
     ) -> Result<CustomThread> {
-        self.with_owner(|store, _, scope| store.update_custom_details(&scope, id, archived, pinned, name))
+        self.with_owner(|store, _, scope| store.update_custom_details(&scope, id, archived, pinned, name, title))
     }
 
     pub fn events(&self, id: &str) -> Result<Vec<CustomEvent>> {
@@ -423,15 +424,15 @@ impl History<'_> {
     }
 
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
-        self.update_details(id, Some(archived), None, None).map(drop)
+        self.update_details(id, Some(archived), None, None, None).map(drop)
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
-        self.update_details(id, None, Some(pinned), None).map(drop)
+        self.update_details(id, None, Some(pinned), None, None).map(drop)
     }
 
     pub fn set_name(&self, id: &str, name: Option<&str>) -> Result<()> {
-        self.update_details(id, None, None, Some(name)).map(drop)
+        self.update_details(id, None, None, Some(name), None).map(drop)
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {

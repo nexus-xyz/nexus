@@ -159,22 +159,22 @@ impl Pair {
     }
 
     async fn allow(&self, id: &str, after: i64) {
-        let request = if id == self.custom.summary.id {
-            self.fixture.ask(id).await
-        } else {
-            wait_until(|| async {
-                self.layer
-                    .events(id.into(), after)
-                    .await
-                    .unwrap()
-                    .into_iter()
-                    .find_map(|row| match row.event {
-                        WbEvent::Approval { request_id, .. } => Some(request_id),
-                        _ => None,
-                    })
-            })
-            .await
-        };
+        if id == self.custom.summary.id {
+            // Wait for the peer's approval to become answerable, then read it through the transcript.
+            self.fixture.ask(id).await;
+        }
+        let request = wait_until(|| async {
+            self.layer
+                .events(id.into(), after)
+                .await
+                .unwrap()
+                .into_iter()
+                .find_map(|row| match row.event {
+                    WbEvent::Approval { request_id, .. } => Some(request_id),
+                    _ => None,
+                })
+        })
+        .await;
         self.layer
             .approve(id.into(), request, Decision::Allow, None, None, None)
             .await
@@ -466,5 +466,151 @@ async fn the_legacy_engine_cannot_read_or_serialize_the_custom_session() {
             .is_err()
     );
     assert!(serde_json::to_value(&pair.custom.summary).is_err());
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn service_rejects_custom_ids_before_any_session_call() {
+    use crate::machines::tests::{Fake, FakeLink};
+    use nexus_remote::machine::{Backoff, Remote, Sink, Status};
+    use nexus_workbench::{api::PROTOCOL, draft_boundary::DraftTarget};
+
+    struct IgnorePushes;
+    impl Sink for IgnorePushes {
+        fn push(&self, _: &nexus_remote::client::Pushed) {}
+        fn status(&self, _: &Status) {}
+        fn retire_draft(&self, _: &str, _: DraftTarget<'_>) {}
+    }
+
+    let pair = Pair::new().await;
+    let fake = Fake::new(PROTOCOL);
+    let remote = Remote::start(
+        Arc::new(FakeLink(fake.clone())),
+        Arc::new(IgnorePushes),
+        Backoff::default(),
+    );
+    wait_until(|| async { matches!(remote.status(), Status::Connected { .. }).then_some(()) }).await;
+    let machine = Arc::new(GpuiMachine {
+        host: pair.fixture.bound.host.clone(),
+        home: pair.fixture.bound.dir.path().into(),
+    });
+    let engine = Engine::service(
+        Arc::new(Api::new(pair.fixture.bound.wb.clone(), machine)),
+        remote.clone(),
+    );
+    let layer = LocalSessions::new(engine, None, Arc::new(|| true));
+    let id = &pair.custom.summary.id;
+    assert_eq!(
+        layer
+            .send(id, "private", &Draft::default(), false, None)
+            .await
+            .unwrap_err(),
+        LOCAL_ONLY
+    );
+    assert_eq!(layer.events(id.clone(), 0).await.unwrap_err(), LOCAL_ONLY);
+    assert_eq!(
+        layer
+            .update(UpdateArgs {
+                thread_id: id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err(),
+        LOCAL_ONLY
+    );
+    assert_eq!(
+        layer
+            .approve(id.clone(), "private".into(), Decision::Deny, None, None, None)
+            .await
+            .unwrap_err(),
+        LOCAL_ONLY
+    );
+    assert_eq!(layer.interrupt(id.clone()).await.unwrap_err(), LOCAL_ONLY);
+    assert_eq!(layer.stop(id.clone()).await.unwrap_err(), LOCAL_ONLY);
+    assert!(fake.host.lock().unwrap().calls.iter().all(|call| !matches!(
+        call.as_str(),
+        "wb_send_files" | "wb_thread_events" | "wb_thread_update" | "wb_approve" | "wb_interrupt" | "wb_stop"
+    )));
+    remote.close();
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn stop_ends_the_custom_process() {
+    let pair = Pair::new().await;
+    let id = &pair.custom.summary.id;
+    pair.layer.stop(id.clone()).await.unwrap();
+    assert!(pair.layer.interrupt(id.clone()).await.is_err());
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn the_custom_start_guard_is_rechecked_before_sending_the_prompt() {
+    let pair = Pair::new().await;
+    let guard_checks = std::sync::atomic::AtomicUsize::new(0);
+    let current: Guard = Arc::new(move || guard_checks.fetch_add(1, Ordering::SeqCst) == 0);
+    let identity = SessionIdentity::Acp(pair.fixture.approve("load", false).await);
+    let result = pair
+        .layer
+        .start(
+            identity,
+            start_args(SessionAgent::Acp, &pair.fixture.project),
+            None,
+            None,
+            Some(current),
+        )
+        .await;
+    assert_eq!(result.unwrap_err(), EXPIRED);
+    let original = &pair.custom.summary.id;
+    let rows = pair.fixture.runner.threads().await.unwrap();
+    let rejected = rows.iter().find(|row| &row.id != original).unwrap();
+    let log = pair.layer.events(rejected.id.clone(), 0).await.unwrap();
+    assert!(!log.iter().any(|row| matches!(row.event, WbEvent::User { .. })));
+    pair.finish().await;
+}
+
+#[test]
+fn transcript_marks_unplaced_and_missing_history() {
+    use nexus_workbench::store::custom::{CustomEvent, CustomEventBody};
+    let rows = || {
+        vec![
+            CustomEvent {
+                seq: None,
+                at: None,
+                body: CustomEventBody::Gap,
+            },
+            CustomEvent {
+                seq: Some(2),
+                at: None,
+                body: CustomEventBody::Missing { through: 4 },
+            },
+        ]
+    };
+    let all = project::events("thread", 0, rows());
+    assert_eq!(all.iter().map(|row| row.seq).collect::<Vec<_>>(), [0, 4]);
+    assert!(
+        all.iter()
+            .all(|row| row.event == WbEvent::notice(nexus_workbench::event::UNREADABLE))
+    );
+    assert_eq!(project::events("thread", 2, rows())[0].seq, 4);
+    assert!(project::events("thread", 4, rows()).is_empty());
+}
+
+#[tokio::test]
+async fn a_session_title_can_contain_spaces() {
+    let pair = Pair::new().await;
+    for id in pair.ids() {
+        let result = pair
+            .update(
+                id,
+                UpdateArgs {
+                    title: Some("A readable title".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert_eq!(result.title, "A readable title");
+        assert!(result.name.is_none());
+    }
     pair.finish().await;
 }

@@ -401,6 +401,7 @@ impl Store {
         archived: Option<bool>,
         pinned: Option<bool>,
         name: Option<Option<&str>>,
+        title: Option<&str>,
     ) -> Result<CustomThread> {
         if let Some(Some(name)) = name {
             crate::session_name::check(name)?;
@@ -411,7 +412,8 @@ impl Store {
                 "update custom_threads
                  set archived=coalesce(?5,archived), pinned=coalesce(?6,pinned),
                      name=case when ?7 then ?8 else name end,
-                     updated_at=case when ?5 is null then updated_at else max(updated_at,?9) end
+                     updated_at=case when ?5 is null and ?10 is null then updated_at else max(updated_at,?9) end,
+                     title=coalesce(?10,title)
                  where scope=?1 and installation=?2 and owner=?3 and id=?4
                  returning id,profile,revision,native_id,project_id,title,status,run_token is not null,
                            created_at,updated_at,archived,pinned,name",
@@ -427,7 +429,8 @@ impl Store {
                     pinned,
                     name.is_some(),
                     name.flatten(),
-                    crate::now_ms()
+                    crate::now_ms(),
+                    title.map(str::trim).filter(|title| !title.is_empty())
                 ],
                 thread,
             )

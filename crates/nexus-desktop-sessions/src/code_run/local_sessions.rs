@@ -5,7 +5,7 @@ use nexus_workbench::{
     api::{CreateArgs, StartAuthority, UpdateArgs},
     event::{Decision, PermissionMode, SessionAgent, StoredEvent, ThreadSummary, Via},
     harness::harness,
-    local_acp::{LOCAL_ONLY, SessionIdentity},
+    local_acp::{LOCAL_ONLY, SessionIdentity, is_custom_thread_id},
 };
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::{AcpRunner, CodeRunner, local_session_projection as project, upload};
 use crate::{attachments::Draft, services::browser_calls::Guard};
 
-const EXPIRED: &str = "This command's original source authority expired.";
+pub(super) const EXPIRED: &str = "This command's original source authority expired.";
 const LOCAL_SETTINGS: &str = "This setting is unavailable for custom ACP sessions.";
 
 #[derive(Debug)]
@@ -62,20 +62,8 @@ impl LocalSessions {
         self.acp.as_ref().filter(|_| !(self.keep_running)())
     }
 
-    // Recognize stale custom IDs without reading another account's history or retrying them as built-in IDs.
-    async fn custom_for(&self, id: &str) -> Result<Option<&AcpRunner>, String> {
-        if self.acp.is_none()
-            || !uuid::Uuid::parse_str(id)
-                .is_ok_and(|uuid| uuid.get_version() == Some(uuid::Version::SortRand) && uuid.to_string() == id)
-        {
-            return Ok(None);
-        }
-        let wb = self.engine.workbench().clone();
-        let id = id.to_owned();
-        let custom = nexus_task::spawn_blocking(move || wb.has_local_acp_thread(&id))
-            .await
-            .map_err(|error| error.to_string())??;
-        if custom {
+    fn custom_for(&self, id: &str) -> Result<Option<&AcpRunner>, String> {
+        if is_custom_thread_id(id) {
             Ok(Some(self.custom_enabled().ok_or(LOCAL_ONLY)?))
         } else {
             Ok(None)
@@ -92,11 +80,7 @@ impl LocalSessions {
             match acp.threads().await {
                 Ok(threads) if self.custom_enabled().is_some() => {
                     let custom = threads.into_iter().filter_map(|thread| project::session(thread).ok());
-                    let count = sessions.len();
                     sessions.extend(custom);
-                    if sessions.len() != count {
-                        sessions.sort_by_key(|session| std::cmp::Reverse(session.summary.updated_at));
-                    }
                 }
                 Err(error) if error != LOCAL_ONLY => return Err(error),
                 _ => {}
@@ -106,7 +90,7 @@ impl LocalSessions {
     }
 
     pub async fn resolve(&self, id: &str) -> Result<LocalSession, String> {
-        if let Some(acp) = self.custom_for(id).await? {
+        if let Some(acp) = self.custom_for(id)? {
             let id = id.to_owned();
             let session = acp
                 .read_history(move |history| project::session(history.thread(&id)?))
@@ -123,13 +107,10 @@ impl LocalSessions {
     }
 
     pub async fn events(&self, id: String, after: i64) -> Result<Vec<StoredEvent>, String> {
-        if let Some(acp) = self.custom_for(&id).await? {
+        if let Some(acp) = self.custom_for(&id)? {
             let events = acp.events(id.clone()).await?;
             self.custom_enabled().ok_or(LOCAL_ONLY)?;
-            return Ok(events
-                .into_iter()
-                .filter_map(|row| project::event(&id, after, row))
-                .collect());
+            return Ok(project::events(&id, after, events));
         }
         self.engine.thread_events(id, after).await
     }
@@ -140,7 +121,7 @@ impl LocalSessions {
         args: CreateArgs,
         branch_prefix: Option<String>,
         source: Option<&StartAuthority>,
-        current: Option<&(dyn Fn() -> bool + Send + Sync)>,
+        current: Option<Guard>,
     ) -> Result<LocalSession, String> {
         if identity.agent().as_str() != args.agent {
             return Err("The session agent does not match the requested identity.".into());
@@ -148,13 +129,12 @@ impl LocalSessions {
         match identity {
             SessionIdentity::Builtin(_) => LocalSession::builtin(
                 self.engine
-                    .thread_create_at_scope(args, branch_prefix, source, current)
+                    .thread_create_at_scope(args, branch_prefix, source, current.as_deref())
                     .await?,
             ),
             SessionIdentity::Acp(profile) => {
-                if current.is_some_and(|valid| !valid()) {
-                    return Err(EXPIRED.into());
-                }
+                let keep_running = self.keep_running.clone();
+                let valid: Guard = Arc::new(move || !keep_running() && current.as_ref().is_none_or(|valid| valid()));
                 let acp = self.custom_enabled().ok_or(LOCAL_ONLY)?;
                 let behavior = harness(identity.agent());
                 check_model(args.model.is_some(), args.effort.is_some(), args.fast)?;
@@ -175,7 +155,7 @@ impl LocalSessions {
                     return Err("Write a first message for the agent.".into());
                 }
                 let thread = acp
-                    .start_thread(profile, args.project_id, args.text, source.cloned())
+                    .start_thread(profile, args.project_id, args.text, source.cloned(), Some(valid))
                     .await?;
                 self.custom_enabled().ok_or(LOCAL_ONLY)?;
                 project::session(thread)
@@ -191,16 +171,11 @@ impl LocalSessions {
         queued: bool,
         authority: Option<String>,
     ) -> Result<(), String> {
-        if let Some(acp) = self.custom_for(id).await? {
+        if let Some(acp) = self.custom_for(id)? {
             check_attachments(!attachments.images.is_empty(), !attachments.files.is_empty())?;
             // The ACP runtime already queues prompts behind the current turn.
             if text.trim().is_empty() {
-                return acp
-                    .read_history({
-                        let id = id.to_owned();
-                        move |history| history.thread(&id).map(drop)
-                    })
-                    .await;
+                return Err("The message is empty.".into());
             }
             return acp.prompt(id.to_owned(), text.trim_end().to_owned()).await;
         }
@@ -211,14 +186,21 @@ impl LocalSessions {
     }
 
     pub async fn interrupt(&self, id: String) -> Result<(), String> {
-        if let Some(acp) = self.custom_for(&id).await? {
+        if let Some(acp) = self.custom_for(&id)? {
             return acp.interrupt(id).await;
         }
         self.engine.interrupt(&id).await
     }
 
+    pub async fn stop(&self, id: String) -> Result<(), String> {
+        if let Some(acp) = self.custom_for(&id)? {
+            return acp.stop(id).await;
+        }
+        self.engine.stop(&id).await
+    }
+
     pub async fn interrupt_guarded(&self, id: String, valid: Guard) -> Result<(), String> {
-        if let Some(acp) = self.custom_for(&id).await? {
+        if let Some(acp) = self.custom_for(&id)? {
             let keep_running = self.keep_running.clone();
             return acp
                 .interrupt_guarded(id, Arc::new(move || !keep_running() && valid()))
@@ -236,8 +218,12 @@ impl LocalSessions {
         suggestion: Option<usize>,
         answers: Option<Map<String, Value>>,
     ) -> Result<(), String> {
-        if let Some(acp) = self.custom_for(&id).await? {
-            if !matches!(decision, Decision::Allow | Decision::Deny) || suggestion.is_some() || answers.is_some() {
+        if let Some(acp) = self.custom_for(&id)? {
+            if !matches!(decision, Decision::Allow | Decision::Deny)
+                || message.is_some()
+                || suggestion.is_some()
+                || answers.is_some()
+            {
                 return Err(LOCAL_SETTINGS.into());
             }
             return acp.decide(id, request, decision == Decision::Allow).await;
@@ -248,7 +234,7 @@ impl LocalSessions {
     }
 
     pub async fn update(&self, args: UpdateArgs) -> Result<LocalSession, String> {
-        let Some(acp) = self.custom_for(&args.thread_id).await? else {
+        let Some(acp) = self.custom_for(&args.thread_id)? else {
             return LocalSession::builtin(self.engine.thread_update(args).await?);
         };
         let UpdateArgs {
@@ -278,16 +264,11 @@ impl LocalSessions {
         if continue_at_reset == Some(true) {
             return Err("This session is not waiting for a plan's usage limit to reset.".into());
         }
-        if title.is_some()
-            || orchestration.is_some()
-            || snoozed_until.is_some()
-            || keep_listed.is_some()
-            || settled.is_some()
-        {
+        if orchestration.is_some() || snoozed_until.is_some() || keep_listed.is_some() || settled.is_some() {
             return Err(LOCAL_SETTINGS.into());
         }
         let name = name.map(|name| Some(name).filter(|name| !name.is_empty()));
-        let thread = acp.update_details(thread_id, archived, pinned, name).await?;
+        let thread = acp.update_details(thread_id, archived, pinned, name, title).await?;
         self.custom_enabled().ok_or(LOCAL_ONLY)?;
         project::session(thread)
     }

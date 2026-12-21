@@ -23,12 +23,12 @@ pub(super) fn session(thread: CustomThread) -> Result<LocalSession, String> {
             permission_mode: harness(agent).default_mode(),
             effort: None,
             fast: false,
-            via: Via::Subscription,
+            via: Via::Nexus,
             provider: None,
             account: None,
             status: match thread.status {
                 CustomThreadStatus::Known(status) => status,
-                CustomThreadStatus::Unsupported(_) => ThreadStatus::Idle,
+                CustomThreadStatus::Unsupported(_) => ThreadStatus::Error,
             },
             cost_usd: 0.0,
             nexus_sessions: Vec::new(),
@@ -75,18 +75,41 @@ pub(super) fn session(thread: CustomThread) -> Result<LocalSession, String> {
     })
 }
 
-pub(super) fn event(thread_id: &str, after: i64, row: CustomEvent) -> Option<StoredEvent> {
-    let seq = row.seq.filter(|seq| *seq > after)?;
-    let at = row.at?;
-    let event = match row.body {
-        CustomEventBody::Event(event) => *event,
-        CustomEventBody::Gap => WbEvent::notice(UNREADABLE),
-        CustomEventBody::Missing { .. } => return None,
-    };
-    Some(StoredEvent {
-        thread_id: thread_id.to_owned(),
-        seq,
-        at,
-        event,
-    })
+pub(super) fn events(thread_id: &str, after: i64, rows: Vec<CustomEvent>) -> Vec<StoredEvent> {
+    let mut unplaced = false;
+    let mut events: Vec<_> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let (seq, event) = match row.body {
+                CustomEventBody::Event(event) => (row.seq?, *event),
+                CustomEventBody::Gap => {
+                    let Some(seq) = row.seq else {
+                        unplaced = true;
+                        return None;
+                    };
+                    (seq, WbEvent::notice(UNREADABLE))
+                }
+                CustomEventBody::Missing { through } => (through, WbEvent::notice(UNREADABLE)),
+            };
+            (seq > after).then(|| StoredEvent {
+                thread_id: thread_id.to_owned(),
+                seq,
+                at: row.at.unwrap_or_default(),
+                event,
+            })
+        })
+        .collect();
+    if unplaced && after <= 0 {
+        // Zero marks an unplaced notice on the initial read. It never advances the cursor.
+        events.insert(
+            0,
+            StoredEvent {
+                thread_id: thread_id.to_owned(),
+                seq: 0,
+                at: 0,
+                event: WbEvent::notice(UNREADABLE),
+            },
+        );
+    }
+    events
 }
