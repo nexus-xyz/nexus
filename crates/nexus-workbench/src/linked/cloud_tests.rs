@@ -389,7 +389,7 @@ const ID: &str = "cs_abcabcabcabcabcabcabcabcabcabcabcabcabca";
 async fn gateway_sessions_post_the_start_and_read_a_refusal() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
-    let (url, server) = crate::agent_launch::tests::fake_gateway(move |path, body| {
+    let (url, server) = crate::agent_launch::test_gateway::fake_gateway(move |path, body| {
         log.lock().expect("log").push((path.to_string(), body.to_string()));
         match path {
             "/v1/sessions" if body.contains("\"full\"") => (

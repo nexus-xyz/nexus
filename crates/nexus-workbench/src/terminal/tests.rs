@@ -136,6 +136,10 @@ fn a_command_gets_only_the_allowed_variables() {
         ("no_proxy", "localhost"),
         ("XAUTHORITY", "/run/user/1000/xauth"),
         ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ("KDE_SESSION_VERSION", "6"),
+        ("KDE_FULL_SESSION", "true"),
+        ("DESKTOP_SESSION", "plasma"),
+        ("KDE_SESSION_UID", "1000"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()));
     let env = process::environment(app, false, false);
@@ -146,8 +150,11 @@ fn a_command_gets_only_the_allowed_variables() {
         [
             "COLORTERM",
             "DBUS_SESSION_BUS_ADDRESS",
+            "DESKTOP_SESSION",
             "HOME",
             "HTTPS_PROXY",
+            "KDE_FULL_SESSION",
+            "KDE_SESSION_VERSION",
             "LC_ALL",
             "PATH",
             "SSH_AUTH_SOCK",

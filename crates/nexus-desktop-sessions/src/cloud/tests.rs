@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use nexus_cloud::fake::{Config, FakeBoat};
 use nexus_cloud::fake_gateway::{FakeGateway, GatewayConfig};
 use nexus_cloud::link::Provision;
 use nexus_desktop_core::secrets::Vault;
-use nexus_desktop_core::settings::Settings;
+use nexus_desktop_core::settings::{CloudSetting, MachineSetting, Settings};
 use nexus_remote::install::{Fetch, Installer, Source};
 use nexus_remote::machine::{Backoff, Opened, Sink, Status};
 use nexus_remote::ssh::Target;
@@ -65,6 +65,7 @@ struct TestEnv {
     settings: Mutex<Settings>,
     vault: Vault,
     gateway: Mutex<Option<Client>>,
+    gateway_reads: AtomicUsize,
     machines: Arc<Machines>,
     host: Arc<Fake>,
     data: PathBuf,
@@ -88,6 +89,7 @@ impl CloudEnv for TestEnv {
     }
 
     fn gateway(&self) -> Option<Client> {
+        self.gateway_reads.fetch_add(1, Ordering::Relaxed);
         self.gateway.lock().ok().and_then(|g| g.clone())
     }
 
@@ -104,7 +106,7 @@ impl CloudEnv for TestEnv {
 
     fn source(&self) -> Source {
         Source::Local {
-            path: self.data.join("unused"),
+            path: self.data.join("nexus-host"),
         }
     }
 
@@ -188,11 +190,14 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
         settings: Mutex::new(Settings::default()),
         vault: Vault::Memory(Default::default()),
         gateway: Mutex::new(None),
+        gateway_reads: AtomicUsize::default(),
         machines: machines.clone(),
         host: host.clone(),
         data: dir.join(format!("data-{token}")),
         events: Mutex::new(Vec::new()),
     });
+    std::fs::create_dir_all(&env.data).expect("host folder");
+    std::fs::write(env.data.join("nexus-host"), b"host for another OS").expect("readable host");
     env.sign_in(gateway, Some(token));
     let options = Options {
         local_gh: dir.join("no-local-gh"),
@@ -285,6 +290,62 @@ fn machine_info(state: CloudState) -> CloudInfo {
         repo: None,
         thread_id: None,
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_local_host_keeps_the_start_for_retry_without_sending_the_prompt() {
+    let dir = Scratch::new("missing-host");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let path = env.data.join("nexus-host");
+    std::fs::remove_file(&path).expect("remove the host");
+    let mut plan = start(SESSION_1);
+    plan.new.attachments.files.push(file("notes.txt"));
+    assert!(matches!(plan.waiting.push(typed("Then the docs")), Push::Queued));
+    let settings = || env.settings();
+    let error = project_start::start(&machines, &cloud, &settings, &plan)
+        .await
+        .expect_err("missing host");
+    assert_eq!(
+        words::start_failure(&plan, &error),
+        nexus_cloud::LocalHostError::Missing.message()
+    );
+    assert!(plan.run.take_refused().is_none(), "not a Gateway refusal");
+    assert!(plan.run.session().is_none());
+    assert!(
+        gateway
+            .calls()
+            .iter()
+            .all(|call| call.path != "/sessions" || call.method != "POST")
+    );
+    assert_eq!(host.opened.load(Ordering::SeqCst), 0);
+    let saved = serde_json::to_value(plan.run.saved()).expect("saved start");
+    assert_eq!(saved["local_host_error"], "missing");
+    assert!(!saved.to_string().contains(&*env.data.to_string_lossy()));
+    plan.run = project_start::ProjectRun::restored(serde_json::from_value(saved).expect("read start"));
+    plan.waiting = Waiting::restored(plan.waiting.saved());
+    assert!(!plan.run.reconnecting());
+    std::fs::write(path, b"restored host").expect("restore the host");
+    project_start::start(&machines, &cloud, &settings, &plan)
+        .await
+        .expect("retry");
+    assert!(plan.run.local_host_error().is_none());
+    let prompts: Vec<_> = gateway
+        .calls()
+        .into_iter()
+        .filter(|call| call.path == "/sessions" && call.method == "POST")
+        .map(|call| call.body["prompt"].clone())
+        .collect();
+    assert_eq!(prompts, [plan.new.text]);
+    let host = host.host.lock().expect("host");
+    let sends: Vec<_> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| call.starts_with("wb_send"))
+        .collect();
+    assert_eq!(sends, ["wb_send_files", "wb_send"]);
+    assert_eq!(host.sent, ["Then the docs"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1035,6 +1096,72 @@ async fn an_ended_start_makes_no_session_and_sends_nothing() {
     assert!(host.threads.is_empty());
 }
 
+fn saved_machine(id: &str, state: CloudState) -> MachineSetting {
+    MachineSetting {
+        id: id.into(),
+        name: "Cloud".into(),
+        kind: "cloud".into(),
+        ssh: String::new(),
+        cloud: Some(CloudSetting {
+            state,
+            ..Default::default()
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_readiness_check_does_not_read_the_account_again_for_other_machines() {
+    use futures::FutureExt;
+
+    let dir = Scratch::new("readiness");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, _cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    // Poll once without yielding to the device's background sync. The last machine still awaits its host.
+    let reads = |count| {
+        machines.sync(&Settings {
+            machines: (1..count)
+                .map(|i| saved_machine(&format!("cm_{i}"), CloudState::Failed))
+                .chain([saved_machine("cm_0", CloudState::Ready)])
+                .collect(),
+            ..Default::default()
+        });
+        let before = env.gateway_reads.load(Ordering::Relaxed);
+        assert!(
+            running(&machines, "cm_0", None, &Waiting::default())
+                .now_or_never()
+                .is_none()
+        );
+        env.gateway_reads.load(Ordering::Relaxed) - before
+    };
+    let one = reads(1);
+    assert!(one > 0, "the target still checks its account");
+    assert_eq!(reads(8), one);
+    assert_eq!(machines.cloud_view("cm_0"), machines.cloud().pop());
+}
+
+#[tokio::test]
+async fn a_queued_start_can_end_without_a_machine_notification() {
+    let machines = machines(&Fake::new(PROTOCOL));
+    machines.sync(&Settings {
+        machines: vec![saved_machine("queued", CloudState::Queued)],
+        ..Default::default()
+    });
+    assert_eq!(machines.cloud_view("queued"), machines.cloud().pop());
+    let waiting = Waiting::default();
+    assert_eq!(
+        running(&machines, "missing", None, &waiting).await,
+        Err("The machine for this session was deleted.".into())
+    );
+    let start = running(&machines, "queued", None, &waiting);
+    tokio::pin!(start);
+    assert!(futures::poll!(&mut start).is_pending());
+    waiting.end();
+    let result = tokio::time::timeout(Duration::from_secs(3), start)
+        .await
+        .expect("cancellation");
+    assert_eq!(result, Err(ENDED.into()));
+}
+
 #[test]
 fn a_start_is_stuck_only_after_the_machines_own_wait_in_each_step() {
     use super::Step::{Booting, Connecting, Queued};
@@ -1126,6 +1253,7 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         error: None,
         code: None,
         wake: false,
+        retry: None,
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
@@ -1207,6 +1335,33 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         Some(busy("Waking the machine · Connecting"))
     );
     assert_eq!(words::step_line(CloudStep::Connect), "Starting Nexus");
+
+    // A retry after a refusal says which one, and its failure how many ran; the last says they stopped.
+    let retrying = CloudProgress {
+        retry: Some(2),
+        wake: true,
+        ..progress.clone()
+    };
+    assert_eq!(
+        words::machine_line(&view(info(CloudState::Starting), Some(retrying)), now()),
+        Some(busy("Waking the machine · Retry 2 of 3"))
+    );
+    let refused = |retry| CloudProgress {
+        error: Some("over budget".into()),
+        code: Some("budget_exceeded".into()),
+        retry,
+        ..progress.clone()
+    };
+    assert_eq!(words::retries_note(Some(&refused(None))), None);
+    assert_eq!(
+        words::retries_note(Some(&refused(Some(1)))).as_deref(),
+        Some("Retried 1 of 3 times.")
+    );
+    assert_eq!(
+        words::retries_note(Some(&refused(Some(3)))).as_deref(),
+        Some("Stopped retrying after 3 tries. Fix the cause, then Try again.")
+    );
+    assert_eq!(words::retries_note(Some(&progress)), None, "no failure, no note");
 }
 
 /// A start waiting out an error that heals reads as busy, never as the red failure with Gateway's raw code.
@@ -1226,6 +1381,7 @@ fn a_start_that_waits_out_an_error_reads_as_reconnecting() {
             error: None,
             code: None,
             wake: false,
+            retry: None,
         }),
         read: false,
     };
@@ -1245,6 +1401,7 @@ fn a_running_or_waking_machine_never_reads_as_a_new_one() {
         error: None,
         code: None,
         wake,
+        retry: None,
     };
     let view = |state, status: Status, progress| CloudView {
         id: "cm_1".into(),
@@ -1308,6 +1465,7 @@ fn a_cloud_error_reads_in_plain_words_everywhere_it_shows() {
             error: Some(error.into()),
             code: None,
             wake: false,
+            retry: None,
         }),
         read: false,
     };
