@@ -104,6 +104,19 @@ pub struct Groups {
     /// has none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     gateway_linked_at: BTreeMap<String, u64>,
+    /// The revision of each pick in `gateway_links`, by the local project's id ([`save_at`] gives it).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_link_revs: BTreeMap<String, u64>,
+    /// The revision at which each folder left the Gateway project it was put in, by the local project's id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_drops: BTreeMap<String, u64>,
+    /// The last revision a pick or drop took. Each save of a changed pick takes the next one, so revisions follow the
+    /// order the picks reached the file, whichever window made them and whatever the clock says.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pick_rev: u64,
+    /// The folders whose pick or drop changed here since the last save. Never saved.
+    #[serde(skip)]
+    changed_picks: std::collections::BTreeSet<String>,
     /// Gateway projects whose new sessions the person set to run on this computer (or a server) instead of their
     /// cloud default, by id (`workspace/cloud_default.rs`). Only a pick the person made is kept.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -430,38 +443,109 @@ impl Groups {
             .flatten()
     }
 
-    /// Put local project `local` in Gateway project `gateway`, now.
+    /// The revision of local project `local`'s saved pick or drop. None before its first save.
+    pub fn gateway_link_rev(&self, local: &str) -> Option<u64> {
+        if self.changed_picks.contains(local) {
+            return None;
+        }
+        match self.gateway_links.contains_key(local) {
+            true => self.gateway_link_revs.get(local).copied(),
+            false => self.gateway_drops.get(local).copied(),
+        }
+    }
+
+    /// Put local project `local` in Gateway project `gateway`, now. It takes its revision when it saves.
     pub fn set_gateway_link(&mut self, local: &str, gateway: &str) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
         self.gateway_links.insert(local.to_string(), gateway.to_string());
         self.gateway_linked_at.insert(local.to_string(), now);
+        self.changed_picks.insert(local.to_string());
     }
 
     /// Take local project `local` out of the Gateway project the person put it in. Answers that project, if any.
     pub fn remove_gateway_link(&mut self, local: &str) -> Option<String> {
         self.gateway_linked_at.remove(local);
+        self.changed_picks.insert(local.to_string());
         self.gateway_links.remove(local)
     }
 
     /// Make `local` Gateway project `gateway`'s one copy here: any other folder put in it before leaves it.
     pub fn replace_gateway_link(&mut self, local: &str, gateway: &str) {
-        self.gateway_links
-            .retain(|other, linked| linked != gateway || other == local);
-        let links = &self.gateway_links;
-        self.gateway_linked_at.retain(|other, _| links.contains_key(other));
+        let others: Vec<String> = self
+            .gateway_links
+            .iter()
+            .filter(|(other, linked)| *linked == gateway && *other != local)
+            .map(|(other, _)| other.clone())
+            .collect();
+        for other in others {
+            self.remove_gateway_link(&other);
+        }
         self.set_gateway_link(local, gateway);
     }
 
-    /// Takes the Gateway picks `before` holds into these groups: where each folder was put, and the accounts that
-    /// closed the import offer. `before`'s pick of a folder wins. The groups the window had before its organization's
-    /// file was read hold only those, as the Gateway projects can draw before that read.
+    /// Takes the Gateway picks `before` made into these groups: where each folder was put or taken out, and the
+    /// accounts that closed the import offer. `before`'s pick of a folder wins, and saves as a change. The groups the
+    /// window had before its organization's file was read hold only those, as the Gateway projects can draw before
+    /// that read.
     pub fn keep_picks(&mut self, before: &Groups) {
-        for (local, gateway) in &before.gateway_links {
-            self.gateway_links.insert(local.clone(), gateway.clone());
+        for local in &before.changed_picks {
+            self.take_pick(before, local);
+            self.changed_picks.insert(local.clone());
         }
         self.import_dismissed.extend(before.import_dismissed.iter().cloned());
+    }
+
+    /// Folder `local`'s pick as `from` holds it, with its time and revisions.
+    fn take_pick(&mut self, from: &Groups, local: &str) {
+        let copy = |to: &mut BTreeMap<String, String>, from: &BTreeMap<String, String>| match from.get(local) {
+            Some(value) => to.insert(local.to_string(), value.clone()),
+            None => to.remove(local),
+        };
+        copy(&mut self.gateway_links, &from.gateway_links);
+        for (to, from) in [
+            (&mut self.gateway_linked_at, &from.gateway_linked_at),
+            (&mut self.gateway_link_revs, &from.gateway_link_revs),
+            (&mut self.gateway_drops, &from.gateway_drops),
+        ] {
+            match from.get(local) {
+                Some(value) => to.insert(local.to_string(), *value),
+                None => to.remove(local),
+            };
+        }
+    }
+
+    /// Merges these groups' picks with `file`'s, the organization's groups as saved now: each folder changed here
+    /// takes the next revision and wins, and every other folder takes the file's pick, which another window may have
+    /// changed since this one read it.
+    fn merge_picks(&mut self, file: &Groups) {
+        let mut merged = Groups {
+            pick_rev: self.pick_rev.max(file.pick_rev),
+            ..Groups::default()
+        };
+        let mut every: std::collections::BTreeSet<&String> = file.gateway_links.keys().collect();
+        every.extend(file.gateway_drops.keys());
+        for local in every {
+            merged.take_pick(file, local);
+        }
+        for local in std::mem::take(&mut self.changed_picks) {
+            merged.pick_rev += 1;
+            merged.take_pick(self, &local);
+            let rev = merged.pick_rev;
+            if merged.gateway_links.contains_key(&local) {
+                merged.gateway_link_revs.insert(local.clone(), rev);
+                merged.gateway_drops.remove(&local);
+            } else {
+                merged.gateway_drops.insert(local.clone(), rev);
+                merged.gateway_link_revs.remove(&local);
+            }
+        }
+        self.gateway_links = merged.gateway_links;
+        self.gateway_linked_at = merged.gateway_linked_at;
+        self.gateway_link_revs = merged.gateway_link_revs;
+        self.gateway_drops = merged.gateway_drops;
+        self.pick_rev = merged.pick_rev;
     }
 
     /// Whether account `scope` dismissed the offer to import this computer's projects.
@@ -539,20 +623,32 @@ pub fn load_at(file: &Path, org: &str) -> Result<Groups, String> {
     Ok(read_all(file)?.remove(org).unwrap_or_default())
 }
 
-/// Saves the organization's groups. A failure keeps the change on screen until the app closes, and a file that
-/// doesn't read stays untouched.
-pub fn save(org: &str, groups: &Groups) -> Result<(), String> {
+/// Saves the organization's groups, and answers them as saved: with the picks merged with the file's
+/// ([`Groups::merge_picks`]). A failure keeps the change on screen until the app closes, and a file that doesn't read
+/// stays untouched.
+pub fn save(org: &str, groups: &Groups) -> Result<Groups, String> {
     save_at(&file().ok_or("No data folder")?, org, groups)
 }
 
-pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<(), String> {
+/// One read, merge and write of the groups file at a time, for every window of the app.
+static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String> {
+    let _one = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut all = read_all(file)?;
-    all.insert(org.to_string(), groups.clone());
+    let mut saved = groups.clone();
+    saved.merge_picks(&all.get(org).cloned().unwrap_or_default());
+    all.insert(org.to_string(), saved.clone());
     let bytes = serde_json::to_vec_pretty(&all).map_err(|error| error.to_string())?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
-    nexus_desktop_core::atomic_file::write_atomic(file, &bytes).map_err(|error| error.to_string())
+    nexus_desktop_core::atomic_file::write_atomic(file, &bytes).map_err(|error| error.to_string())?;
+    Ok(saved)
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[cfg(test)]
@@ -841,5 +937,95 @@ mod tests {
         assert!(load_at(&file, "org-a").is_err());
         assert_eq!(std::fs::read(&bad).unwrap(), b"{\"org-a\": {\"projects\": [");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn picks_file(name: &str) -> (PathBuf, impl Drop) {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("nexus-project-picks-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (dir.join("project-groups.json"), Gone(dir))
+    }
+
+    /// Two windows read the same groups. Each pick or drop saves with the next revision, in the order the saves reach
+    /// the file, and a window never undoes a pick it didn't change, whichever order the saves come in.
+    #[test]
+    fn each_window_saves_only_the_picks_it_changed_in_the_order_they_reach_the_file() {
+        for a_first in [true, false] {
+            let (file, _gone) = picks_file(if a_first { "a-first" } else { "b-first" });
+            let mut a = load_at(&file, "org").unwrap();
+            let mut b = load_at(&file, "org").unwrap();
+            a.set_gateway_link("l-web", "web");
+            b.set_gateway_link("l-pay", "pay");
+            let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+            save_at(&file, "org", first).unwrap();
+            save_at(&file, "org", second).unwrap();
+            let saved = load_at(&file, "org").unwrap();
+            assert_eq!(
+                (saved.gateway_link("l-web"), saved.gateway_link("l-pay")),
+                (Some("web"), Some("pay"))
+            );
+            let (web, pay) = (saved.gateway_link_rev("l-web"), saved.gateway_link_rev("l-pay"));
+            assert_eq!(if a_first { (web, pay) } else { (pay, web) }, (Some(1), Some(2)));
+        }
+    }
+
+    /// A stale window holding a pick that another window dropped since keeps the drop when it saves something else,
+    /// and its own later drop of a pick saved elsewhere wins, as the newest change.
+    #[test]
+    fn a_drop_saved_elsewhere_stays_until_this_window_changes_that_folder() {
+        let (file, _gone) = picks_file("drop");
+        let mut first = Groups::default();
+        first.set_gateway_link("l-web", "web");
+        let mut stale = save_at(&file, "org", &first).unwrap();
+        let mut other = load_at(&file, "org").unwrap();
+        assert_eq!(other.remove_gateway_link("l-web").as_deref(), Some("web"));
+        save_at(&file, "org", &other).unwrap();
+
+        stale.set_gateway_link("l-pay", "pay");
+        let stale = save_at(&file, "org", &stale).unwrap();
+        assert_eq!(
+            stale.gateway_link("l-web"),
+            None,
+            "the drop saved elsewhere comes along"
+        );
+        let saved = load_at(&file, "org").unwrap();
+        assert_eq!(saved.gateway_link("l-web"), None);
+        assert_eq!(saved.gateway_link_rev("l-web"), Some(2), "the drop's revision");
+        assert_eq!(saved.gateway_link_rev("l-pay"), Some(3));
+
+        other.set_gateway_link("l-web", "web");
+        save_at(&file, "org", &other).unwrap();
+        assert_eq!(load_at(&file, "org").unwrap().gateway_link_rev("l-web"), Some(4));
+    }
+
+    /// Picks made before the organization's file read, a drop among them, win over the file's and save as changes.
+    #[test]
+    fn picks_made_before_the_read_save_with_new_revisions_drops_included() {
+        let (file, _gone) = picks_file("early");
+        let mut saved = Groups::default();
+        saved.set_gateway_link("l-web", "web");
+        saved.set_gateway_link("l-old", "old");
+        save_at(&file, "org", &saved).unwrap();
+        let mut early = Groups::default();
+        early.set_gateway_link("l-web", "pay");
+        early.remove_gateway_link("l-old");
+        let mut read = load_at(&file, "org").unwrap();
+        read.keep_picks(&early);
+        assert_eq!(read.gateway_link_rev("l-web"), None, "not saved yet");
+        save_at(&file, "org", &read).unwrap();
+        let back = load_at(&file, "org").unwrap();
+        assert_eq!(
+            (back.gateway_link("l-web"), back.gateway_link("l-old")),
+            (Some("pay"), None)
+        );
+        // Revisions 1 and 2 went to the file's picks; the early ones take 3 and 4, by folder id.
+        assert_eq!(back.gateway_link_rev("l-old"), Some(3));
+        assert_eq!(back.gateway_link_rev("l-web"), Some(4));
     }
 }

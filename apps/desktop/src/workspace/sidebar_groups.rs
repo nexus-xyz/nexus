@@ -211,7 +211,7 @@ impl GroupsState {
     pub(super) fn save_with(
         &mut self,
         load: impl FnOnce(&str) -> Result<Groups, String>,
-        save: impl FnOnce(&str, &Groups) -> Result<(), String>,
+        save: impl FnOnce(&str, &Groups) -> Result<Groups, String>,
     ) -> Option<String> {
         let Some(org) = self.org.clone() else {
             log::info!("project groups changed before their organization was read: saved once it is");
@@ -229,9 +229,14 @@ impl GroupsState {
                     self.groups = groups;
                     self.unread = false;
                     self.ensure_default_section();
-                    if early.is_some() && save(&org, &self.groups).is_err() {
-                        log::warn!("project groups: the picks made before the first read didn't save");
-                        self.unsaved = true;
+                    if early.is_some() {
+                        match save(&org, &self.groups) {
+                            Ok(saved) => self.groups = saved,
+                            Err(_) => {
+                                log::warn!("project groups: the picks made before the first read didn't save");
+                                self.unsaved = true;
+                            }
+                        }
                     }
                     Some(tr("Your projects loaded just now, so that change wasn't saved. Make it again.").to_string())
                 }
@@ -240,11 +245,18 @@ impl GroupsState {
                 }
             };
         }
-        let saved = save(&org, &self.groups);
-        self.unsaved = saved.is_err();
-        saved
-            .err()
-            .map(|error| tr("Couldn't save your projects: {error}").replace("{error}", &error))
+        // The groups as saved: the picks another window saved since this one read them come along.
+        match save(&org, &self.groups) {
+            Ok(saved) => {
+                self.groups = saved;
+                self.unsaved = false;
+                None
+            }
+            Err(error) => {
+                self.unsaved = true;
+                Some(tr("Couldn't save your projects: {error}").replace("{error}", &error))
+            }
+        }
     }
 }
 
