@@ -572,6 +572,8 @@ mod tests {
         assert!(notes[0].contains("401"), "{notes:?}");
     }
 
+    /// The fake server is a shell script, so this runs where `sh` and `sed` are.
+    #[cfg(unix)]
     #[test]
     fn calls_a_tool_over_stdio() {
         // A server in a few lines of shell: it answers each request by its id.

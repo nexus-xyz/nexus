@@ -393,7 +393,8 @@ mod tests {
         let first = install(&env(&home, "/bin/bash")).expect("install");
         assert_eq!(first.len(), 1);
         assert!(first[0].new);
-        let script = home.join(".nexus/completions/nexus.bash");
+        // Joined part by part, as `install` does, so the line it wrote matches on Windows too.
+        let script = home.join(".nexus").join("completions").join("nexus.bash");
         assert_eq!(std::fs::read_to_string(&script).expect("script"), BASH);
         let bashrc = std::fs::read_to_string(home.join(".bashrc")).expect("bashrc");
         assert!(bashrc.contains(&format!("[ -f '{0}' ] && . '{0}'", script.display())));

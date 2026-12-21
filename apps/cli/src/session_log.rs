@@ -47,6 +47,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 /// A tool's input, unless it is too large to sync.
+#[cfg(unix)]
 pub(crate) use readers::input as sync_input;
 pub use readers::{Claude, Codex, Prices, Reader};
 

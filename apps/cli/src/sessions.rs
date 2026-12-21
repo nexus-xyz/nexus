@@ -78,7 +78,9 @@ const CLOUD_POLL: Duration = Duration::from_secs(3);
 const CLOUD_TIMEOUT: u64 = 1800;
 
 pub(crate) const CLIENT: &str = "nexus CLI";
+#[cfg(unix)]
 const NOT_RUNNING: &str = "Nexus for desktop is not running, or its outside access is off.";
+#[cfg(unix)]
 const NOT_RUNNING_HINT: &str = "Open Nexus and turn on Settings › MCP servers › Outside access.";
 const REVOKE_HINT: &str = "Revoke it in Nexus too: Settings › MCP servers › Outside access.";
 /// What the app answers a request with no access, or with revoked access.

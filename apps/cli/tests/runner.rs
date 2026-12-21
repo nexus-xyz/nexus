@@ -1,7 +1,6 @@
 //! `nexus runner`: what it checks before it connects. The line to Gateway and the jobs are tested in nexus-client.
 
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use nexus_cli::{Capture, Captured, Context, run_cli};
@@ -45,7 +44,14 @@ fn run(cwd: PathBuf, env: &[(&str, &str)], argv: &[&str]) -> Run {
 
 fn script(dir: &std::path::Path, mode: u32) -> &'static str {
     std::fs::write(dir.join("dispatch.sh"), "#!/bin/sh\nexit 0\n").expect("script");
-    std::fs::set_permissions(dir.join("dispatch.sh"), std::fs::Permissions::from_mode(mode)).expect("mode");
+    // Only Unix has a mode to set.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("dispatch.sh"), std::fs::Permissions::from_mode(mode)).expect("mode");
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
     "dispatch.sh"
 }
 
@@ -79,11 +85,15 @@ fn it_needs_a_script_that_exists_and_runs() {
     assert_eq!(got.code, 1);
     assert!(got.err.contains("no dispatch script"), "{}", got.err);
 
-    let dir = dir("plain-file");
-    let script = script(&dir, 0o644);
-    let got = run(dir, &token, &["runner", script]);
-    assert_eq!(got.code, 1);
-    assert!(got.err.contains("chmod +x"), "{}", got.err);
+    // A file that is not executable: only Unix has that.
+    #[cfg(unix)]
+    {
+        let dir = dir("plain-file");
+        let script = script(&dir, 0o644);
+        let got = run(dir, &token, &["runner", script]);
+        assert_eq!(got.code, 1);
+        assert!(got.err.contains("chmod +x"), "{}", got.err);
+    }
 }
 
 #[test]

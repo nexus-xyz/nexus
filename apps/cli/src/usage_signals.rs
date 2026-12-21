@@ -746,7 +746,13 @@ mod tests {
         // A directory where the sending file goes: the claim cannot be written, so the same entries would go each run.
         let sending = beside(&config, SENDING_FILE);
         std::fs::create_dir_all(&sending).expect("dir");
-        std::fs::File::open(&sending)
+        let mut options = std::fs::File::options();
+        options.read(true);
+        // Windows opens a folder only with FILE_FLAG_BACKUP_SEMANTICS, and dates it only with write access.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), 0x0200_0000);
+        options
+            .open(&sending)
             .expect("open")
             .set_modified(SystemTime::now() - SENDING_STALE - Duration::from_secs(1))
             .expect("age");
