@@ -18,7 +18,7 @@ use crate::code_run::{
     acp_runs::tests::{SessionFixture, wait_until},
 };
 
-#[path = "local_sessions_parity.rs"]
+#[path = "local_sessions_parity_tests.rs"]
 mod parity;
 
 /// Run the existing ACP peer through Antigravity's built-in protocol and the normal Workbench runtime.

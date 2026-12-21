@@ -4462,7 +4462,7 @@ pub mod tests {
 
     const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-    fn git(dir: &Path, args: &[&str]) {
+    pub(super) fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)

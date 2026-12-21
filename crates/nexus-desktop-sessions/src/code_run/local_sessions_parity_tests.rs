@@ -5,6 +5,7 @@ use nexus_desktop_mcp::outside::{
     tools::{LIST, SHOW},
 };
 use nexus_workbench::{
+    Workbench,
     api::{CreateArgs, UpdateArgs, WorktreeArgs},
     event::{Decision, SessionAgent, StoredEvent, TurnStatus, WbEvent},
     harness::harness,
@@ -21,6 +22,7 @@ use crate::{
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
+const STOP_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -29,6 +31,7 @@ enum Step {
     List,
     Transcript,
     Answer(Decision),
+    SessionApproval,
     SendWhileIdle,
     QueueWhileBusy,
     Interrupt,
@@ -36,16 +39,64 @@ enum Step {
     Pin,
     Archive(bool),
     Stop,
-    SwitchAccount,
+    ListAfterSwitch,
+    ListAfterReturn,
 }
 
-#[tokio::test]
-async fn local_session_parity() {
-    let fixture = SessionFixture::with_host(|host| Arc::new(PeerHost(host))).await;
+#[test]
+fn local_session_parity() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = runtime.block_on(SessionFixture::with_host(|host| Arc::new(PeerHost(host))));
+    let _cleanup = Cleanup {
+        runtime: &runtime,
+        workbench: &fixture.bound.wb,
+    };
+    runtime.block_on(check_parity(&fixture));
+}
+
+struct Cleanup<'a> {
+    runtime: &'a tokio::runtime::Runtime,
+    workbench: &'a Workbench,
+}
+
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        self.runtime.block_on(async {
+            self.workbench.shutdown().await;
+            self.workbench.drain_local_acp().await;
+        });
+    }
+}
+
+async fn check_parity(fixture: &SessionFixture) {
+    let project_path = fixture.bound.dir.path();
+    fixture
+        .bound
+        .wb
+        .set_worktree_roots(Some(project_path.join("worktrees")), None);
+    crate::code_run::tests::git(project_path, &["init", "-b", "main"]);
+    crate::code_run::tests::git(
+        project_path,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Fixture",
+        ],
+    );
     let outside = Arc::new(fixture.outside(true, false));
     let local = &outside.sessions;
     let scope = fixture.bound.host.scope();
-    fixture.runner.check_sidebar_admission(local.keep_running.as_ref());
+    assert!(
+        fixture.runner.check_sidebar_admission(local.keep_running.as_ref()),
+        "initial sidebar admission"
+    );
     let sidebar = CodeStore::open_in(fixture.bound.dir.path(), scope)
         .expect("open sidebar store")
         .expect("sidebar store exists")
@@ -62,41 +113,76 @@ async fn local_session_parity() {
         Session::new(SessionIdentity::Acp(profile)),
     ];
 
-    for step in [
-        Step::Capabilities,
-        Step::Start,
-        Step::List,
-        Step::Transcript,
-        Step::Answer(Decision::Allow),
-        Step::SendWhileIdle,
-        Step::QueueWhileBusy,
-        Step::Answer(Decision::Deny),
-        Step::Interrupt,
-        Step::Rename,
-        Step::Pin,
-        Step::Archive(true),
-        Step::Archive(false),
-        Step::Stop,
-        Step::SwitchAccount,
-    ] {
-        if matches!(step, Step::SwitchAccount) {
-            fixture.switch("account B").await;
-            fixture.runner.check_sidebar_admission(local.keep_running.as_ref());
+    // Finish each held turn within its group. The other peer may take time to start.
+    let groups: &[&[Step]] = &[
+        &[Step::Capabilities],
+        &[Step::Start, Step::Transcript, Step::Answer(Decision::Allow)],
+        &[Step::List],
+        &[Step::SendWhileIdle, Step::QueueWhileBusy, Step::Answer(Decision::Deny)],
+        &[Step::SessionApproval],
+        &[Step::Interrupt],
+        &[Step::Rename, Step::Pin],
+        // Archiving also stops the peer. Check the explicit stop on the original run first.
+        &[Step::Stop],
+        &[Step::Archive(true), Step::Archive(false)],
+        &[Step::ListAfterSwitch],
+        &[Step::ListAfterReturn],
+    ];
+    let mut expired = None;
+    for &group in groups {
+        match group {
+            [Step::ListAfterSwitch] => {
+                let custom = &sessions[1];
+                local
+                    .send(&custom.id, "ask on account A", &Default::default(), false, None)
+                    .await
+                    .expect("account switch: send to custom ACP");
+                expired = Some(
+                    custom
+                        .pending(local)
+                        .await
+                        .expect("account switch: custom approval is pending")
+                        .0,
+                );
+                fixture.switch("account B").await;
+                assert!(
+                    fixture.runner.check_sidebar_admission(local.keep_running.as_ref()),
+                    "sidebar admission for account B"
+                );
+            }
+            [Step::ListAfterReturn] => {
+                fixture.switch("account A").await;
+                assert!(
+                    fixture.runner.check_sidebar_admission(local.keep_running.as_ref()),
+                    "sidebar admission on return to account A"
+                );
+            }
+            _ => {}
         }
         let mut failures = Vec::new();
         for session in &mut sessions {
-            if let Err(error) = session.run(step, &context).await {
-                failures.push(format!("{step:?} for {:?}: {error}", session.identity));
+            for &step in group {
+                if let Err(error) = session.run(step, &context).await {
+                    failures.push(format!("{step:?} for {:?}: {error}", session.identity));
+                    break;
+                }
             }
         }
-        if !failures.is_empty() {
-            fixture.bound.wb.shutdown().await;
-            fixture.bound.wb.drain_local_acp().await;
-            panic!("{}", failures.join("\n"));
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        if matches!(group, [Step::ListAfterReturn]) {
+            let request = expired.as_deref().expect("custom approval before account switch");
+            sessions[1]
+                .wait_events(local, "approval expired on account switch", |events| {
+                    events.iter().any(|row| {
+                        matches!(&row.event, WbEvent::ApprovalResolved {
+                    request_id, decision: Decision::Expired, ..
+                } if request_id == request)
+                    })
+                })
+                .await
+                .expect("account switch: custom ACP approval expires");
         }
     }
-    fixture.bound.wb.shutdown().await;
-    fixture.bound.wb.drain_local_acp().await;
 }
 
 struct Context<'a> {
@@ -119,6 +205,7 @@ struct Session {
     identity: SessionIdentity,
     id: String,
     after: i64,
+    peer_pid: Option<u32>,
 }
 
 impl Session {
@@ -127,6 +214,7 @@ impl Session {
             identity,
             id: String::new(),
             after: 0,
+            peer_pid: None,
         }
     }
 
@@ -145,9 +233,9 @@ impl Session {
                     "start returned the wrong identity",
                 )?;
             }
-            Step::List | Step::SwitchAccount => {
+            Step::List | Step::ListAfterSwitch | Step::ListAfterReturn => {
                 // Both accounts use this organization scope. The built-in history follows that scope.
-                let visible = !matches!(step, Step::SwitchAccount) || !custom;
+                let visible = !matches!(step, Step::ListAfterSwitch) || !custom;
                 let (projects, _) = cx.sidebar.sidebar_overview(Some(local)).await;
                 let projects = projects?;
                 let sidebar_row = projects
@@ -201,39 +289,36 @@ impl Session {
             }
             Step::Answer(decision) => {
                 let (request, _) = self.pending(local).await?;
-                if features.uses_simple_approvals {
-                    let shown = cx.tool(SHOW, json!({"session_id": self.id})).await?;
-                    check(
-                        shown["pendingApprovals"]
-                            .as_array()
-                            .is_some_and(|rows| rows.iter().any(|row| row["requestId"] == request)),
-                        "show_session omitted the pending approval",
-                    )?;
-                    let answer = local
-                        .approve(
-                            self.id.clone(),
-                            request.clone(),
-                            Decision::AllowSession,
-                            None,
-                            None,
-                            None,
-                        )
-                        .await;
-                    check(
-                        answer.as_ref().is_err_and(|error| error == super::LOCAL_SETTINGS),
-                        format!("custom ACP must refuse session-wide approvals: {answer:?}"),
-                    )?;
-                }
+                let shown = cx.tool(SHOW, json!({"session_id": self.id})).await?;
+                // This outside-access field exists only for custom ACP. Both paths showed the
+                // request in the shared transcript above.
+                let exposes_pending = if custom {
+                    shown["pendingApprovals"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|row| row["requestId"] == request))
+                } else {
+                    shown.get("pendingApprovals").is_some()
+                };
+                check(
+                    exposes_pending == custom,
+                    format!("unexpected show_session approval view: {shown}"),
+                )?;
                 local
                     .approve(self.id.clone(), request.clone(), decision, None, None, None)
                     .await?;
+                let separate_follow_up = custom || !features.steers_mid_turn;
+                let expected_turns = if decision == Decision::Deny && separate_follow_up {
+                    2
+                } else {
+                    1
+                };
                 let events = self
                     .wait_events(local, "approval and completed turn", |events| {
                         events.iter().any(|row| {
                             matches!(&row.event, WbEvent::ApprovalResolved {
                         request_id, decision: actual, ..
                     } if request_id == &request && *actual == decision)
-                        }) && turn_count(events) >= if decision == Decision::Deny { 2 } else { 1 }
+                        }) && turn_count(events) >= expected_turns
                     })
                     .await?;
                 let turns: Vec<_> = events
@@ -264,21 +349,54 @@ impl Session {
                         .find(|row| matches!(row.event, WbEvent::TurnEnd { .. }))
                         .unwrap()
                         .seq;
+                    let (pid, seq) = peer_pid(&events).ok_or("busy follow-up never reached the peer")?;
                     check(
-                        events.iter().any(|row| {
-                            row.seq > first_end
-                                && matches!(&row.event, WbEvent::Text { text, .. } if text.parse::<u32>().is_ok())
-                        }),
-                        "queued prompt did not reach the peer after the denied turn ended",
+                        (seq > first_end) == separate_follow_up,
+                        "busy follow-up reached the wrong turn",
                     )?;
+                    self.peer_pid = Some(pid);
                 }
                 self.after = events.last().unwrap().seq;
             }
-            Step::SendWhileIdle => {
-                local
-                    .send(&self.id, "ask again", &Default::default(), false, None)
+            Step::SessionApproval => {
+                let (request, _) = self.send_for_approval(local, "ask for session approval").await?;
+                let answer = local
+                    .approve(
+                        self.id.clone(),
+                        request.clone(),
+                        Decision::AllowSession,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                let expected = if features.uses_simple_approvals {
+                    check(
+                        answer.as_ref().is_err_and(|error| error == super::LOCAL_SETTINGS),
+                        format!("session-wide approval should be refused: {answer:?}"),
+                    )?;
+                    local
+                        .approve(self.id.clone(), request.clone(), Decision::Allow, None, None, None)
+                        .await?;
+                    Decision::Allow
+                } else {
+                    answer?;
+                    Decision::AllowSession
+                };
+                let events = self
+                    .wait_events(local, "session approval and turn end", |events| {
+                        turn_count(events) > 0
+                            && events.iter().any(|row| {
+                                matches!(&row.event,
+                        WbEvent::ApprovalResolved { request_id, decision, .. }
+                        if request_id == &request && *decision == expected)
+                            })
+                    })
                     .await?;
-                let (_, events) = self.pending(local).await?;
+                self.after = events.last().unwrap().seq;
+            }
+            Step::SendWhileIdle => {
+                let (_, events) = self.send_for_approval(local, "ask again").await?;
                 check(
                     events
                         .iter()
@@ -287,17 +405,22 @@ impl Session {
                 )?;
             }
             Step::QueueWhileBusy => {
-                // The built-in composer requests queueing for a harness without steering. Custom ACP
-                // queues even with the flag off. process-id gives a different reply from the held turn.
+                // Antigravity lacks steering, too. Custom ACP queues by identity, with the flag off.
                 local
-                    .send(
-                        &self.id,
-                        "process-id",
-                        &Default::default(),
-                        !custom && !features.steers_mid_turn,
-                        None,
-                    )
+                    .send(&self.id, "process-id", &Default::default(), false, None)
                     .await?;
+                if !custom && features.steers_mid_turn {
+                    self.wait_events(local, "follow-up delivered to the held turn", |events| {
+                        peer_pid(events).is_some()
+                    })
+                    .await?;
+                }
+                let held = local.events(self.id.clone(), self.after).await?;
+                check(turn_count(&held) == 0, "held turn ended before it was answered")?;
+                check(
+                    peer_pid(&held).is_some() == (!custom && features.steers_mid_turn),
+                    "follow-up delivery while approval is still open",
+                )?;
             }
             Step::Interrupt => {
                 local.send(&self.id, "ask", &Default::default(), false, None).await?;
@@ -356,62 +479,72 @@ impl Session {
     async fn capabilities(&self, cx: &Context<'_>) -> Result<(), String> {
         let behavior = harness(self.identity.agent());
         let features = behavior.session_features();
-        let custom = matches!(self.identity, SessionIdentity::Acp(_));
-        let capabilities = [
-            ("model selection", behavior.reads_model_catalog(), !custom),
-            ("permission modes", !behavior.offered_modes().is_empty(), !custom),
-            ("worktrees", features.offers_workspace_choice, !custom),
-            ("effort", features.effort_selection, !custom),
-            ("mid-turn steering", features.steers_mid_turn, false),
-            ("allow-once or deny only", features.uses_simple_approvals, custom),
-        ];
-        for (name, actual, expected) in capabilities {
-            check(actual == expected, format!("{name}: expected {expected}, got {actual}"))?;
-        }
-        if custom {
-            let base = start_args(self.identity.agent(), cx.project);
-            for (name, args) in [
-                (
-                    "model",
-                    CreateArgs {
-                        model: Some("sample".into()),
-                        ..base.clone()
-                    },
-                ),
-                (
-                    "mode",
-                    CreateArgs {
-                        permission_mode: "plan".into(),
-                        ..base.clone()
-                    },
-                ),
-                (
-                    "worktree",
-                    CreateArgs {
-                        worktree: Some(WorktreeArgs {
-                            branch: None,
-                            base: None,
-                            review: None,
-                            branch_prefix: None,
-                        }),
-                        ..base.clone()
-                    },
-                ),
-                (
-                    "effort",
-                    CreateArgs {
-                        effort: Some("high".into()),
-                        ..base
-                    },
-                ),
-            ] {
-                check(
-                    cx.local.start(self.identity, args, None, None, None).await.is_err(),
-                    format!("start accepted unsupported {name}"),
-                )?;
+        let base = CreateArgs {
+            text: "process-id".into(),
+            ..start_args(self.identity.agent(), cx.project)
+        };
+        for (name, supported, args) in [
+            (
+                "model",
+                behavior.reads_model_catalog(),
+                CreateArgs {
+                    model: Some("sample".into()),
+                    ..base.clone()
+                },
+            ),
+            (
+                "permission mode",
+                behavior
+                    .offered_modes()
+                    .contains(&nexus_workbench::event::PermissionMode::Plan),
+                CreateArgs {
+                    permission_mode: "plan".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "worktree",
+                features.offers_workspace_choice,
+                CreateArgs {
+                    worktree: Some(WorktreeArgs {
+                        branch: None,
+                        base: None,
+                        review: None,
+                        branch_prefix: None,
+                    }),
+                    ..base.clone()
+                },
+            ),
+            (
+                "effort",
+                features.effort_selection,
+                CreateArgs {
+                    effort: Some("high".into()),
+                    ..base
+                },
+            ),
+        ] {
+            match cx.local.start(self.identity, args, None, None, None).await {
+                Ok(started) => {
+                    cx.local.stop(started.summary.id).await?;
+                    check(supported, format!("start accepted unsupported {name}"))?;
+                }
+                Err(error) => check(
+                    !supported && (error == super::LOCAL_SETTINGS || error.contains(name)),
+                    format!("start with {name} (supported: {supported}): {error}"),
+                )?,
             }
         }
         Ok(())
+    }
+
+    async fn send_for_approval(
+        &self,
+        local: &LocalSessions,
+        prompt: &str,
+    ) -> Result<(String, Vec<StoredEvent>), String> {
+        local.send(&self.id, prompt, &Default::default(), false, None).await?;
+        self.pending(local).await
     }
 
     async fn pending(&self, local: &LocalSessions) -> Result<(String, Vec<StoredEvent>), String> {
@@ -460,13 +593,11 @@ impl Session {
         let events = self
             .wait_events(local, "process ID reply and turn end", |events| turn_count(events) > 0)
             .await?;
-        let pid = events
-            .iter()
-            .find_map(|row| match &row.event {
-                WbEvent::Text { text, .. } => text.parse::<u32>().ok(),
-                _ => None,
-            })
-            .ok_or("peer did not report its process ID")?;
+        let (pid, _) = peer_pid(&events).ok_or("peer did not report its process ID")?;
+        check(
+            Some(pid) == self.peer_pid,
+            format!("peer PID changed before stop: {:?} to {pid}", self.peer_pid),
+        )?;
         let environment = std::fs::read(format!("/proc/{pid}/environ")).map_err(|error| error.to_string())?;
         let prefix = format!("{RUN_VAR}=");
         let mark = environment
@@ -474,32 +605,47 @@ impl Session {
             .find(|entry| entry.starts_with(prefix.as_bytes()) && entry.len() > prefix.len())
             .ok_or("live fixture peer did not carry a run mark")?;
 
+        // Start the clock before the fixture creates its child, which exits on its own after 15 seconds.
+        let deadline = tokio::time::Instant::now() + STOP_LIMIT;
         self.after = events.last().unwrap().seq;
-        local
-            .send(&self.id, "detached-descendant", &Default::default(), false, None)
-            .await?;
-        self.wait_events(local, "detached child started", |events| turn_count(events) > 0)
-            .await?;
+        tokio::time::timeout_at(deadline, async {
+            local
+                .send(&self.id, "detached-descendant", &Default::default(), false, None)
+                .await?;
+            self.wait_events(local, "detached child started", |events| turn_count(events) > 0)
+                .await
+        })
+        .await
+        .map_err(|_| format!("timed out starting the detached child of {pid}"))??;
         let before_stop = marked_processes(mark).map_err(|error| error.to_string())?;
+        let detached: Vec<_> = before_stop.iter().copied().filter(|marked| *marked != pid).collect();
         check(
-            before_stop.contains(&pid) && before_stop.len() > 1,
+            before_stop.contains(&pid) && !detached.is_empty(),
             format!("expected a marked peer and child before stop, got {before_stop:?}"),
         )?;
 
-        local.stop(self.id.clone()).await?;
-        let deadline = tokio::time::Instant::now() + LIMIT;
+        tokio::time::timeout_at(deadline, local.stop(self.id.clone()))
+            .await
+            .map_err(|_| format!("stop timed out for peer {pid} and detached PIDs {detached:?}"))??;
         loop {
             let remaining = marked_processes(mark).map_err(|error| error.to_string())?;
-            if remaining.is_empty() {
-                return Ok(());
-            }
             check(
                 tokio::time::Instant::now() < deadline,
                 format!("processes still carrying the run mark: {remaining:?}"),
             )?;
+            if remaining.is_empty() {
+                return Ok(());
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+}
+
+fn peer_pid(events: &[StoredEvent]) -> Option<(u32, i64)> {
+    events.iter().find_map(|row| match &row.event {
+        WbEvent::Text { text, .. } => text.parse().ok().map(|pid| (pid, row.seq)),
+        _ => None,
+    })
 }
 
 fn turn_count(events: &[StoredEvent]) -> usize {
