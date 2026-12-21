@@ -4,7 +4,6 @@
 
 use chrono::{TimeZone, Utc};
 use nexus_workbench::schedules::When;
-use nexus_workbench::schedules::when::next_after;
 use serde_json::{Value, json};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -77,13 +76,6 @@ where
 /// A schedule's times, read from what the app answered. None: the app's answer has none this CLI knows.
 pub fn when_of(schedule: &Value) -> Option<When> {
     serde_json::from_value(schedule["when"].clone()).ok()
-}
-
-/// When `schedule` would run next if it were turned on at `now`: what the app computes on the save. None: it runs only
-/// when started.
-pub fn next_if_on<Tz: TimeZone>(schedule: &Value, now: i64, tz: &Tz) -> Option<i64> {
-    let anchor = schedule["anchor"].as_i64().unwrap_or(now);
-    next_after(&when_of(schedule)?, anchor, now, tz)
 }
 
 /// A schedule's next run in words: its time, "off" or "only when started".

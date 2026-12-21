@@ -113,7 +113,6 @@ fn session_cli_refuses_person_actions_before_contacting_desktop() {
             "do_app_action",
             "resume_schedule",
             "run_schedule",
-            "delete_schedule",
         ] {
             let error = desktop.call(name, json!({})).expect_err("action refused");
             assert_eq!(message_of(&error), "This action needs a person outside the session.");

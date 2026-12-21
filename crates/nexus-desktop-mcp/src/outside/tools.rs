@@ -88,6 +88,11 @@ async fn do_action(engine: &Engine, args: &Map<String, Value>) -> Result<Value, 
         .and_then(Value::as_str)
         .unwrap_or("An outside client");
     let action_args = args.get("args").cloned().unwrap_or(Value::Null);
+    // The same rule as `delete_schedule`: a session's process deletes only a schedule an agent added.
+    if id == "schedule.delete" {
+        let schedule = action_args["schedule_id"].as_str().unwrap_or_default();
+        super::schedules::refuse_session_delete(engine, schedule, args).await?;
+    }
     engine
         .call(
             "wb_app_action",
@@ -614,7 +619,7 @@ mod tests {
             .collect();
         assert_eq!(read, [LIST, SHOW, FIND, DO, super::super::schedules::LIST]);
         assert!(read.iter().filter(|name| *name != DO).all(|name| !acts(name)));
-        assert_eq!(definitions(Scope::Act, false).len(), 14);
+        assert_eq!(definitions(Scope::Act, false).len(), 13);
         assert!(acts(START) && acts(SEND) && acts(STOP) && acts(NAME) && acts(ADD_PROJECT) && acts(DO));
     }
 

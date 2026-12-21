@@ -971,7 +971,7 @@ pub fn bridge(desktop: &Desktop, input: impl std::io::BufRead, mut output: impl 
 }
 
 /// An error's text, for the MCP error an agent reads.
-fn message_of(error: &Error) -> String {
+pub(crate) fn message_of(error: &Error) -> String {
     match error {
         Error::Cli(error) => error.message.clone(),
         Error::Core(error) => error.message.clone(),

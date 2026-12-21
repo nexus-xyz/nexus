@@ -288,7 +288,7 @@ fn topics_for(staff: bool) -> Vec<Topic> {
         topic!(
             &places,
             "desktop-schedules",
-            "scheduled sessions of Nexus for desktop from a terminal: list, run, pause, turn on and delete"
+            "scheduled sessions of Nexus for desktop from a terminal: list, run, pause and delete"
         ),
         topic!(
             &places,

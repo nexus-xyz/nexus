@@ -3,7 +3,8 @@ use nexus_workbench::schedules::When;
 
 use super::*;
 use crate::args::parse_argv;
-use crate::schedules_view::{at_text, next_if_on, row_json, run_json, when_text};
+use crate::error::Error;
+use crate::schedules_view::{at_text, row_json, run_json, when_text};
 use crate::{Capture, Context};
 
 /// Tuesday 2026-12-22 08:00 UTC.
@@ -95,41 +96,41 @@ fn the_words_name_one_action() {
     }
 }
 
-/// `--yes` never skips resume's question, and means nothing elsewhere but delete.
+/// `--yes` means something only for delete.
 #[test]
-fn yes_only_skips_the_delete_question() {
-    let refused = parsed("resume s_1 --yes").expect_err("refused");
-    assert_eq!(refused.exit_code, 2);
-    assert!(refused.message.contains("always asks"), "{}", refused.message);
-    assert!(parsed("pause s_1 --yes").is_err());
-}
-
-/// An agent never turns a schedule on: resume refuses in a Nexus session and without a terminal, before it reaches the
-/// app (so no access prompt opens). On a terminal outside a session it goes on to the app.
-#[test]
-fn resume_refuses_in_a_session_and_without_a_terminal() {
-    let (in_session, _) = ctx(true, &[("NEXUS_SESSION_ID", "t_agent")]);
-    assert!(message(run(&in_session, "resume s_1")).contains("runs in a Nexus session"));
-    let (with_token, _) = ctx(true, &[("NEXUS_SESSION_SEND_TOKEN", "x")]);
-    assert!(message(run(&with_token, "resume s_1")).contains("runs in a Nexus session"));
-    let (piped, _) = ctx(false, &[]);
-    assert!(message(run(&piped, "resume s_1")).contains("stdin is not a terminal"));
-    let (person, _) = ctx(true, &[]);
-    assert!(refuse_resume(&person).is_ok());
-}
-
-/// Run and delete act as the person, so a session's process is refused; a delete without a terminal needs --yes.
-#[test]
-fn run_and_delete_are_the_persons() {
-    let (in_session, _) = ctx(true, &[("NEXUS_SESSION_ID", "t_agent")]);
-    for line in ["run s_1", "delete s_1 --yes"] {
-        assert!(message(run(&in_session, line)).contains("acts as you"), "{line}");
+fn yes_is_only_for_delete() {
+    for line in ["resume s_1 --yes", "pause s_1 --yes", "run s_1 --yes"] {
+        assert_eq!(parsed(line).map_err(|error| error.exit_code), Err(2), "{line}");
     }
+}
+
+/// In a session, resume tells the person where to turn the schedule on and stops before the app: nothing is
+/// opened or turned on, and the exit is non-zero.
+#[test]
+fn resume_in_a_session_points_the_person_to_settings() {
+    for marker in ["NEXUS_SESSION_ID", "NEXUS_SESSION_SEND_TOKEN"] {
+        let (in_session, _) = ctx(true, &[(marker, "t_agent")]);
+        match run(&in_session, "resume s_1") {
+            Err(Error::Cli(error)) => {
+                assert!(error.message.starts_with("Nothing was turned on."), "{}", error.message);
+                assert!(error.hint.as_deref().is_some_and(|hint| hint.contains(TURN_ON)));
+                assert_eq!(error.exit_code, 1);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Run acts as the person, so a session's process is refused; a delete without a terminal needs --yes.
+#[test]
+fn run_is_the_persons_and_a_delete_without_a_terminal_needs_yes() {
+    let (in_session, _) = ctx(true, &[("NEXUS_SESSION_ID", "t_agent")]);
+    assert!(message(run(&in_session, "run s_1")).contains("acts as you"));
     let (piped, _) = ctx(false, &[]);
     assert!(message(run(&piped, "delete s_1")).contains("Add --yes"));
 }
 
-/// An agent may have written the prompt: a control character in it cannot redraw the question resume asks.
+/// An agent may have written the prompt: a control character in it cannot redraw the terminal.
 #[test]
 fn the_prompt_prints_without_control_characters() {
     let lines = std::cell::RefCell::new(Vec::new());
@@ -235,13 +236,4 @@ fn a_listed_schedule_has_a_stable_json_shape() {
         run_json(&json!({"at": 0, "status": "skipped", "note": "cap"}), &utc, None)["sessionId"],
         Value::Null
     );
-}
-
-/// What resume shows as the next run is what the app saves: the interval keeps its cadence from the anchor.
-#[test]
-fn resume_shows_the_next_run_the_app_will_save() {
-    let utc = FixedOffset::east_opt(0).expect("offset");
-    let off = json!({"when": {"kind": "interval", "minutes": 60}, "anchor": TUESDAY, "enabled": false});
-    assert_eq!(next_if_on(&off, TUESDAY + 90 * 60_000, &utc), Some(TUESDAY + 2 * HOUR));
-    assert_eq!(next_if_on(&json!({"when": {"kind": "manual"}}), TUESDAY, &utc), None);
 }

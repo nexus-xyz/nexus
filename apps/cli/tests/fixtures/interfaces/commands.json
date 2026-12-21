@@ -4450,7 +4450,7 @@
     {
       "name": "schedules",
       "usage": "nexus schedules [list|show|history|run|pause|resume|delete] [--json]",
-      "description": "Scheduled Code sessions in Nexus for desktop, every project's: list them, read one and its recent runs, run one now, pause, turn on or delete one. Through Outside access, like nexus sessions. Times are in this computer's time zone. A pause always works; resume asks you on a terminal and refuses in a Nexus session, so an agent never turns a schedule on. Not nexus routines, which are Gateway's morning briefs.",
+      "description": "Scheduled Code sessions in Nexus for desktop, every project's: list them, read one and its recent runs, run one now, pause or delete one. Through Outside access, like nexus sessions. Times are in this computer's time zone. A pause always works. Nothing outside the app turns a schedule on: resume opens Settings › Schedules at it, where you do. Not nexus routines, which are Gateway's morning briefs.",
       "examples": [
         "nexus schedules list",
         "nexus schedules history s_…",
@@ -4503,7 +4503,7 @@
         {
           "name": "schedules run",
           "usage": "nexus schedules run <id> [--json]",
-          "description": "Start a session from the schedule now, even while it is off. It counts against the daily cap",
+          "description": "Start a session now from a schedule that is on. It counts against the daily cap",
           "flags": [
             {
               "name": "--json",
@@ -4515,7 +4515,7 @@
         {
           "name": "schedules pause",
           "usage": "nexus schedules pause <id> [--json]",
-          "description": "Turn a schedule off. This always works, from any terminal",
+          "description": "Turn a schedule off. This always works, from any terminal, even when its project is closed",
           "flags": [
             {
               "name": "--json",
@@ -4527,7 +4527,7 @@
         {
           "name": "schedules resume",
           "usage": "nexus schedules resume <id> [--json]",
-          "description": "Turn a schedule on. It shows what the schedule runs and asks you first, so it needs a terminal and refuses in a Nexus session",
+          "description": "Open Settings › Schedules at the schedule in Nexus for desktop, where you turn it on. Nothing outside the app turns a schedule on",
           "flags": [
             {
               "name": "--json",
@@ -4539,7 +4539,7 @@
         {
           "name": "schedules delete",
           "usage": "nexus schedules delete <id> [--yes] [--json]",
-          "description": "Delete a schedule and its run history; the sessions it started stay. It asks first; --yes skips the question",
+          "description": "Delete a schedule and its run history; the sessions it started stay. It asks first; --yes skips the question. In a Nexus session, only a schedule an agent added",
           "flags": [
             {
               "name": "--yes",

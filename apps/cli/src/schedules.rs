@@ -2,24 +2,24 @@
 //! terminal or a script. Not `nexus routines`, which are Gateway's morning briefs.
 //!
 //! It talks to the app over its outside access, as `nexus sessions` does: same socket, same grant, nothing sent to
-//! Gateway. `list`, `show` and `history` read; `run`, `pause`, `resume` and `delete` act.
+//! Gateway. `list`, `show` and `history` read; `run`, `pause` and `delete` act.
 //!
-//! A pause works from anywhere, a Nexus session included: turning a schedule off is always safe. `resume` turns one on,
-//! so only the person runs it, on a terminal, after reading what it will run. It refuses when stdin is not a terminal
-//! and when it runs in a Nexus session (`NEXUS_SESSION_ID`), before it reaches the app; the app refuses a session's
-//! process too. `run` and `delete` act as the person and refuse in a session the same way.
+//! Nothing here turns a schedule on: outside access cannot prove a person is at the keyboard. `resume` opens Settings ›
+//! Schedules at the schedule (the `schedule.open` app action), where the person turns it on.
+//!
+//! A pause works from anywhere, a Nexus session included: turning a schedule off is always safe. `run` acts as the
+//! person and runs only a schedule that is on. In a Nexus session (`NEXUS_SESSION_ID`), `delete` deletes only a
+//! schedule an agent added. The app enforces each rule; the CLI says so before it reaches the app.
 
 use chrono::Local;
 use serde_json::{Map, Value, json};
 
 use crate::Context;
 use crate::args::Args;
-use crate::error::{CliError, Error, Result, usage};
+use crate::error::{CliError, Result, usage};
 use crate::json::pretty;
 use crate::safe_text::safe_text;
-use crate::schedules_view::{
-    at_text, next_if_on, next_text, row_json, run_json, trigger_text, when_of, when_text, zone_label,
-};
+use crate::schedules_view::{at_text, next_text, row_json, run_json, trigger_text, when_of, when_text, zone_label};
 use crate::sessions::{CLIENT, Desktop, in_session, project_of};
 use crate::style::{Style, pad_end};
 
@@ -38,19 +38,19 @@ pub const SCHEDULES_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "run <id> [--json]",
-        "Start a session from the schedule now, even while it is off. It counts against the daily cap",
+        "Start a session now from a schedule that is on. It counts against the daily cap",
     ),
     (
         "pause <id> [--json]",
-        "Turn a schedule off. This always works, from any terminal",
+        "Turn a schedule off. This always works, from any terminal, even when its project is closed",
     ),
     (
         "resume <id> [--json]",
-        "Turn a schedule on. It shows what the schedule runs and asks you first, so it needs a terminal and refuses in a Nexus session",
+        "Open Settings › Schedules at the schedule in Nexus for desktop, where you turn it on. Nothing outside the app turns a schedule on",
     ),
     (
         "delete <id> [--yes] [--json]",
-        "Delete a schedule and its run history; the sessions it started stay. It asks first; --yes skips the question",
+        "Delete a schedule and its run history; the sessions it started stay. It asks first; --yes skips the question. In a Nexus session, only a schedule an agent added",
     ),
 ];
 
@@ -82,12 +82,7 @@ pub fn parse(rest: &[String], args: &Args) -> Result<Action> {
         }
     };
     if verb != "delete" && args.has("yes") {
-        let why = if verb == "resume" {
-            "resume always asks you first; --yes does not skip it."
-        } else {
-            "--yes is for delete."
-        };
-        return usage(why, Some(USAGE));
+        return usage("--yes is for delete.", Some(USAGE));
     }
     Ok(match verb {
         "help" => Action::Help,
@@ -107,27 +102,18 @@ pub fn parse(rest: &[String], args: &Args) -> Result<Action> {
     })
 }
 
-/// Refuses `resume` before the app is reached: in a Nexus session, an agent may run it; without a terminal, nobody
-/// reads the question. Agents never turn schedules on.
-pub fn refuse_resume(ctx: &Context) -> Result<()> {
-    if in_session(ctx) {
-        return Err(CliError::hint(
-            "Nothing was turned on. This command runs in a Nexus session, and only you turn a schedule on.",
-            "Run nexus schedules resume in your own terminal, outside Nexus, or turn it on in Settings.",
-        )
-        .into());
-    }
-    if !ctx.interactive {
-        return Err(CliError::hint(
-            "Nothing was turned on. nexus schedules resume asks you first, and stdin is not a terminal.",
-            "Run it in a terminal, or turn the schedule on in Settings.",
-        )
-        .into());
-    }
-    Ok(())
+/// Where the person turns a schedule on: the only place.
+pub const TURN_ON: &str = "Turn it on in Nexus: Settings › This computer › Schedules.";
+
+/// `resume` in a Nexus session: an agent never turns a schedule on, nor opens the page for it. It tells the person.
+fn resume_in_session(id: &str) -> CliError {
+    CliError::hint(
+        format!("Nothing was turned on. Only the person turns {id} on."),
+        format!("Ask the person to turn it on. {TURN_ON}"),
+    )
 }
 
-/// Refuses `run` and `delete` in a Nexus session, before the app is reached: both act as the person.
+/// Refuses `run` in a Nexus session, before the app is reached: it acts as the person.
 fn person_only(ctx: &Context, verb: &str) -> Result<()> {
     if !in_session(ctx) {
         return Ok(());
@@ -284,16 +270,13 @@ pub fn schedules_command(rest: &[String], ctx: &Context, args: &Args, json: bool
     let action = parse(rest, args)?;
     // Checked before the app is reached, so no access prompt opens for a command that will not run.
     match &action {
-        Action::Resume(_) => refuse_resume(ctx)?,
+        Action::Resume(id) if in_session(ctx) => return Err(resume_in_session(id).into()),
         Action::Run(_) => person_only(ctx, "run")?,
-        Action::Delete { yes, .. } => {
-            person_only(ctx, "delete")?;
-            if !yes && !ctx.interactive {
-                return usage(
-                    "delete asks you first, and stdin is not a terminal. Add --yes to delete without the question.",
-                    Some("nexus schedules delete <id> --yes"),
-                );
-            }
+        Action::Delete { yes: false, .. } if !ctx.interactive => {
+            return usage(
+                "delete asks you first, and stdin is not a terminal. Add --yes to delete without the question.",
+                Some("nexus schedules delete <id> --yes"),
+            );
         }
         _ => {}
     }
@@ -394,7 +377,15 @@ pub fn schedules_command(rest: &[String], ctx: &Context, args: &Args, json: bool
             Ok(0)
         }
         Action::Run(word) => {
-            let id = id_of(find(&list.schedules, &word)?);
+            let schedule = find(&list.schedules, &word)?;
+            let id = id_of(schedule);
+            if schedule["enabled"] != true {
+                return Err(CliError::hint(
+                    format!("Nothing was run. {id} is off, and a schedule that is off runs only from Nexus."),
+                    TURN_ON,
+                )
+                .into());
+            }
             let started = desktop.call("run_schedule", json!({"schedule_id": id}))?;
             if json {
                 return print(&started);
@@ -406,17 +397,7 @@ pub fn schedules_command(rest: &[String], ctx: &Context, args: &Args, json: bool
         }
         Action::Pause(word) => {
             let id = id_of(find(&list.schedules, &word)?);
-            // The app refuses a save whose project is gone; a delete still works then.
-            let paused = desktop
-                .call("pause_schedule", json!({"schedule_id": id}))
-                .map_err(|error| match error {
-                    Error::Cli(cause) if cause.hint.is_none() => CliError::hint(
-                        cause.message,
-                        format!("A delete always works: nexus schedules delete {id}"),
-                    )
-                    .into(),
-                    other => other,
-                })?;
+            let paused = desktop.call("pause_schedule", json!({"schedule_id": id}))?;
             if json {
                 return print(&paused);
             }
@@ -432,35 +413,44 @@ pub fn schedules_command(rest: &[String], ctx: &Context, args: &Args, json: bool
             let id = id_of(schedule);
             if schedule["enabled"] == true {
                 if json {
-                    return print(&json!({"schedule": schedule, "changed": false}));
+                    return print(&json!({"scheduleId": id, "enabled": true, "opened": false}));
                 }
                 out(&format!("{id} is already on."));
                 return Ok(0);
             }
-            let now = Local::now().timestamp_millis();
-            let next = next_if_on(schedule, now, &Local)
-                .map_or_else(|| "only when started".into(), |at| at_text(at, &Local, zone));
-            // With --json, stdout keeps only the answer: the summary and the question go to stderr.
-            let say = |line: &str| if json { ctx.io.err(line) } else { ctx.io.out(line) };
-            say(&format!("Turn on “{}” ({id})?", text(schedule, "title")));
-            print_prompt(&say, style, schedule);
-            print_facts(&say, style, &facts(schedule, &label, &next));
-            if !ask(ctx, "Turn it on? [y/N] ", json) {
-                return Err(CliError::new("Nothing was turned on.").into());
+            // Only the person turns it on, in the app: open the page there. An app without `schedule.open` says how.
+            let opened = desktop.call(
+                "do_app_action",
+                json!({"id": "schedule.open", "args": {"schedule_id": id}}),
+            );
+            if let Err(error) = opened {
+                return Err(CliError::hint(
+                    format!(
+                        "Nothing was turned on. Nexus did not open the schedule: {}",
+                        crate::sessions::message_of(&error)
+                    ),
+                    TURN_ON,
+                )
+                .into());
             }
-            let resumed = desktop.call("resume_schedule", json!({"schedule_id": id}))?;
             if json {
-                return print(&resumed);
+                return print(&json!({"scheduleId": id, "enabled": false, "opened": true}));
             }
             out(&format!(
-                "{id} is on. Next run: {}.",
-                next_text(&resumed["schedule"], &Local, zone)
+                "Opened Settings › Schedules at {id} in Nexus. Turn it on there."
             ));
             Ok(0)
         }
         Action::Delete { id: word, yes } => {
             let schedule = find(&list.schedules, &word)?;
             let id = id_of(schedule);
+            if in_session(ctx) && schedule["createdBy"].is_null() {
+                return Err(CliError::hint(
+                    format!("Nothing was deleted. The person added {id}, so only the person deletes it."),
+                    format!("You may pause it: nexus schedules pause {id}"),
+                )
+                .into());
+            }
             if !yes {
                 let question = format!(
                     "Delete “{}” ({id}) and its run history? The sessions it started stay. [y/N] ",

@@ -2,7 +2,7 @@
 
 Read this before you list, run, pause or delete a scheduled session of Nexus for desktop.
 A schedule starts a session with its prompt on a project: every N minutes, at a time on chosen weekdays, or only when started.
-The person manages schedules in Settings, under Projects and worktrees.
+The person manages schedules in Settings › This computer › Schedules.
 
 ## Commands
 
@@ -13,9 +13,9 @@ nexus schedules list                # id, on or off, times and next run
 nexus schedules list --project .    # one project's
 nexus schedules show <id>           # prompt, agent, mode, times and daily cap
 nexus schedules history <id>        # recent runs: when, trigger, status and session
-nexus schedules run <id>            # Run now, within the daily cap
+nexus schedules run <id>            # Run now, only a schedule that is on
 nexus schedules pause <id>
-nexus schedules resume <id>         # the person only, on a terminal
+nexus schedules resume <id>         # opens Settings at it; the person turns it on there
 nexus schedules delete <id> --yes
 ```
 
@@ -25,10 +25,11 @@ nexus schedules delete <id> --yes
 
 ## What you may do
 
-- A pause always works, also from a session. Pause a schedule when the person asks you to stop it.
-- Never turn a schedule on. `resume` shows the person what the schedule runs and asks them on a terminal.
-  It refuses without a terminal and in a session.
-- `run` and `delete` act as the person, so they refuse in a session too. Ask the person to run them.
+- A pause always works, also from a session and when the project is closed.
+  Pause a schedule when the person asks you to stop it.
+- Nothing outside the app turns a schedule on. Ask the person to turn it on in Settings.
+- `run` acts as the person, so it refuses in a session. It runs only a schedule that is on.
+- In a session, `delete` deletes only a schedule an agent added. Ask the person to delete one they added.
 - Add a schedule with the `schedule_session` tool. A schedule an agent adds stays within that agent's permission mode.
 
 ## Not routines

@@ -1108,7 +1108,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
             ),
             (
                 "schedules [list|show|history|run|pause|resume|delete]",
-                "Scheduled Code sessions in Nexus for desktop: list them, run one now, pause, turn on or delete one. Not routines",
+                "Scheduled Code sessions in Nexus for desktop: list them, run one now, pause or delete one. Not routines",
             ),
             (
                 "app [find|do]",
@@ -3313,7 +3313,7 @@ pub fn command_catalog(version: &str) -> Value {
         ..lit(
             "schedules",
             "nexus schedules [list|show|history|run|pause|resume|delete] [--json]",
-            "Scheduled Code sessions in Nexus for desktop, every project's: list them, read one and its recent runs, run one now, pause, turn on or delete one. Through Outside access, like nexus sessions. Times are in this computer's time zone. A pause always works; resume asks you on a terminal and refuses in a Nexus session, so an agent never turns a schedule on. Not nexus routines, which are Gateway's morning briefs.",
+            "Scheduled Code sessions in Nexus for desktop, every project's: list them, read one and its recent runs, run one now, pause or delete one. Through Outside access, like nexus sessions. Times are in this computer's time zone. A pause always works. Nothing outside the app turns a schedule on: resume opens Settings › Schedules at it, where you do. Not nexus routines, which are Gateway's morning briefs.",
             &[
                 "nexus schedules list",
                 "nexus schedules history s_…",
