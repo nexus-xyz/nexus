@@ -1,7 +1,14 @@
-mod leftovers;
-mod memory;
-mod recovery;
-mod timing;
+pub mod descriptors;
+pub mod leftovers;
+pub mod memory;
+pub mod recovery;
+pub mod timing;
+
+// Use the same runtime settings in the Workbench and Desktop test harnesses.
+#[cfg(not(test))]
+use tokio::main as runtime_test;
+#[cfg(test)]
+use tokio::test as runtime_test;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -25,6 +32,12 @@ use crate::{
 
 const SCOPE: &str = "offline|personal";
 
+fn peer_path(load: bool) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/acp")
+        .join(if load { "load" } else { "fresh" })
+}
+
 fn alive(pid: u64) -> bool {
     let pid = i32::try_from(pid).expect("a process ID fits in pid_t");
     assert!(pid > 0, "the peer must report a positive process ID");
@@ -32,6 +45,19 @@ fn alive(pid: u64) -> bool {
         Ok(()) | Err(nix::errno::Errno::EPERM) => true,
         Err(nix::errno::Errno::ESRCH) => false,
         Err(error) => panic!("could not check process {pid}: {error}"),
+    }
+}
+
+impl Workbench {
+    async fn start_local_acp_fixture(
+        &self,
+        request: StartLocal<'_>,
+        profiles: &mut Profiles,
+        cwd: &Path,
+    ) -> Result<LocalProcess> {
+        // Pass the fixture policy for this launch only. Leave the Desktop policy untouched.
+        let setup: super::super::launch_setup::PreparedLaunch = (|| Ok(()), None);
+        super::launch(self, request, profiles, cwd, std::future::ready(Ok(setup))).await
     }
 }
 
@@ -150,10 +176,6 @@ impl Fixture {
     }
 
     fn workbench_with_memory(&self, memory: Option<nexus_agent_memory::Store>) -> Workbench {
-        #[cfg(target_os = "linux")]
-        crate::local_acp::install_launch_setup(|| Ok(()), || None);
-        #[cfg(target_os = "macos")]
-        super::super::launch_setup::install_fixture();
         Workbench::new(
             Store::open(&self.store_path()).expect("open fixture history"),
             self.host.clone(),
@@ -180,9 +202,8 @@ impl Fixture {
     }
 
     fn approve_profile(&self, load: bool, tools: Option<&[&str]>) {
-        let command = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/acp")
-            .join(if load { "load" } else { "fresh" });
+        let command = peer_path(load);
+
         let mut declaration = json!({
                 "version": 1, "protocol": "acp", "name": "Offline peer",
                 "command": command, "env": self.values.keys().collect::<Vec<_>>(),
@@ -224,7 +245,7 @@ impl Fixture {
             .custom_acp_history()
             .select(SessionIdentity::Acp(self.id), &mut profiles)
             .expect("select fixture approval");
-        wb.start_local_acp(
+        wb.start_local_acp_fixture(
             StartLocal::Fresh {
                 selection,
                 project_id,
@@ -321,8 +342,8 @@ async fn turn(process: &mut LocalProcess, status: TurnStatus) {
     .await;
 }
 
-#[tokio::test]
-async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     let fixture = Fixture::new();
     fixture.approve(true);
     let id = {
@@ -390,7 +411,7 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     assert_eq!(unpriced, 3);
     assert_eq!(texts, ["First second"; 3]);
     let mut resumed = wb
-        .start_local_acp(
+        .start_local_acp_fixture(
             StartLocal::Resume { id: &id },
             &mut fixture.registry(),
             fixture.dir.path(),
@@ -422,7 +443,7 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
         .revoke(fixture.id, fixture.owner)
         .expect("revoke the saved approval");
     assert!(
-        wb.start_local_acp(
+        wb.start_local_acp_fixture(
             StartLocal::Resume { id: &id },
             &mut fixture.registry(),
             fixture.dir.path()
@@ -436,8 +457,8 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     );
 }
 
-#[tokio::test]
-async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -492,7 +513,7 @@ async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
         ["reject"]
     );
     let mut resumed = wb
-        .start_local_acp(
+        .start_local_acp_fixture(
             StartLocal::Resume { id: process.id() },
             &mut fixture.registry(),
             fixture.dir.path(),
@@ -516,8 +537,8 @@ async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
     ));
 }
 
-#[tokio::test]
-async fn runtime_drains_a_stuck_turn_and_its_descendant() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_a_stuck_turn_and_its_descendant() {
     let fixture = Fixture::new();
     fixture.approve(true);
     let wb = fixture.workbench();
@@ -558,8 +579,8 @@ async fn runtime_drains_a_stuck_turn_and_its_descendant() {
     );
 }
 
-#[tokio::test]
-async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
     let mut fixture = Fixture::new();
     fixture.values.insert(
         "ACP_OPEN_GATE".into(),
@@ -602,7 +623,7 @@ async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
         CustomThreadStatus::Known(ThreadStatus::Interrupted)
     );
     assert!(
-        wb.start_local_acp(StartLocal::Resume { id }, &mut fixture.registry(), fixture.dir.path())
+        wb.start_local_acp_fixture(StartLocal::Resume { id }, &mut fixture.registry(), fixture.dir.path())
             .await
             .is_err()
     );
@@ -626,7 +647,7 @@ async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
     let wb = fixture.workbench();
     assert_interrupted(&wb, next.id(), &["First second"], &requests, None);
     let mut next_claim = wb
-        .start_local_acp(
+        .start_local_acp_fixture(
             StartLocal::Resume { id: next.id() },
             &mut fixture.registry(),
             fixture.dir.path(),
@@ -685,8 +706,8 @@ fn assert_interrupted(wb: &Workbench, id: &str, expected_texts: &[&str], request
     assert_eq!(thread.status, CustomThreadStatus::Known(ThreadStatus::Interrupted));
 }
 
-#[tokio::test]
-async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
     for script in ["ignore-cancel", "exit", "oversized"] {
         let fixture = Fixture::new();
         fixture.approve(false);
@@ -723,8 +744,8 @@ async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
     }
 }
 
-#[tokio::test]
-async fn runtime_prompt_admission_reports_saturation_without_losing_queued_turns() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_prompt_admission_reports_saturation_without_losing_queued_turns() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -768,8 +789,8 @@ async fn runtime_prompt_admission_reports_saturation_without_losing_queued_turns
     assert_eq!(actual, expected);
 }
 
-#[tokio::test]
-async fn runtime_reports_startup_exit_without_child_stderr() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_reports_startup_exit_without_child_stderr() {
     let mut fixture = Fixture::new();
     fixture.values.insert("ACP_REFUSE_OPEN".into(), "1".into());
     fixture.approve(false);
@@ -793,8 +814,8 @@ async fn runtime_reports_startup_exit_without_child_stderr() {
     );
 }
 
-#[tokio::test]
-async fn runtime_reopens_expired_approvals_after_signout_or_shutdown() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_reopens_expired_approvals_after_signout_or_shutdown() {
     for signout in [true, false] {
         let fixture = Fixture::new();
         fixture.approve(false);
@@ -822,8 +843,8 @@ async fn runtime_reopens_expired_approvals_after_signout_or_shutdown() {
     }
 }
 
-#[tokio::test]
-async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -875,8 +896,8 @@ async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
     );
 }
 
-#[tokio::test]
-async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -914,8 +935,8 @@ async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
     );
 }
 
-#[tokio::test]
-async fn runtime_keeps_genuine_store_failures_visible() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_keeps_genuine_store_failures_visible() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -941,8 +962,8 @@ async fn runtime_keeps_genuine_store_failures_visible() {
     assert_interrupted(&reopened, process.id(), &["First second"], &[], Some(&error));
 }
 
-#[tokio::test]
-async fn runtime_keeps_final_unterminated_text_without_accepting_final_approvals() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_keeps_final_unterminated_text_without_accepting_final_approvals() {
     for (prompt, expected) in [("final-text", "First last"), ("final-approval", "First second")] {
         let fixture = Fixture::new();
         fixture.approve(false);
@@ -974,8 +995,8 @@ async fn runtime_keeps_final_unterminated_text_without_accepting_final_approvals
     }
 }
 
-#[tokio::test]
-async fn runtime_processes_prompts_and_decisions_while_peer_floods_output() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_processes_prompts_and_decisions_while_peer_floods_output() {
     let mut fixture = Fixture::new();
     fixture.values.insert("ACP_FLOOD_OUTPUT".into(), "1".into());
     fixture.approve(false);
@@ -1000,8 +1021,8 @@ async fn runtime_processes_prompts_and_decisions_while_peer_floods_output() {
     assert!(fixture.trace().iter().any(|row| row["decision"] == "allow"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_revokes_an_admitted_allow_before_the_reply_is_complete() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_revokes_an_admitted_allow_before_the_reply_is_complete() {
     for (withdraw, owner_checks) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
         let fixture = Fixture::new();
         fixture.approve(false);
@@ -1050,8 +1071,8 @@ async fn runtime_revokes_an_admitted_allow_before_the_reply_is_complete() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_preserves_a_dispatched_allow_after_owner_withdrawal() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_preserves_a_dispatched_allow_after_owner_withdrawal() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -1119,9 +1140,8 @@ fn saved_approval_outcomes(wb: &Workbench, id: &str, request: &str) -> Vec<Decis
         .collect()
 }
 
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn runtime_drains_text_after_observed_exit_without_answering_buffered_permissions() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_text_after_observed_exit_without_answering_buffered_permissions() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -1130,18 +1150,19 @@ async fn runtime_drains_text_after_observed_exit_without_answering_buffered_perm
     process.prompt("exit-drain".into()).expect("start the exit drain turn");
     let request = ask(&mut process).await;
     let pid = fixture.trace()[0]["pid"].as_u64().expect("trace the peer pid");
-    let stat = PathBuf::from(format!("/proc/{pid}/stat"));
+    let pid = pid.to_string();
     std::fs::write(fixture.dir.path().join("release-output"), "").expect("release exit frames");
 
     // On this current-thread runtime, the actor cannot read another line or reap the peer
     // until the test yields. Wait for the peer to become a zombie with its output buffered.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let status = std::fs::read_to_string(&stat).expect("inspect the unreaped offline peer");
-        if status
-            .rsplit_once(") ")
-            .is_some_and(|(_, after)| after.starts_with("Z "))
-        {
+        let state = process::command("/bin/ps")
+            .args(["-o", "state=", "-p", &pid])
+            .output()
+            .expect("inspect the unreaped offline peer");
+        assert!(state.status.success(), "{state:?}");
+        if state.stdout.trim_ascii_start().starts_with(b"Z") {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "peer did not exit");
@@ -1176,8 +1197,8 @@ async fn runtime_drains_text_after_observed_exit_without_answering_buffered_perm
     );
 }
 
-#[tokio::test]
-async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -1213,8 +1234,8 @@ async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_recovers_a_delivered_decision_only_when_shutdown_can_commit() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_recovers_a_delivered_decision_only_when_shutdown_can_commit() {
     for (recoverable, withdraw) in [(true, false), (true, true), (false, false)] {
         let fixture = Fixture::new();
         fixture.approve(false);
@@ -1311,8 +1332,8 @@ async fn runtime_recovers_a_delivered_decision_only_when_shutdown_can_commit() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_withholds_committed_readiness_and_text_after_withdrawal() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_withholds_committed_readiness_and_text_after_withdrawal() {
     for startup in [true, false] {
         let fixture = Fixture::new();
         fixture.approve(false);
@@ -1368,8 +1389,8 @@ async fn runtime_withholds_committed_readiness_and_text_after_withdrawal() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_withholds_late_deltas_after_withdrawal_but_preserves_text() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_withholds_late_deltas_after_withdrawal_but_preserves_text() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -1403,8 +1424,8 @@ async fn runtime_withholds_late_deltas_after_withdrawal_but_preserves_text() {
     assert_interrupted(&reopened, process.id(), &["First second", " late"], &[request], None);
 }
 
-#[tokio::test]
-async fn runtime_drains_final_text_when_allow_or_deny_hits_broken_pipe() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_final_text_when_allow_or_deny_hits_broken_pipe() {
     for allow in [true, false] {
         let fixture = Fixture::new();
         fixture.approve(false);
@@ -1453,8 +1474,8 @@ async fn runtime_drains_final_text_when_allow_or_deny_hits_broken_pipe() {
     }
 }
 
-#[tokio::test]
-async fn runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_broken_pipe() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_broken_pipe() {
     let cases: [(&str, &[&str]); 2] = [
         (
             "result-before-broken-cancel",
@@ -1533,8 +1554,8 @@ async fn runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_b
     }
 }
 
-#[tokio::test]
-async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
     const RENAMED: &str = "offline|renamed";
     const ORG: &str = "stable-organization";
     let fixture = Fixture::new();
@@ -1633,7 +1654,7 @@ async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
         revision
     );
     let mut resumed = wb
-        .start_local_acp(StartLocal::Resume { id: &id }, &mut renamed, fixture.dir.path())
+        .start_local_acp_fixture(StartLocal::Resume { id: &id }, &mut renamed, fixture.dir.path())
         .await
         .expect("resume the original conversation under the new handle");
     ready(&mut resumed).await;
