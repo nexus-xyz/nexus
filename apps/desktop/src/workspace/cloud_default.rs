@@ -3,9 +3,9 @@
 //! blocks this: a project with no script of its own runs the Nexus default, and a failed check still starts. Only three
 //! things keep a new session on this computer: the person kept "this computer" for the project, Nexus can't be
 //! reached, or the person can start no cloud machine here. The machine chip names the project's default (board
-//! N-READY-B) and opens Runs on, where the person can pick another place. A pick is kept for the project on this
-//! computer only when it differs from the default; picking
-//! the cloud again clears it.
+//! N-READY-B) and opens Runs on, where a "Default" tag marks the place the default picks and the person can pick
+//! another. A pick is kept for the project on this computer only when it differs from the default; picking the cloud
+//! again clears it. Runs on's Set default… opens the setting itself (Project settings › This computer).
 //!
 //! Local mode has no Gateway projects, so nothing here runs there: no project start, no `/v1/projects` call, no write.
 //!
@@ -14,6 +14,7 @@
 //! (`cloud_view.rs`).
 
 use gpui_kit::*;
+use nexus_desktop_new_session::machine_menu::DefaultPlace;
 
 use super::cloud_view::CloudUi;
 use super::new_code::CodeForm;
@@ -163,18 +164,21 @@ impl CloudUi {
             .map(|project| chip_label(&project).into())
     }
 
-    /// The project's row in Runs on, as drawn: whether it is checked, and why it is greyed. None outside a Gateway
-    /// project, and where Cloud is off: its own greyed row says why once.
-    pub(super) fn default_row(&self, mode: &ProjectsMode, groups: &Groups) -> Option<(bool, Option<Why>)> {
+    /// What Runs on shows of the project's default: the place it picks, which carries the "Default" tag, and why it
+    /// can't apply now. None outside a Gateway project. With Cloud off, no tag and no line: the muted Cloud row says
+    /// why once.
+    pub(super) fn menu_default(
+        &self,
+        mode: &ProjectsMode,
+        groups: &Groups,
+    ) -> Option<(Option<DefaultPlace>, Option<Why>)> {
         let project = self.project.as_ref()?;
-        if self.cloud_off() {
-            return None;
-        }
-        let blocked = match self.run_default(project, mode, groups) {
-            RunDefault::Here(why @ Why::Offline) => Some(why),
-            _ => None,
-        };
-        Some((self.default_chip(mode, groups).is_some(), blocked))
+        Some(match self.run_default(project, mode, groups) {
+            RunDefault::Cloud => (Some(DefaultPlace::Cloud), None),
+            RunDefault::Here(Why::Kept) => (Some(DefaultPlace::Here), None),
+            RunDefault::Here(why @ Why::Offline) => (None, Some(why)),
+            RunDefault::Here(Why::CloudOff) => (None, None),
+        })
     }
 
     /// The person picked where the new session runs in Runs on: in the cloud, or not. A pick away from a cloud default
@@ -191,8 +195,8 @@ impl CloudUi {
         }
     }
 
-    /// "Cloud by default for this project" picked in Runs on: the kept pick goes, and the session follows the
-    /// project's default again. None outside a Gateway project; else whether the groups changed, to save them.
+    /// The place tagged "Default" picked in Runs on: the kept pick goes, and the session follows the project's
+    /// default again. None outside a Gateway project; else whether the groups changed, to save them.
     pub(super) fn follow_default_again(&mut self, groups: &mut Groups) -> Option<bool> {
         let project = self.project.as_ref()?;
         let changed = groups.set_runs_here(&project.id, false);

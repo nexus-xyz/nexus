@@ -160,6 +160,7 @@ export class SessionServerClient {
   private current?: { socket: ServerSocket; detail: LinkEndDetail & { error?: string }; lastHeard: number; lastSent: number };
   private currentState: SessionServerState = { kind: "idle" };
   private everLive = false;
+  private everListed = false;
   private foreground = true;
   private closed = false;
   private failures = 0;
@@ -195,6 +196,9 @@ export class SessionServerClient {
     const kind = this.currentState.kind;
     return kind === "live" || (this.everLive && (kind === "connecting" || kind === "retrying"));
   }
+
+  /** A read of the person's sessions (`refreshSessions`) has finished: `threads()` holds Gateway's list, not just `thread` messages. */
+  get listed(): boolean { return this.everListed; }
 
   /** Gateway's clock now, from the last `hello`. */
   serverNow(): number { return this.now() + this.offset; }
@@ -243,6 +247,7 @@ export class SessionServerClient {
         if (!changed.has(key)) this.summaries.set(key, thread);
         this.rewatch(key);
       }
+      this.everListed = true;
       this.changed();
     })().finally(() => { this.listing = undefined; });
     this.listing = { done, changed };
