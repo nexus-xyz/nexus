@@ -18,6 +18,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_task::SpawnBoxed;
 use nexus_workbench::driver::label;
 #[cfg(test)]
 use nexus_workbench::event::Via;
@@ -60,6 +61,7 @@ use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
 use nexus_desktop_new_session::model_rows::{
     render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
 };
+use nexus_desktop_new_session::panel_state::{self, PanelEffect, PanelEvent, PanelView, Place as PanelPlace};
 use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
 
@@ -228,6 +230,8 @@ impl Workspace {
         }
         self.code_form.project = self.opening_project();
         self.code_form.use_project();
+        // Read the repository's bases now: a repository with no commit offers the project folder, not a worktree.
+        self.read_bases(cx);
         self.code_form.starting = None;
         self.code_form.api_once = false;
         self.code_form.fast = false;
@@ -445,12 +449,13 @@ impl Workspace {
         if cloud {
             self.read_cloud_claude(cx);
         }
+        let local = host.is_none();
         let reading = cx.spawn(async move |this, cx| {
             let plans = match host {
                 Some(host) => {
                     let read = crate::machines::get().call(&host, "wb_plans", serde_json::json!({}));
                     crate::code_run::runtime()
-                        .spawn(async move {
+                        .spawn_boxed(async move {
                             match tokio::time::timeout(std::time::Duration::from_secs(25), read).await {
                                 Ok(Ok(Ok(value))) => serde_json::from_value(value).map_err(|error| error.to_string()),
                                 Ok(Ok(Err(error))) => Err(error),
@@ -485,6 +490,11 @@ impl Workspace {
                         .map(|()| last.map(|read| read.over(&[])).unwrap_or_default())
                 }
             };
+            // Bots run on this computer's logins: the claims pick one from this read (`bot_pay::plan_logins`).
+            if local && let (Ok(plans), Some(cloud)) = (&plans, crate::cloud::get()) {
+                let switching = crate::pages::subscriptions::switching(SessionAgent::Claude);
+                cloud.set_plan_logins(super::bot_pay::plan_logins(plans, switching, crate::code::now_ms()));
+            }
             let _ = this.update(cx, |this, cx| {
                 this.plan_probe.finish(plans);
                 this.refresh_auto_route(cx);
@@ -500,7 +510,7 @@ impl Workspace {
             self.plan_probe.set_cloud_claude(false);
             return;
         };
-        let account = crate::code_run::runtime().spawn(async move { cloud.account().await });
+        let account = crate::code_run::runtime().spawn_boxed(async move { cloud.account().await });
         cx.spawn(async move |this, cx| {
             let saved = account.await.is_ok_and(|account| account.claude.connected);
             let _ = this.update(cx, |this, cx| {
@@ -733,7 +743,8 @@ impl Workspace {
             .projects
             .iter()
             .any(|project| project.id == project_id && run_place::on_cloud_machine(self, project));
-        let worktree = form.worktree || shared;
+        // No commit yet: nothing to start a worktree from, so the session works in the project folder.
+        let worktree = (form.worktree && !form.base.no_commits(&project_id)) || shared;
         let base = form
             .base
             .for_project(&project_id)
@@ -878,6 +889,7 @@ impl Workspace {
         } else {
             self.code_form.use_project();
         }
+        self.read_bases(cx);
         self.cloud_ui.on = false;
         self.check_claude_trust(cx);
         self.cloud_ui.missing = None;
@@ -985,6 +997,13 @@ impl Workspace {
         }
         if self.overlay.launch_menu() == Some(LaunchMenu::Model) {
             self.refresh_harness(cx);
+        }
+        // The section menu opens on its checked section, however far down a long list it is.
+        if self.overlay.launch_menu() == Some(LaunchMenu::Section) {
+            let sections = self.groups.groups.sections();
+            let current = super::section_pick::picked(sections, self.groups.section_pending.as_deref());
+            let current = current.map(|section| section.id.as_str());
+            super::section_pick::open_on(&self.groups.section_scroll, sections, current);
         }
         // "Runs on" says when cloud machines are unavailable before Cloud is picked: their availability is read again.
         if self.overlay.launch_menu() == Some(LaunchMenu::Machine) && crate::cloud::get().is_some() {
@@ -1158,7 +1177,7 @@ impl Workspace {
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
     /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
-    /// name before the project truncates (`where_fit.rs`).
+    /// name before the project and section truncate (`where_fit.rs`).
     pub(super) fn render_where_line(
         &self,
         plain: bool,
@@ -1169,20 +1188,36 @@ impl Workspace {
         let form = &self.code_form;
         let project = run_place::start_project(self).filter(|_| !plain);
         let frosted = self.frosted(cx);
+        let cloud_repo = (!plain && self.cloud_ui.on)
+            .then_some(self.cloud_ui.repo.as_ref())
+            .flatten();
         let missing = (!plain && !self.cloud_ui.on)
             .then(|| self.cloud_ui.missing_repo(cx).cloned())
             .flatten();
         let project_label = self.where_project_label(plain, cx);
-        // In the strip, the room decides which names go: the machine's, then the project truncates (`where_fit.rs`).
-        // Elsewhere, and once the strip stacks its halves, the box's width does (`composer_strip::StripTier`).
+        // With Settings › Appearance › Section in New session on, a session with a repository picks its section; one
+        // with none goes where it always went (`section_pick.rs`). Off, a section's "+" still files it there.
+        let has_repository = if self.cloud_ui.on {
+            cloud_repo.is_some()
+        } else {
+            project.is_some() || missing.is_some()
+        };
+        // In the strip, the room decides which names go: the machine's, then the section's, then the project truncates
+        // (`where_fit.rs`). Elsewhere, and once the strip stacks its halves, the box's width does
+        // (`composer_strip::StripTier`).
         let tier = self.composer.state(cx).layout.strip;
         let fit = self.composer.state(cx).where_fit.clone();
         let fitted = in_strip && !tier.two_rows;
-        let machine_icon_only = if fitted {
-            fit.step().machine_icon()
+        let (section_icon, machine_icon_only) = if fitted {
+            (fit.step().section_icon(), fit.step().machine_icon())
         } else {
-            tier.where_icons
+            (tier.where_icons, tier.where_icons)
         };
+        let shows_section = crate::paths::new_session_section() && super::section_pick::shows(plain, has_repository);
+        let section_name: Option<SharedString> = (fitted && shows_section).then(|| {
+            super::section_pick::chip_label(self.groups.groups.sections(), self.groups.section_pending.as_deref())
+                .into()
+        });
         let project = project.filter(|_| missing.is_none());
         let (workspace_pick, _) = run_place::workspace_picks(self);
         let git = project.is_some_and(|project| project.branch.is_some());
@@ -1211,17 +1246,18 @@ impl Workspace {
         let shows_machine = self.account_gateway().is_some();
         let control_reason = self.account_control_reason();
         let measure = fitted.then(|| {
-            let machine_names: Vec<SharedString> = shows_machine
-                .then(|| machine.clone())
+            let machine_names: Vec<(SharedString, bool)> = shows_machine
+                .then(|| (machine.clone(), true))
                 .into_iter()
-                .chain(control_reason.map(|_| crate::code::THIS_COMPUTER.into()))
+                .chain(control_reason.map(|_| (crate::code::THIS_COMPUTER.into(), false)))
                 .collect();
-            fit.measure_names(machine_names).into_any_element()
+            fit.measure_names(machine_names, section_name).into_any_element()
         });
         let look = WhereLook {
             plain,
             project: project_label,
             short_project: tier.short_project,
+            section: shows_section.then_some(section_icon),
             machine: shows_machine.then_some(place),
             default_label,
             machine_icon_only,
@@ -1562,7 +1598,9 @@ impl Workspace {
             .min_w_0()
             .max_w(px(260.))
             .flex_shrink(1.)
-            .tip_status(tip)
+            .when_some(super::session_hints::tip_while_closed(model_open, tip), |chip, tip| {
+                chip.tip_status(tip)
+            })
             .menu_trigger(
                 model_open,
                 cx,
@@ -1960,6 +1998,12 @@ impl Workspace {
 
     /// Pick a row: its agent (with what was last picked for it), then its model, and close the menu.
     pub(super) fn pick_launch_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_launch_row(row, true, window, cx);
+    }
+
+    /// Make a row the new session's model, then close the menu when `close` says so. A click keeps it open on the
+    /// row's settings (`panel_state.rs`).
+    fn use_launch_row(&mut self, row: LaunchRow, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.code_form.via_for(row.agent);
         let forced = self.row_forced_via(&row);
         let name = self.row_name(&row);
@@ -1975,8 +2019,10 @@ impl Workspace {
         self.refresh_auto_route(cx);
         // Another agent may read its plan on demand (`plan_probe.rs`).
         self.probe_plans_in_view(cx);
-        self.overlay.close_launch_menu();
-        self.focus_composer(window, cx);
+        if close {
+            self.overlay.close_launch_menu();
+            self.focus_composer(window, cx);
+        }
         cx.notify();
     }
 
@@ -2040,15 +2086,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Pick a row of the model menu: for the open session when its chip opened it, else for the new session.
+    /// Pick a row of the model menu and close it: for the open session when its chip opened it, else for the new
+    /// session.
     pub(super) fn pick_model_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_model_row(row, true, window, cx);
+    }
+
+    /// Use a row of the model menu, then close it when `close` says so. Another agent's row in an open session asks to
+    /// switch first, with the menu closed (`agent_switch.rs`).
+    pub(super) fn use_model_row(&mut self, row: LaunchRow, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let open =
             self.overlay.launch_menu() == Some(LaunchMenu::Model) || self.dock_menu_is(super::code_dock::Menu::Model);
         if !open || !self.can_pick_launch_row(&row) || !self.launch_rows(cx).contains(&row) {
             return;
         }
         if matches!(self.view, View::Chat) {
-            self.pick_chat_row(row, window, cx);
+            self.use_chat_row(row, close, window, cx);
             return;
         }
         if let Some((agent, _)) = self.session_pick() {
@@ -2057,11 +2110,91 @@ impl Workspace {
                 return;
             }
             self.update_session(Some(row.model), None, None, cx);
-            self.close_dock_menu(cx);
-            self.focus_composer(window, cx);
+            if close {
+                self.close_dock_menu(cx);
+                self.focus_composer(window, cx);
+            } else if let View::Code(view) = &mut self.view {
+                view.dock.menu = Some(super::code_dock::Menu::Model);
+            }
+            cx.notify();
         } else {
-            self.pick_launch_row(row, window, cx);
+            self.use_launch_row(row, close, window, cx);
         }
+    }
+
+    /// The row in use: the open session's model, or the new session's. None on "Auto · any agent".
+    fn in_use_launch_row(&self) -> Option<LaunchRow> {
+        if self.session_pick().is_none() && self.code_form.auto_any {
+            return None;
+        }
+        let (agent, model) = self.picked_pair();
+        let server_models = self.session_pick().is_none() && self.code_form.server_models().is_some();
+        Some(LaunchRow {
+            agent,
+            model: if server_models {
+                None
+            } else {
+                self.listed_pick(agent, model.as_deref())
+            },
+        })
+    }
+
+    /// What the panel's list holds, for its state machine (`panel_state.rs`): each cursor place's kind, and the place of
+    /// the row in use.
+    pub(super) fn panel_places(&self, cx: &App) -> (Vec<PanelPlace>, Option<usize>) {
+        let panel = self.launch_panel(cx);
+        let missing = self.missing_panel_rows(cx).len();
+        let in_use = self
+            .in_use_launch_row()
+            .and_then(|row| panel.rows.iter().position(|each| *each == row));
+        let places = std::iter::repeat_n(PanelPlace::Model, panel.rows.len())
+            .chain(std::iter::repeat_n(PanelPlace::CantRun, missing))
+            .chain(panel.calm.then_some(PanelPlace::More))
+            .collect();
+        (places, in_use)
+    }
+
+    /// Run an event of the model panel through its state machine and do what it says (`panel_state.rs`).
+    /// The rows are as the panel last drew them: it syncs them as it draws (`render_launch_model_menu`), and the keys
+    /// before they call in.
+    pub(super) fn run_panel_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.launch_rows(cx);
+        let missing = self.missing_panel_rows(cx);
+        let (places, in_use) = self.panel_places(cx);
+        let cursor = self.composer.state(cx).picker.cursor;
+        let (next, effect) = panel_state::step(
+            cursor,
+            event,
+            PanelView {
+                places: &places,
+                in_use,
+            },
+        );
+        if next != cursor {
+            self.composer.edit(cx, |composer, _| composer.picker.cursor = next);
+            self.reveal_model_cursor(cx);
+        }
+        match effect {
+            Some(PanelEffect::Use(ix)) => {
+                if let Some(row) = rows.get(ix).cloned() {
+                    self.use_model_row(row, false, window, cx);
+                }
+            }
+            Some(PanelEffect::UseAndClose(ix)) => {
+                if let Some(row) = rows.get(ix).cloned() {
+                    self.use_model_row(row, true, window, cx);
+                }
+            }
+            Some(PanelEffect::Fix(ix)) => {
+                if let Some(row) = ix.checked_sub(rows.len()).and_then(|ix| missing.get(ix)).copied() {
+                    self.pick_missing_row(row, window, cx);
+                }
+            }
+            Some(PanelEffect::Browse) => self.browse_all_models(cx),
+            Some(PanelEffect::Close) => self.dismiss_code_model_menu(window, cx),
+            None => {}
+        }
+        cx.notify();
     }
 
     /// Open the model menu's search empty and focused, with the cursor on the picked row.
@@ -2071,17 +2204,13 @@ impl Workspace {
         }
         self.reset_model_search(window, cx);
         self.composer.edit(cx, |composer, _| composer.picker.browse = false);
-        let (agent, model) = self.picked_pair();
-        let server_models = self.session_pick().is_none() && self.code_form.server_models().is_some();
-        let picked = LaunchRow {
-            agent,
-            model: if server_models {
-                None
-            } else {
-                self.listed_pick(agent, model.as_deref())
-            },
-        };
-        let cursor = self.launch_rows(cx).iter().position(|row| *row == picked).unwrap_or(0);
+        // The pane opens on the model in use (`panel_state.rs`, Opened).
+        let picked = self.in_use_launch_row();
+        let cursor = self
+            .launch_rows(cx)
+            .iter()
+            .position(|row| Some(row) == picked.as_ref())
+            .unwrap_or(0);
         self.composer.edit(cx, |composer, _| composer.picker.cursor = cursor);
         self.composer
             .edit(cx, |composer, _| composer.picker.cursor_on_open = true);
@@ -2312,7 +2441,7 @@ impl Workspace {
             favorite,
             picked,
         };
-        render_model_row(self, ix, row.clone(), look, palette, cx)
+        render_model_row(self, ix, look, palette, cx)
     }
 
     /// Whether a row is the model the session runs, or the one the new session will.
@@ -2480,7 +2609,17 @@ impl Workspace {
             modes,
             mode_words: crate::agents::modes::mode_words(mode_agent, mode),
             in_session,
+            in_use: picked,
+            using: (!picked).then(|| self.in_use_name()).flatten(),
         }
+    }
+
+    /// The name of the model in use, for a pane that previews another one.
+    fn in_use_name(&self) -> Option<String> {
+        if self.session_pick().is_none() && self.code_form.auto_any {
+            return Some("Auto · any agent".into());
+        }
+        self.in_use_launch_row().map(|row| self.row_name(&row))
     }
 
     /// A control in the model panel's right pane. One on a row that is not picked picks it first, and the panel stays
@@ -2872,15 +3011,8 @@ impl ModelPanelHost for Workspace {
         self.composer.state(cx).picker.cursor
     }
 
-    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.composer.state(cx).picker.cursor != ix {
-            self.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-            cx.notify();
-        }
-    }
-
-    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_model_row(row, window, cx);
+    fn panel_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_panel_event(event, window, cx);
     }
 
     fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
@@ -2915,6 +3047,22 @@ impl NewSessionHost for Workspace {
 
     fn menu_side(&self) -> &super::menu_side::MenuSide {
         &self.menu_side
+    }
+
+    fn sections(&self) -> &[crate::project_groups::Section] {
+        self.groups.groups.sections()
+    }
+
+    fn section_pending(&self) -> Option<&str> {
+        self.groups.section_pending.as_deref()
+    }
+
+    fn section_scroll(&self) -> &ScrollHandle {
+        &self.groups.section_scroll
+    }
+
+    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.pick_new_session_section(id, cx);
     }
 
     /// A row of "Runs on": with no project, this computer and Cloud keep it so; a server opens its project.
@@ -2983,6 +3131,10 @@ impl NewSessionHost for Workspace {
             LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
             _ => div().into_any_element(),
         }
+    }
+
+    fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_section_for_new_session(window, cx);
     }
 }
 

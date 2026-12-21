@@ -520,6 +520,7 @@ pub(super) mod tests {
     /// A Code session at rest in "project", titled by its id: also the session name tag tests' fixture.
     pub(in crate::workspace) fn session(id: &str) -> CodeSession {
         CodeSession {
+            profile_name: None,
             saved_provider: false,
             linked: None,
             name: None,
@@ -527,6 +528,7 @@ pub(super) mod tests {
             acted_at: 0,
             account: None,
             connection: None,
+            native_commands: None,
             interrupted: false,
             live: false,
             started_mode: None,

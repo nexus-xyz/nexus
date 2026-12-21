@@ -1,17 +1,20 @@
 //! "When it runs", in New bot and in a bot's Overview: a trigger as the person sets it in the trigger form, the
 //! requests it saves (`POST /v1/bots/{id}/triggers`), and the two lines its row shows in New bot. Messaging a bot
 //! always works, so a bot may have no trigger at all. A GitHub trigger on several repositories saves one request per
-//! repository ([`crate::bot_github`]).
+//! repository ([`crate::bot_github`]). A Slack trigger names its channel by id ([`crate::bot_slack`]); a Linear trigger
+//! wakes on a new or changed issue, or a comment ([`crate::bot_linear`]).
 //!
 //! The Add menu offers only kinds that can run. Gateway takes no webhook calls, so it offers no webhook; a mention and
 //! a run by hand are never triggers to add ([`crate::bot_trigger_edit::never_line`] says so under old ones).
 
 use nexus_client::bot_triggers::{BotTriggerRequest, TriggerKind};
-use serde_json::json;
 
 pub use crate::bot_github::GithubEvent;
 use crate::bot_github::{filter, repos_line};
+use crate::bot_linear;
+pub use crate::bot_linear::LinearEvent;
 use crate::bot_schedule::{RUNS_PER_HOUR, ScheduleDraft};
+use crate::bot_slack;
 
 /// The kinds the Add menu offers, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,16 +22,18 @@ pub enum AddKind {
     Schedule,
     Github,
     Slack,
+    Linear,
 }
 
 impl AddKind {
-    pub const ALL: [AddKind; 3] = [AddKind::Schedule, AddKind::Github, AddKind::Slack];
+    pub const ALL: [AddKind; 4] = [AddKind::Schedule, AddKind::Github, AddKind::Slack, AddKind::Linear];
 
     pub fn label(self) -> &'static str {
         match self {
             AddKind::Schedule => "Schedule",
             AddKind::Github => "GitHub event",
             AddKind::Slack => "Slack channel",
+            AddKind::Linear => "Linear",
         }
     }
 
@@ -37,7 +42,8 @@ impl AddKind {
         match self {
             AddKind::Schedule => "Presets or a cron line",
             AddKind::Github => "Check, push, comment, review",
-            AddKind::Slack => "A message in a channel",
+            AddKind::Slack => "A message or an @-mention",
+            AddKind::Linear => "An issue or a comment",
         }
     }
 }
@@ -59,7 +65,20 @@ pub enum TriggerDraft {
         prompt: String,
     },
     Slack {
+        /// Slack's id for the channel picked; empty until one is.
         channel: String,
+        /// Its name, for the row.
+        name: String,
+        /// Only the @-mentions of the bot, not every message.
+        mentions: bool,
+        prompt: String,
+    },
+    Linear {
+        event: LinearEvent,
+        /// Linear's id for the team; empty for every team. A comment names none.
+        team: String,
+        /// Its name, for the row.
+        team_name: String,
         prompt: String,
     },
 }
@@ -78,7 +97,7 @@ impl TriggerError {
         match self {
             TriggerError::NoPrompt => "Say what it should do when this happens.",
             TriggerError::BadSchedule => "Fix the schedule first.",
-            TriggerError::NoChannel => "Name the channel.",
+            TriggerError::NoChannel => "Pick the channel.",
         }
     }
 }
@@ -106,6 +125,14 @@ impl TriggerDraft {
             },
             AddKind::Slack => TriggerDraft::Slack {
                 channel: String::new(),
+                name: String::new(),
+                mentions: false,
+                prompt: String::new(),
+            },
+            AddKind::Linear => TriggerDraft::Linear {
+                event: LinearEvent::default(),
+                team: String::new(),
+                team_name: String::new(),
                 prompt: String::new(),
             },
         }
@@ -116,6 +143,7 @@ impl TriggerDraft {
             TriggerDraft::Schedule { .. } => AddKind::Schedule,
             TriggerDraft::Github { .. } => AddKind::Github,
             TriggerDraft::Slack { .. } => AddKind::Slack,
+            TriggerDraft::Linear { .. } => AddKind::Linear,
         }
     }
 
@@ -123,7 +151,8 @@ impl TriggerDraft {
         match self {
             TriggerDraft::Schedule { prompt, .. }
             | TriggerDraft::Github { prompt, .. }
-            | TriggerDraft::Slack { prompt, .. } => prompt,
+            | TriggerDraft::Slack { prompt, .. }
+            | TriggerDraft::Linear { prompt, .. } => prompt,
         }
     }
 
@@ -164,16 +193,19 @@ impl TriggerDraft {
                     repos.iter().map(|repo| one(Some(repo))).collect()
                 }
             }
-            TriggerDraft::Slack { channel, .. } => {
-                let channel = channel.trim().trim_start_matches('#');
-                if channel.is_empty() {
+            TriggerDraft::Slack { channel, mentions, .. } => {
+                if channel.trim().is_empty() {
                     return Err(TriggerError::NoChannel);
                 }
                 vec![BotTriggerRequest {
-                    filter: Some(json!({ "channel": channel })),
+                    filter: Some(bot_slack::filter(channel, *mentions)),
                     ..base(TriggerKind::Slack)
                 }]
             }
+            TriggerDraft::Linear { event, team, .. } => vec![BotTriggerRequest {
+                filter: Some(bot_linear::filter(*event, team)),
+                ..base(TriggerKind::Linear)
+            }],
         })
     }
 
@@ -188,9 +220,18 @@ impl TriggerDraft {
                 event.label().into()
             }
             TriggerDraft::Github { event, branch, .. } => format!("{} on {}", event.label(), branch.trim()),
-            TriggerDraft::Slack { channel, .. } => {
-                format!("A message in #{}", channel.trim().trim_start_matches('#'))
+            TriggerDraft::Slack {
+                channel,
+                name,
+                mentions,
+                ..
+            } => {
+                let shown = if name.is_empty() { channel } else { name };
+                bot_slack::title(&format!("#{shown}"), *mentions)
             }
+            TriggerDraft::Linear {
+                event, team, team_name, ..
+            } => bot_linear::title(*event, if team_name.is_empty() { team } else { team_name }),
         }
     }
 

@@ -36,7 +36,7 @@ pub(crate) fn stdio_args() -> Vec<String> {
 }
 
 static APP_HTTP: AppHttp = AppHttp {
-    prepare: |_, spawn| {
+    prepare: Some(|_, spawn| {
         Box::pin(async {
             let mut probe = super::acp_http::probe_spawn(spawn);
             nexus_local_agents::grok::subscription_env(&mut probe.env);
@@ -44,7 +44,7 @@ static APP_HTTP: AppHttp = AppHttp {
                 .await
                 .ok_or_else(|| crate::acp::app_http_unchecked("Grok"))
         })
-    },
+    }),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "run_terminal_command",
     shell_aliases: &["run_terminal_cmd"],
@@ -160,20 +160,21 @@ impl Harness for Grok {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some("Grok does not offer compaction in Nexus."),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
             effort_selection: true,
             cursor_starts_turn: false,
             local_only: true,
@@ -227,6 +228,14 @@ impl Harness for Grok {
 
     fn native_model(&self, id: &str) -> String {
         id.to_owned()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -374,6 +383,10 @@ impl Harness for Grok {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {
