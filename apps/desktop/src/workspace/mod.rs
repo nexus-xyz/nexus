@@ -55,6 +55,7 @@ mod cloud_questions;
 mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
+mod cloud_slept;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;

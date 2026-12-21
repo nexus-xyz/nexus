@@ -903,6 +903,9 @@ impl Workspace {
                     tr("Enter queues for after this turn · {now} sends now")
                         .replace("{now}", super::send_now::force_keys())
                         .into()
+                } else if self.open_session_asleep() {
+                    // Only a sent message or Wake starts the machine (`cloud_asleep.rs`).
+                    tr("Reply to the agent. Sending wakes the machine.")
                 } else {
                     tr("Reply to the agent")
                 }

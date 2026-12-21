@@ -133,11 +133,36 @@ pub(crate) enum Tab {
     Cloud,
 }
 
+/// A request for the Cloud machines tab, set before Keep awake opens (`show_cloud_tab`).
+#[derive(Default)]
+struct OpenCloud(bool);
+
+impl Global for OpenCloud {}
+
+/// Show Keep awake's Cloud machines tab: an open page switches to it, and the next page opens on it. A cloud session's
+/// slept notice sets it before it opens Settings.
+pub fn show_cloud_tab(cx: &mut App) {
+    cx.set_global(OpenCloud(true));
+}
+
+/// Whether a request for the Cloud machines tab waits; it is answered once.
+fn take_cloud_tab(cx: &mut App) -> bool {
+    let asked = cx.try_global::<OpenCloud>().is_some_and(|open| open.0);
+    if asked {
+        cx.set_global(OpenCloud(false));
+    }
+    asked
+}
+
 pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
         let cloud = account.map(|ctx| cx.new(|cx| CloudKeepAwake::new(ctx, cx)));
+        let tab = match take_cloud_tab(cx) && cloud.is_some() {
+            true => Tab::Cloud,
+            false => Tab::Computer,
+        };
         let mut page = KeepAwakePage {
-            tab: Tab::Computer,
+            tab,
             cloud,
             device: None,
             settings: Settings::default(),
@@ -154,6 +179,13 @@ pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window
                 }
             }),
         );
+        page._subscriptions
+            .push(cx.observe_global::<OpenCloud>(|this: &mut KeepAwakePage, cx| {
+                if this.cloud.is_some() && take_cloud_tab(cx) {
+                    this.tab = Tab::Cloud;
+                    cx.notify();
+                }
+            }));
         let read_revision = Changed::revision(cx);
         cx.spawn_in(window, async move |this, cx| {
             let settings = cx

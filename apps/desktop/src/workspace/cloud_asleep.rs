@@ -149,9 +149,14 @@ pub(super) fn follow(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     let Some(machine) = workspace.cloud_machine_of_session(&id) else {
         return;
     };
+    let machine_id = machine.id.clone();
+    let connected = matches!(machine.status, Status::Connected { .. });
     if words::is_asleep(&machine.info) {
+        // Why it slept, for the notice that stands in for the row (`cloud_slept.rs`).
+        super::cloud_slept::refresh(workspace, &machine_id, cx);
         workspace.cloud_ui.slept = Some(id);
-    } else if matches!(machine.status, Status::Connected { .. }) && workspace.cloud_ui.slept.as_ref() == Some(&id) {
+    } else if connected && workspace.cloud_ui.slept.as_ref() == Some(&id) {
+        super::cloud_slept::forget(&machine_id);
         workspace.cloud_ui.slept = None;
         workspace.refresh_side(cx);
     }
