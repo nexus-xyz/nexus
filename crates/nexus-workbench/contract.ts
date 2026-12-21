@@ -1323,7 +1323,9 @@ export interface Delta {
   /**
    * Absent: `text` is the whole text so far. A number: `text` follows that many UTF-16 units (a string's length) of
    * the text before. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
-   * The core sends whole text first and after a log read (`wb_thread_events`).
+   * The core sends whole text first and after a log read (`wb_thread_events` or the latest `wb_thread_page`).
+   * After Desktop applies a log page, queued draft boundaries and retirements apply in producer order.
+   * On machine reconnect, Desktop restores drafts from active sessions after durable catch-up.
    */
   offset?: number;
 }
@@ -1409,6 +1411,8 @@ export interface Commands {
   wb_same_network_set: { args: { on: boolean }; result: Commands["wb_code_control"]["result"] };
   /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes needs `signedInAt` (Unix ms) within 18 hours and turns Remote control on. */
   wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
+  /** The person's answer, on this computer, about one of their devices: `allow` lets it control this computer, `decline` stops its request for a day, `remove` takes its control away. Gateway never sets this. */
+  wb_controller_answer: { args: { deviceId: string; answer: "allow" | "decline" | "remove" }; result: Commands["wb_code_control"]["result"] };
   /** Before sign-out, while the token works: Gateway forgets this device's yes, and the answer here goes, so the next sign-in asks again. */
   wb_remote_control_sign_out: { args: Record<string, never>; result: null };
   /** The device whose command this computer last ran in the session, in the last 10 minutes; null otherwise. `at`: Unix ms. */
@@ -1873,6 +1877,20 @@ export interface Commands {
   wb_task_background: { args: { threadId: string; toolUseId: string }; result: { backgrounded: boolean } };
   /** A background command's latest output (at most its last 8 KiB), read now and never stored, when `capabilities.output` lists its kind. */
   wb_connection: { args: { threadId: string }; result: SessionConnection };
+  /**
+   * The Code composer's slash menu: the commands and skills the harness offers, read on the computer that runs it. A
+   * live session reports its own; a draft or stopped one is read by a probe that starts no turn. `commands: null`: the
+   * harness reported none. Offered when the core's features have "code-skills". `source: "mcp"` reads only the MCP
+   * prompts a live session reported, or the project's last saved list (`mcpSaved: true`), never a probe; offered when
+   * the features have "code-skills-mcp".
+   */
+  wb_code_skills: {
+    args: (
+      | { target: "project"; projectId: string; agent: Agent; via: Via }
+      | { target: "session"; threadId: string }
+    ) & { source?: "harness" | "mcp" };
+    result: { commands: string[] | null; skills: string[]; mcp?: string[]; mcpSaved?: boolean };
+  };
   wb_compact: { args: { threadId: string; instructions?: string }; result: null };
   wb_task_output: { args: { threadId: string; taskId: string }; result: TaskOutput };
   /**

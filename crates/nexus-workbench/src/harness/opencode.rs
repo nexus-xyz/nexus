@@ -222,20 +222,21 @@ impl Harness for Opencode {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some("OpenCode does not offer compaction in Nexus."),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
             effort_selection: true,
             cursor_starts_turn: false,
             local_only: false,
@@ -281,6 +282,14 @@ impl Harness for Opencode {
 
     fn native_model(&self, id: &str) -> String {
         id.to_owned()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -449,6 +458,10 @@ impl Harness for Opencode {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

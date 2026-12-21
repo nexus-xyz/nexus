@@ -72,12 +72,12 @@ impl Run {
         &self.id
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn project_id(&self, store: &Store) -> Result<String> {
         Ok(self.current_thread(store)?.project_id)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn current_thread(&self, store: &Store) -> Result<CustomThread> {
         store.custom_thread_matching_run(&self.scope, self.id(), self.token)
     }
@@ -86,6 +86,15 @@ impl Run {
 impl Workbench {
     pub fn custom_acp_history(&self) -> History<'_> {
         History(self)
+    }
+
+    /// Check caller identity across accounts without exposing a session's history.
+    pub fn has_local_acp_thread(&self, id: &str) -> Result<bool> {
+        self.inner
+            .store
+            .lock()
+            .map_err(|_| "Could not read custom session IDs.")?
+            .has_custom_thread(id)
     }
 
     /// Recover interrupted moves before admitting the verified current Desktop account.
@@ -153,7 +162,7 @@ impl Workbench {
 }
 
 pub(super) enum AccessError {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     PeerInputClosed,
     Owner(String),
     Operation(String),
@@ -163,12 +172,12 @@ impl AccessError {
     fn message(self) -> String {
         match self {
             Self::Owner(message) | Self::Operation(message) => message,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::PeerInputClosed => "The local ACP agent closed its input.".into(),
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn process_result(error: Self) -> Result<()> {
         match error {
             Self::Owner(_) => Ok(()),
@@ -189,7 +198,7 @@ impl From<&str> for AccessError {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<std::io::Error> for AccessError {
     fn from(error: std::io::Error) -> Self {
         if error.kind() == std::io::ErrorKind::BrokenPipe {
@@ -262,7 +271,7 @@ impl History<'_> {
         result
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn with_dispatch_owner<T>(
         &self,
         run: &Run,
@@ -275,8 +284,8 @@ impl History<'_> {
         )
     }
 
-    #[cfg(target_os = "linux")]
-    pub(super) fn append_dispatched_approval(
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) async fn append_dispatched_approval(
         &self,
         run: &Run,
         dispatched: &super::DispatchedApproval,
@@ -284,16 +293,21 @@ impl History<'_> {
     ) -> Result<(i64, WbEvent)> {
         run.check_workbench(self.0)?;
         let event = dispatched.event();
-        // The complete reply is already in the pipe. Record it against that exact claim
-        // even if the owner withdrew.
-        let seq = self
-            .0
-            .store()
-            .append_custom(&run.scope, run.id(), run.token, crate::now_ms(), &event, status)?;
-        Ok((seq, event))
+        let wb = self.0.clone();
+        let (scope, id, token) = (run.scope.clone(), run.id.clone(), run.token);
+        // The reply reached the peer. Commit it against that claim even if the owner withdrew.
+        // SQLite can wait for another writer. Keep that wait off the actor's async worker.
+        nexus_task::spawn_blocking(move || {
+            let seq = wb
+                .store()
+                .append_custom(&scope, &id, token, crate::now_ms(), &event, status)?;
+            Ok((seq, event))
+        })
+        .await
+        .map_err(|error| format!("Could not record the local ACP approval: {error}"))?
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn publish_scoped(&self, run: &Run, publish: impl FnOnce()) {
         if self.0.config().scope != run.scope.workbench() {
             return;
@@ -390,8 +404,35 @@ impl History<'_> {
         self.with_owner(|store, _, scope| store.custom_threads(&scope))
     }
 
+    pub fn thread(&self, id: &str) -> Result<CustomThread> {
+        self.with_owner(|store, _, scope| store.custom_thread(&scope, id))
+    }
+
+    pub fn update_details(
+        &self,
+        id: &str,
+        archived: Option<bool>,
+        pinned: Option<bool>,
+        name: Option<Option<&str>>,
+        title: Option<&str>,
+    ) -> Result<CustomThread> {
+        self.with_owner(|store, _, scope| store.update_custom_details(&scope, id, archived, pinned, name, title))
+    }
+
     pub fn events(&self, id: &str) -> Result<Vec<CustomEvent>> {
         self.with_owner(|store, _, scope| store.custom_events(&scope, id))
+    }
+
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        self.update_details(id, Some(archived), None, None, None).map(drop)
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
+        self.update_details(id, None, Some(pinned), None, None).map(drop)
+    }
+
+    pub fn set_name(&self, id: &str, name: Option<&str>) -> Result<()> {
+        self.update_details(id, None, None, Some(name), None).map(drop)
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
@@ -438,7 +479,7 @@ impl History<'_> {
         Ok((start, Run::new(wb, id.into(), scope, token)))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn launch(
         &self,
         request: super::StartLocal<'_>,
@@ -488,7 +529,7 @@ impl History<'_> {
         self.end_run(run, RunEnd::ProcessExited)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn finish_with_events(
         &self,
         run: &Run,

@@ -226,7 +226,7 @@ pub struct SessionFeatures {
     pub compact_instructions_refusal: Option<&'static str>,
     pub live_rename: bool,
     pub reads_account: bool,
-    pub discovers_skills: bool,
+    pub skill_probe: Option<SkillProbe>,
     /// Whether the composer offers reasoning effort.
     pub effort_selection: bool,
     /// A cursor can mark an agent-started turn.
@@ -239,6 +239,13 @@ pub struct SessionFeatures {
     /// The driver can take a message mid-turn. Only these agents get `terminal_run`'s `watch` option,
     /// since its exit notice must reach the turn under way.
     pub steers_mid_turn: bool,
+}
+
+/// Metadata-only probes that work before the harness opens a conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SkillProbe {
+    Claude,
+    Codex,
 }
 
 /// How a process reports its native command inventory.
@@ -308,6 +315,10 @@ pub trait Harness: Sync {
     fn fault_component(&self) -> &'static str;
     /// A policy id (`openai/gpt-6.1-terra`) as the agent names the model (`gpt-6.1-terra`).
     fn native_model(&self, id: &str) -> String;
+    /// Whether the machine supplies installed model information for this harness.
+    fn reads_model_catalog(&self) -> bool;
+    /// Whether Gateway's model policy can handle choices for this harness.
+    fn uses_gateway_model_policy(&self) -> bool;
     /// Whether the workbench may answer this agent's permission asks, in a mode that runs tools unasked
     /// ([`crate::driver::answers_ask`]). A coding agent maps each mode to its own setting, so an ask that still comes
     /// is the person's.
@@ -367,6 +378,8 @@ pub trait Harness: Sync {
     fn instructions(&self) -> Instructions;
     /// Extra subscription accounts and how they rotate.
     fn accounts(&self) -> Option<AccountFolders>;
+    /// Whether account creation may make a directory, including an empty one for built-in agents without sharing.
+    fn creates_account_dirs(&self) -> bool;
     /// The plan payer name shown in the composer.
     fn plan_payer(&self) -> Option<&'static str>;
     /// The cursor this agent can use to rewind its native conversation.
@@ -433,7 +446,8 @@ mod tests {
         for agent in [SessionAgent::Antigravity, SessionAgent::Nexus] {
             let caps = harness(agent).live_capabilities(Some("1.0.0"), Some(&compact));
             assert!(!caps.compact);
-            assert_eq!(caps.commands, None);
+            let expected = (agent == SessionAgent::Antigravity).then(|| compact.clone());
+            assert_eq!(caps.commands, expected);
             assert_eq!(caps.version.as_deref(), Some("1.0.0"));
         }
     }

@@ -93,15 +93,21 @@ Each WebSocket binary frame is exactly one Noise message (≤ 65 535 bytes). Tex
 - Then both sides take the handshake hash `h` (32 bytes, the final Noise `h`).
 - First transport message each way is `auth` (JSON, section 5 framing). The phone sends its own right after message
   2; the computer reads and verifies it before it sends its own, so a peer that does not verify learns nothing:
-  - phone: `{"type":"auth","device":"<phoneDeviceId>","sig":"<b64>"}`
+  - phone: `{"type":"auth","device":"<phoneDeviceId>","sig":"<b64>"}`, with `"client":"browser"` added when the
+    controller is a browser. The field is outside `sig`: it tells the computer which rules apply, and a browser that
+    drops it stays one, because the computer keeps what the device said before.
   - computer: `{"type":"auth","device":"<runnerDeviceId>","computer":"<computerId>","sig":"<b64>"}`
   - `sig` = Ed25519 over `"nexus-link-auth-v1\n" + role + "\n"` (UTF-8) followed by the 32 raw bytes of `h`,
     `role` = `phone` or `computer`. Base64 is standard with padding.
 - Verification:
-  - Computer: the phone device must be a verified holder in its trust directory (same rules the code-command path
-    uses today, including the per-phone grant under approvals trust: `control_allows_in`). Unknown device → refresh
-    the directory once, then refuse. Those refreshes are limited per source (a remote address, a relay stream's
-    device), so one peer cannot spend another's.
+  - Computer: the phone device must be a verified holder in its trust directory. Unknown device → refresh the
+    directory once, then refuse. Those refreshes are limited per source (a remote address, a relay stream's device),
+    so one peer cannot spend another's.
+  - Computer, then: the holder must have a grant given on this computer (`control_allows_in`), in every trust mode.
+    Only the person's answer on the computer writes one: Gateway, the directory and the trust mode never do. A holder
+    without one gets its `auth` answer, then `bye` `not_allowed`, and the computer asks its person
+    "Allow this device to control this computer?" (`session_sync/control_asks.rs`). A browser also needs the
+    organization's "Open sessions in a browser" (`webSessionViewer`): off, or unreadable, is `bye` `policy`.
   - Phone: the device must be the computer's runner device from the computer's signed record (verified as today)
     and trusted; `computer` must equal the computer id it dialed.
   - Nothing but `auth` is accepted before both verify; deadline 10 s from the WebSocket open. Failure: close 1008.
@@ -243,9 +249,10 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
 
 - `{"type":"bye","reason":"<code>"}` is sent (authenticated, inside the link) right before an intentional close.
   Reasons: `replaced` (a newer link from this phone took over), `revoked` (this phone was removed), `remote_control_off`,
-  `policy`, `computer_sleeping` (sent on the OS will-sleep notice), `shutting_down`, `signed_out`.
+  `policy`, `computer_sleeping` (sent on the OS will-sleep notice), `shutting_down`, `signed_out`, `not_allowed` (no
+  grant on this computer yet: it asks its person, and the device may dial again to see the answer).
 - WebSocket close codes from the computer as a fallback: 4000 protocol, 4001 replaced, 4002 revoked,
-  4003 remote_control_off, 4004 policy, 4005 computer_sleeping, 4006 shutting_down. Relay codes keep their meaning
+  4003 remote_control_off, 4004 policy, 4005 computer_sleeping, 4006 shutting_down, 4007 not_allowed. Relay codes keep their meaning
   (1000 `replaced` = another link host took over the computer, 1008 access ended, 1012 Gateway restart, 1013 host did
   not open in time). The phone trusts `bye` over a close code (the relay could forge a close code, not a `bye`).
 - `computer_sleeping` and `shutting_down` end the link session, not only the link: the phone's next link starts a new
@@ -393,6 +400,53 @@ When the desktop app quits, the run hosts the computer again, 5 s later at the e
 When Gateway refuses this device the desktop's host route (a 403, 404 or 409 on the dial, or a close with 1008), the
 run forgets that computer and hosts the CLI's own computer at once.
 
+`nexus devices serve` does the same with the computer that a run kept in its store.
+While the desktop app does not run, the service hosts the link under the desktop's computer id, and not its own.
+It uses the same lock and the same hand-over.
+After the desktop app quits, the service moves only when it sees the folder free at two looks 5 s apart.
+On the desktop's computer the service carries its own sessions.
+
+The desktop's consent is in the desktop's store, so the desktop app's host writes a copy of it to its link folder:
+`consent.json` (`device_link/consent_snapshot.rs`).
+The host writes the file when it starts and when it stops.
+It also writes the file at once after each write to a table that the file reads (a SQLite update hook on its store).
+So a consent that the person takes back just before the desktop app quits is in the file.
+Only the owner can read the file. The host writes a new file and then renames it, so a reader never sees half of it.
+The file has these fields:
+
+- `version`: 1.
+- `scope` and `owner`: the account.
+- `computerId` and `generation`: the desktop's computer.
+- `enabled`: the desktop's Remote control switch.
+- `scoped`: control is only for the granted phones.
+- `granted` and `revoked`: the phones' device ids.
+- `projects`: each project that a phone can start in, with its `id`, `name`, `path`, the project's start defaults
+  (`defaults`), and the person's answer to the Claude trust question (`claudeTrust`, `null` when not asked).
+
+The service reads the file again for each request to the desktop's computer. It refuses the request with
+`unavailable` when:
+
+- the file is missing, cannot be read, or has another `version`;
+- `scope`, `owner` or `computerId` is not the service's account or the desktop's computer;
+- the request's `generation` is not the file's `generation`;
+- `enabled` is false, or the organization's policy does not allow remote control.
+
+The service refuses a phone that the desktop revoked, or that it did not grant while `scoped` is true, with
+`device_not_connected`.
+A start names a project from the file. The service starts the session in the folder at that project's `path`, and adds
+the folder as a project of its own if necessary. The launch uses the file's `claudeTrust` answer.
+The service never writes the desktop's consent: it does not write the file, the switch, the grants or a trust answer.
+The other checks, the reservation by id and the handlers are the same as for the service's own computer.
+A session that the service starts there names the desktop's computer as its origin.
+The service's own computer does not list it.
+When the desktop app's host serves the account again, the session attaches to it as a `nexus claude` run does.
+
+A session that the service started on the desktop's computer stays on the desktop's computer.
+The service keeps a mark for each such session in its store, with the desktop's computer id.
+Its own computer does not list a marked session while it keeps the desktop's computer.
+When the desktop app's host carries the account again, each marked session attaches to that host as a run does, so
+the phone sees it on the same computer.
+
 A `request` runs through the computer's request code (`computer/link_request.rs`), a `command` through
 `Workbench::control_direct`, and a `watch` reads the local store (`device_link/watch.rs`).
 
@@ -448,7 +502,8 @@ host loads it when the direct listener starts and fills `hello.directTls` from t
 
 The host says `bye` before each close it chooses: `signed_out` when the account changes or signs out, `revoked` when the
 directory no longer trusts this computer or a linked phone, `remote_control_off` and `policy` when the switch or the
-content policy turns Remote control off, `computer_sleeping` on the OS will-sleep notice, and `shutting_down` when it
+content policy turns Remote control off, `not_allowed` when a phone's grant here is removed or lapses,
+`policy` also when a browser's organization turns browsers off, `computer_sleeping` on the OS will-sleep notice, and `shutting_down` when it
 stops. When Gateway does not answer the check of this computer's device, or fails it, the host's state is `network`,
 not `signed_out`. Its phones get `shutting_down`, so they show the computer offline and dial again. It writes its state to `host.state` in its link folder when it changes (`device_link/state.rs`); readers in
 other processes read `off` while no host holds the folder's lock. `control::Settings::link` carries it to the desktop's

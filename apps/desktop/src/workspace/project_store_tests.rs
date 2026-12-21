@@ -463,6 +463,206 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx), ["Web App", "Payments"]);
 }
 
+/// An agent's link whose save failed answers the failure, and its retry writes the link, though the window shows it.
+#[gpui_kit::test]
+fn an_agent_link_retried_after_a_failed_save_reaches_the_file(cx: &mut TestAppContext) {
+    use nexus_workbench::app_actions::WindowCommand;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-retry", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-retry", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.load_groups("agent-retry", None);
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        let link = WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: "web".into(),
+            restore: false,
+        };
+        crate::workspace::sidebar_groups::FAIL_NEXT_SAVE.with(|fail| fail.set(true));
+        assert!(workspace.on_window_command(&link, window, cx).is_err());
+        assert_eq!(
+            crate::project_groups::load("agent-retry")
+                .unwrap()
+                .gateway_link("l-mine"),
+            None
+        );
+        let retry = workspace.on_window_command(&link, window, cx).expect("the retry");
+        assert_eq!(retry["changed"], true, "the retry wrote the link");
+        assert_eq!(
+            crate::project_groups::load("agent-retry")
+                .unwrap()
+                .gateway_link("l-mine"),
+            Some("web")
+        );
+    });
+}
+
+/// An agent's `project.link_folder` puts a folder in a listed project as Import's Link does, and its unlink takes it
+/// out; each answers the project it was in, which the undo goes back to.
+#[gpui_kit::test]
+fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppContext) {
+    use nexus_workbench::app_actions::WindowCommand;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-links", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-links", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        // This fixture reads no account into the window, so its organization's groups are read here.
+        workspace.load_groups("agent-links", None);
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        let link = |gateway: &str| WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: gateway.into(),
+            restore: false,
+        };
+        let first = workspace.on_window_command(&link("web"), window, cx).expect("linked");
+        assert_eq!(first["was"], Value::Null);
+        assert_eq!(first["changed"], true);
+        assert_eq!(first["scope"], json!(scope("agent-links", "p1")));
+        assert_eq!(
+            first["repo_key"], "github.com/me/notes",
+            "the answer names the link's repository, which the action's keep() writes to the store"
+        );
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("web"));
+        // This window read its picks before another one linked the folder: the next change starts from the file.
+        workspace.groups.groups = crate::project_groups::Groups::default();
+        let moved = workspace.on_window_command(&link("pay"), window, cx).expect("moved");
+        assert_eq!(moved["was"], "web");
+        let again = workspace.on_window_command(&link("pay"), window, cx).expect("the same");
+        assert_eq!(again["changed"], false);
+        let refused = workspace.on_window_command(&link("nope"), window, cx);
+        assert!(refused.is_err(), "an unlisted project");
+        let unlink = WindowCommand::UnlinkFolder {
+            project_id: "l-mine".into(),
+        };
+        let out = workspace.on_window_command(&unlink, window, cx).expect("unlinked");
+        assert_eq!(
+            (out["was"].as_str(), out["changed"].as_bool()),
+            (Some("pay"), Some(true))
+        );
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), None);
+        // The undo of an unlink puts back a pick whose project the window no longer lists.
+        let restore = WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: "gone".into(),
+            restore: true,
+        };
+        let back = workspace.on_window_command(&restore, window, cx).expect("restored");
+        assert_eq!(back["changed"], true);
+        assert_eq!(
+            back["repo_key"], "github.com/me/notes",
+            "an unlisted project's link still names its repository, so the store gets it back"
+        );
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("gone"));
+        let out = workspace
+            .on_window_command(&unlink, window, cx)
+            .expect("unlinked again");
+        assert_eq!(out["was"], "gone");
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let gateway = workspace.gateway_view(cx).expect("Gateway mode, listed");
+        let leads = gateway.leads();
+        let listed: Vec<_> = workspace.projects.iter().map(|project| (project, Vec::new())).collect();
+        let (_, rest) = gateway.groups(&leads, listed);
+        assert_eq!(rest.len(), 1, "back on this computer");
+    });
+}
+
+/// D145 blocker: a window that still holds a pick from before an agent's unlink sends it with the pick's revision, so
+/// the unlink's newer drop keeps it out of the store. A pick saved after the unlink has a newer revision, and goes in.
+#[test]
+fn a_pick_keeps_its_revision_so_a_stale_window_cannot_outrun_an_unlink() {
+    use crate::models::project_store::AutoLink;
+    use crate::project_groups::{load_at, save_at};
+    let link = |manual: bool| AutoLink {
+        gateway_project_id: "web".into(),
+        repo_key: "github.com/me/notes".into(),
+        local_project_id: "l-mine".into(),
+        manual,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("project-groups.json");
+    let mut first = crate::project_groups::Groups::default();
+    first.set_gateway_link("l-mine", "web");
+    save_at(&file, "org", &first).unwrap();
+    let stale = load_at(&file, "org").unwrap();
+    // The agent's unlink, in another window, drops the pick at the next revision.
+    let mut other = load_at(&file, "org").unwrap();
+    other.remove_gateway_link("l-mine");
+    let dropped = save_at(&file, "org", &other)
+        .unwrap()
+        .gateway_link_rev("l-mine")
+        .unwrap();
+    let sent = super::link_rows(vec![link(true), link(false)], &stale, 99);
+    assert!(
+        sent[0].rev < i64::try_from(dropped).unwrap(),
+        "the old pick is older than the drop"
+    );
+    assert_eq!(
+        (sent[1].rev, sent[1].linked_at),
+        (0, 99),
+        "an automatic link has no revision, and is made now"
+    );
+    let mut fresh = load_at(&file, "org").unwrap();
+    fresh.set_gateway_link("l-mine", "web");
+    let fresh = save_at(&file, "org", &fresh).unwrap();
+    let sent = super::link_rows(vec![link(true)], &fresh, 99);
+    assert!(
+        sent[0].rev > i64::try_from(dropped).unwrap(),
+        "a pick saved after the drop goes in"
+    );
+}
+
+/// Import's links found while no runner holds the store (the window is read-only) are kept for the runner: the next
+/// call once one holds it writes them, though they didn't change since.
+#[gpui_kit::test]
+fn links_found_before_the_runner_are_written_once_it_holds_the_store(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("unwritten", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("unwritten", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert!(workspace.runner.is_none(), "this fixture holds no runner");
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        workspace.groups.groups.set_gateway_link("l-mine", "web");
+        workspace.link_project_folders(cx);
+        // A list read again finds the same links: nothing new, and they still wait.
+        workspace.link_project_folders(cx);
+        // The runner arrives (`adopt_runner` sends with it): the links are written, once.
+        let sink = std::rc::Rc::new(Sink::default());
+        workspace.send_links(None, Some(sink.clone()), cx);
+        workspace.send_links(None, Some(sink.clone()), cx);
+        let writes = sink.writes.borrow();
+        assert_eq!(writes.len(), 1, "written once");
+        assert_eq!(writes[0].0, scope("unwritten", "p1"));
+        let manual: Vec<_> = writes[0]
+            .1
+            .iter()
+            .map(|link| {
+                (
+                    link.local_project_id.as_str(),
+                    link.gateway_project_id.as_str(),
+                    link.manual,
+                )
+            })
+            .collect();
+        assert_eq!(manual, [("l-mine", "web", true)]);
+    });
+}
+
+/// The runner's side of the window's links, for a test.
+#[derive(Default)]
+struct Sink {
+    writes: std::cell::RefCell<Vec<(String, Vec<nexus_workbench::project_links::ProjectLink>)>>,
+}
+
+impl super::LinkSink for Sink {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>) {
+        self.writes.borrow_mut().push((scope, rows));
+    }
+}
+
 #[gpui_kit::test]
 fn linked_folders_join_their_project_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);

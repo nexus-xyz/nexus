@@ -9,7 +9,7 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::local_acp::{Acp, LOCAL_ONLY, UNAVAILABLE};
 use crate::mcp_servers::{McpServer, Values};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
     prepare: None,
     tool_access: |_| crate::orchestra::AppToolAccess::MemoryOnly,
@@ -33,17 +33,20 @@ impl Harness for Acp {
         None
     }
 
-    fn live_capabilities(&self, _version: Option<&str>, _reported_commands: Option<&[String]>) -> AgentCapabilities {
-        AgentCapabilities::default()
+    fn live_capabilities(&self, _version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
+        AgentCapabilities {
+            commands: commands.map(<[_]>::to_vec),
+            ..AgentCapabilities::default()
+        }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: None,
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
             effort_selection: false,
             cursor_starts_turn: false,
             local_only: true,
@@ -88,6 +91,14 @@ impl Harness for Acp {
 
     fn native_model(&self, id: &str) -> String {
         id.to_string()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        false
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        false
     }
 
     fn answers_asks(&self) -> bool {
@@ -197,6 +208,10 @@ impl Harness for Acp {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        false
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

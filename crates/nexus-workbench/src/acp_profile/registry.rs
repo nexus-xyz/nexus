@@ -1,4 +1,4 @@
-use super::{Declaration, LocalProfile, LocalScope, ProfileId, policy};
+use super::{Declaration, LocalProfile, LocalScope, Profile, ProfileId, policy};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -6,7 +6,7 @@ use uuid::Uuid;
 mod new_profile;
 pub(super) use new_profile::NewReview;
 mod storage;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use storage::RunApproval;
 use storage::{Storage, fingerprint};
 
@@ -72,7 +72,7 @@ pub struct ApprovedProfile<'a> {
     pub(super) revision: Uuid,
     pub(super) profile: &'a super::Profile,
     pub(super) declaration: &'a Declaration,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     storage: Option<&'a Storage>,
 }
 
@@ -134,6 +134,13 @@ impl Profiles {
             }
             std::collections::btree_map::Entry::Occupied(_) => Err("Duplicate local profile id."),
         }
+    }
+
+    /// Profiles with an approval on record. Launch still rechecks the declaration.
+    pub fn approved_profiles(&self, scope: LocalScope) -> impl Iterator<Item = (ProfileId, &Profile)> {
+        self.entries.iter().filter_map(move |(&id, entry)| {
+            (self.owner == scope && entry.fingerprint.is_some()).then_some((id, entry.local.profile()))
+        })
     }
 
     pub fn get(&self, id: ProfileId, scope: LocalScope) -> Option<&LocalProfile> {
@@ -220,7 +227,7 @@ impl Profiles {
             revision: entry.revision,
             profile: entry.local.profile(),
             declaration: entry.approval.as_ref()?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             storage: self.storage.as_ref(),
         })
     }

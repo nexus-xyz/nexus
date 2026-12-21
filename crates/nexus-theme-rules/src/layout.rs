@@ -34,19 +34,27 @@ pub const PLACES: &[&str] = &["assistant", "new-session", "search", "inbox", "ar
 pub const HIDEABLE_PLACES: &[&str] = &["artifacts"];
 
 /// The narrowest and widest share of the window the focused tool may take, so the main area always keeps room.
-pub const WIDTH_MIN: f32 = 0.3;
-pub const WIDTH_MAX: f32 = 0.7;
+pub const WIDTH_MIN: f64 = 0.3;
+pub const WIDTH_MAX: f64 = 0.7;
 
-/// The tool the theme opens on start.
+/// The tool the theme opens on start. Each field is what the layout wrote, so [`to_json`] gives back the same JSON.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Focus {
     /// One of [`FOCUS_TOOLS`].
     pub tool: String,
     /// Its share of the window's width, from [`WIDTH_MIN`] to [`WIDTH_MAX`].
-    pub width: Option<f32>,
-    pub open_on_start: bool,
+    pub width: Option<f64>,
+    /// `openOnStart` as written; [`Focus::opens_on_start`] reads it.
+    pub open_on_start: Option<bool>,
     /// For the browser: an `https` page.
     pub url: Option<String>,
+}
+
+impl Focus {
+    /// Whether the tool opens on start: yes unless the layout says `"openOnStart": false`.
+    pub fn opens_on_start(&self) -> bool {
+        self.open_on_start.unwrap_or(true)
+    }
 }
 
 /// A theme's arrangement of the workspace. A part it leaves out keeps Nexus's own.
@@ -68,35 +76,74 @@ fn object<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Valu
     }
 }
 
-/// A list of ids from `known`, each once, holding every id that may not be hidden.
+/// A list of ids from `known`, each once, holding every id that may not be hidden. Each element is checked in turn,
+/// as the server does (a string, then a known id, then once), so mixed bad input names the same first refusal.
 fn order(value: &Value, known: &[&str], hideable: &[&str]) -> Result<Vec<String>, Refusal> {
-    let ids: Vec<String> = value
-        .as_array()
-        .and_then(|list| list.iter().map(|id| id.as_str().map(str::to_string)).collect())
-        .ok_or_else(|| Refusal::new("bad_list", ""))?;
-    let mut seen: Vec<&str> = Vec::new();
-    for id in &ids {
-        if !known.contains(&id.as_str()) {
-            return Err(Refusal::new("unknown_id", id.clone()));
+    let list = value.as_array().ok_or_else(|| Refusal::new("bad_list", ""))?;
+    let mut ids: Vec<String> = Vec::new();
+    for id in list {
+        let id = id.as_str().ok_or_else(|| Refusal::new("bad_list", ""))?;
+        if !known.contains(&id) {
+            return Err(Refusal::new("unknown_id", id));
         }
-        if seen.contains(&id.as_str()) {
-            return Err(Refusal::new("duplicate_id", id.clone()));
+        if ids.iter().any(|seen| seen == id) {
+            return Err(Refusal::new("duplicate_id", id));
         }
-        seen.push(id);
+        ids.push(id.to_string());
     }
-    match known.iter().find(|id| !hideable.contains(id) && !seen.contains(id)) {
+    match known
+        .iter()
+        .find(|id| !hideable.contains(id) && !ids.iter().any(|seen| seen == *id))
+    {
         Some(essential) => Err(Refusal::new("essential_hidden", *essential)),
         None => Ok(ids),
     }
 }
 
 /// The lower-case host of an `https` address with a host and no credentials, as the browser may open it.
+///
+/// Only the plain form is read: `https://`, an ASCII host name (letters, digits, `-`, `_`, dots) or a dotted IPv4
+/// address, an optional port, then nothing or a path, query or fragment. Anything a browser would rewrite first
+/// (backslashes, `@`, percent escapes, `xn--` names, numeric hosts other than four bytes) is refused, so the host
+/// read here is the one the browser opens.
 pub fn https_domain(address: &str) -> Option<String> {
-    let url = url::Url::parse(address).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    let address = address.trim_matches(|c: char| c <= ' ');
+    let (scheme, rest) = address.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    url.host_str().map(str::to_ascii_lowercase)
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = match authority.rsplit_once(':') {
+        Some((host, port))
+            if port.bytes().all(|b| b.is_ascii_digit()) && (port.is_empty() || port.parse::<u16>().is_ok()) =>
+        {
+            host
+        }
+        Some(_) => return None,
+        None => authority,
+    };
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let labels: Vec<&str> = name.split('.').collect();
+    let label_ok = |label: &&str| {
+        !label.is_empty()
+            && !label.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("xn--"))
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    if !labels.iter().all(label_ok) {
+        return None;
+    }
+    // A host ending in a number is an IPv4 address to a browser: only the plain four-byte form is read.
+    let last = labels[labels.len() - 1];
+    let numeric = last.bytes().all(|b| b.is_ascii_digit())
+        || (last.get(..2).is_some_and(|start| start.eq_ignore_ascii_case("0x"))
+            && last[2..].bytes().all(|b| b.is_ascii_hexdigit()));
+    let byte = |label: &&str| label.parse::<u8>().is_ok() && (*label == "0" || !label.starts_with('0'));
+    if numeric && (labels.len() != 4 || name != host || !labels.iter().all(byte)) {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
 }
 
 fn focus(value: &Value) -> Result<Focus, Refusal> {
@@ -111,16 +158,16 @@ fn focus(value: &Value) -> Result<Focus, Refusal> {
         Some(width) => Some(
             width
                 .as_f64()
-                .map(|width| width as f32)
                 .filter(|width| (WIDTH_MIN..=WIDTH_MAX).contains(width))
                 .ok_or_else(|| Refusal::new("bad_width", "width"))?,
         ),
     };
     let open_on_start = match object.get("openOnStart") {
-        None => true,
-        Some(open) => open
-            .as_bool()
-            .ok_or_else(|| Refusal::new("bad_open_on_start", "openOnStart"))?,
+        None => None,
+        Some(open) => Some(
+            open.as_bool()
+                .ok_or_else(|| Refusal::new("bad_open_on_start", "openOnStart"))?,
+        ),
     };
     let url = match object.get("url") {
         None => None,
@@ -163,6 +210,36 @@ pub fn parse(value: &Value) -> Result<Layout, Refusal> {
         return Err(Refusal::new("focus_hidden", focus.tool.clone()));
     }
     Ok(Layout { focus, tools, places })
+}
+
+/// The layout as the server stores it, rebuilt from the parsed values: only the parts and fields it was given, in the
+/// order `focus` (`tool`, `width`, `openOnStart`, `url`), `sidePane`, `sidebar`. A layout read back and written again
+/// is the same JSON.
+pub fn to_json(layout: &Layout) -> Value {
+    let mut out = Map::new();
+    if let Some(focus) = &layout.focus {
+        let mut part = Map::new();
+        part.insert("tool".into(), Value::from(focus.tool.clone()));
+        if let Some(width) = focus.width {
+            part.insert("width".into(), Value::from(width));
+        }
+        if let Some(open) = focus.open_on_start {
+            part.insert("openOnStart".into(), Value::from(open));
+        }
+        if let Some(url) = &focus.url {
+            part.insert("url".into(), Value::from(url.clone()));
+        }
+        out.insert("focus".into(), Value::Object(part));
+    }
+    if let Some(tools) = &layout.tools {
+        let mut pane = Map::new();
+        pane.insert("tabs".into(), Value::from(tools.clone()));
+        out.insert("sidePane".into(), Value::Object(pane));
+    }
+    if let Some(places) = &layout.places {
+        out.insert("sidebar".into(), Value::from(places.clone()));
+    }
+    Value::Object(out)
 }
 
 fn tabs(value: &Value) -> Result<Vec<String>, Refusal> {

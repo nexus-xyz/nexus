@@ -14,6 +14,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::gateway_groups::GatewayGroups;
 use super::overlay::OverlaySlot;
@@ -25,6 +26,7 @@ use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
 use crate::pages::bot_new::{NewBotEvent, NewBotForm};
+use crate::services::project_memory::engine::SignIn;
 use gpui_kit::*;
 
 /// The open New bot dialog and the window's hold on what it says (dropped with it).
@@ -43,8 +45,9 @@ impl NewBotOpen {
             admin: false,
             projects: Vec::new(),
             timezone: "UTC".into(),
-            models: Vec::new(),
+            catalog: std::rc::Rc::new(|_, _| Vec::new()),
             first_name: None,
+            pay: None,
         };
         Self {
             entity: cx.new(|cx| NewBotForm::new(bots, setup, window, cx)),
@@ -324,13 +327,31 @@ impl Workspace {
         let links = super::bot_pay::links(cx.entity().downgrade());
         let composer = super::bot_pay::composer_links(cx.entity().downgrade());
         let projects = self.bot_projects(cx);
+        let window = cx.entity().downgrade();
+        // Overview's Project memory rows open their project's page on General.
+        let open_project: crate::pages::bots::OpenProject = Rc::new(move |id, win, cx| {
+            let row = format!("{}{id}", super::gateway_groups::GATEWAY_KEY);
+            let _ = window.update(cx, |this, cx| this.open_project_page(&row, Tab::General, win, cx));
+        });
         page.update(cx, |page, cx| {
             page.set_pay_links(links, cx);
             page.set_composer_links(composer, cx);
             page.set_projects(projects, cx);
+            page.set_open_project(open_project);
         });
         self.set_view(View::Bot(page), cx);
         cx.notify();
+    }
+
+    /// The open bot page takes the organization's projects again: its Overview names projects and lists their
+    /// repositories from them. Called on every change of the projects model; the same list changes nothing there.
+    pub(super) fn sync_bot_projects(&mut self, cx: &mut Context<Self>) {
+        let View::Bot(page) = &self.view else {
+            return;
+        };
+        let page = page.clone();
+        let projects = self.bot_projects(cx);
+        page.update(cx, |page, cx| page.set_projects(projects, cx));
     }
 
     /// New bot: the dialog over the window (canvas 02). Only while bots show; the organization's Gateway projects are
@@ -352,8 +373,9 @@ impl Workspace {
             admin,
             projects: self.bot_projects(cx),
             timezone: crate::pages::bot_new::local_timezone(),
-            models: self.models.clone(),
+            catalog: super::bot_pay::catalog(cx.entity().downgrade()),
             first_name,
+            pay: Some(super::bot_pay::links(cx.entity().downgrade())),
         };
         let entity = cx.new(|cx| crate::pages::bot_new::NewBotForm::new(bots, setup, window, cx));
         let events = cx.subscribe_in(&entity, window, |this, _, event: &NewBotEvent, _, cx| {
@@ -433,11 +455,11 @@ impl Workspace {
     /// `org` chose, and an agent it chose none for is asked for on New session. A personal organization never takes
     /// over a work login.
     pub(super) fn enter_org_accounts(&mut self, org: &str, cx: &mut Context<Self>) {
-        // Tests never write the settings file, and `off_thread` is an OS thread the test scheduler cannot follow.
+        // Tests never write the organization account choices.
         if cfg!(test) {
             return;
         }
-        let entering = crate::pages::subscriptions::enter_org(org.to_string());
+        let entering = crate::pages::subscriptions::enter_org(org.to_string(), cx.background_executor());
         cx.spawn(async move |this, cx| {
             let saved = entering.await;
             let _ = this.update(cx, |this, cx| {
@@ -481,7 +503,11 @@ impl Workspace {
     /// link to a Gateway list when one arrives.
     pub(super) fn follow_projects(projects_mode: &Entity<ProjectsMode>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
-            cx.observe(projects_mode, |_, _, cx| cx.notify()),
+            cx.observe(projects_mode, |this, _, cx| {
+                // A bot's Overview names projects from the list: it follows each change.
+                this.sync_bot_projects(cx);
+                cx.notify();
+            }),
             cx.subscribe(projects_mode, |this, _, event, cx| match event {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
@@ -592,9 +618,14 @@ impl Workspace {
             account.user_id.as_deref(),
             &account.org,
         );
-        // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`).
-        if let (Some(scope), Some(marker)) = (scope.as_deref(), self.gateway.marker())
-            && let Err(error) = projects_mode::remember(self.gateway.url(), &marker, scope)
+        // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`), and the account
+        // project memory syncs in. It is filed under the sign-in that read it, never one that came after the reply.
+        let read = self
+            .gateway_account_authority
+            .as_ref()
+            .and_then(|authority| self.gateway.account_for(authority));
+        if let Some(scope) = scope.as_deref()
+            && let Err(error) = super::memory_sign_in::record_scope(read.as_ref(), scope, projects_mode::remember)
         {
             eprintln!("nexus-desktop-gpui: projects account: {error}");
         }
@@ -668,20 +699,62 @@ impl Workspace {
             .org_scope
             .projects_mode
             .update(cx, |mode, _| mode.link(&self.projects, &picks, folder));
-        let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
+        // Every call, not only on a change: a sign-in again to the same account restarts the syncs. The syncs run
+        // under this sign-in's account handle, and only for links read in the account recorded for it.
+        let sign_in = self
+            .account_gateway()
+            .map(|account| Arc::new(super::memory_sign_in::MemorySignIn(account)) as Arc<dyn SignIn>);
+        let mode = self.org_scope.projects_mode.read(cx);
+        let current = mode
+            .links()
+            .filter(|(scope, _)| mode.scope() == Some(*scope) && mode.gateway_projects().is_some());
+        let (account, memory) = match current {
+            Some((scope, links)) => {
+                let listed = mode.gateway_projects();
+                let name = |id: &str| {
+                    listed
+                        .and_then(|listed| listed.projects.iter().find(|project| project.id == id))
+                        .map(|project| project.name.clone())
+                };
+                let pairs = links
+                    .iter()
+                    .map(|link| (link.gateway_project_id.as_str(), link.local_project_id.as_str()));
+                (
+                    Some(scope.to_owned()),
+                    crate::services::project_memory::linked::group(pairs, name),
+                )
+            }
+            None => (None, Vec::new()),
+        };
+        crate::services::project_memory::linked::update(account, memory, sign_in, cx);
+        let runner = self.runner.clone().map(|runner| runner as Rc<dyn LinkSink>);
+        self.send_links(changed, runner, cx);
+    }
+
+    /// Send the window's `changed` links to the store through `runner`. Links found before the runner held the store
+    /// (the window was read-only then) are written once it does: the next call with a runner sends them, once.
+    pub(super) fn send_links(
+        &mut self,
+        changed: Option<(String, Vec<crate::models::project_store::AutoLink>)>,
+        runner: Option<Rc<dyn LinkSink>>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, _| match (changed, &runner) {
+                (Some(changed), Some(_)) => Some(changed),
+                (Some(_), None) => {
+                    mode.mark_unwritten();
+                    None
+                }
+                (None, Some(_)) => mode.take_unwritten(),
+                (None, None) => None,
+            });
+        let (Some((scope, links)), Some(runner)) = (changed, runner) else {
             return;
         };
-        let now = crate::code::now_ms();
-        let rows = links
-            .into_iter()
-            .map(|link| nexus_workbench::project_links::ProjectLink {
-                gateway_project_id: link.gateway_project_id,
-                repo_key: link.repo_key,
-                local_project_id: link.local_project_id,
-                manual: link.manual,
-                linked_at: now,
-            })
-            .collect();
+        let rows = link_rows(links, &self.groups.groups, crate::code::now_ms());
         runner.set_project_links(scope, rows);
     }
 
@@ -806,6 +879,47 @@ impl Workspace {
             _ => {}
         }
         hasher.finish()
+    }
+}
+
+/// The rows the store gets for the window's `links`. A pick keeps its revision and the time it was made, from `groups`:
+/// a window that still holds a pick from before an unlink sends it older than the unlink, and the store leaves it out
+/// (`project_links::replace_automatic`). A pick from an older file has revision 0 and counts as made before any unlink.
+/// An automatic link is made `now`.
+fn link_rows(
+    links: Vec<crate::models::project_store::AutoLink>,
+    groups: &crate::project_groups::Groups,
+    now: i64,
+) -> Vec<nexus_workbench::project_links::ProjectLink> {
+    let signed = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+    links
+        .into_iter()
+        .map(|link| nexus_workbench::project_links::ProjectLink {
+            linked_at: if link.manual {
+                groups.gateway_linked_at(&link.local_project_id).map_or(0, signed)
+            } else {
+                now
+            },
+            rev: match link.manual {
+                true => groups.gateway_link_rev(&link.local_project_id).map_or(0, signed),
+                false => 0,
+            },
+            gateway_project_id: link.gateway_project_id,
+            repo_key: link.repo_key,
+            local_project_id: link.local_project_id,
+            manual: link.manual,
+        })
+        .collect()
+}
+
+/// Where the window's links go: the runner, which writes them to the store (`project_links`).
+pub(super) trait LinkSink {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>);
+}
+
+impl LinkSink for crate::code_run::CodeRunner {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>) {
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows);
     }
 }
 

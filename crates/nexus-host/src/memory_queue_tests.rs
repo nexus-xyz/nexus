@@ -123,6 +123,47 @@ fn with_an_app_connected_only_a_note_that_waits_stays_here() {
     assert_eq!(shown(&kept), ["Final"]);
 }
 
+/// `recall` on the host's socket is the host's own: with no app connected it reads the copy with what waits on top, and
+/// a write still waits as before, with the operation id it left with.
+#[test]
+fn the_host_answers_recall_from_the_copy_and_never_asks_the_app() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let relay = AppRelay::bind(Hub::new(), Arc::new(|| ("gw|acme".into(), "me".into()))).expect("bind");
+    let kept = Arc::new(queue(tmp.path()));
+    kept.install(fresh(tmp.path()).0).expect("installed");
+    relay.keep_memory(kept.clone());
+    let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+    let written = nexus_workbench::memory::relay_write(&relay.address(), &token, "remember", &json!({"text": "Waits"}));
+    assert_ne!(written["isError"], true, "{written}");
+
+    let reply = |token: &str| {
+        let reply = nexus_workbench::memory::relay_call(&relay.address(), token, "recall", &json!({"query": "the"}))
+            .expect("a reply");
+        serde_json::from_str::<Value>(reply.trim()).expect("json")
+    };
+    let recalled = reply(&token);
+    let (value, failed) = result(&recalled);
+    assert!(!failed, "{recalled}");
+    let mut texts: Vec<&str> = value["notes"]
+        .as_array()
+        .expect("notes")
+        .iter()
+        .filter_map(|note| note["text"].as_str())
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["From the app"]);
+    let all = nexus_workbench::memory::relay_call(&relay.address(), &token, "recall", &json!({})).expect("a reply");
+    assert!(all.contains("Waits"), "{all}");
+
+    // A session the host does not know: an error with no result, so the session reads its copy itself.
+    let stranger = relay.grant("t2", "gw|acme", "ns_2", "me");
+    let unknown = reply(&stranger);
+    assert!(unknown["result"].is_null() && unknown["error"].is_object(), "{unknown}");
+
+    let change = kept.next(None).expect("read").expect("the write waits");
+    assert_eq!(change.session, "t1");
+}
+
 /// The agent's call on the host's socket, with no app connected, is kept instead of refused.
 #[test]
 fn the_relay_keeps_a_write_while_no_app_is_connected() {
@@ -140,4 +181,143 @@ fn the_relay_keeps_a_write_while_no_app_is_connected() {
     let waiting = relay.memory_queue().expect("the queue");
     let first = waiting.next(None).expect("read").expect("a change");
     assert_eq!(waiting.next(Some(first.id)).expect("read"), None);
+}
+
+/// A write with `operationId`, marked as the session's first try or not.
+fn write(operation: &str, first: bool) -> Value {
+    let mut message = message("remember", json!({"text": "Use the VPN", "operationId": operation}));
+    if first {
+        message["params"][OPERATION_NEW] = true.into();
+    }
+    message
+}
+
+#[test]
+fn a_retry_while_its_change_waits_gets_the_first_answer_and_keeps_nothing_twice() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let first = kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry), result(&first));
+    assert!(!result(&first).1, "{first}");
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+    // Also with an app connected: the change still waits here.
+    let connected = kept.answer("t1", &write("op-1", false), true).expect("answered here");
+    assert_eq!(result(&connected), result(&first));
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+}
+
+#[test]
+fn a_retry_after_its_change_went_to_the_app_is_refused_and_keeps_nothing() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let change = kept.queue.changes().expect("read")[0].id;
+    kept.next(Some(change)).expect("the app took it");
+    let (answer, failed) = result(&kept.answer("t1", &write("op-1", false), false).expect("answered here"));
+    assert!(failed);
+    assert_eq!(answer["message"], UNKNOWN_RETRY);
+    // With an app connected too: a retry is answered here, never handed on.
+    let retry = kept.answer("t1", &write("op-1", false), true).expect("answered here");
+    assert_eq!(result(&retry).0["message"], UNKNOWN_RETRY);
+    // A retry this host never saw is refused the same way.
+    let unknown = kept.answer("t1", &write("op-2", false), false).expect("answered here");
+    assert_eq!(result(&unknown).0["message"], UNKNOWN_RETRY);
+    assert!(kept.queue.changes().expect("read").is_empty());
+}
+
+#[test]
+fn a_first_try_is_kept_as_today() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    kept.answer("t1", &write("op-2", true), false).expect("kept here");
+    assert_eq!(kept.queue.changes().expect("read").len(), 2);
+    // With an app connected and nothing waiting for its note, a first try goes to the app.
+    let tmp = tempfile::tempdir().expect("a folder");
+    assert!(queue(tmp.path()).answer("t1", &write("op-3", true), true).is_none());
+}
+
+#[test]
+fn a_retry_gets_the_kept_answer_only_for_the_same_change_from_the_same_session() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let mut other_words = write("op-1", false);
+    other_words["params"]["arguments"]["text"] = json!("Something else");
+    let mut forget = write("op-1", false);
+    forget["params"]["name"] = json!("forget");
+    for (thread, message) in [("t2", write("op-1", false)), ("t1", other_words), ("t1", forget)] {
+        let (answer, failed) = result(&kept.answer(thread, &message, false).expect("answered here"));
+        assert!(failed);
+        assert_eq!(answer["message"], OTHER_CHANGE, "{thread} {message}");
+    }
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+}
+
+#[test]
+fn a_retry_after_a_restart_still_gets_its_answer_and_a_record_with_no_change_is_unknown() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let first = queue(tmp.path())
+        .answer("t1", &write("op-1", true), false)
+        .expect("kept here");
+    // The host restarted: a new queue on the same files.
+    let kept = queue(tmp.path());
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry), result(&first));
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+
+    // A crash after the record and before the change was queued: the retry is unknown, and nothing is kept.
+    let message = write("op-2", true);
+    let record = Operation {
+        change: nexus_agent_memory::Uuid::new_v4(),
+        answer: json!({}),
+        thread: "t1".into(),
+        tool: "remember".into(),
+        call: digest(&message["params"]["arguments"]),
+    };
+    kept.record("op-2", record).expect("recorded");
+    let (answer, failed) = result(&kept.answer("t1", &write("op-2", false), false).expect("answered here"));
+    assert!(failed);
+    assert_eq!(answer["message"], UNKNOWN_RETRY);
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+}
+
+#[test]
+fn a_retry_record_keeps_no_note_text_and_goes_with_its_change() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let on_disk = std::fs::read_to_string(&kept.operations).expect("the records");
+    assert!(
+        on_disk.contains("op-1") && !on_disk.contains("Use the VPN"),
+        "{on_disk}"
+    );
+    // The same call in another key order is the same change.
+    let reordered = json!({"operationId": "op-1", "text": "Use the VPN"});
+    assert_eq!(digest(&reordered), digest(&write("op-1", true)["params"]["arguments"]));
+
+    let change = kept.queue.changes().expect("read")[0].id;
+    kept.next(Some(change)).expect("the app took it");
+    assert!(kept.operations().expect("the records").is_empty());
+}
+
+#[test]
+fn records_that_do_not_read_are_never_written_over() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let first = kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let records = std::fs::read(&kept.operations).expect("the records");
+    std::fs::write(&kept.operations, b"not json").expect("damage");
+
+    // A new tracked change is refused, and the app's ack of another change leaves the file alone.
+    let (_, failed) = result(&kept.answer("t1", &write("op-2", true), false).expect("answered here"));
+    assert!(failed);
+    assert_eq!(kept.queue.changes().expect("read").len(), 1);
+    assert_eq!(std::fs::read(&kept.operations).expect("the records"), b"not json");
+
+    // Once the file reads again, the first change's retry gets its answer.
+    std::fs::write(&kept.operations, records).expect("repair");
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry), result(&first));
 }

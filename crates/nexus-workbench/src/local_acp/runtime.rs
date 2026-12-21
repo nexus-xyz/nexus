@@ -12,11 +12,26 @@ use crate::{Result, Workbench, acp_profile::Profiles, event::WbEvent};
 
 mod approvals;
 use approvals::Approvals;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod group;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod session;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use session::DispatchedApproval;
+#[cfg(all(feature = "local-acp-test-support", any(target_os = "linux", target_os = "macos")))]
+pub use session::tests as runtime_tests;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod launch_setup;
+#[cfg(target_os = "linux")]
+pub use launch_setup::{install_launch_setup, launch_configured};
+
+/// Whether the app installed a launch policy for custom ACP.
+#[cfg(not(target_os = "linux"))]
+pub fn launch_configured() -> bool {
+    false
+}
 
 pub enum StartLocal<'a> {
     Fresh {
@@ -59,14 +74,23 @@ struct Control {
     prompts: mpsc::Sender<String>,
     decisions: mpsc::Sender<Decision>,
     approvals: Arc<Approvals>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     memory: Option<Arc<super::memory_tools::Access>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    group: group::Group,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mark: crate::run_mark::RunMark,
+    #[cfg(all(
+        any(test, feature = "local-acp-test-support"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    spawned_pid: u32,
     stop: watch::Sender<bool>,
     interrupt: watch::Sender<()>,
     done: watch::Receiver<Option<Result<()>>>,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 struct Decision {
     request_id: String,
     allow: bool,
@@ -75,6 +99,11 @@ struct Decision {
 impl LocalProcess {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Whether the process finished cleanup and released its history claim.
+    pub fn is_finished(&self) -> bool {
+        self.control.done.borrow().is_some()
     }
 
     pub fn events(&mut self) -> &mut broadcast::Receiver<LocalEvent> {
@@ -138,6 +167,14 @@ impl Control {
         self.stop.send_replace(true);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn force_stop(&self) {
+        use crate::run_mark::{RUN_VAR, end_marked};
+
+        self.group.kill();
+        end_marked(RUN_VAR, self.mark.as_str(), None);
+    }
+
     async fn wait(&self) -> Result<()> {
         let mut done = self.done.clone();
         loop {
@@ -157,12 +194,21 @@ pub(crate) struct Processes(Mutex<ProcessState>);
 #[derive(Default)]
 struct ProcessState {
     epoch: u64,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    force_stopped: bool,
     running: HashMap<Uuid, Control>,
 }
 
 impl Processes {
     fn state(&self) -> std::sync::MutexGuard<'_, ProcessState> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn reopen_after_cancelled_update(&self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            self.state().force_stopped = false;
+        }
     }
 
     fn stop_all(&self) -> Vec<Control> {
@@ -177,7 +223,7 @@ impl Processes {
 }
 
 impl Workbench {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn local_memory_access(&self, agent_id: &str, token: &str) -> Option<Arc<super::memory_tools::Access>> {
         if agent_id.is_empty() || token.is_empty() {
             return None;
@@ -197,15 +243,15 @@ impl Workbench {
     }
 
     /// Dedicated local ACP path. The reviewed profile determines which Nexus tools it can use.
-    pub fn start_local_acp(
+    pub async fn start_local_acp(
         &self,
         request: StartLocal<'_>,
         profiles: &mut Profiles,
         cwd: &Path,
     ) -> Result<LocalProcess> {
-        #[cfg(target_os = "linux")]
-        return session::launch(self, request, profiles, cwd);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return session::launch(self, request, profiles, cwd, launch_setup::prepare_launch()).await;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (request, profiles, cwd);
             Err(super::UNAVAILABLE.into())
@@ -215,6 +261,21 @@ impl Workbench {
     /// Request shutdown without waiting for the processes to drain.
     pub fn request_stop_local_acp(&self) {
         self.inner.custom_processes.stop_all();
+    }
+
+    /// Kill any local ACP processes left at the shutdown deadline.
+    pub fn force_stop_local_acp(&self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let controls: Vec<_> = {
+                let mut state = self.inner.custom_processes.state();
+                state.force_stopped = true;
+                state.running.values().cloned().collect()
+            };
+            for control in controls {
+                control.force_stop();
+            }
+        }
     }
 
     /// Close admission in the Desktop owner callback before draining its processes.

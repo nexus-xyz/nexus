@@ -22,6 +22,9 @@ mod session_sync;
 #[path = "session_sync/control_storage.rs"]
 pub(crate) mod code_control;
 
+#[path = "session_sync/control_asks.rs"]
+pub(crate) mod control_asks;
+
 #[path = "computer/storage.rs"]
 mod computer;
 
@@ -34,6 +37,9 @@ mod remote_consent;
 #[path = "device_link/serve_storage.rs"]
 mod session_server;
 pub(crate) use session_server::{Kept, Served};
+
+#[path = "device_link/desktop_sessions_storage.rs"]
+mod desktop_sessions;
 
 #[path = "cli_log/storage.rs"]
 mod cli_log;
@@ -64,6 +70,8 @@ mod linked_reports;
 pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
+#[path = "store/mcp_commands.rs"]
+mod mcp_commands;
 #[path = "store/pushed_branches.rs"]
 mod pushed_branches;
 #[path = "store/reach.rs"]
@@ -275,6 +283,14 @@ create table if not exists pushed_branches (
   branch text not null,
   at integer not null,
   primary key (thread_id, host, repository, branch)
+);
+-- The MCP prompts a live session last reported, per project and agent (`store/mcp_commands.rs`).
+create table if not exists mcp_commands (
+  project_id text not null,
+  agent text not null,
+  names text not null,
+  at integer not null,
+  primary key (project_id, agent)
 );
 create table if not exists events (
   thread_id text not null,
@@ -879,8 +895,11 @@ impl Store {
         code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
         db.execute_batch(device_link::SCHEMA).map_err(sql)?;
+        db.execute_batch(control_asks::SCHEMA).map_err(sql)?;
+        control_asks::migrate(&db, crate::now_ms())?;
         db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
         db.execute_batch(session_server::SCHEMA).map_err(sql)?;
+        db.execute_batch(desktop_sessions::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
@@ -947,6 +966,9 @@ impl Store {
             // kind: what an inbox row holds (`store::inbox::InboxKind`); detail: what its kind keeps beside the body.
             ("inbox", "kind", "text not null default 'message'"),
             ("inbox", "detail", "text"),
+            // rev: a pick or drop from before revisions, which any later one wins over (`project_links.rs`).
+            ("project_links", "rev", "integer not null default 0"),
+            ("project_link_drops", "rev", "integer not null default 0"),
         ] {
             let has: bool = db
                 .query_row(
@@ -1100,6 +1122,18 @@ impl Store {
     /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
     pub fn set_project_links(&self, gateway: &str, links: &[crate::project_links::ProjectLink]) -> Result<()> {
         crate::project_links::replace_automatic(&self.db, gateway, links)
+    }
+
+    /// Drop the person's pick of `gateway`'s project for local project `local`, at revision `rev` and time `at`, unless
+    /// the store has a newer pick (`project_links::drop_manual`). Answers whether it applied.
+    pub fn drop_manual_link(&self, gateway: &str, local: &str, rev: i64, at: i64) -> Result<bool> {
+        crate::project_links::drop_manual(&self.db, gateway, local, rev, at)
+    }
+
+    /// Save the person's pick `link` in `gateway`, unless the store has a newer pick or drop for its folder
+    /// (`project_links::put_manual`). Answers whether it applied.
+    pub fn put_manual_link(&self, gateway: &str, link: &crate::project_links::ProjectLink) -> Result<bool> {
+        crate::project_links::put_manual(&self.db, gateway, link)
     }
 
     pub fn project(&self, id: &str) -> Result<Option<Project>> {

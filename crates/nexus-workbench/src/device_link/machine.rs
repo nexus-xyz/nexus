@@ -28,8 +28,12 @@ pub(super) fn parse(identity: &Identity, value: &str) -> Option<Offer> {
 
 /// The desktop's computer that `identity`'s device may host the link under, from the CLI computer store at `store`.
 pub(super) fn kept(store: &Path, identity: &Identity) -> Option<Offer> {
-    let value = Store::open(store).ok()?.link_setting(MACHINE_KEY).ok().flatten()?;
-    parse(identity, &value)
+    kept_in(&Store::open(store).ok()?, identity)
+}
+
+/// [`kept`], from a store open already.
+pub(super) fn kept_in(store: &Store, identity: &Identity) -> Option<Offer> {
+    parse(identity, &store.link_setting(MACHINE_KEY).ok().flatten()?)
 }
 
 /// Keeps that `identity`'s device may host the link under `offer`'s computer.
@@ -38,6 +42,19 @@ pub(super) fn keep(store: &Path, identity: &Identity, offer: &Offer) {
     let Ok(json) = serde_json::to_string(offer) else { return };
     if let Ok(store) = Store::open(store) {
         let _ = store.set_link_setting(MACHINE_KEY, &super::serve::tagged(identity, &json));
+    }
+}
+
+/// The desktop's computer as a host that is not its runner device names it: not available or on for requests here.
+pub(super) fn info(offer: &Offer) -> crate::computer::Info {
+    crate::computer::Info {
+        available: false,
+        computer_id: offer.computer_id.clone(),
+        name: offer.name.clone(),
+        enabled: false,
+        scope: None,
+        runner_device_id: Some(offer.runner_device_id.clone()),
+        generation: offer.generation,
     }
 }
 

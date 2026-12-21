@@ -6,6 +6,7 @@
 //! commands read the same either way. Over the service, a method is the shared `wb_*` command, with the same arguments
 //! (`nexus_workbench::api::Api::call`).
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -28,7 +29,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
 /// A store read or write off the async threads, as `nexus_workbench::api` runs its own.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tokio::task::spawn_blocking(work)
+    nexus_task::spawn_blocking(work)
         .await
         .map_err(|error| error.to_string())?
 }
@@ -285,6 +286,21 @@ impl Engine {
                 Self::relay(remote, "wb_remote_control_answer", args).await
             }
             None => self.api.answer_remote_control(accept, signed_in_at).await,
+        }
+    }
+
+    /// The person's answer about a device that controls, or asks to control, this computer.
+    pub async fn answer_controller(
+        &self,
+        device_id: String,
+        answer: nexus_workbench::session_sync::control_ask::ControllerAnswer,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"deviceId": device_id, "answer": answer});
+                Self::relay(remote, "wb_controller_answer", args).await
+            }
+            None => self.api.answer_controller(device_id, answer).await,
         }
     }
 
@@ -978,7 +994,7 @@ impl Engine {
     pub fn clone_progress(&self, request_id: &str, runtime: &tokio::runtime::Handle) -> Option<(String, Option<u8>)> {
         if let Some(remote) = self.service.clone() {
             let (clones, id) = (self.clones.clone(), request_id.to_string());
-            runtime.spawn(async move {
+            runtime.spawn_boxed(async move {
                 let asked = remote
                     .call("wb_project_clone_progress", json!({ "requestId": id }))
                     .await;

@@ -112,7 +112,7 @@ pub(crate) async fn bind(inner: Weak<Inner>, timing: Timing) -> std::io::Result<
         connections: AtomicUsize::new(0),
         unauthenticated: AtomicUsize::new(0),
     });
-    let accept = tokio::spawn(accept(listener, shared)).abort_handle();
+    let accept = nexus_task::spawn(accept(listener, shared)).abort_handle();
     Ok(Server { port, accept })
 }
 
@@ -135,7 +135,7 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         let Some(connection) = Connection::open(&shared) else {
             continue;
         };
-        tokio::spawn(serve(stream, connection));
+        nexus_task::spawn(serve(stream, connection));
     }
 }
 
@@ -234,7 +234,7 @@ const UNAUTHORIZED: Refusal = (StatusCode::UNAUTHORIZED, "Unauthorized.");
 
 enum Caller {
     BuiltIn(String),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     LocalMemory(Arc<crate::local_acp::memory_tools::Access>),
 }
 
@@ -242,7 +242,7 @@ impl Caller {
     fn built_in(&self) -> Option<&str> {
         match self {
             Self::BuiltIn(id) => Some(id),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::LocalMemory(_) => None,
         }
     }
@@ -296,7 +296,7 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
     let grant = workbench
         .grant_for(agent_id, token)
         .map(|(id, grant)| (Caller::BuiltIn(id), grant));
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let grant = grant.or_else(|| {
         let access = workbench.local_memory_access(agent_id, token)?;
         let grant = access.grant().clone();
@@ -449,12 +449,12 @@ async fn answer(checked: Checked) -> Response<Body> {
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
             grant.tools_discovered.store(true, Ordering::Release);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let local_actions = if let Caller::LocalMemory(access) = &caller {
                 let access = access.clone();
                 let wb = workbench.clone();
                 let Some(actions) =
-                    tokio::task::spawn_blocking(move || access.while_current(&wb, || access.action_definitions()))
+                    nexus_task::spawn_blocking(move || access.while_current(&wb, || access.action_definitions()))
                         .await
                         .ok()
                         .flatten()
@@ -479,7 +479,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             {
                 listed.retain(|tool| tool["name"] != tools::READ_SESSION_RESULT);
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             listed.extend(local_actions);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
@@ -488,11 +488,11 @@ async fn answer(checked: Checked) -> Response<Body> {
             let arguments = params.get("arguments");
             let caller = match caller {
                 Caller::BuiltIn(caller) => caller,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Caller::LocalMemory(access) => {
                     let name = name.to_owned();
                     let arguments = arguments.cloned().unwrap_or_else(|| json!({}));
-                    let answer = tokio::task::spawn_blocking(move || {
+                    let answer = nexus_task::spawn_blocking(move || {
                         use crate::local_acp::memory_tools::ToolReply;
                         access.call(&workbench, &name, &arguments).map(|reply| match reply {
                             ToolReply::Answer(result) => rpc_result(&id, tools::result(result)),
@@ -551,6 +551,15 @@ async fn answer(checked: Checked) -> Response<Body> {
             }
             if grant.toolsets.bots
                 && let Some(result) = super::bots::call(&workbench, &caller, name, arguments).await
+            {
+                if !still_granted(&workbench, &caller, &grant) {
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+                }
+                return json_response(&rpc_result(&id, result));
+            }
+            if grant.toolsets.bot_memory
+                && let Some(result) =
+                    super::bot_memory::call_with(workbench.inner.host.bots_gateway(), name, arguments).await
             {
                 if !still_granted(&workbench, &caller, &grant) {
                     return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);

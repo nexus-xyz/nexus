@@ -18,6 +18,8 @@ use nexus_workbench::session_sync::control_loop::Performer;
 use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, LinkAccess, Policy};
 use support::*;
 
+mod away;
+
 struct Phone {
     identity: Identity,
     heads: Mutex<std::collections::HashMap<String, u64>>,
@@ -161,6 +163,12 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
     let thread = root(&s, new_root(&s.project, "Hello")).await;
     assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
     s.workbench.set_code_control(true).expect("enable");
+    s.workbench
+        .answer_controller(
+            "dev_phone",
+            nexus_workbench::session_sync::control_ask::ControllerAnswer::Allow,
+        )
+        .expect("the person allowed the phone here");
     let sync = sync_id(&backend);
 
     // This test is the link host: it holds the lock and serves the socket.
@@ -174,12 +182,12 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
         let _ = replied.send((peer, message));
         Box::pin(async {})
     });
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
     let agent = Arc::new(Agent::default());
-    let run = tokio::spawn({
+    let run = nexus_task::spawn({
         let (workbench, local, agent, dir, stop) = (
             s.workbench.clone(),
             thread.id.clone(),
@@ -318,11 +326,11 @@ async fn a_watch_backlog_larger_than_the_outbox_arrives_whole() {
             let _ = replied.send((peer, message)).await;
         })
     });
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
-    let run = tokio::spawn({
+    let run = nexus_task::spawn({
         let (workbench, local, dir, stop) = (s.workbench.clone(), thread.id.clone(), dir.clone(), stop.clone());
         async move {
             workbench
@@ -409,11 +417,11 @@ async fn a_run_moves_to_the_desktops_host_while_it_carries_the_runs_account() {
     let hub = Arc::new(Hub::default());
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, desktop, stop) = (hub.clone(), desktop.clone(), stop.clone());
         async move { hub.serve(&desktop, reply, stop).await }
     });
-    let run = tokio::spawn({
+    let run = nexus_task::spawn({
         let (workbench, local, cli, desktop, stop) = (
             s.workbench.clone(),
             thread.id.clone(),
@@ -497,7 +505,7 @@ async fn a_run_hosting_the_link_hands_it_over_and_attaches() {
     let dir = std::path::PathBuf::from("/tmp").join(format!("nxl-hand-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    let run = tokio::spawn({
+    let run = nexus_task::spawn({
         let (workbench, local, dir, stop) = (s.workbench.clone(), thread.id.clone(), dir.clone(), stop.clone());
         async move {
             workbench
@@ -542,7 +550,7 @@ async fn a_run_hosting_the_link_hands_it_over_and_attaches() {
     // The new host serves the socket; the run attaches to it as a run.
     let hub = Arc::new(Hub::default());
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
@@ -585,7 +593,7 @@ async fn a_stopped_run_ends_the_lease_it_published() {
             let dir = std::path::PathBuf::from("/tmp").join(format!("nxl-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let (stop_tx, stop) = tokio::sync::watch::channel(false);
-            let run = tokio::spawn({
+            let run = nexus_task::spawn({
                 let (workbench, dir) = (workbench.clone(), dir.clone());
                 async move {
                     workbench
@@ -668,7 +676,7 @@ async fn only_the_last_run_on_a_computer_ends_its_lease() {
     let start = |local: String| {
         let (workbench, dir) = (s.workbench.clone(), dir.clone());
         let (stop_tx, stop) = tokio::sync::watch::channel(false);
-        let run = tokio::spawn(async move {
+        let run = nexus_task::spawn(async move {
             workbench
                 .run_thread_link(
                     local,
@@ -739,7 +747,7 @@ impl FakeGateway {
         let url = format!("http://{}", listener.local_addr().expect("address"));
         let dials: Arc<Mutex<Vec<String>>> = Arc::default();
         let refused: Arc<Mutex<Vec<String>>> = Arc::default();
-        let task = tokio::spawn({
+        let task = nexus_task::spawn({
             let (dials, refused) = (dials.clone(), refused.clone());
             async move {
                 while let Ok((mut stream, _)) = listener.accept().await {
@@ -829,7 +837,7 @@ impl Desktop {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
         let _ = std::fs::remove_file(dir.join(nexus_link::local::SOCKET_FILE));
-        let serving = tokio::spawn({
+        let serving = nexus_task::spawn({
             let (hub, dir) = (hub.clone(), dir.to_path_buf());
             async move { hub.serve(&dir, reply, stopped).await }
         });
@@ -959,7 +967,7 @@ impl Machine {
             self.cli.clone(),
             self.desktop.clone(),
         );
-        let run = tokio::spawn(async move {
+        let run = nexus_task::spawn(async move {
             workbench
                 .run_thread_link(
                     local,
@@ -1196,6 +1204,109 @@ async fn a_run_and_the_desktop_never_both_host_the_desktops_computer() {
     }
     gateway.task.abort();
     m.end().await;
+}
+
+/// `nexus devices serve` with a run's vouch kept in its store: while the desktop app is away, the service hosts the
+/// desktop's computer, in the desktop's link folder, and not its own. When the desktop app starts, it gets the lock
+/// within 5 s, and the service hosts its own computer and dials the desktop's no more. When the desktop app quits, the
+/// service hosts the desktop's computer again, not sooner than 5 s.
+#[tokio::test]
+async fn devices_serve_hosts_the_desktops_computer_while_the_desktop_app_is_away() {
+    let gateway = FakeGateway::start().await;
+    let held = nexus_link::local::held;
+    // Short: a Unix socket's path is limited to about 100 bytes.
+    let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+    let (data, desktop) = (
+        std::path::PathBuf::from("/tmp").join(format!("nxl-s-{tag}")),
+        std::path::PathBuf::from("/tmp").join(format!("nxl-d-{tag}")),
+    );
+    std::fs::create_dir_all(&data).expect("folder");
+    let own = data.join(nexus_workbench::device_link::LINK_DIR);
+    let s = setup_with_workbench(
+        "dl-serve",
+        bounded(),
+        true,
+        |config| nexus_workbench::Config {
+            desktop_link: Some(desktop.clone()),
+            ..config
+        },
+        |_, host, config| {
+            let store = nexus_workbench::store::Store::open(&data.join("workbench.sqlite3")).expect("store");
+            nexus_workbench::Workbench::new(store, host, config).expect("workbench")
+        },
+    );
+    let backend = Arc::new(Phone {
+        identity: Identity {
+            scope: "gw|org".into(),
+            user: "person-a".into(),
+        },
+        heads: Mutex::default(),
+        leases: Mutex::default(),
+        link: Some(Linked {
+            access: LinkAccess {
+                gateway: gateway.url.clone(),
+                tenant_id: "org".into(),
+                person_id: "person-a".into(),
+                token: "token".into(),
+                client: "test".into(),
+            },
+            device: "dev_cli".into(),
+            key: DeviceKey::generate(),
+        }),
+    });
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    root(&s, new_root(&s.project, "Hello")).await;
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    s.workbench.set_code_control(true).expect("enable");
+    let json = serde_json::to_string(&desktop_computer()).expect("json");
+    rusqlite::Connection::open(data.join("workbench.sqlite3"))
+        .expect("store")
+        .execute(
+            "insert into link_settings(key,value) values('desktop_computer',?1)",
+            [format!("gw|org\nperson-a\n{json}")],
+        )
+        .expect("kept");
+    let api = crate::api::api_for(s.workbench.clone(), s.root.clone());
+    let serving = nexus_task::spawn(async move { api.run_device_link_until_shutdown().await });
+
+    until("the service hosts the desktop's computer", || {
+        held(&desktop) && gateway.dials_of("c_desk") > 0
+    })
+    .await;
+    assert!(!held(&own), "not its own computer");
+    assert_eq!(gateway.other_dials("c_desk"), 0, "the phone sees one computer");
+
+    // The desktop app starts: the service hands the lock over and hosts its own computer.
+    let app = Desktop::take(&desktop).await;
+    until("the service hosts its own computer", || {
+        held(&own) && gateway.other_dials("c_desk") > 0
+    })
+    .await;
+    let dialled = gateway.dials_of("c_desk");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(
+        gateway.dials_of("c_desk"),
+        dialled,
+        "no flapping while the desktop app runs"
+    );
+
+    // The desktop app quits: the service hosts its computer again.
+    let quit = std::time::Instant::now();
+    app.quit().await;
+    until_within(
+        "the service hosts the desktop's computer again",
+        Duration::from_secs(45),
+        || held(&desktop) && !held(&own),
+    )
+    .await;
+    assert!(quit.elapsed() >= Duration::from_secs(5), "waits at least 5 s");
+
+    s.workbench.shutdown().await;
+    let _ = serving.await;
+    gateway.task.abort();
+    let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::remove_dir_all(&desktop);
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// Another person's desktop app never draws the run or gets a vouch from it, and a computer kept for another person

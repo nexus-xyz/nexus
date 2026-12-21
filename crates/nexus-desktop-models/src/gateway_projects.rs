@@ -45,6 +45,15 @@ pub trait ProjectsGateway {
     /// A step of New project or Import (`project_create::step_call`), sent with `key` as its `Idempotency-Key`. The
     /// step keeps its key across tries, so the Gateway applies it once.
     fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest;
+    /// `write_keyed` with the caller's own `If-Match`: the version the person saw.
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> DetailedRequest;
 }
 
 /// The Gateway list and when it was read (ms since 1970).
@@ -67,6 +76,8 @@ pub struct ProjectStore {
     writes: HashMap<String, Task<()>>,
     /// The links last written to the workbench store, with the scope they were written for.
     sent: Option<(String, Vec<AutoLink>)>,
+    /// `sent` changed while nothing could write the store (no runner yet): the next chance writes it.
+    unwritten: bool,
     /// The next refresh.
     next: Option<Task<()>>,
     /// Each linked local project's folder, read once.
@@ -327,6 +338,14 @@ impl ProjectsMode {
     /// which keeps them; the sidebar places sessions by the same rule, so a store that cannot be written (the Nexus app
     /// holds it) changes nothing on screen. `folder` reads a linked local project's folder, once each. `picks` is the
     /// Gateway project the person put a local project in (Import), by the local project's id.
+    /// The links [`Self::link`] last returned, with their scope.
+    pub fn links(&self) -> Option<(&str, &[AutoLink])> {
+        self.store
+            .sent
+            .as_ref()
+            .map(|(scope, links)| (scope.as_str(), links.as_slice()))
+    }
+
     pub fn link(
         &mut self,
         local: &[CodeProject],
@@ -350,6 +369,21 @@ impl ProjectsMode {
             return None;
         }
         self.store.sent = Some((scope.clone(), links.clone()));
+        self.store.unwritten = false;
         Some((scope, links))
+    }
+
+    /// The links [`Self::link`] returned could not be written: no runner held the store yet. The next
+    /// [`Self::take_unwritten`] gives them again.
+    pub fn mark_unwritten(&mut self) {
+        self.store.unwritten = self.store.sent.is_some();
+    }
+
+    /// The last links returned, once, when they were never written ([`Self::mark_unwritten`]).
+    pub fn take_unwritten(&mut self) -> Option<(String, Vec<AutoLink>)> {
+        if !std::mem::take(&mut self.store.unwritten) {
+            return None;
+        }
+        self.store.sent.clone()
     }
 }

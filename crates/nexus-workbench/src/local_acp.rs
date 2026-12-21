@@ -1,4 +1,8 @@
 //! Identities and admission for local custom sessions.
+//!
+//! Custom history stays on this machine in `custom_threads` and `custom_events`.
+//! The local ACP owner supplies the installation, owner and scope for session access.
+//! See `crates/nexus-workbench/src/local_acp/README.md` for the storage design.
 
 use crate::acp_profile::{ApprovedProfile, LocalScope, ProfileId, Profiles};
 use crate::event::SessionAgent;
@@ -28,6 +32,11 @@ pub fn require_builtin_wire(agent: &str) -> crate::Result<()> {
     Ok(())
 }
 
+/// Custom thread IDs use canonical version 7 UUIDs.
+pub fn is_custom_thread_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version() == Some(uuid::Version::SortRand) && uuid.to_string() == id)
+}
+
 /// A validated session identity. The native conversation ID is separate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionIdentity {
@@ -40,6 +49,12 @@ pub enum SessionIdentity {
 pub struct Builtin(SessionAgent);
 
 impl SessionIdentity {
+    pub fn parse(value: &str) -> Option<Self> {
+        SessionAgent::parse(value)
+            .map(|agent| Self::Builtin(Builtin(agent)))
+            .or_else(|| ProfileId::parse(value).map(Self::Acp))
+    }
+
     pub fn new(agent: SessionAgent, profile: Option<ProfileId>) -> Result<Self, &'static str> {
         match (agent, profile) {
             (SessionAgent::Acp, Some(profile)) => Ok(Self::Acp(profile)),
@@ -87,10 +102,6 @@ impl Start<'_> {
     pub fn native_id(&self) -> Option<&str> {
         self.native_id.as_deref()
     }
-
-    pub fn check_protocol(&self) -> crate::Result<()> {
-        Err(UNAVAILABLE.into())
-    }
 }
 
 fn approved<'a>(
@@ -128,15 +139,20 @@ impl LaunchRequest {
 
 mod history;
 mod runtime;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use runtime::DispatchedApproval;
 pub(crate) use runtime::Processes;
-pub use runtime::{LocalEvent, LocalProcess, StartLocal};
 #[cfg(target_os = "linux")]
+pub use runtime::install_launch_setup;
+#[cfg(all(feature = "local-acp-test-support", any(target_os = "linux", target_os = "macos")))]
+#[doc(hidden)]
+pub use runtime::runtime_tests;
+pub use runtime::{LocalEvent, LocalProcess, StartLocal, launch_configured};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod memory_tools;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod spawn;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use history::AccessError;
 pub(crate) use history::Recovery;
 pub use history::{History, Run};

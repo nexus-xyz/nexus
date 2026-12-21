@@ -399,7 +399,7 @@ impl Workbench {
         }
         for subscriber in ready {
             let this = self.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.deliver_peer_result(&subscriber).await {
                     eprintln!("nexus-workbench: {subscriber}: {error}");
                 }
@@ -491,7 +491,7 @@ impl Workbench {
             Ok(subscribers) => {
                 for subscriber in subscribers {
                     let this = self.clone();
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         if let Err(error) = this.deliver_peer_result(&subscriber).await {
                             eprintln!("nexus-workbench: {subscriber}: {error}");
                         }
@@ -550,10 +550,18 @@ impl Workbench {
                 {
                     return refuse(OrchCode::BadInput, super::inbox::frame::handed_off(&next));
                 }
-                return refuse(OrchCode::BadInput, UNAVAILABLE);
+                if confined.is_some() {
+                    return refuse(OrchCode::BadInput, UNAVAILABLE);
+                }
+                // Archived with no successor: the dormant refusal below says how to bring it back.
             }
             if let Some(limit) = confined {
                 return refuse(OrchCode::ProjectUntrusted, limit);
+            }
+            // Said only once the caller may reach the session: archived or settled, it takes no message until the
+            // app action `session.restore` brings it back (`snooze.rs`).
+            if let Some(refusal) = crate::snooze::dormant_refusal(&target.summary) {
+                return refuse(OrchCode::Dormant, refusal);
             }
             return Ok(target);
         }

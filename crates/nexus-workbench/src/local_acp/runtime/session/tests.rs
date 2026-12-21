@@ -1,6 +1,11 @@
-mod memory;
-mod recovery;
-mod timing;
+pub mod descriptors;
+pub mod leftovers;
+pub mod memory;
+pub mod recovery;
+pub mod timing;
+
+// Each case builds its Tokio runtime when the test harness calls it.
+use tokio::main as runtime_test;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -23,6 +28,35 @@ use crate::{
 };
 
 const SCOPE: &str = "offline|personal";
+
+fn peer_path(load: bool) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/acp")
+        .join(if load { "load" } else { "fresh" })
+}
+
+fn alive(pid: u64) -> bool {
+    let pid = i32::try_from(pid).expect("a process ID fits in pid_t");
+    assert!(pid > 0, "the peer must report a positive process ID");
+    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) {
+        Ok(()) | Err(nix::errno::Errno::EPERM) => true,
+        Err(nix::errno::Errno::ESRCH) => false,
+        Err(error) => panic!("could not check process {pid}: {error}"),
+    }
+}
+
+impl Workbench {
+    async fn start_local_acp_fixture(
+        &self,
+        request: StartLocal<'_>,
+        profiles: &mut Profiles,
+        cwd: &Path,
+    ) -> Result<LocalProcess> {
+        // Pass the fixture policy for this launch only. Leave the Desktop policy untouched.
+        let setup: super::super::launch_setup::PreparedLaunch = (|| Ok(()), None);
+        super::launch(self, request, profiles, cwd, std::future::ready(Ok(setup))).await
+    }
+}
 
 struct FakeDesktop(
     Mutex<Option<LocalScope>>,
@@ -70,12 +104,6 @@ impl Host for FakeDesktop {
         self.with_owner_after(&self.2, publish)
     }
 
-    fn protect_local_acp(&self, spec: &process::Spawn) -> Result<process::Spawn> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp");
-        assert!(spec.program.starts_with(dir), "execute only the offline fixture");
-        Ok(spec.clone())
-    }
-
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
         panic!("custom session reached built-in launch")
     }
@@ -111,7 +139,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = tempfile::tempdir().expect("peer working folder");
+        let dir = crate::acp_profile::test_registry_directory().expect("peer working folder");
         let owner = LocalScope {
             user: Uuid::new_v4(),
             installation: Uuid::new_v4(),
@@ -171,13 +199,15 @@ impl Fixture {
     }
 
     fn approve_profile(&self, load: bool, tools: Option<&[&str]>) {
-        let command = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/acp")
-            .join(if load { "load" } else { "fresh" });
+        let args: &[_] = if load { &["--stdio"] } else { &[] };
+        self.approve_command(&peer_path(load), args, tools);
+    }
+
+    fn approve_command(&self, command: &Path, args: &[&str], tools: Option<&[&str]>) {
         let mut declaration = json!({
                 "version": 1, "protocol": "acp", "name": "Offline peer",
                 "command": command, "env": self.values.keys().collect::<Vec<_>>(),
-                "args": if load { vec!["--stdio"] } else { Vec::new() },
+                "args": args,
         });
         if let Some(groups) = tools {
             declaration["nexusTools"] = json!({"enabled": true, "groups": groups});
@@ -197,25 +227,25 @@ impl Fixture {
             .expect("approve fixture profile");
     }
 
-    fn fresh(&self, wb: &Workbench) -> LocalProcess {
-        self.try_fresh(wb).expect("launch fixture peer")
+    async fn fresh(&self, wb: &Workbench) -> LocalProcess {
+        self.try_fresh(wb).await.expect("launch fixture peer")
     }
 
-    fn try_fresh(&self, wb: &Workbench) -> Result<LocalProcess> {
-        self.try_fresh_in(wb, "fixture")
+    async fn try_fresh(&self, wb: &Workbench) -> Result<LocalProcess> {
+        self.try_fresh_in(wb, "fixture").await
     }
 
-    fn try_fresh_in(&self, wb: &Workbench, project_id: &str) -> Result<LocalProcess> {
-        self.try_fresh_at(wb, project_id, self.dir.path())
+    async fn try_fresh_in(&self, wb: &Workbench, project_id: &str) -> Result<LocalProcess> {
+        self.try_fresh_at(wb, project_id, self.dir.path()).await
     }
 
-    fn try_fresh_at(&self, wb: &Workbench, project_id: &str, cwd: &Path) -> Result<LocalProcess> {
+    async fn try_fresh_at(&self, wb: &Workbench, project_id: &str, cwd: &Path) -> Result<LocalProcess> {
         let mut profiles = self.registry();
         let selection = wb
             .custom_acp_history()
             .select(SessionIdentity::Acp(self.id), &mut profiles)
             .expect("select fixture approval");
-        wb.start_local_acp(
+        wb.start_local_acp_fixture(
             StartLocal::Fresh {
                 selection,
                 project_id,
@@ -224,6 +254,7 @@ impl Fixture {
             &mut profiles,
             cwd,
         )
+        .await
     }
 
     fn pause_owner_check(&self, skip: usize) -> (tokio::sync::oneshot::Receiver<()>, std_mpsc::Sender<()>) {
@@ -311,13 +342,13 @@ async fn turn(process: &mut LocalProcess, status: TurnStatus) {
     .await;
 }
 
-#[tokio::test]
-async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     let fixture = Fixture::new();
     fixture.approve(true);
     let id = {
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         for script in ["missing", "partial", "complete"] {
             process.prompt(script.into()).expect("queue usage fixture prompt");
@@ -380,11 +411,12 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     assert_eq!(unpriced, 3);
     assert_eq!(texts, ["First second"; 3]);
     let mut resumed = wb
-        .start_local_acp(
+        .start_local_acp_fixture(
             StartLocal::Resume { id: &id },
             &mut fixture.registry(),
             fixture.dir.path(),
         )
+        .await
         .expect("launch the saved native conversation");
     ready(&mut resumed).await;
     assert_eq!(
@@ -397,10 +429,11 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     assert!(trace.iter().any(|record| record["method"] == "session/load"));
     for record in trace.iter().filter_map(|record| record["env"].as_object()) {
         assert_eq!(record["ACP_SAMPLE"], true);
+        assert_eq!(record["NEXUS_SESSION_ID"], true);
         assert!(
             record
                 .iter()
-                .filter(|(name, _)| *name != "ACP_SAMPLE")
+                .filter(|(name, _)| !matches!(name.as_str(), "ACP_SAMPLE" | "NEXUS_SESSION_ID"))
                 .all(|(_, value)| value == false)
         );
     }
@@ -410,11 +443,12 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
         .revoke(fixture.id, fixture.owner)
         .expect("revoke the saved approval");
     assert!(
-        wb.start_local_acp(
+        wb.start_local_acp_fixture(
             StartLocal::Resume { id: &id },
             &mut fixture.registry(),
             fixture.dir.path()
         )
+        .await
         .is_err()
     );
     assert_eq!(
@@ -423,12 +457,12 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     );
 }
 
-#[tokio::test]
-async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     assert!(process.decide("acp-approval-2".into(), true).is_err());
     process.prompt("missing".into()).expect("queue the first prompt");
@@ -479,11 +513,12 @@ async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
         ["reject"]
     );
     let mut resumed = wb
-        .start_local_acp(
+        .start_local_acp_fixture(
             StartLocal::Resume { id: process.id() },
             &mut fixture.registry(),
             fixture.dir.path(),
         )
+        .await
         .expect("negotiate resume with the fresh-only peer");
     assert!(resumed.wait().await.is_err());
     assert!(!fixture.trace().iter().any(|row| row["method"] == "session/load"));
@@ -502,12 +537,12 @@ async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
     ));
 }
 
-#[tokio::test]
-async fn runtime_drains_a_stuck_turn_and_its_descendant() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_a_stuck_turn_and_its_descendant() {
     let fixture = Fixture::new();
     fixture.approve(true);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("descendant".into())
@@ -526,7 +561,7 @@ async fn runtime_drains_a_stuck_turn_and_its_descendant() {
             .is_err()
     );
     timeout(Duration::from_secs(8), async {
-        while Path::new(&format!("/proc/{pid}")).exists() {
+        while alive(pid) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
@@ -544,8 +579,8 @@ async fn runtime_drains_a_stuck_turn_and_its_descendant() {
     );
 }
 
-#[tokio::test]
-async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
     let mut fixture = Fixture::new();
     fixture.values.insert(
         "ACP_OPEN_GATE".into(),
@@ -559,7 +594,7 @@ async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
     );
     fixture.approve(true);
     let wb = fixture.workbench();
-    let first = fixture.fresh(&wb);
+    let first = fixture.fresh(&wb).await;
     timeout(Duration::from_secs(5), async {
         while !fixture.trace().iter().any(|row| row["method"] == "initialize") {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -588,10 +623,11 @@ async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
         CustomThreadStatus::Known(ThreadStatus::Interrupted)
     );
     assert!(
-        wb.start_local_acp(StartLocal::Resume { id }, &mut fixture.registry(), fixture.dir.path())
+        wb.start_local_acp_fixture(StartLocal::Resume { id }, &mut fixture.registry(), fixture.dir.path())
+            .await
             .is_err()
     );
-    let mut next = fixture.fresh(&wb);
+    let mut next = fixture.fresh(&wb).await;
     ready(&mut next).await;
     assert_ne!(next.id(), id);
     next.prompt("parallel-approval".into())
@@ -611,11 +647,12 @@ async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
     let wb = fixture.workbench();
     assert_interrupted(&wb, next.id(), &["First second"], &requests, None);
     let mut next_claim = wb
-        .start_local_acp(
+        .start_local_acp_fixture(
             StartLocal::Resume { id: next.id() },
             &mut fixture.registry(),
             fixture.dir.path(),
         )
+        .await
         .expect("claim the original native ID after draining");
     ready(&mut next_claim).await;
     next_claim.stop().await.expect("end the new claim");
@@ -669,13 +706,13 @@ fn assert_interrupted(wb: &Workbench, id: &str, expected_texts: &[&str], request
     assert_eq!(thread.status, CustomThreadStatus::Known(ThreadStatus::Interrupted));
 }
 
-#[tokio::test]
-async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
     for script in ["ignore-cancel", "exit", "oversized"] {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt(script.into()).expect("queue partial-output script");
         event(
@@ -707,12 +744,12 @@ async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
     }
 }
 
-#[tokio::test]
-async fn runtime_prompt_admission_reports_saturation_without_losing_queued_turns() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_prompt_admission_reports_saturation_without_losing_queued_turns() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process.prompt("first".into()).expect("admit first prompt");
     let first = ask(&mut process).await;
@@ -752,13 +789,13 @@ async fn runtime_prompt_admission_reports_saturation_without_losing_queued_turns
     assert_eq!(actual, expected);
 }
 
-#[tokio::test]
-async fn runtime_reports_startup_exit_without_child_stderr() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_reports_startup_exit_without_child_stderr() {
     let mut fixture = Fixture::new();
     fixture.values.insert("ACP_REFUSE_OPEN".into(), "1".into());
     fixture.approve(false);
     let wb = fixture.workbench();
-    let process = fixture.fresh(&wb);
+    let process = fixture.fresh(&wb).await;
     let error = timeout(Duration::from_secs(5), process.wait())
         .await
         .expect("failed startup exits promptly")
@@ -777,13 +814,13 @@ async fn runtime_reports_startup_exit_without_child_stderr() {
     );
 }
 
-#[tokio::test]
-async fn runtime_reopens_expired_approvals_after_signout_or_shutdown() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_reopens_expired_approvals_after_signout_or_shutdown() {
     for signout in [true, false] {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process
             .prompt("parallel-approval".into())
@@ -806,12 +843,12 @@ async fn runtime_reopens_expired_approvals_after_signout_or_shutdown() {
     }
 }
 
-#[tokio::test]
-async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process.prompt("close-output".into()).expect("queue the stdout closure");
     let request = ask(&mut process).await;
@@ -827,11 +864,10 @@ async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
     })
     .await
     .expect("peer closes stdout while alive");
-    let peer = PathBuf::from(format!("/proc/{pid}"));
     timeout(Duration::from_secs(1), process.control.decisions.closed())
         .await
         .expect("close decision admission on EOF");
-    assert!(peer.exists(), "admission closed before process termination");
+    assert!(alive(pid), "admission closed before process termination");
     assert!(process.decide(request.clone(), true).is_err());
     assert!(process.prompt("must not run".into()).is_err());
 
@@ -840,7 +876,7 @@ async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
         .expect("bounded cleanup after EOF")
         .expect_err("stdout closed while the agent remained alive");
     assert!(error.contains("closed its output"), "{error}");
-    assert!(!peer.exists());
+    assert!(!alive(pid));
     let trace = fixture.trace();
     assert!(
         !trace
@@ -860,12 +896,12 @@ async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
     );
 }
 
-#[tokio::test]
-async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("late-approval".into())
@@ -899,12 +935,12 @@ async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
     );
 }
 
-#[tokio::test]
-async fn runtime_keeps_genuine_store_failures_visible() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_keeps_genuine_store_failures_visible() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     rusqlite::Connection::open(fixture.store_path())
         .expect("open the fixture database")
@@ -926,13 +962,13 @@ async fn runtime_keeps_genuine_store_failures_visible() {
     assert_interrupted(&reopened, process.id(), &["First second"], &[], Some(&error));
 }
 
-#[tokio::test]
-async fn runtime_keeps_final_unterminated_text_without_accepting_final_approvals() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_keeps_final_unterminated_text_without_accepting_final_approvals() {
     for (prompt, expected) in [("final-text", "First last"), ("final-approval", "First second")] {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt(prompt.into()).expect("queue the final frame script");
 
@@ -959,13 +995,13 @@ async fn runtime_keeps_final_unterminated_text_without_accepting_final_approvals
     }
 }
 
-#[tokio::test]
-async fn runtime_processes_prompts_and_decisions_while_peer_floods_output() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_processes_prompts_and_decisions_while_peer_floods_output() {
     let mut fixture = Fixture::new();
     fixture.values.insert("ACP_FLOOD_OUTPUT".into(), "1".into());
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     timeout(Duration::from_secs(5), async {
         while !fixture.trace().iter().any(|row| row["flood_started"] == true) {
@@ -985,13 +1021,13 @@ async fn runtime_processes_prompts_and_decisions_while_peer_floods_output() {
     assert!(fixture.trace().iter().any(|row| row["decision"] == "allow"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_revokes_an_admitted_allow_before_the_reply_is_complete() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_revokes_an_admitted_allow_before_the_reply_is_complete() {
     for (withdraw, owner_checks) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt("missing".into()).expect("start the permission turn");
         let request = ask(&mut process).await;
@@ -1035,12 +1071,12 @@ async fn runtime_revokes_an_admitted_allow_before_the_reply_is_complete() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_preserves_a_dispatched_allow_after_owner_withdrawal() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_preserves_a_dispatched_allow_after_owner_withdrawal() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process.prompt("missing".into()).expect("start the permission turn");
     let request = ask(&mut process).await;
@@ -1104,28 +1140,41 @@ fn saved_approval_outcomes(wb: &Workbench, id: &str, request: &str) -> Vec<Decis
         .collect()
 }
 
-#[tokio::test]
-async fn runtime_drains_text_after_observed_exit_without_answering_buffered_permissions() {
+#[cfg(target_os = "linux")]
+fn peer_is_zombie(pid: u64) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .expect("inspect the unreaped offline peer")
+        .rsplit_once(") ")
+        .is_some_and(|(_, state)| state.starts_with("Z "))
+}
+
+#[cfg(target_os = "macos")]
+fn peer_is_zombie(pid: u64) -> bool {
+    let state = process::command("/bin/ps")
+        .args(["-o", "state=", "-p", &pid.to_string()])
+        .output()
+        .expect("inspect the unreaped offline peer");
+    assert!(state.status.success(), "{state:?}");
+    state.stdout.trim_ascii_start().starts_with(b"Z")
+}
+
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_text_after_observed_exit_without_answering_buffered_permissions() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process.prompt("exit-drain".into()).expect("start the exit drain turn");
     let request = ask(&mut process).await;
     let pid = fixture.trace()[0]["pid"].as_u64().expect("trace the peer pid");
-    let stat = PathBuf::from(format!("/proc/{pid}/stat"));
     std::fs::write(fixture.dir.path().join("release-output"), "").expect("release exit frames");
 
     // On this current-thread runtime, the actor cannot read another line or reap the peer
     // until the test yields. Wait for the peer to become a zombie with its output buffered.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let status = std::fs::read_to_string(&stat).expect("inspect the unreaped offline peer");
-        if status
-            .rsplit_once(") ")
-            .is_some_and(|(_, after)| after.starts_with("Z "))
-        {
+        if peer_is_zombie(pid) {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "peer did not exit");
@@ -1160,12 +1209,12 @@ async fn runtime_drains_text_after_observed_exit_without_answering_buffered_perm
     );
 }
 
-#[tokio::test]
-async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("broken-input".into())
@@ -1177,10 +1226,7 @@ async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit
     timeout(Duration::from_secs(1), process.control.decisions.closed())
         .await
         .expect("broken pipe closes admission before the peer exits");
-    assert!(
-        PathBuf::from(format!("/proc/{pid}")).exists(),
-        "the peer is still alive"
-    );
+    assert!(alive(pid), "the peer is still alive");
     assert!(process.decide(request.clone(), true).is_err());
     std::fs::write(fixture.dir.path().join("release-exit"), "").expect("release the peer exit");
     let error = timeout(Duration::from_secs(5), process.wait())
@@ -1200,13 +1246,13 @@ async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_recovers_a_delivered_decision_only_when_shutdown_can_commit() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_recovers_a_delivered_decision_only_when_shutdown_can_commit() {
     for (recoverable, withdraw) in [(true, false), (true, true), (false, false)] {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt("missing".into()).expect("start the permission turn");
         let request = ask(&mut process).await;
@@ -1298,17 +1344,17 @@ async fn runtime_recovers_a_delivered_decision_only_when_shutdown_can_commit() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_withholds_committed_readiness_and_text_after_withdrawal() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_withholds_committed_readiness_and_text_after_withdrawal() {
     for startup in [true, false] {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
         let (mut process, entered, release) = if startup {
             let (entered, release) = fixture.pause_publication(0);
-            (fixture.fresh(&wb), entered, release)
+            (fixture.fresh(&wb).await, entered, release)
         } else {
-            let mut process = fixture.fresh(&wb);
+            let mut process = fixture.fresh(&wb).await;
             ready(&mut process).await;
             process
                 .prompt("late-approval".into())
@@ -1355,12 +1401,12 @@ async fn runtime_withholds_committed_readiness_and_text_after_withdrawal() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runtime_withholds_late_deltas_after_withdrawal_but_preserves_text() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_withholds_late_deltas_after_withdrawal_but_preserves_text() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("late-approval".into())
@@ -1390,13 +1436,13 @@ async fn runtime_withholds_late_deltas_after_withdrawal_but_preserves_text() {
     assert_interrupted(&reopened, process.id(), &["First second", " late"], &[request], None);
 }
 
-#[tokio::test]
-async fn runtime_drains_final_text_when_allow_or_deny_hits_broken_pipe() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_final_text_when_allow_or_deny_hits_broken_pipe() {
     for allow in [true, false] {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process
             .prompt("broken-decision".into())
@@ -1440,8 +1486,8 @@ async fn runtime_drains_final_text_when_allow_or_deny_hits_broken_pipe() {
     }
 }
 
-#[tokio::test]
-async fn runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_broken_pipe() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_broken_pipe() {
     let cases: [(&str, &[&str]); 2] = [
         (
             "result-before-broken-cancel",
@@ -1463,7 +1509,7 @@ async fn runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_b
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process
             .prompt(script.into())
@@ -1520,8 +1566,8 @@ async fn runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_b
     }
 }
 
-#[tokio::test]
-async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
     const RENAMED: &str = "offline|renamed";
     const ORG: &str = "stable-organization";
     let fixture = Fixture::new();
@@ -1535,7 +1581,7 @@ async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
         .resolve(fixture.id, fixture.owner)
         .expect("approved profile")
         .revision();
-    let mut peer = fixture.fresh(&wb);
+    let mut peer = fixture.fresh(&wb).await;
     ready(&mut peer).await;
     peer.prompt("parallel-approval".into())
         .expect("queue a turn with partial text");
@@ -1620,9 +1666,89 @@ async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
         revision
     );
     let mut resumed = wb
-        .start_local_acp(StartLocal::Resume { id: &id }, &mut renamed, fixture.dir.path())
+        .start_local_acp_fixture(StartLocal::Resume { id: &id }, &mut renamed, fixture.dir.path())
+        .await
         .expect("resume the original conversation under the new handle");
     ready(&mut resumed).await;
     resumed.stop().await.expect("finish the resumed process");
     assert!(fixture.trace().iter().any(|record| record["method"] == "session/load"));
+}
+
+// Register each case here so Workbench and the Desktop runner select the same tests.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! local_acp_runtime_tests {
+    ($cases:ident) => {
+        $crate::local_acp_runtime_tests!(@register $cases;
+            runtime_streams_unpriced_turns_and_resumes_after_restart,
+            runtime_cancels_pending_approval_then_runs_the_queued_turn,
+            runtime_drains_a_stuck_turn_and_its_descendant,
+            runtime_account_switch_during_startup_drains_before_the_next_claim,
+            runtime_reopens_partial_text_after_stop_exit_or_oversized_input,
+            runtime_prompt_admission_reports_saturation_without_losing_queued_turns,
+            runtime_reports_startup_exit_without_child_stderr,
+            runtime_reopens_expired_approvals_after_signout_or_shutdown,
+            runtime_rejects_approval_when_stdout_closes_before_the_peer_exits,
+            runtime_stops_when_late_output_meets_a_withdrawn_owner,
+            runtime_keeps_genuine_store_failures_visible,
+            runtime_keeps_final_unterminated_text_without_accepting_final_approvals,
+            runtime_processes_prompts_and_decisions_while_peer_floods_output,
+            runtime_revokes_an_admitted_allow_before_the_reply_is_complete,
+            runtime_preserves_a_dispatched_allow_after_owner_withdrawal,
+            runtime_drains_text_after_observed_exit_without_answering_buffered_permissions,
+            runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit,
+            runtime_recovers_a_delivered_decision_only_when_shutdown_can_commit,
+            runtime_withholds_committed_readiness_and_text_after_withdrawal,
+            runtime_withholds_late_deltas_after_withdrawal_but_preserves_text,
+            runtime_drains_final_text_when_allow_or_deny_hits_broken_pipe,
+            runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_broken_pipe,
+            runtime_drains_the_original_claim_before_moving_a_verified_scope,
+            custom_peer_inherits_only_standard_descriptors in descriptors,
+            runtime_ends_a_marked_descendant_in_a_separate_session in leftovers,
+            runtime_force_stop_ends_detached_descendants_before_the_actor_can_clean_up in leftovers,
+            runtime_reaps_detached_descendants_that_hold_stdout_open_on_peer_exit in leftovers,
+            action_discovery_lists_only_the_current_session_read in memory::current_session,
+            each_authenticated_peer_reads_its_own_session in memory::current_session,
+            the_old_bearer_cannot_read_after_its_history_claim_is_replaced in memory::current_session,
+            unrelated_queries_do_not_list_a_local_action in memory::current_session,
+            null_query_lists_the_available_local_action in memory::current_session,
+            non_text_query_returns_the_shared_input_error in memory::current_session,
+            the_memory_grant_refuses_another_app_action in memory::current_session,
+            current_session_refuses_a_caller_supplied_target in memory::current_session,
+            approved_memory_can_save_a_note in memory,
+            enabled_tools_require_the_memory_group in memory,
+            a_second_tool_group_refuses_the_entire_launch in memory,
+            withdrawn_memory_approval_refuses_a_selected_launch in memory,
+            dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced in memory,
+            parallel_memory_requests_succeed_during_a_registry_write_transaction in memory,
+            a_memory_token_cannot_start_a_subsession in memory,
+            a_stopped_peer_loses_its_memory_token in memory,
+            enabling_memory_after_launch_does_not_grant_store_access in memory,
+            with_local_memory_off_the_tools_reach_only_the_project in memory,
+            a_project_cannot_supply_the_memory_policy_for_another_checkout in memory,
+            a_review_worktree_saves_memory_to_its_repository in memory,
+            restart_recovers_the_original_claim_only_after_the_previous_owner_exits in recovery,
+            restart_completes_a_pending_move_before_renaming_to_the_current_handle in recovery,
+            rename_releases_the_reaped_claim_after_failed_exit_storage in recovery,
+            queued_allow_yields_to_the_buffered_tool_withdrawal in timing,
+            cancellation_replies_share_one_write_budget in timing,
+            force_stop_kills_the_running_peer_and_its_descendant in timing,
+            force_stop_kills_a_peer_that_registers_after_the_deadline in timing,
+        );
+    };
+    (@register $cases:ident; $($test:ident $(in $first:ident $(:: $rest:ident)*)?),* $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                $cases::$($first:: $($rest::)*)?$test();
+            }
+        )*
+    };
+}
+
+#[cfg(test)]
+mod registered {
+    use super as cases;
+
+    local_acp_runtime_tests!(cases);
 }

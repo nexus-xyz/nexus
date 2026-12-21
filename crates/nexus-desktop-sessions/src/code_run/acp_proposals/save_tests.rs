@@ -20,7 +20,13 @@ struct Registry {
 
 impl Registry {
     fn new(run: Arc<Run>) -> Self {
-        let folder = tempfile::tempdir().unwrap();
+        let temp = std::env::temp_dir()
+            .canonicalize()
+            .expect("resolve the test temp directory");
+        let folder = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(temp)
+            .unwrap();
         let executable = folder.path().join("fixture");
         fs::write(&executable, "fixture contents, never executed").unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();

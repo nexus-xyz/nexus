@@ -18,6 +18,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_task::SpawnBoxed;
 use nexus_workbench::driver::label;
 #[cfg(test)]
 use nexus_workbench::event::Via;
@@ -448,12 +449,13 @@ impl Workspace {
         if cloud {
             self.read_cloud_claude(cx);
         }
+        let local = host.is_none();
         let reading = cx.spawn(async move |this, cx| {
             let plans = match host {
                 Some(host) => {
                     let read = crate::machines::get().call(&host, "wb_plans", serde_json::json!({}));
                     crate::code_run::runtime()
-                        .spawn(async move {
+                        .spawn_boxed(async move {
                             match tokio::time::timeout(std::time::Duration::from_secs(25), read).await {
                                 Ok(Ok(Ok(value))) => serde_json::from_value(value).map_err(|error| error.to_string()),
                                 Ok(Ok(Err(error))) => Err(error),
@@ -488,6 +490,11 @@ impl Workspace {
                         .map(|()| last.map(|read| read.over(&[])).unwrap_or_default())
                 }
             };
+            // Bots run on this computer's logins: the claims pick one from this read (`bot_pay::plan_logins`).
+            if local && let (Ok(plans), Some(cloud)) = (&plans, crate::cloud::get()) {
+                let switching = crate::pages::subscriptions::switching(SessionAgent::Claude);
+                cloud.set_plan_logins(super::bot_pay::plan_logins(plans, switching, crate::code::now_ms()));
+            }
             let _ = this.update(cx, |this, cx| {
                 this.plan_probe.finish(plans);
                 this.refresh_auto_route(cx);
@@ -503,7 +510,7 @@ impl Workspace {
             self.plan_probe.set_cloud_claude(false);
             return;
         };
-        let account = crate::code_run::runtime().spawn(async move { cloud.account().await });
+        let account = crate::code_run::runtime().spawn_boxed(async move { cloud.account().await });
         cx.spawn(async move |this, cx| {
             let saved = account.await.is_ok_and(|account| account.claude.connected);
             let _ = this.update(cx, |this, cx| {
