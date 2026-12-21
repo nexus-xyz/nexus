@@ -28,6 +28,7 @@ pub mod spend;
 pub(crate) mod start_account;
 pub(crate) mod steer;
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::sync::MutexGuard;
 
@@ -288,6 +289,9 @@ pub enum OrchCode {
     OrgMismatch,
     /// The host has no list prices at all, so the tree's spend can't be counted.
     UnpricedModel,
+    /// The session is archived or settled: it takes no message until the app action `session.restore` brings it
+    /// back (`snooze.rs`).
+    Dormant,
     UnknownModel,
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
     /// the agent off for subsessions ([`SubsessionAgents`]).
@@ -620,7 +624,7 @@ impl Workbench {
             self.emit_tree(&root);
             if unpaused && let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 let this = self.clone();
-                runtime.spawn_blocking(move || this.offer_tree(&root));
+                runtime.spawn_blocking_boxed(move || this.offer_tree(&root));
             }
         }
     }
@@ -760,7 +764,7 @@ impl Workbench {
             return Ok(None);
         };
         let worktree = parent.worktree.as_ref().map(|worktree| worktree.path.clone());
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let project = std::path::Path::new(&project.path);
             if let Some(worktree) = worktree {
                 let repo = crate::worktree_repo(project, std::path::Path::new(&worktree));
@@ -889,7 +893,7 @@ impl Workbench {
         }
         let this = self.clone();
         let id = record.summary.id;
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             this.set_up_child(id, native_id, checkout, prompt, from, setup_authority)
                 .await
         });
@@ -1153,6 +1157,7 @@ impl Workbench {
                 pinned: false,
                 worktree: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -1287,7 +1292,7 @@ impl Workbench {
                         std::path::Path::new(&project.path),
                         std::path::Path::new(&worktree.path),
                     );
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let _ = nexus_task::spawn_blocking(move || {
                         git::discard_worktree(&repo, std::path::Path::new(&worktree.path), &worktree.branch)
                     })
                     .await;
