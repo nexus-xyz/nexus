@@ -362,7 +362,7 @@ fn custom_model_chip_uses_profile_name_or_falls_back() {
     use nexus_workbench::event::SessionAgent::Acp;
 
     let mut row = session("custom");
-    let chip = |row| crate::workspace::code_dock::code_model_chip_label(row, None, &[]);
+    let chip = |row: &crate::code::CodeSession| crate::workspace::code_dock::code_model_chip_label(row, None, &[]);
     assert_eq!(chip(&row), nexus_workbench::driver::label(row.agent));
     row.agent = Acp;
     assert_eq!(chip(&row), crate::code::CUSTOM_AGENT_LABEL);
