@@ -15,8 +15,6 @@ const ALLOWED: &[&str] = &[
     "nexus-credentials",
     // Parses local setup files and MCP proposals. MIT, with no Nexus dependencies.
     "nexus-importers",
-    // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
-    "nexus-link",
     "nexus-local-agents",
     // Finds the processes an agent run left behind by the mark in their environment: client code, MIT, only libc.
     "nexus-process-tree",
