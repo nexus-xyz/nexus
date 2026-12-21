@@ -3144,6 +3144,16 @@ impl Workbench {
         accounts::dir(&self.accounts_root()?, agent, account)
     }
 
+    /// The profile New Session would choose from the current rotation readings.
+    fn active_choice_profile(&self, agent: SessionAgent) -> Option<PathBuf> {
+        let preferred = self.rotation_of(agent)?.active.clone();
+        let gone = preferred
+            .as_deref()
+            .is_some_and(|id| self.account_dir(agent, id).is_err());
+        let account = self.rotation_of(agent)?.choose(&preferred, gone)?;
+        self.account_dir(agent, &account).ok()
+    }
+
     /// The Claude account a new session on the person's plan would start on ([`rotate`]); None: Claude Code's own
     /// login.
     pub fn active_account(&self) -> Option<String> {
@@ -6241,14 +6251,7 @@ impl Workbench {
         let review = self
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
-        let trust = self.claude_trust_launch(
-            record.summary.agent,
-            &project,
-            &cwd,
-            review,
-            &events,
-            &record.summary.id,
-        );
+        let trust = self.claude_trust_launch(record.summary.agent, &project, &cwd, review, &events);
         // Shared memory follows the project's Memory choice, and a review keeps to its repository.
         let memory_sharing = self.memory_sharing_launch(&project, review);
         // The project's synced memory as it stands now (project_memory_launch.rs). A review keeps to its repository.
@@ -6818,7 +6821,7 @@ impl Workbench {
         } else if local_run.is_some() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
-            computer::settings::check_spawn_payer(
+            computer::check_spawn_payer(
                 required_payer,
                 agent,
                 record.summary.via,

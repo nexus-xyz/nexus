@@ -92,7 +92,7 @@ impl Workbench {
             let Resend { say, seq, turn } = resend;
             let idle_result = turn.kind == crate::StartKind::IdleResult;
             let started = match this.record(&thread_id) {
-                Ok(record) => this.start(record, say, seq, turn, retry_unread, None).await,
+                Ok(record) => this.start(record, say, seq, turn, retry_unread).await,
                 Err(error) => Err(error),
             };
             if idle_result && !matches!(started, Ok(true)) {

@@ -1580,7 +1580,7 @@ impl Workbench {
         if let Some(mut batch) = self.reserve_result_turn(&parent, ready)? {
             let say = batch.log()?;
             let turn = StartTurn::IDLE_RESULT.with_setup(batch.setup_authority.take());
-            batch.begun = self.start(parent, say, batch.row, turn, 0, None).await?;
+            batch.begun = self.start(parent, say, batch.row, turn, 0).await?;
         }
         Ok(())
     }

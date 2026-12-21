@@ -276,7 +276,7 @@ async fn a_linked_message_waits_for_a_retiring_run_and_attempts_a_fresh_launch()
     let retiring = workbench.clone();
     let finished = nexus_task::spawn(async move { retiring.finish("t", &live, (0, None), Instant::now()).await });
     let started = workbench
-        .start(record, user_input("linked message"), 1, StartTurn::LINKED, 0, None)
+        .start(record, user_input("linked message"), 1, StartTurn::LINKED, 0)
         .await
         .expect("wait for the reaped run");
     finished.await.expect("cleanup");
