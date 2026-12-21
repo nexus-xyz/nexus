@@ -300,6 +300,8 @@ impl UsagePage {
                 });
             }
         }
+        // "Active people": the Coding agents tab's sessions read.
+        self.load_sessions(cx);
         self.load_money(cx);
     }
 

@@ -11,12 +11,20 @@ use crate::{code, pages::ui, palette::Palette};
 
 const REVIEWS_SHOWN: usize = 6;
 
-/// Cached status and review previews, followed by the session's other pull requests.
+/// The session's own pull request, split for the card's zones (`session_peek_frame::Zones`).
+pub(super) struct Pull {
+    /// Cached status and review previews, followed by the session's other pull requests. It scrolls.
+    pub(super) body: AnyElement,
+    /// The read time, then the card's one action. It stays pinned under the body.
+    pub(super) foot: AnyElement,
+}
+
+/// The session's pull request; None before the watch has read one.
 pub(super) fn body(
     watch: &nexus_pull_requests::watch::PullWatch,
     summary: &nexus_pull_requests::summary::Summary,
     palette: Palette,
-) -> Option<AnyElement> {
+) -> Option<Pull> {
     use nexus_pull_requests::summary::Tone;
     let pull = watch.status.as_ref()?;
     let rule = |section: Div| section.pt(px(8.)).border_t_1().border_color(palette.border);
@@ -172,34 +180,39 @@ pub(super) fn body(
                     .child(format!("+{} more reviews", summary.reviews.len() - REVIEWS_SHOWN)),
             )
         })
+        .into_any_element();
+    // The read time, then the card's one action: the kit's secondary button, so it reads as something to press. The
+    // card's frame draws the rule over it.
+    let foot = h_flex()
+        .w_full()
+        .min_w(px(0.))
+        .justify_between()
+        .items_center()
+        .gap(px(12.))
+        .debug_selector(|| "session-peek-pull-footer".into())
         .child(
-            // The read time, then the card's one action: the kit's secondary button, so it reads as something to press.
-            rule(h_flex().justify_between().items_center().gap(px(12.)))
-                .debug_selector(|| "session-peek-pull-footer".into())
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .children(read),
-                )
-                .child(
-                    ui::button("session-peek-open-pull", open_label(pull.host), palette)
-                        .gap(px(6.))
-                        .debug_selector(|| "session-peek-open-pull".into())
-                        .child(glyph(Lucide::ArrowUpRight, palette.icon).size(px(12.)))
-                        .on_click({
-                            let url = pull.url.clone();
-                            move |_, _, cx| {
-                                cx.stop_propagation();
-                                crate::external_link::open(&url, cx);
-                            }
-                        }),
-                ),
+            div()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(11.))
+                .text_color(palette.faint)
+                .children(read),
+        )
+        .child(
+            ui::button("session-peek-open-pull", open_label(pull.host), palette)
+                .gap(px(6.))
+                .debug_selector(|| "session-peek-open-pull".into())
+                .child(glyph(Lucide::ArrowUpRight, palette.icon).size(px(12.)))
+                .on_click({
+                    let url = pull.url.clone();
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        crate::external_link::open(&url, cx);
+                    }
+                }),
         )
         .into_any_element();
-    Some(card)
+    Some(Pull { body: card, foot })
 }
 
 /// A parent's subsessions' pull requests: each subsession's title in the card's quiet voice, then its list, open ones
