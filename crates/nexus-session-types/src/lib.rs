@@ -17,6 +17,7 @@ pub mod event;
 pub mod limit_stop;
 pub mod picker_values;
 pub mod placement;
+pub mod plain_project;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_tree;

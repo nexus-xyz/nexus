@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::project_groups::{Groups, Section};
-use nexus_desktop_sessions::code::{CodeProject, CodeSession};
+use nexus_session_types::code_sessions::{CodeProject, CodeSession};
 
 /// A section and the sessions filed in it, in the store's order (`session_order::arrange` orders them).
 pub struct Filed<'a> {

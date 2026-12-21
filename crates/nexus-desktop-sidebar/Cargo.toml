@@ -14,27 +14,42 @@ license = "MIT"
 test-support = []
 
 [dependencies]
-gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+# Without `web-threads` (on by default) on every target, as nexus-desktop-ui: the browser build stays on stable Rust.
+# Native builds turn the defaults back on below.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
-# A session row's state mark (`rows.rs`).
-nexus-desktop-composer = { path = "../nexus-desktop-composer" }
-# A session's state and the Code sessions and projects the rows draw.
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
-# A Gateway project's offline line (`gateway_rows.rs`).
-nexus-desktop-models = { path = "../nexus-desktop-models" }
-# The agent's short name in a handoff line (`session_tree.rs`).
-nexus-desktop-agents = { path = "../nexus-desktop-agents" }
-# Where unlinked sessions are kept (`paths::detached_sessions`).
-nexus-desktop-services = { path = "../nexus-desktop-services" }
-nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
-# The person's projects and sections file (`project_groups.rs`), written whole or not at all.
-nexus-desktop-core = { path = "../nexus-desktop-core" }
+# The Code sessions, projects and session states the rows draw: plain data.
+nexus-session-types = { workspace = true }
+# A chat as the sidebar lists it (`filter.rs`, `view.rs`).
+nexus-client-core = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 # The snooze presets' times when a drag rests on Snoozed (`drag_edge.rs`).
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 # A folds file that would not write (`folds.rs`).
 log = { version = "=0.4.35", features = ["std"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+# Native only: what reads or writes this computer (the folds, projects and detached-rows files), this computer's
+# repositories, and Gateway's projects store. On WebAssembly (the browser app) the modules that need them are left
+# out (`lib.rs`) and the rest keeps its state in memory.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+# A Gateway project's offline line (`gateway_rows.rs`).
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+# The agent's short name in a handoff line (`session_tree.rs`).
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+# Where the folds and the detached sessions are kept (`paths::sidebar_folds`, `paths::detached_sessions`).
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+# The repositories the project list groups (`project_list.rs`).
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+# A dropped session's update (`session_drop.rs`).
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# The person's projects and sections file (`project_groups.rs`), written whole or not at all.
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The browser's clock for `Local::now`: std's `SystemTime::now` panics on wasm32-unknown-unknown.
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std", "wasmbind"] }
 
 [dev-dependencies]
 # Stand-in folders for the session tree's tests (`paths.rs`).

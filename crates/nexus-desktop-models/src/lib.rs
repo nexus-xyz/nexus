@@ -36,7 +36,7 @@ pub mod local_clone;
 pub mod mention_text;
 pub mod page_id;
 pub mod permission_rules;
-pub mod plain_project;
+pub use nexus_session_types::plain_project;
 pub mod plan_book;
 pub mod project_create;
 pub mod project_import;

@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_composer::status_marks::Marks;
-use nexus_desktop_sessions::code::Aside;
 use nexus_desktop_ui::folder_motion::Transition;
 use nexus_desktop_ui::motion;
+use nexus_desktop_ui::status_marks::Marks;
+use nexus_session_types::code_sessions::Aside;
 
 use crate::host::SidebarHost;
-use nexus_desktop_services::model::SessionSummary;
+use nexus_client_core::chat::SessionSummary;
 
 /// What the sidebar asks of its window. A click that changes more than the sidebar says so with one of these, and the
 /// Workspace does it (`on_sidebar_event`), after the sidebar's own update ends.
@@ -287,6 +287,7 @@ impl Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(target_family = "wasm"))]
         nexus_desktop_services::measure::renders::sidebar();
         // The marks the sidebar shows now replace the ones it showed when it last drew.
         self.marks.clear();

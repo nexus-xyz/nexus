@@ -5,8 +5,8 @@
 //! `team_presence.rs`), and the sidebar's own open or shut is `sidebarOpen` (`paths::sidebar_open`).
 use std::collections::BTreeSet;
 
-use nexus_desktop_models::code_sessions::Aside;
 use nexus_desktop_ui::folder_motion::Transition;
+use nexus_session_types::code_sessions::Aside;
 use serde::{Deserialize, Serialize};
 
 use crate::view::Sidebar;
@@ -33,10 +33,14 @@ pub struct Folds {
 
 impl Folds {
     /// The folds as the person last left them; none when nothing was kept or what was kept does not read.
+    /// In the browser nothing is kept yet: the sidebar starts unfolded.
     pub fn load() -> Folds {
-        nexus_desktop_services::paths::sidebar_folds()
+        #[cfg(not(target_family = "wasm"))]
+        return nexus_desktop_services::paths::sidebar_folds()
             .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        #[cfg(target_family = "wasm")]
+        Folds::default()
     }
 }
 
@@ -81,6 +85,8 @@ impl Sidebar {
         if folds == self.saved_folds {
             return;
         }
+        // In the browser the folds last until the page closes (`Folds::load`).
+        #[cfg(not(target_family = "wasm"))]
         match serde_json::to_value(&folds) {
             Ok(value) => nexus_desktop_services::paths::save_sidebar_folds(value),
             Err(error) => log::warn!("sidebar folds: {error}"),

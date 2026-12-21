@@ -1,5 +1,5 @@
 //! Linked sessions in the sidebar: a session a lead started sits under that lead, on an indented line, as the Nexus
-//! app's `SessionList` draws `session-tree.ts`'s rows. The order rule is `nexus_workbench::session_tree`; this file
+//! app's `SessionList` draws `session-tree.ts`'s rows. The order rule is `nexus_session_types::session_tree`; this file
 //! only applies it to a project's listed sessions and nests the drawn rows.
 
 use std::collections::{HashMap, HashSet};
@@ -9,17 +9,21 @@ use std::sync::{LazyLock, RwLock};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::event::ThreadStatus;
-use nexus_workbench::session_tree::{Link, session_tree};
+use nexus_session_types::event::ThreadStatus;
+use nexus_session_types::session_tree::{Link, session_tree};
 
-use nexus_desktop_sessions::code::CodeSession;
 use nexus_desktop_ui::palette::Palette;
+use nexus_session_types::code_sessions::CodeSession;
 
 /// The subsessions the person moved to the top level with "Detach to top level" (canon `session_row` menu, nav.yaml).
 /// Only the row moves: the session keeps its parent in the core, so it still reports to it, a stop of its parent still
 /// stops it, and its top bar still names it. Kept in the app's settings (`paths::detached_sessions`), so a detached row
 /// stays at the top after a restart. Changed only by [`detach`].
 static DETACHED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| {
+    // The browser keeps none yet: a detached row returns under its parent when the page loads again.
+    #[cfg(target_family = "wasm")]
+    return RwLock::new(HashSet::new());
+    #[cfg(not(target_family = "wasm"))]
     RwLock::new(if cfg!(test) {
         HashSet::new()
     } else {
@@ -42,9 +46,12 @@ pub fn detached(id: &str) -> bool {
 pub fn detach(id: &str) {
     match DETACHED.write() {
         Ok(mut set) => {
+            #[cfg(not(target_family = "wasm"))]
             if set.insert(id.to_string()) && !cfg!(test) {
                 nexus_desktop_services::paths::save_detached_session(id);
             }
+            #[cfg(target_family = "wasm")]
+            set.insert(id.to_string());
         }
         Err(error) => eprintln!("nexus-desktop-gpui: could not detach the subsession: {error}"),
     }
@@ -101,7 +108,9 @@ pub fn row_height(session: &CodeSession) -> f32 {
     }
 }
 
-/// The line under a session that another one handed its work to: "from a Claude session".
+/// The line under a session that another one handed its work to: "from a Claude session". Desktop's only: the agent's
+/// short name is in `nexus-desktop-agents`.
+#[cfg(not(target_family = "wasm"))]
 pub fn handoff_line(session: &CodeSession) -> Option<String> {
     let from = session.handoff_from.as_ref()?;
     Some(format!(
@@ -309,7 +318,7 @@ fn linked(children: Vec<AnyElement>, full: f32, unfolded: f32, palette: Palette)
 #[cfg(test)]
 mod tests {
     use super::{families, tree};
-    use nexus_desktop_sessions::code::CodeSession;
+    use nexus_session_types::code_sessions::CodeSession;
 
     #[test]
     fn each_row_knows_the_top_and_the_last_row_of_its_family() {
@@ -328,7 +337,7 @@ mod tests {
     }
 
     fn session(id: &str, parent: Option<&str>) -> CodeSession {
-        let mut thread: nexus_workbench::event::ThreadSummary = serde_json::from_value(serde_json::json!({
+        let mut thread: nexus_session_types::event::ThreadSummary = serde_json::from_value(serde_json::json!({
             "id": id, "projectId": "p", "title": id, "agent": "claude", "model": null, "permissionMode": "default",
             "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [], "contextTokens": null,
             "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
@@ -358,10 +367,10 @@ mod tests {
     fn a_handed_off_session_says_which_agent_it_came_from() {
         let mut next = session("next", None);
         assert_eq!(super::handoff_line(&next), None);
-        next.handoff_from = Some(nexus_workbench::event::HandoffFrom {
+        next.handoff_from = Some(nexus_session_types::event::HandoffFrom {
             thread_id: "old".into(),
             title: "Fix login".into(),
-            agent: nexus_workbench::event::SessionAgent::Claude,
+            agent: nexus_session_types::event::SessionAgent::Claude,
         });
         assert_eq!(super::handoff_line(&next).as_deref(), Some("from a Claude session"));
     }
@@ -460,7 +469,7 @@ mod tests {
             session("grandchild", Some("child")),
             session("alone", None),
         ];
-        sessions[2].activity.status = nexus_workbench::event::ThreadStatus::Approval;
+        sessions[2].activity.status = nexus_session_types::event::ThreadStatus::Approval;
         let listed: Vec<&CodeSession> = sessions.iter().collect();
         let rows = tree(&listed);
         // Folding a session with no children changes nothing.
