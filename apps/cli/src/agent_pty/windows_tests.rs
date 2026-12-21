@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-const DEADLINE: Duration = Duration::from_secs(30);
+/// PowerShell took 21 s to start on a cold `windows-latest` runner. A hang fails at this deadline instead.
+const DEADLINE: Duration = Duration::from_secs(90);
 const CURSOR_QUERY: &str = "\x1b[6n";
 const CURSOR_ANSWER: &[u8] = b"\x1b[1;1R";
 
