@@ -52,19 +52,11 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
     if !reply.ok() {
         return refused(cache, &reply);
     }
-    // A state is read strictly before it changes anything: one that doesn't say whether memory is on, or on with no
-    // access booleans, is asked again (a lenient read gives false, which would read as off or as no access).
-    let Some(enabled) = reply.body.get("enabled").and_then(serde_json::Value::as_bool) else {
-        return Ok(Status::Retry);
-    };
-    let checked = strict_access(&reply.body);
-    if enabled && checked.is_none() {
-        return Ok(Status::Retry);
-    }
-    // A purge moves the generation even while memory is off, so it is applied before anything else: the notes'
-    // text leaves this computer now, even if no snapshot ever succeeds after it. Read on its own: the lenient
-    // `read_state` reads a whole state with one odd field (a numeric `caller`) as generation 0, which would skip
-    // the purge (#2062).
+    // A purge moves the generation even while memory is off, so it is applied before anything else, the checks of
+    // the rest of the state included: the notes' text leaves this computer now, even if no snapshot ever succeeds
+    // after it, and even if the rest of the state doesn't read (#2062). Read on its own: the lenient `read_state`
+    // reads a whole state with one odd field (a numeric `caller`) as generation 0, which would skip the purge. Only
+    // a newer generation changes anything, and Gateway refuses a write made for an older one anyway.
     let generation = reply
         .body
         .get("generation")
@@ -72,6 +64,15 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
         .unwrap_or(0);
     if generation > 0 {
         cache.observe_memory_generation(generation)?;
+    }
+    // The rest is read strictly before it changes anything: a state that doesn't say whether memory is on, or on
+    // with no access booleans, is asked again (a lenient read gives false, which would read as off or as no access).
+    let Some(enabled) = reply.body.get("enabled").and_then(serde_json::Value::as_bool) else {
+        return Ok(Status::Retry);
+    };
+    let checked = strict_access(&reply.body);
+    if enabled && checked.is_none() {
+        return Ok(Status::Retry);
     }
     if !enabled {
         // No synced notes here to pause: a revocation dropped them, or none ever synced. That stands until Gateway

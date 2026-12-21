@@ -278,19 +278,23 @@ fn memory_off_marks_the_cache_until_it_is_on_again() {
     assert_eq!(held_text(&path).len(), 1, "off kept the notes");
 }
 
-/// #2062: an edit queued before memory went off stays queued while off, as the same operation, and is sent once
+/// #2062: a versioned edit queued before memory went off stays queued while off, as the same operation, and is sent once
 /// memory is on again.
 #[test]
 fn an_edit_queued_before_off_waits_and_is_sent_once_on() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let path = cache(&tmp);
     let gateway = Fake::new();
+    gateway.put_note("n1", "Before.");
     assert_eq!(pass(&path, &gateway), Status::Synced);
-    let queued = ProjectCache::open(&path)
-        .expect("open")
-        .create(draft("Queued before off."))
-        .expect("queue")
-        .op_id;
+    let queued = {
+        let mut cache = ProjectCache::open(&path).expect("open");
+        let seen = cache.note("n1").expect("read").expect("shown").seen;
+        cache
+            .edit_seen("n1", &seen, draft("Edited before off."))
+            .expect("queue")
+            .op_id
+    };
     gateway.with(|state| state.enabled = false);
     for _ in 0..2 {
         assert_eq!(pass(&path, &gateway), Status::Off);
@@ -309,6 +313,11 @@ fn an_edit_queued_before_off_waits_and_is_sent_once_on() {
     assert!(
         gateway.with(|state| state.receipts.contains_key(&queued)),
         "the same operation was sent"
+    );
+    assert_eq!(
+        gateway.with(|state| state.notes["n1"]["body"].clone()),
+        "Edited before off.",
+        "the edit reached Gateway"
     );
 }
 
@@ -408,8 +417,8 @@ fn a_revocation_found_while_memory_is_off_drops_the_notes() {
     assert_eq!(shown(&path).len(), 1);
 }
 
-/// #2060 delta item 2: a state that says memory is on but has no access booleans changes nothing, and a state with
-/// no `enabled` doesn't apply its generation: neither drops the notes or voids a draft.
+/// #2060 delta item 2: a state that says memory is on but has no access booleans changes nothing else, and is asked
+/// again. #2062: its newer generation is still applied first, so a purge never waits for a whole state.
 #[test]
 fn a_state_missing_its_fields_changes_nothing() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -420,7 +429,6 @@ fn a_state_missing_its_fields_changes_nothing() {
     for answer in [
         serde_json::json!({"enabled": true, "generation": 1}),
         serde_json::json!({"enabled": true, "generation": 1, "access": {"read": true}}),
-        serde_json::json!({"generation": 9, "access": {"read": true, "write": true}}),
     ] {
         gateway.with(|state| state.state_answer = Some(answer.clone()));
         assert_eq!(pass(&path, &gateway), Status::Retry, "{answer}");
@@ -429,6 +437,30 @@ fn a_state_missing_its_fields_changes_nothing() {
         assert!(!cache.memory_off().expect("off"));
         drop(cache);
         assert_eq!(shown(&path).len(), 1, "the notes still show: {answer}");
+    }
+}
+
+/// #2062: a newer generation in a state whose `enabled` or access doesn't read is a purge all the same. The notes
+/// leave a cache that could read them, though the pass asks again for the rest.
+#[test]
+fn a_purge_in_a_state_that_does_not_read_still_drops_the_notes() {
+    for answer in [
+        serde_json::json!({"generation": 2, "access": {"read": true, "write": true}}),
+        serde_json::json!({"enabled": true, "generation": 2, "access": {"read": "yes", "write": true}}),
+    ] {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let path = cache(&tmp);
+        let gateway = Fake::new();
+        gateway.put_note("n1", "Purged text.");
+        assert_eq!(pass(&path, &gateway), Status::Synced);
+        assert_eq!(shown(&path).len(), 1, "readable before: {answer}");
+        gateway.with(|state| state.state_answer = Some(answer.clone()));
+        assert_eq!(pass(&path, &gateway), Status::Retry, "{answer}");
+        let cache = ProjectCache::open(&path).expect("open");
+        assert_eq!(cache.memory_generation().expect("generation"), Some(2), "{answer}");
+        assert!(!cache.memory_off().expect("off"), "{answer}");
+        drop(cache);
+        assert!(shown(&path).is_empty(), "the purged notes left: {answer}");
     }
 }
 
