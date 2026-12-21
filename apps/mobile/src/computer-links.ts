@@ -77,7 +77,7 @@ export type LinkStatus = "idle" | "connecting" | "live" | "offline";
 /** Why a computer can't be reached, in terms the screens put in words (`computer-status.ts` `linkStateText`). */
 export type LinkProblem =
   | "revoked" | "remote_control_off" | "policy" | "computer_signed_out" | "taken_over" | "access_ended" | "phone_signed_out"
-  | "forbidden" | "not_found" | "auth" | "approval_required";
+  | "forbidden" | "not_found" | "auth" | "approval_required" | "not_allowed";
 
 /** A computer's link as the person sees it (section 10.4). */
 export type LinkState =
@@ -102,6 +102,8 @@ export interface LinkPeerInfo {
 export interface LinkCarrier {
   /** Gateway serves sessions and knows this computer. */
   serves(computerId: string): boolean;
+  /** Gateway serves this computer, and no device link reaches it (a cloud machine): the phone opens none to it. */
+  linkless?(computerId: string): boolean;
   /** Gateway says the computer's own socket is up. */
   online(computerId: string): boolean;
   /** The computer as the session server sees it, or why Gateway refused this phone; `undefined` when it says nothing. */
@@ -177,6 +179,8 @@ export function classifyEnd(error: LinkError): { problem?: LinkProblem; asleep?:
     case "revoked": return { problem: "revoked", stop: true };
     case "remote_control_off": return { problem: "remote_control_off", stop: true };
     case "policy": return { problem: "policy", stop: true };
+    // The computer asks its person now: keep trying, so the link opens once they allow this phone.
+    case "not_allowed": return { problem: "not_allowed" };
     case "signed_out": return { problem: "computer_signed_out", stop: true };
     case "shutting_down": return { offline: true };
     case "replaced": case "protocol": return {};
@@ -274,6 +278,8 @@ export class ComputerLinks {
 
   /** Keeps a link to `computerId` open (or opening) until the returned release. */
   acquire(computerId: string): () => void {
+    // The session server is the only way to it: nothing to open.
+    if (this.deps.carrier?.linkless?.(computerId)) return () => undefined;
     const slot = this.slot(computerId);
     slot.users++;
     clearTimeout(slot.linger);

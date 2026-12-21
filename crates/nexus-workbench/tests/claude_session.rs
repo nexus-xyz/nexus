@@ -1041,7 +1041,7 @@ async fn an_answer_that_lands_after_the_turn_ended_leaves_the_session_idle() {
     let workbench = s.workbench.clone();
     let (thread_id, request) = (id.clone(), request_id.clone());
     let answer =
-        tokio::task::spawn_blocking(move || workbench.approve(&thread_id, &request, Decision::Allow, None, None, None));
+        nexus_task::spawn_blocking(move || workbench.approve(&thread_id, &request, Decision::Allow, None, None, None));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
     answer
         .await
@@ -1611,7 +1611,7 @@ async fn a_run_that_ends_answers_a_waiting_stop() {
     let workbench = s.workbench.clone();
     let task = id.clone();
     let started = std::time::Instant::now();
-    let waiting = tokio::spawn(async move { workbench.task_stop(&task, "helper").await });
+    let waiting = nexus_task::spawn(async move { workbench.task_stop(&task, "helper").await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     // The task stops with its agent: a stop asked now, or one still waiting, has nothing left to do.
@@ -3388,11 +3388,11 @@ async fn a_followup_in_the_first_turns_start_does_not_overtake_the_opening_messa
     *s.host.first_turn_gate.lock().unwrap_or_else(|p| p.into_inner()) = Some((gate.clone(), None));
     let held = HeldEmit(gate);
     let (workbench, new) = (s.workbench.clone(), new_thread(&s.project, "queue-probe"));
-    let create = tokio::spawn(async move { workbench.create_thread(new).await });
+    let create = nexus_task::spawn(async move { workbench.create_thread(new).await });
     // The first turn is recorded and its thread update is held.
     tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || waiting.blocking_recv()),
+        nexus_task::spawn_blocking(move || waiting.blocking_recv()),
     )
     .await
     .expect("the first turn never reached emit")
@@ -4216,7 +4216,7 @@ async fn two_restarts_at_the_same_moment_add_one_notice() {
     let both: Vec<_> = (0..2)
         .map(|_| {
             let (workbench, id, barrier) = (s.workbench.clone(), id.clone(), barrier.clone());
-            tokio::task::spawn_blocking(move || {
+            nexus_task::spawn_blocking(move || {
                 barrier.wait();
                 workbench.restart(&id)
             })
@@ -4372,7 +4372,7 @@ async fn send_now_as_a_turn_ends_does_not_overtake_the_message_already_on_its_wa
     // The turn ended and its thread update is held: queued messages have not reached the agent.
     tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || arrived.blocking_recv()),
+        nexus_task::spawn_blocking(move || arrived.blocking_recv()),
     )
     .await
     .expect("the interrupted turn never reached emit")
@@ -4404,7 +4404,7 @@ async fn a_stop_names_a_send_now_message_the_agent_never_read() {
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
     tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || arrived.blocking_recv()),
+        nexus_task::spawn_blocking(move || arrived.blocking_recv()),
     )
     .await
     .expect("the interrupted turn never reached emit")
@@ -6413,7 +6413,7 @@ async fn a_message_sent_while_a_crashed_agent_cleans_up_starts_after_it() {
 async fn launching(s: &Setup, text: &str) -> (String, tokio::task::JoinHandle<Result<ThreadSummary, String>>) {
     *s.host.launch_delay.lock().unwrap_or_else(|p| p.into_inner()) = Some(Duration::from_millis(400));
     let (workbench, new) = (s.workbench.clone(), new_thread(&s.project, text));
-    let create = tokio::spawn(async move { workbench.create_thread(new).await });
+    let create = nexus_task::spawn(async move { workbench.create_thread(new).await });
     for _ in 0..200 {
         if let Some(summary) = s.workbench.threads().unwrap_or_default().into_iter().next()
             && s.workbench.is_live(&summary.id)
@@ -7303,6 +7303,80 @@ async fn stale_native_commands_never_start_another_process_or_enter_queue_edits(
     assert_eq!(
         s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len(),
         launches
+    );
+}
+
+/// The slash menu's MCP rows: a live session's own report, then the project's saved copy for a new session and once
+/// the session stops. A report with no MCP prompts (servers still connecting) keeps the saved list.
+#[tokio::test]
+async fn a_live_sessions_mcp_prompts_serve_new_and_stopped_sessions_without_a_process() {
+    use nexus_workbench::code_skills::Target;
+    let s = setup("mcp-commands");
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .unwrap_or_else(|error| panic!("{error}"))
+        .id;
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    let project = Target::Project {
+        project_id: s.project.clone(),
+        agent: SessionAgent::Claude,
+        via: Via::Subscription,
+    };
+    let session = Target::Session { thread_id: id.clone() };
+    let read = |target: &Target| {
+        let (workbench, target) = (s.workbench.clone(), target.clone());
+        async move {
+            workbench
+                .code_mcp(target)
+                .await
+                .unwrap_or_else(|error| panic!("{error}"))
+        }
+    };
+    assert!(read(&project).await.mcp.is_empty(), "nothing saved before a report");
+
+    s.workbench
+        .send(&id, "mcpcommands")
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    let live = read(&session).await;
+    assert_eq!(
+        (live.mcp.as_slice(), live.mcp_saved),
+        (["mcp__fixture__summarize".to_string()].as_slice(), false)
+    );
+    let fresh = read(&project).await;
+    assert_eq!(
+        (fresh.mcp.as_slice(), fresh.mcp_saved),
+        (["mcp__fixture__summarize".to_string()].as_slice(), true)
+    );
+
+    s.workbench
+        .send(&id, "removecommands")
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
+    assert!(read(&session).await.mcp.is_empty(), "the live session reports none now");
+    assert_eq!(read(&project).await.mcp, ["mcp__fixture__summarize"]);
+
+    let launches = s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len();
+    s.workbench.stop(&id).unwrap_or_else(|error| panic!("{error}"));
+    // The process takes a moment to end; until then the session still answers for itself.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stopped = read(&session).await;
+    while !stopped.mcp_saved && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stopped = read(&session).await;
+    }
+    assert_eq!(
+        (stopped.mcp.as_slice(), stopped.mcp_saved),
+        (["mcp__fixture__summarize".to_string()].as_slice(), true)
+    );
+    assert_eq!(
+        s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len(),
+        launches,
+        "an MCP read starts no process"
     );
 }
 

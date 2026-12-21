@@ -210,6 +210,17 @@ impl Projects {
         })
     }
 
+    /// The person's answer about a device that controls, or asks to control, this computer.
+    pub fn answer_controller(
+        &self,
+        device_id: String,
+        answer: nexus_workbench::session_sync::control_ask::ControllerAnswer,
+    ) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.answer_controller(device_id, answer).await
+        })
+    }
+
     /// Set the setup script (blank takes it away); answers with what was saved.
     pub fn set_setup(&self, project: String, script: String) -> Answer<Option<String>> {
         let script = Some(script.trim().to_string()).filter(|script| !script.is_empty());
@@ -305,7 +316,7 @@ impl Projects {
     pub fn clean_up_now(&self) -> Answer<LastCleanup> {
         let (host, sweeps, settings) = (self.host.clone(), self.sweeps.clone(), self.settings.clone());
         ask(&self.api, &self.runtime, move |api| async move {
-            let rules = tokio::task::spawn_blocking(move || settings().worktree_cleanup.unwrap_or_default())
+            let rules = nexus_task::spawn_blocking(move || settings().worktree_cleanup.unwrap_or_default())
                 .await
                 .unwrap_or_default();
             if !rules.any() {
