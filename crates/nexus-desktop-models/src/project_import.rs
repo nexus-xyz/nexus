@@ -7,7 +7,7 @@
 use crate::code_sessions::CodeProject;
 use crate::plain_project::PlainProject;
 use crate::project_create::{LinkedRepo, linked_for};
-use crate::project_store::{ProjectSummary, remotes_key};
+use crate::project_store::{ProjectSummary, remotes_key, repo_key};
 
 /// What importing one local project does.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +58,8 @@ pub struct Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Joined {
     pub name: String,
-    /// The project lists the folder's repository. Otherwise the person linked a folder whose remote it does not list.
+    /// The project lists one of the folder's remotes. Otherwise nothing is known: the person may have linked it by
+    /// hand, or the project may list the repository under a URL the folder no longer has, after a rename.
     pub by_remote: bool,
 }
 
@@ -75,8 +76,8 @@ impl Plan {
         self.rows.iter().filter(|row| row.outcome.moves()).count()
     }
 
-    /// The sheet's one line for the folders already in a project, saying only what is so: whether each one's project
-    /// lists its repository. None for no folder.
+    /// The sheet's one line for the folders already in a project, saying only what is so: a project that lists one of
+    /// the folder's remotes is named as such, and nothing is claimed for the others. None for no folder.
     pub fn joined_text(&self) -> Option<String> {
         let names = |by_remote: bool| -> Vec<&str> {
             self.joined
@@ -95,11 +96,8 @@ impl Plan {
         };
         let unlisted = match names(false).as_slice() {
             [] => None,
-            [one] => Some(format!("{one} already joined a project that doesn't list its repo.")),
-            many => Some(format!(
-                "{} already joined projects that don't list their repos.",
-                many.join(" and ")
-            )),
+            [one] => Some(format!("{one} already joined its project.")),
+            many => Some(format!("{} already joined their projects.", many.join(" and "))),
         };
         match (listed, unlisted) {
             (Some(listed), Some(unlisted)) => Some(format!("{listed} {unlisted}")),
@@ -123,10 +121,11 @@ pub fn plan(
     for (folder, path) in folders.iter().filter(|(folder, _)| folder.machine.is_none()) {
         let key = remotes_key(&folder.remotes);
         if let Some(owner) = placed(folder) {
-            let by_remote = key.as_ref().is_some_and(|key| {
+            // Any of its remotes: a fork's folder often names the upstream second.
+            let by_remote = folder.remotes.iter().filter_map(|remote| repo_key(remote)).any(|key| {
                 projects
                     .iter()
-                    .any(|project| project.id == owner && project.repos.iter().any(|repo| &repo.key == key))
+                    .any(|project| project.id == owner && project.repos.iter().any(|repo| repo.key == key))
             });
             plan.joined.push(Joined {
                 name: folder.name.clone(),

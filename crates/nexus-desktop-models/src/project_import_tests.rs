@@ -98,13 +98,16 @@ fn a_manual_link_is_told_from_a_remote_one_and_several_projects_have_no_default(
     let web = folder("web", Some("https://github.com/acme/web"));
     let tools = folder("tools", Some("https://github.com/acme/tools"));
     let shared = folder("shared-ui", Some("https://github.com/acme/shared-ui"));
+    // #2069 item 3: the project lists the folder's second remote.
+    let mut fork = folder("fork", Some("https://github.com/me/web-fork"));
+    fork.remotes.push("https://github.com/acme/web".into());
     let placed = |folder: &CodeProject| match folder.id.as_str() {
-        "web" => Some("web".to_string()),
+        "web" | "fork" => Some("web".to_string()),
         "tools" => Some("ops".to_string()),
         _ => None,
     };
     let plan = plan(
-        &[(&web, None), (&tools, None), (&shared, None)],
+        &[(&web, None), (&tools, None), (&fork, None), (&shared, None)],
         &[],
         &projects(),
         &[],
@@ -117,13 +120,14 @@ fn a_manual_link_is_told_from_a_remote_one_and_several_projects_have_no_default(
         .iter()
         .map(|joined| (joined.name.as_str(), joined.by_remote))
         .collect();
-    assert_eq!(joined, [("web", true), ("tools", false)]);
-    // Judge items 3 and 4: one line, with facts only.
+    assert_eq!(joined, [("web", true), ("tools", false), ("fork", true)]);
+    // Judge items 3 and 4: one line, with facts only. A project that lists none of the folder's remotes may list the
+    // repository under an old URL, so nothing is claimed (#2069 item 3).
     assert_eq!(
         plan.joined_text().as_deref(),
         Some(
-            "web already joined its project, which lists its repo. \
-             tools already joined a project that doesn't list its repo."
+            "web and fork already joined their projects, which list their repos. \
+             tools already joined its project."
         )
     );
     assert_eq!(plan.rows[0].outcome.default_pick(), None, "in Web App and Payments API");
