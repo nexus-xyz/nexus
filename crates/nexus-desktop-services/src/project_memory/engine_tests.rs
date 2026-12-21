@@ -111,6 +111,65 @@ fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
     );
 }
 
+/// #2072 judge item 8: the populated cache itself won't go at sign-out. The same account signs in again before the
+/// background retry runs: nothing opens or restores it, and the retry, which outlives the sign-in, deletes it unread.
+#[cfg(unix)]
+#[test]
+fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path().to_path_buf();
+    let account = "gw|person|org";
+    let leftover = ProjectCache::path(&root, account, PROJECT);
+    {
+        let mut cache = ProjectCache::open(&leftover).expect("open");
+        let gateway = Fake::new();
+        assert_eq!(
+            block_on(sync_once(&mut cache, &gateway, PROJECT, now)).expect("pass"),
+            Status::Synced
+        );
+        cache
+            .create(nexus_agent_memory::project::Draft::default())
+            .expect("an unsent change");
+    }
+    // Its folder takes no change now: the cache can't be removed.
+    let dir = ProjectCache::account_dir(&root, account);
+    let set_mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+    set_mode(0o555);
+    if std::fs::write(dir.join("probe"), b"").is_ok() {
+        // Run as a user that ignores folder permissions: no failure to inject.
+        set_mode(0o755);
+        return;
+    }
+    assert!(gate::advance(&root, |_| super::super::cleanup::begin(&root)) > 0);
+    assert!(leftover.exists(), "the removal failed");
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let retry = tokio::spawn(super::super::cleanup::retry_until_cleared(root.clone(), |_| {
+            Duration::ZERO
+        }));
+        // The same account signs in again before the retry ran.
+        let target = Target {
+            project_id: PROJECT.into(),
+            cache: leftover.clone(),
+            root: root.clone(),
+            sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
+            epoch: gate::advance(&root, |epoch| epoch),
+        };
+        assert_eq!(restored(&target), None, "never restored");
+        assert!(target.open().is_none(), "never synced");
+        assert!(leftover.exists(), "still stuck");
+        set_mode(0o755);
+        assert!(retry.await.expect("retry"), "the retry finished the cleanup");
+        assert!(!leftover.exists(), "the leftover went, unread");
+        assert!(matches!(target.open_existing(), Some(Ok(None))));
+    });
+}
+
 /// Judge item 5: after a restart, a cache that finished a sync is ready at once, even when its cursor expired and
 /// the new snapshot was never read; a first sync, or a cache whose access was taken away, is not.
 #[test]

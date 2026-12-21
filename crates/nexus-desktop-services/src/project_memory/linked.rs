@@ -67,6 +67,8 @@ struct Syncs {
     running: BTreeMap<String, Running>,
     /// Projects that left the links, until their own state route settles whether they are gone.
     removing: BTreeMap<String, removal::Check>,
+    /// Whether a sign-out's cleanup left from before the app started was taken up ([`cleanup::resume`]).
+    resumed: bool,
 }
 
 impl Global for Syncs {}
@@ -102,6 +104,12 @@ fn plan(enabled: bool, account: Option<String>, sign_in: Option<&dyn SignIn>) ->
 /// so no edit goes out under a sign-in it was not made in.
 pub fn update(account: Option<String>, links: Vec<Link>, sign_in: Option<Arc<dyn SignIn>>, cx: &mut App) {
     let mut syncs = std::mem::take(cx.default_global::<Syncs>());
+    // The first account read after the app starts: an unfinished cleanup runs again, with or without links.
+    if !std::mem::replace(&mut syncs.resumed, true)
+        && let Some(root) = root()
+    {
+        cleanup::resume(root);
+    }
     if syncs.signed_in.as_ref().is_some_and(|(_, running)| !running.current()) {
         stop_all(&mut syncs);
     }
