@@ -25,9 +25,9 @@ Read this page first when someone asks what Nexus is or what it can do. The `abo
 
 ## The phone app
 
-- It shows the same sessions as the desktop app, on the same account. It needs iOS 17 or Android 10, or later.
-- The person follows each session live, gets told when an agent needs them, and answers approvals.
-- It can run a session on a computer that the person connects to it. `auth` says how.
+- It shows the person's cloud sessions and chats, on the same account. It needs iOS 17 or Android 10, or later.
+- The person follows each cloud session live, gets told when an agent needs them, and answers approvals.
+- A session on a computer stays on that computer. The phone does not show or control it.
 - The Assistant is the drawer's first row. `assistant` says what it does on the phone.
 - It is not in the App Store or Google Play yet. Testers get it through TestFlight on iPhone.
 - Until then, a phone can open Nexus UI at <https://nexus.inc/app>.
