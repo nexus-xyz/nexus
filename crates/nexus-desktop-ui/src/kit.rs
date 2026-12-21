@@ -30,16 +30,28 @@ pub const PRESSED: f32 = 0.8;
 /// A disabled control's opacity: drawn, but it takes no pointer, no press and no keyboard focus.
 pub const DISABLED: f32 = 0.5;
 
-/// The keyboard focus ring: 2 px (`tokens::FOCUS_RING`) of `muted` outside the box, with no blur. A shadow, so the
-/// control's layout does not move. `inside` draws it inside the box, for a row that a card or a list clips.
-pub fn focus_ring(palette: Palette, inside: bool) -> BoxShadow {
-    BoxShadow {
-        color: palette.muted,
+/// The keyboard focus ring (`--nx-focus-ring`): 2 px (`tokens::FOCUS_RING`) of `focus_ring`, the text ink, with no
+/// blur. Shadows, so the control's layout does not move.
+///
+/// Outside the box, the ring sits 2 px off it (canon's `--nx-border-focus-gap`), with the window's `background` in the
+/// gap: an ink ring flush on an ink fill (Primary) would only make the button look bigger. `inside` draws the ring
+/// inside the box, with no gap, for a see-through control or a row that a card or a list clips.
+pub fn focus_ring(palette: Palette, inside: bool) -> Vec<BoxShadow> {
+    let ring = |color, spread: f32| BoxShadow {
+        color,
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
-        spread_radius: px(crate::tokens::FOCUS_RING),
+        spread_radius: px(spread),
         inset: inside,
+    };
+    if inside {
+        return vec![ring(palette.focus_ring, crate::tokens::FOCUS_RING)];
     }
+    // Painted in order: the ring, then the gap over its inner half.
+    vec![
+        ring(palette.focus_ring, crate::tokens::FOCUS_RING * 2.),
+        ring(palette.background, crate::tokens::FOCUS_RING),
+    ]
 }
 
 /// A control that Tab reaches, with [`focus_ring`] while it has keyboard focus. GPUI turns Enter and Space on a
@@ -47,7 +59,7 @@ pub fn focus_ring(palette: Palette, inside: bool) -> BoxShadow {
 pub fn focusable(control: Stateful<Div>, palette: Palette, inside: bool) -> Stateful<Div> {
     control
         .tab_index(0)
-        .focus_visible(move |style| style.shadow(vec![focus_ring(palette, inside)]))
+        .focus_visible(move |style| style.shadow(focus_ring(palette, inside)))
 }
 
 #[cfg(test)]

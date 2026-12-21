@@ -123,14 +123,15 @@ pub fn thread_row_marked(
         .h(px(ROW))
         .px(px(8.))
         .gap(px(8.))
-        .rounded(px(tokens::radius::CONTROL))
+        // The places' rows' corners (`kit::Row`), so the sidebar's list draws one shape.
+        .rounded(px(tokens::ROW_RADIUS))
         .text_size(px(ROW_TEXT))
         .cursor_pointer()
         .relative()
         .when_some(fill, |row, fill| row.bg(fill).text_color(palette.foreground))
         // The fill fades under the pointer; a selected or picked row is filled already.
         .when(fill.is_none(), |row| {
-            row.child(motion::hover_fill("hover", palette.hover, 8.))
+            row.child(motion::hover_fill("hover", palette.hover, tokens::ROW_RADIUS))
         })
         // Hover is set on every row, selected or not: left off a selected row, it kept the last hover's bright text
         // once the row lost its selection.

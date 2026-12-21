@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::glass::FloatingGround as _;
 use crate::palette::Palette;
-use crate::tokens::GROUP_RADIUS;
+use crate::tokens::radius;
 
 /// A dialog's width, never more than 94% of the window.
 pub const DIALOG_WIDTH: f32 = 460.;
@@ -22,9 +22,8 @@ pub fn dialog(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
         .max_w(relative(0.94))
         .p(px(20.))
         .gap(px(12.))
-        // 14, as the dialogs drew it: off the radius scale, which names 12 for a modal (`radius::MODAL`).
-        .rounded(px(GROUP_RADIUS))
-        .floating_ground(GROUP_RADIUS, palette.pop, false, &palette)
+        .rounded(px(radius::MODAL))
+        .floating_ground(radius::MODAL, palette.pop, false, &palette)
         .shadow(palette.pop_shadow(palette.border))
         .text_color(palette.foreground)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

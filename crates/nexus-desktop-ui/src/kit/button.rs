@@ -96,7 +96,7 @@ impl Button {
             match self.variant {
                 Variant::Primary => base.hover(|style| style.opacity(0.9)),
                 // A fill over a fill cannot fade to the hover tone, so it changes at once.
-                Variant::Secondary => base.hover(move |style| style.bg(palette.thumb)),
+                Variant::Secondary => base.hover(move |style| style.bg(secondary_hover(palette))),
                 Variant::Ghost => base
                     .relative()
                     .child(fade::hover_fill("hover", palette.hover, radius::CONTROL)),
@@ -112,6 +112,20 @@ impl Button {
                 .text_ellipsis()
                 .child(self.label),
         )
+    }
+}
+
+/// How strong the text ink is in Secondary's hover fill in dark: twice its rest fill (`selected`, 8% white).
+const SECONDARY_HOVER_INK: f32 = 0.16;
+
+/// Secondary's hover fill. Light: `thumb`, a solid grey a clear step under the soft rest fill. Dark: the text ink at
+/// `SECONDARY_HOVER_INK`, so the step up reads the same on the window, a card or a dialog. Dark `thumb` (#3A3A3D) was
+/// a small step on the window and a step down on a dialog's `pop` (#323236).
+fn secondary_hover(palette: Palette) -> Hsla {
+    if palette.dark {
+        palette.foreground.opacity(SECONDARY_HOVER_INK)
+    } else {
+        palette.thumb
     }
 }
 
