@@ -6606,6 +6606,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-session-types"
+version = "0.1.0"
+dependencies = [
+ "nexus-agents",
+ "nexus-providers",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-task"
 version = "0.1.0"
 dependencies = [
@@ -6672,6 +6682,7 @@ dependencies = [
  "nexus-process-tree",
  "nexus-providers",
  "nexus-resources",
+ "nexus-session-types",
  "nexus-task",
  "nix 0.31.3",
  "portable-pty",

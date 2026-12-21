@@ -4,7 +4,6 @@
 //!
 //! Requests live in memory only: a restart forgets them, so nothing the person never saw runs.
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -16,18 +15,7 @@ use crate::linked::{OrchCode, OrchError};
 /// The most requests one session may have waiting.
 pub const MAX_WAITING: usize = 3;
 
-/// What the card in the calling session asks (`actionRequests` on its summary).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ActionRequest {
-    pub id: String,
-    /// The action's id, such as `session.delete`.
-    pub action: String,
-    /// "Delete “Fix the build”?"
-    pub question: String,
-    /// One line on what it does.
-    pub detail: String,
-}
+pub use nexus_session_types::app_actions::ActionRequest;
 
 pub mod mcp;
 

@@ -10,9 +10,11 @@
 //! for the new type. Each agent is one file under `src/agents/`; copy the nearest sibling to add one.
 
 mod agents;
+mod effort;
 mod entry;
 
 pub use agents::{Antigravity, Claude, Codex, Grok, Opencode};
+pub use effort::Effort;
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
 
 use serde::{Deserialize, Serialize};
