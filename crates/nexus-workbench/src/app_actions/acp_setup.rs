@@ -7,14 +7,18 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::setup_rights;
-use crate::acp_profile::LocalScope;
 use crate::acp_profile::setup::{Proposal, validate};
+use crate::acp_profile::{LocalScope, ProfileId};
 use crate::event::{PermissionMode, SessionAgent};
 use crate::orchestra::{AppActions, Grant};
 use crate::store::ThreadRecord;
 use crate::{Inner, Live, LiveState, TurnPhase, Workbench};
 
 pub const LIST_PROFILES: &str = "acp.profiles.list";
+
+mod revoke;
+pub(super) use revoke::Revocation;
+pub use revoke::{REVOKE_PROFILE, RevokeTarget};
 
 pub(super) fn list_profiles(
     workbench: &crate::Workbench,
@@ -118,20 +122,9 @@ impl Owner {
         let wb = Workbench {
             inner: self.workbench.upgrade()?,
         };
-        if wb.inner.host.cloud_session(&self.session).is_some()
-            || wb.inner.host.session_choice_identity() != self.choice_identity
-        {
-            return None;
-        }
-        let record = wb.record(&self.session).ok()?;
-        if record.scope != current.scope
-            || !wb.in_scope(&record.scope)
-            || !eligible(&record)
-            || setup_rights::mode(&wb, &record)? == PermissionMode::Plan
-        {
-            return None;
-        }
-        wb.live(&self.session)
+        eligible_caller(&wb, &self.session, current, self.choice_identity.as_deref())
+            .then(|| wb.live(&self.session))
+            .flatten()
     }
 
     fn holds_grant(&self, state: &LiveState) -> bool {
@@ -183,6 +176,10 @@ pub trait Review: Send + Sync {
     /// Return the current authority only when policy and the review surface permit setup.
     /// This snapshot must be cheap and must not read credentials.
     fn authority(&self) -> Option<Authority>;
+
+    fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>, String>;
+
+    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String>;
 
     /// Queue one draft per authority epoch through Submission::admit.
     /// The human decision path checks the owner again before saving.
@@ -245,6 +242,7 @@ pub enum Action {
     Help,
     Propose,
     Status,
+    Revoke,
 }
 
 #[derive(Deserialize)]
@@ -271,14 +269,15 @@ impl Action {
         grant: Option<&Grant>,
         args: Option<&Value>,
         received_turn: Option<String>,
-    ) -> Value {
+    ) -> Result<Value, crate::linked::OrchError> {
         let (Some(grant), Some(review)) = (grant, wb.inner.host.acp_setup()) else {
-            return unavailable();
+            return Ok(unavailable());
         };
         let Some(owner) = context(wb, caller, grant, review.as_ref()) else {
-            return unavailable();
+            return Ok(unavailable());
         };
-        match self {
+        Ok(match self {
+            Self::Revoke => return revoke::ask(wb, owner, review.as_ref(), args),
             Self::Help | Self::Status
                 if args.is_some_and(|args| !args.as_object().is_some_and(|args| args.is_empty())) =>
             {
@@ -296,24 +295,24 @@ impl Action {
                 let (Some(received_turn), Some(composer)) =
                     (received_turn, owner.authority.composer_authority.as_deref())
                 else {
-                    return unavailable();
+                    return Ok(unavailable());
                 };
                 let Some(origin) = setup_rights::origin(wb, caller, &owner.run).filter(|origin| {
                     origin.authority().as_str() == composer && origin.scope() == owner.authority.scope
                 }) else {
-                    return unavailable();
+                    return Ok(unavailable());
                 };
                 let Some(args @ Value::Object(_)) = args else {
-                    return invalid_proposal();
+                    return Ok(invalid_proposal());
                 };
                 let Ok(ProposalArgs { profile }) = ProposalArgs::deserialize(args) else {
-                    return invalid_proposal();
+                    return Ok(invalid_proposal());
                 };
                 let Ok(proposal) = validate(profile) else {
-                    return invalid_proposal();
+                    return Ok(invalid_proposal());
                 };
                 if proposal.requires_environment() {
-                    return json!({"status": "invalid", "message": ENV_GUIDANCE});
+                    return Ok(json!({"status": "invalid", "message": ENV_GUIDANCE}));
                 }
                 let submission = Submission {
                     owner,
@@ -322,7 +321,7 @@ impl Action {
                 };
                 review.propose(submission, proposal).response()
             }
-        }
+        })
     }
 }
 
@@ -341,7 +340,8 @@ fn help() -> Value {
             "Keep credentials out of the whole proposal, including args. Omit nexusTools to leave Nexus tools off.",
             "Submit the draft during a direct Desktop composer turn.",
             "Ask the person to review the executable and arguments in Desktop. They decide whether to save.",
-            "After review, use acp.setup.status. The person can choose when to start a saved profile."
+            "After review, use acp.setup.status. The person can choose when to start a saved profile.",
+            "To revoke a profile, find its ID with acp.profiles.list, then use acp.profiles.revoke."
         ],
         "common_errors": [
             "Invalid profile. Check the version, protocol, absolute path and literal args. Omit env.",
@@ -360,6 +360,17 @@ fn eligible(record: &ThreadRecord) -> bool {
         && summary.depth == 0
         && !summary.side_chat
         && !summary.archived
+}
+
+fn eligible_caller(wb: &Workbench, caller: &str, authority: &Authority, choice_identity: Option<&str>) -> bool {
+    wb.inner.host.cloud_session(caller).is_none()
+        && wb.inner.host.session_choice_identity().as_deref() == choice_identity
+        && wb.record(caller).is_ok_and(|record| {
+            record.scope == authority.scope
+                && wb.in_scope(&record.scope)
+                && eligible(&record)
+                && setup_rights::mode(wb, &record).is_some_and(|mode| mode != PermissionMode::Plan)
+        })
 }
 
 fn context(wb: &Workbench, caller: &str, grant: &Grant, review: &dyn Review) -> Option<Owner> {

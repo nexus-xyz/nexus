@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 
 use super::*;
-use crate::acp_profile::Profile;
+use crate::acp_profile::{LocalProfile, Profile, Profiles};
 use crate::driver::{Out, Protocol, Say};
 use crate::event::{ThreadSummary, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
@@ -26,6 +27,7 @@ struct ReviewQueue {
     authority: Mutex<Option<Authority>>,
     draft: Mutex<Option<Draft>>,
     before_admission: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    profiles: Mutex<BTreeMap<String, Profiles>>,
 }
 
 impl ReviewQueue {
@@ -66,6 +68,25 @@ impl ReviewQueue {
 impl Review for ReviewQueue {
     fn authority(&self) -> Option<Authority> {
         self.authority.lock().expect("authority").clone()
+    }
+
+    fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>, String> {
+        Ok(self
+            .profiles
+            .lock()
+            .expect("profiles")
+            .get(&authority.scope)
+            .and_then(|profiles| RevokeTarget::lookup(profiles, authority.local_scope, id)))
+    }
+
+    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String> {
+        let current = self.authority.lock().expect("authority");
+        if !current.as_ref().is_some_and(|current| authority.same_epoch(current)) {
+            return Err("The account changed.".into());
+        }
+        let mut registries = self.profiles.lock().expect("profiles");
+        let profiles = registries.get_mut(&authority.scope).expect("scope registry");
+        Ok(target.revoke(profiles, authority.local_scope)?)
     }
 
     fn propose(&self, submission: Submission, _proposal: Proposal) -> Outcome {
@@ -218,6 +239,7 @@ impl Fixture {
                 })),
                 draft: Mutex::new(None),
                 before_admission: Mutex::new(None),
+                profiles: Mutex::new(BTreeMap::new()),
             }),
             surface: AtomicBool::new(true),
             remote: AtomicBool::new(false),
@@ -239,6 +261,39 @@ impl Fixture {
         setup_rights::with_desktop_input(Some(COMPOSER.into()), self.wb.send(CALLER, "Set up a custom ACP agent"))
             .await
             .expect("direct composer turn");
+    }
+
+    fn approved_profile(&self, scope: &str) -> (ProfileId, Profile) {
+        let authority = self.host.queue.authority().expect("authority");
+        let owner = authority.local_scope;
+        let mut registries = self.host.queue.profiles.lock().expect("profiles");
+        let profiles = registries
+            .entry(scope.into())
+            .or_insert_with(|| Profiles::new(owner).expect("registry"));
+        let id = ProfileId::generate();
+        let command = std::env::current_exe().expect("fixture executable");
+        let profile = Profile::parse(
+            &json!({"version": 1, "protocol": "acp", "name": "Fixture agent", "command": command}).to_string(),
+        )
+        .expect("fixture profile");
+        profiles
+            .insert(
+                id,
+                owner,
+                LocalProfile::new(profile.clone(), BTreeMap::new()).expect("local profile"),
+            )
+            .expect("insert profile");
+        let review = profiles.review(id, owner).expect("review");
+        profiles.approve(id, owner, review).expect("approve");
+        (id, profile)
+    }
+
+    async fn answer(&self, pending: Value, approve: bool) -> Result<Value> {
+        let request = pending["request"].as_str().expect("confirmation request").to_owned();
+        let wb = self.wb.clone();
+        nexus_task::spawn_blocking(move || wb.answer_app_action(CALLER, &request, approve))
+            .await
+            .expect("answer confirmation")
     }
 
     async fn finish_turn(&self) {
@@ -505,12 +560,26 @@ async fn assert_hidden(client: &Client) {
     assert_status(client.action(HELP, json!({})).await, "unavailable");
     assert_status(client.action(PROPOSE, json!({"profile": EXAMPLE})).await, "unavailable");
     assert_status(client.action(STATUS, json!({})).await, "unavailable");
+    let actions = client.find(REVOKE_PROFILE).await;
+    assert!(
+        actions["actions"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .all(|action| action["id"] != REVOKE_PROFILE)
+    );
+    assert_status(client.action(REVOKE_PROFILE, json!({})).await, "unavailable");
 }
 
 #[tokio::test]
 async fn acp_setup_profile_discovery_and_execution_use_the_same_gate() {
     let fixture = Fixture::new();
     let client = fixture.arm().await;
+    assert!(
+        crate::app_actions::find_outside(Some(REVOKE_PROFILE))
+            .iter()
+            .all(|action| action.id != REVOKE_PROFILE)
+    );
     for remote in [false, true] {
         fixture.host.remote.store(remote, Ordering::SeqCst);
         let found = client.find(LIST_PROFILES).await;
@@ -520,13 +589,72 @@ async fn acp_setup_profile_discovery_and_execution_use_the_same_gate() {
             .iter()
             .any(|action| action["id"] == LIST_PROFILES);
         assert_eq!(visible, !remote);
+        let revoke = client.find(REVOKE_PROFILE).await;
+        assert_eq!(
+            revoke["actions"]
+                .as_array()
+                .expect("actions")
+                .iter()
+                .any(|action| action["id"] == REVOKE_PROFILE),
+            visible
+        );
         let response = client.action(LIST_PROFILES, json!({})).await;
         if remote {
             assert_status(response, "unavailable");
+            assert_status(client.action(REVOKE_PROFILE, json!({})).await, "unavailable");
         } else {
             assert_eq!(response["result"]["profiles"], json!([]));
         }
     }
+}
+
+#[tokio::test]
+async fn revocation_waits_for_confirmation_and_keeps_the_saved_profile() {
+    let fixture = Fixture::new();
+    let (id, profile) = fixture.approved_profile(SCOPE);
+    let client = fixture.arm().await;
+    let args = json!({"profile_id": id.to_string()});
+    let pending = client.action(REVOKE_PROFILE, args.clone()).await;
+    let cards = fixture.wb.app_action_requests(CALLER);
+    let [card] = cards.as_slice() else {
+        panic!("expected one confirmation card")
+    };
+    assert!(card.question.contains(profile.name()));
+    assert!(card.detail.contains(profile.command()));
+    fixture.answer(pending, false).await.expect("decline");
+    let owner = fixture.host.queue.authority().expect("authority").local_scope;
+    assert!(
+        fixture.host.queue.profiles.lock().expect("profiles")[SCOPE]
+            .check_approval(id, owner)
+            .is_ok()
+    );
+
+    let pending = client.action(REVOKE_PROFILE, args).await;
+    fixture.answer(pending, true).await.expect("confirm");
+    let registries = fixture.host.queue.profiles.lock().expect("profiles");
+    let registry = &registries[SCOPE];
+    assert!(registry.get(id, owner).is_some());
+    assert!(registry.check_approval(id, owner).is_err());
+}
+
+#[tokio::test]
+async fn revocation_refuses_unknown_and_other_scope_profiles() {
+    let fixture = Fixture::new();
+    let (other, _) = fixture.approved_profile("gateway|other");
+    let client = fixture.arm().await;
+    for id in [ProfileId::generate(), other] {
+        let result = client
+            .action(REVOKE_PROFILE, json!({"profile_id": id.to_string()}))
+            .await;
+        assert_eq!(result["message"], "No custom ACP profile has that id.");
+    }
+    assert!(fixture.wb.app_action_requests(CALLER).is_empty());
+    let owner = fixture.host.queue.authority().expect("authority").local_scope;
+    assert!(
+        fixture.host.queue.profiles.lock().expect("profiles")["gateway|other"]
+            .check_approval(other, owner)
+            .is_ok()
+    );
 }
 
 #[tokio::test]

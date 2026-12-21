@@ -73,6 +73,12 @@ pub fn done_text(id: &str, result: &Value) -> String {
     };
     let on = |key: &str| result[key].as_bool().unwrap_or(true);
     match id {
+        super::acp_setup::REVOKE_PROFILE => {
+            format!(
+                "revoked the custom ACP profile “{}”",
+                result["name"].as_str().unwrap_or_default()
+            )
+        }
         "session.archive" => format!("archived {}", some(count("archived"), "session")),
         "session.restore" => format!("restored {}", some(count("restored"), "session")),
         "session.pin" if on("pinned") => format!("pinned {}", some(count("changed"), "session")),

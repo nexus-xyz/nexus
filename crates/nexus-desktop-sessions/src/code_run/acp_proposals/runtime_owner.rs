@@ -6,6 +6,7 @@ use nexus_workbench::acp_profile::{Profile, ProfileId, Profiles};
 use nexus_workbench::{
     Workbench,
     acp_profile::LocalScope,
+    app_actions::acp_setup::{Authority, RevokeTarget},
     local_acp::{LOCAL_ONLY, UNAVAILABLE},
 };
 use uuid::Uuid;
@@ -75,6 +76,13 @@ impl Owner {
 }
 
 impl Control {
+    fn check_revocation_authority(&self, authority: &Authority) -> Result<(), &'static str> {
+        self.current()
+            .is_some_and(|(current, _)| current.same_epoch(authority))
+            .then_some(())
+            .ok_or(LOCAL_ONLY)
+    }
+
     fn account_at(&self, epoch: Uuid) -> Result<&AccountBinding, String> {
         self.account
             .as_ref()
@@ -322,6 +330,31 @@ impl Adapter {
             let path = local_acp::existing_profile_database()?;
             let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
             Ok(read(ready.owner, &profiles))
+        })
+    }
+
+    pub(super) fn read_revocation_target(
+        &self,
+        authority: &Authority,
+        id: ProfileId,
+    ) -> Result<Option<RevokeTarget>, String> {
+        self.with_operation(authority.epoch, |adapter, epoch, installation| {
+            let ready = adapter.require_epoch(epoch, installation)?;
+            let path = local_acp::existing_profile_database()?;
+            let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
+            let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.check_revocation_authority(authority)?;
+            Ok(RevokeTarget::lookup(&profiles, ready.owner, id))
+        })
+    }
+
+    pub(super) fn apply_revocation(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String> {
+        self.with_operation(authority.epoch, |adapter, epoch, installation| {
+            let (owner, mut profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
+            let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+            let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.check_revocation_authority(authority)?;
+            target.revoke(&mut profiles, owner).map_err(String::from)
         })
     }
 

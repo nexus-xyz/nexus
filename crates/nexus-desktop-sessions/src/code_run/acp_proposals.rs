@@ -10,10 +10,10 @@ use nexus_desktop_gateway::{Account, account::AccountGateway, backend::Execution
 use nexus_task::SpawnBoxed;
 use nexus_workbench::{
     acp_profile::{
-        LocalScope,
+        LocalScope, ProfileId,
         setup::{OwnerEpoch, Preview, Proposal, ProposalReview, Proposals, SaveError, Ticket},
     },
-    app_actions::acp_setup::{Authority, Outcome, Owner, Review, Submission},
+    app_actions::acp_setup::{Authority, Outcome, Owner, Review, RevokeTarget, Submission},
 };
 use uuid::Uuid;
 
@@ -350,6 +350,14 @@ impl Review for Adapter {
             .composer
             .with_composer_authority(account, &authority.scope, str::to_owned);
         Some(authority)
+    }
+
+    fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>, String> {
+        self.read_revocation_target(authority, id)
+    }
+
+    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String> {
+        self.apply_revocation(authority, target)
     }
 
     fn propose(&self, submission: Submission, proposal: Proposal) -> Outcome {
