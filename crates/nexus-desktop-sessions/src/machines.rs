@@ -16,6 +16,7 @@
 //! call the person makes, set them up and follow Gateway's list. Until it runs (this build does not own the store),
 //! a cloud machine is listed as the Nexus app saved it, and its calls say so ([`NOT_HERE`]).
 
+use nexus_task::SpawnBoxed;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -195,6 +196,14 @@ impl Caller {
             Caller::Away => Err(CallError::NotSent(NOT_HERE.into())),
         }
     }
+
+    async fn call_with_remote(&self, call: &str, args: Value) -> Result<(Remote, Value), CallError> {
+        match self {
+            Caller::Remote(remote) => remote.call(call, args).await.map(|answer| (remote.clone(), answer)),
+            Caller::Cloud(cloud, id) => cloud.call_with_remote(id, call, args).await,
+            Caller::Away => Err(CallError::NotSent(NOT_HERE.into())),
+        }
+    }
 }
 
 struct Server {
@@ -339,7 +348,10 @@ struct MachineSink {
     machine: String,
     /// Sub-agents' names, so a notification says which one asks.
     agents: AgentNames,
+    replies: Arc<reply_recovery::ReplyRecovery>,
 }
+
+mod reply_recovery;
 
 impl Sink for MachineSink {
     fn push(&self, push: &Pushed) {
@@ -349,23 +361,46 @@ impl Sink for MachineSink {
         if let Some(machines) = self.machines.upgrade()
             && !machines.app_tool(&self.machine, push)
         {
-            machines.heard(&self.machine, push, &self.agents);
+            machines.heard(&self.machine, push, &self.agents, &self.replies);
+        }
+    }
+
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        if let Some(machines) = self.machines.upgrade()
+            && self.replies.retire_draft(thread, target)
+        {
+            machines.tell(&self.machine, true);
         }
     }
 
     fn status(&self, status: &Status) {
         if let Some(machines) = self.machines.upgrade() {
             // No lock of the state here: the relay may hold its own while it says its status.
-            if let Status::Connected { host, .. } = status {
-                machines.known_features.keep(&self.machine, &host.features);
-                machines.connected(&self.machine);
-            } else {
-                machines.result_revisions.disconnected(&self.machine);
+            match status {
+                Status::Connected { host, .. } => {
+                    let replies = self.replies.connected();
+                    machines.known_features.keep(&self.machine, &host.features);
+                    machines.connected(&self.machine, replies);
+                }
+                Status::Connecting { .. }
+                | Status::NeedsUpdate { .. }
+                | Status::Updating
+                | Status::Unreachable { .. }
+                | Status::Closed => {
+                    machines.result_revisions.disconnected(&self.machine);
+                    self.replies.disconnected();
+                }
             }
             if matches!(status, Status::Unreachable { .. } | Status::Closed) {
                 machines.close_previews(Some(&self.machine));
             }
             machines.changed(&self.machine);
+        }
+    }
+
+    fn caught_up(&self, remote: &Remote) {
+        if let Some(machines) = self.machines.upgrade() {
+            self.replies.refresh(remote.clone(), &machines.runtime);
         }
     }
 }
@@ -413,6 +448,7 @@ impl Machines {
             machines: self.me.clone(),
             machine: machine.to_string(),
             agents: AgentNames::default(),
+            replies: Arc::new(reply_recovery::ReplyRecovery::new(machine)),
         })
     }
 
@@ -858,11 +894,11 @@ impl Machines {
             return;
         };
         let (machine, thread) = (machine.to_string(), thread.to_string());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let page = remote_page(&remote, &thread, before).await;
             // The latest page of a session shown from Gateway: Gateway can lag the machine by more than a page.
             let hole = match (&page, before) {
-                (Ok((events, ..)), None) => events.first().map(|event| event.0).filter(|first| {
+                (Ok(page), None) => page.events.first().map(|event| event.0).filter(|first| {
                     machines
                         .with_server(&machine, |server| {
                             server
@@ -877,12 +913,12 @@ impl Machines {
             machines.with_server(&machine, |server| {
                 let followed = server.followed.entry(thread.clone()).or_default();
                 match page {
-                    Ok((events, more, carried)) => {
+                    Ok(mut page) => {
                         // Only the latest page carries: an older one says nothing of the commands.
                         if before.is_none() {
-                            followed.carried_commands = carried;
+                            followed.carried_commands = page.carried_commands.take();
                         }
-                        followed.take_page(events, more, before.is_some());
+                        page.apply(&thread, followed, before.is_some());
                     }
                     // An older page that failed leaves what is shown alone; the session asks again when it opens again.
                     Err(_) if before.is_some() => followed.loading_older = false,
@@ -898,7 +934,7 @@ impl Machines {
     }
 
     /// Server `machine` connected: read its projects and sessions, and read again the sessions that failed to read.
-    fn connected(&self, machine: &str) {
+    fn connected(&self, machine: &str, replies: Option<reply_recovery::ConnectedReplies>) {
         let (Ok(remote), Some(machines)) = (self.caller(machine), self.me.upgrade()) else {
             return;
         };
@@ -937,7 +973,7 @@ impl Machines {
         self.hand_mcp_servers_to(machine);
         self.hand_subsessions_to(machine);
         let machine = machine.to_string();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let Ok(overview) = remote.call("wb_overview", json!({})).await else {
                 machines.with_server(&machine, |server| server.since_read = None);
                 return;
@@ -946,6 +982,15 @@ impl Machines {
             // project and session off the list.
             let projects: Vec<Project> = each_readable(&machine, &overview["projects"]);
             let threads: Vec<ThreadSummary> = each_readable(&machine, &overview["threads"]);
+            if let Some(replies) = &replies {
+                let complete = overview["threads"]
+                    .as_array()
+                    .is_some_and(|entries| entries.len() == threads.len());
+                replies.settle(&threads, complete);
+                if let Ok(relay) = machines.remote(&machine) {
+                    replies.refresh(relay, &machines.runtime);
+                }
+            }
             let told = machines.with_server(&machine, |server| server.read_overview(projects, threads));
             machines.run_hooks(told.into_iter().flatten());
             machines.changed(&machine);
@@ -956,7 +1001,7 @@ impl Machines {
     }
 
     /// What server `machine` pushed: its projects, a session's summary, or a followed session's event.
-    fn heard(&self, machine: &str, push: &Pushed, agents: &AgentNames) {
+    fn heard(&self, machine: &str, push: &Pushed, agents: &AgentNames, replies: &reply_recovery::ReplyRecovery) {
         let mut notify = None;
         let mut told = Vec::new();
         let mut streamed = false;
@@ -991,11 +1036,7 @@ impl Machines {
                     notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
                 told.extend(server.told_event(&stored));
-                streamed = crate::stream::event_from(
-                    &crate::stream::DraftSource::Machine(machine.into()),
-                    &stored.thread_id,
-                    &stored.event,
-                );
+                streamed = replies.event(&stored.thread_id, &stored.event);
                 match server.followed.get_mut(&stored.thread_id) {
                     Some(followed) => {
                         followed.events.insert(stored.seq, (stored.at, stored.event));
@@ -1006,7 +1047,7 @@ impl Machines {
             }
             "wb:delta" => {
                 if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone())
-                    && crate::stream::delta_from(&crate::stream::DraftSource::Machine(machine.into()), &delta)
+                    && replies.delta(&delta)
                 {
                     streamed = true;
                 }
@@ -1148,7 +1189,7 @@ impl Machines {
             }
         };
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let thread = args.get("threadId").and_then(Value::as_str).map(str::to_string);
             let result = remote.call(&call, args).await;
             if let (Ok(value), Some(machines)) = (&result, me.upgrade()) {
@@ -1188,7 +1229,7 @@ impl Machines {
             }
         };
         let call = json!({ "threadId": thread, "op": op, "args": args });
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
         });
@@ -1299,7 +1340,7 @@ impl Machines {
         let (answer, answered) = oneshot::channel();
         match self.remote(machine) {
             Ok(remote) => {
-                self.runtime.spawn(async move {
+                self.runtime.spawn_boxed(async move {
                     let _ = answer.send(remote.update().await);
                 });
             }
@@ -1318,7 +1359,7 @@ impl Machines {
             let _ = answer.send(Err(format!("{ssh:?} is not an SSH host.")));
             return answered;
         }
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let probe = nexus_remote::probe::probe(&Target::Ssh { destination: ssh }).await;
             let _ = answer.send(probe.map(|probe| ServerCheck::of(&probe)));
         });
@@ -1332,7 +1373,7 @@ impl Machines {
             let _ = answer.send(Err("No such machine.".into()));
             return answered;
         };
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let probe = nexus_remote::probe::probe(&Target::Ssh { destination: ssh }).await;
             let _ = answer.send(probe.map(|probe| ServerCheck::of(&probe)));
         });
@@ -1347,7 +1388,7 @@ impl Machines {
             let _ = answer.send(Err("No such machine.".into()));
             return answered;
         };
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let _ = answer.send(nexus_remote::probe::start_on_boot(&installer(&ssh)).await);
         });
         answered
@@ -1377,7 +1418,7 @@ impl Machines {
             return answered;
         };
         let (machine, gateway) = (machine.to_string(), gateway.to_string());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let signed = machines
                 .logins
                 .sign_in(&machine, installer(&ssh), gateway, move |link, code| {
@@ -1508,14 +1549,29 @@ mod pull_sessions;
 #[path = "machines/editor_target.rs"]
 mod editor_target;
 
-/// A page as [`remote_page`] reads it: its events, whether events exist before it, and the commands report carried
-/// past it.
-type RemotePage = (Vec<(i64, i64, WbEvent)>, bool, Option<(i64, Vec<String>)>);
+struct RemotePage {
+    events: Vec<(i64, i64, WbEvent)>,
+    more: bool,
+    carried_commands: Option<(i64, Vec<String>)>,
+    relay: Remote,
+}
+
+impl RemotePage {
+    fn apply(self, thread: &str, followed: &mut Followed, older: bool) {
+        let rows = self
+            .events
+            .first()
+            .zip(self.events.last())
+            .map(|(first, last)| (first.0, last.0));
+        followed.take_page(self.events, self.more, older);
+        self.relay.note_transcript_read(thread, rows);
+    }
+}
 
 /// Session `thread`'s page before `before` (the latest without it) from the machine behind `remote`.
 async fn remote_page(remote: &Caller, thread: &str, before: Option<i64>) -> Result<RemotePage, String> {
-    let page = remote
-        .call(
+    let (relay, page) = remote
+        .call_with_remote(
             "wb_thread_page",
             json!({ "threadId": thread, "beforeSeq": before, "limit": code::EVENTS }),
         )
@@ -1536,7 +1592,12 @@ async fn remote_page(remote: &Caller, thread: &str, before: Option<i64>) -> Resu
                 .into_iter()
                 .map(|stored| (stored.seq, stored.at, stored.event))
                 .collect();
-            (events, more, carried)
+            RemotePage {
+                events,
+                more,
+                carried_commands: carried,
+                relay,
+            }
         })
         .map_err(|error| format!("The server's answer to wb_thread_page: {error}"))
 }

@@ -35,6 +35,12 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   cached view around it draws again. Upstream draws every view inside a redrawn one again. `window.rs` keeps
   `refreshing_frame`, so a frame after `refresh` still draws it. A chat's settled messages use it
   (`apps/desktop/src/workspace/transcript/settled_row.rs`): a streamed token draws the transcript, not them.
+  A cached view saves where its output sits in the frame's lists, and the frame those places belong to
+  (`frame_serial`). It reuses them only in the next frame. When a parent view reuses its frame whole, its output
+  moves in the lists, so `reuse_prepaint` and `reuse_paint` move the saved places of the views inside it too
+  (`move_reused_prepaints`). Without that, a view that reused its frame inside the redrawn parent next copied
+  another element's output, or indexed past the end of a list and panicked. `nexus-desktop-ui`'s
+  `gpui_view_reuse_tests.rs` tests it.
 - `gpui-pre/src/window.rs`: `Window::is_refreshing()`, whether this frame draws every view again. `Workspace::render`
   reads it to skip its bookkeeping on frames where only a view inside it changed.
 - `gpui-pre/src/elements/div.rs`: `TooltipTiming`, the app's tooltip delay and handoff, read when the pointer enters
