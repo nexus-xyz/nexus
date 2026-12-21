@@ -102,13 +102,10 @@ impl AcpRunner {
     }
 
     pub async fn profiles(&self) -> Result<Vec<AcpProfileStatus>, String> {
-        self.adapter
-            .use_profiles(
-                &self.runtime,
-                |_, _| BTreeMap::new(),
-                |_, _, owner, profiles| Ok(profile_status(owner, profiles)),
-            )
+        let adapter = self.adapter.clone();
+        nexus_task::spawn_blocking(move || adapter.with_profile_read(profile_status))
             .await
+            .map_err(|_| UNAVAILABLE)?
     }
 
     pub async fn start(&self, profile: ProfileId, project: String, prompt: String) -> Result<String, String> {

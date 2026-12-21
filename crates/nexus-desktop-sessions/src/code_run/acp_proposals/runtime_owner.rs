@@ -249,8 +249,10 @@ impl Adapter {
         read: impl FnOnce(LocalScope, &Profiles) -> T,
     ) -> Result<T, String> {
         self.with_operation(self.ready_epoch()?, |adapter, epoch, installation| {
-            let (owner, profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
-            Ok(read(owner, &profiles))
+            let ready = adapter.require_epoch(epoch, installation)?;
+            let path = local_acp::existing_profile_database()?;
+            let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
+            Ok(read(ready.owner, &profiles))
         })
     }
 
