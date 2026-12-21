@@ -95,7 +95,7 @@ impl Button {
                 .when_some(self.on_click, |button, handler| button.on_click(handler));
             fade::fades(match self.variant {
                 Variant::Primary => base.hover(|style| style.opacity(0.9)),
-                Variant::Secondary => base.hover(move |style| style.bg(palette.thumb)),
+                Variant::Secondary => base.hover(move |style| style.bg(secondary_hover(palette))),
                 Variant::Ghost => base.hover(move |style| style.bg(palette.hover)),
             })
         };
@@ -109,6 +109,21 @@ impl Button {
                 .text_ellipsis()
                 .child(self.label),
         )
+    }
+}
+
+/// How strong the text ink is in Secondary's hover fill in dark: three times its rest fill (`selected`, 8% white).
+/// 16% matched the old `thumb` on the window and still read weak; 24% is a clear step that stays quiet.
+const SECONDARY_HOVER_INK: f32 = 0.24;
+
+/// Secondary's hover fill. Light: `thumb`, a solid grey a clear step under the soft rest fill. Dark: the text ink at
+/// `SECONDARY_HOVER_INK`, so the step up reads the same on the window, a card or a dialog. Dark `thumb` (#3A3A3D) was
+/// a small step on the window and a step down on a dialog's `pop` (#323236).
+fn secondary_hover(palette: Palette) -> Hsla {
+    if palette.dark {
+        palette.foreground.opacity(SECONDARY_HOVER_INK)
+    } else {
+        palette.thumb
     }
 }
 

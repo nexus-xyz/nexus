@@ -124,7 +124,8 @@ pub fn thread_row_marked(
         .h(px(ROW))
         .px(px(8.))
         .gap(px(8.))
-        .rounded(px(tokens::radius::CONTROL))
+        // The places' rows' corners (`kit::Row`), so the sidebar's list draws one shape.
+        .rounded(px(tokens::ROW_RADIUS))
         .text_size(px(ROW_TEXT))
         .cursor_pointer()
         .relative()

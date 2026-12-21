@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use super::{DISABLED, PRESSED, fade, focusable};
 use crate::palette::Palette;
-use crate::tokens::{ROW_HEIGHT, radius};
+use crate::tokens::{ROW_HEIGHT, ROW_RADIUS};
 
 /// A row of a list, `ROW_HEIGHT` tall: `secondary` text that turns `foreground` under the pointer, a fill that fades in
 /// under it, and the `selected` fill when it is the picked one. Add its icon and label as children.
@@ -52,7 +52,7 @@ impl Row {
             .h(px(ROW_HEIGHT))
             .px(px(8.))
             .gap(px(8.))
-            .rounded(px(radius::CONTROL))
+            .rounded(px(ROW_RADIUS))
             .relative()
             .when(self.selected, |row| {
                 row.bg(palette.selected).text_color(palette.foreground)

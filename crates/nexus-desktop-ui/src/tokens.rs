@@ -15,7 +15,6 @@ pub mod radius {
     pub const CARD: f32 = 10.;
     /// Modal cards (the crash and outside-access prompts) and the menu box (canon `.nx-menu`). Canon's window panel
     /// (`--nx-radius-frame`) is 12 too: the shell does have a rounded panel, drawn by the window code, not by a token.
-    #[allow(dead_code)] // waits for the screen that first uses it (redraw in progress)
     pub const MODAL: f32 = 12.;
     /// The composer box and the cards that take its place, nothing else (`--radius-composer`).
     pub const COMPOSER: f32 = 16.;
@@ -26,7 +25,6 @@ pub mod radius {
 
 /// Canon row radius (`--nx-radius-row`): sidebar, settings and menu rows. Wider than `radius::CONTROL`; the 6 scale
 /// above stays for controls and fields.
-#[allow(dead_code)] // waits for the screen that first uses it (canon build)
 pub const ROW_RADIUS: f32 = 8.;
 
 /// Canon row height (`--nx-row`): sidebar places and sessions, settings nav rows.
