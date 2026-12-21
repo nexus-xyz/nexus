@@ -849,7 +849,7 @@ impl Server {
         let workbench = self.api.workbench();
         let awake = crate::keep_awake::of(workbench)?;
         if call == crate::keep_awake::SET_CALL {
-            crate::keep_awake::apply(&awake, args, now_ms())?;
+            crate::keep_awake::apply(&awake, args, now_ms(), |session| workbench.session_open(session))?;
             // Gateway hears the change at once, not up to a minute later.
             self.hub.ask_beat();
         }
