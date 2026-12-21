@@ -7,8 +7,7 @@ name = "nexus-theme-rules-wasm"
 description = "Nexus's colour theme and layout rules for JavaScript, through WebAssembly."
 version = "0.1.0"
 edition = "2024"
-# Its own, as nexus-theme-rules's: the lowest toolchain the rules build with.
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 
