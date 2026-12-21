@@ -7022,6 +7022,7 @@ dependencies = [
  "nexus-providers",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
