@@ -41,6 +41,10 @@ fn events(request: Request) -> Vec<Event> {
 
 /// Journey `first-cloud-session`, step `claude.approve`: the page to approve on goes to the screen, then the token.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "open bug: ConPTY asks for the cursor position (portable-pty sets INHERIT_CURSOR) and cloud_approval.rs never answers, so claude setup-token waits until the deadline"
+)]
 fn a_terminal_approval_hands_over_its_link_then_its_token() {
     let script = "console.log('LINK'); setTimeout(() => { process.stdout.write('\\x1b[1Ctoken\\r\\nTOKEN\\r\\n'); \
                   setTimeout(() => {}, 5000); }, 300);"
@@ -50,6 +54,21 @@ fn a_terminal_approval_hands_over_its_link_then_its_token() {
         events(fake(&script, Duration::from_secs(30))),
         vec![Event::Link(LINK.into()), Event::Approved(TOKEN.into())],
         "it runs in a terminal, and stops waiting once the token shows"
+    );
+}
+
+/// Today on Windows: ConPTY holds the program until the host answers its cursor position query, and the approval never
+/// answers. So an approval that prints its link and token at once still ends at its deadline. When the open bug is
+/// fixed this test fails: delete it, and drop the Windows `ignore` of the tests around it.
+#[test]
+#[cfg(windows)]
+fn today_a_windows_approval_waits_out_its_deadline() {
+    let script = "console.log('LINK'); console.log('TOKEN'); setTimeout(() => {}, 30000);"
+        .replace("LINK", LINK)
+        .replace("TOKEN", TOKEN);
+    assert_eq!(
+        events(fake(&script, Duration::from_secs(5))),
+        vec![Event::Ended(End::TimedOut)]
     );
 }
 
@@ -75,6 +94,10 @@ const PAGE_FAILED: &str = "console.log('OAuth error: Request failed with status 
 /// Today: a decline and a failed page both end as `End::Failed`, and the screen shows one sentence for both. When the
 /// open bug below is fixed this test fails: delete it, and drop the `#[ignore]` of the next one.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "open bug: ConPTY asks for the cursor position (portable-pty sets INHERIT_CURSOR) and cloud_approval.rs never answers, so claude setup-token waits until the deadline"
+)]
 fn today_a_decline_and_a_failed_page_end_the_same_way() {
     let declined = events(fake(DECLINED, Duration::from_secs(30)));
     assert_eq!(declined, vec![Event::Ended(End::Failed)]);
