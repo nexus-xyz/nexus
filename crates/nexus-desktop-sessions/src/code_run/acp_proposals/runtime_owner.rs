@@ -326,11 +326,20 @@ impl Adapter {
         read: impl FnOnce(LocalScope, &Profiles) -> T,
     ) -> Result<T, String> {
         self.with_operation(self.ready_epoch()?, |adapter, epoch, installation| {
-            let ready = adapter.require_epoch(epoch, installation)?;
-            let path = local_acp::existing_profile_database()?;
-            let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
-            Ok(read(ready.owner, &profiles))
+            let (owner, profiles) = adapter.read_profiles(epoch, installation)?;
+            Ok(read(owner, &profiles))
         })
+    }
+
+    pub(in crate::code_run) fn read_profiles(
+        &self,
+        epoch: Uuid,
+        installation: Uuid,
+    ) -> Result<(LocalScope, Profiles), String> {
+        let ready = self.require_epoch(epoch, installation)?;
+        let path = local_acp::existing_profile_database()?;
+        let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
+        Ok((ready.owner, profiles))
     }
 
     pub(super) fn read_revocation_target(
@@ -339,12 +348,10 @@ impl Adapter {
         id: ProfileId,
     ) -> Result<Option<RevokeTarget>, String> {
         self.with_operation(authority.epoch, |adapter, epoch, installation| {
-            let ready = adapter.require_epoch(epoch, installation)?;
-            let path = local_acp::existing_profile_database()?;
-            let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
+            let (owner, profiles) = adapter.read_profiles(epoch, installation)?;
             let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
             control.check_revocation_authority(authority)?;
-            Ok(RevokeTarget::lookup(&profiles, ready.owner, id)?)
+            Ok(RevokeTarget::lookup(&profiles, owner, id)?)
         })
     }
 
@@ -445,6 +452,8 @@ impl CodeRunner {
                 .flatten();
             let (_watcher, mut settings) = watch.unzip();
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            let mut profile_watcher = None;
+            let mut profile_changes = None;
             loop {
                 tokio::select! {
                     changed = history.changed() => {
@@ -454,6 +463,20 @@ impl CodeRunner {
                         continue;
                     }
                     _ = interval.tick() => {}
+                    change = async {
+                        match profile_changes.as_mut() {
+                            Some(changes) => futures::StreamExt::next(changes).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if change.is_none() {
+                            profile_changes = None;
+                            profile_watcher = None;
+                        } else if events.unbounded_send(CodeEvent::LocalAcpHistoryChanged).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     change = async {
                         match settings.as_mut() {
                             Some(settings) => settings.next().await,
@@ -467,12 +490,31 @@ impl CodeRunner {
                 }
                 let Some(adapter) = adapter.upgrade() else { break };
                 let keep_running = keep_running.clone();
-                if nexus_task::spawn_blocking(move || adapter.check_sidebar_admission(keep_running.as_ref()))
-                    .await
-                    .is_ok_and(|changed| changed)
-                    && events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged).is_err()
+                let needs_profile_watch = profile_watcher.is_none();
+                if let Ok((admission_changed, watch)) = nexus_task::spawn_blocking(move || {
+                    let changed = adapter.check_sidebar_admission(keep_running.as_ref());
+                    let watch = needs_profile_watch
+                        .then(crate::services::wakeups::local_acp_profile_changes)
+                        .flatten();
+                    (changed, watch)
+                })
+                .await
                 {
-                    break;
+                    let watch_started = watch.is_some();
+                    if let Some((watcher, changes)) = watch {
+                        profile_watcher = Some(watcher);
+                        profile_changes = Some(changes);
+                    }
+                    let event = if admission_changed {
+                        Some(CodeEvent::LocalAcpAdmissionChanged)
+                    } else {
+                        watch_started.then_some(CodeEvent::LocalAcpHistoryChanged)
+                    };
+                    if let Some(event) = event
+                        && events.unbounded_send(event).is_err()
+                    {
+                        break;
+                    }
                 }
             }
         });

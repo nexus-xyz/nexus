@@ -7,7 +7,8 @@
 //! - A person who signs in on a computer with no saved state starts at Look.
 //! - A person already signed in when this build first starts never sees it: the state is saved as done.
 //! - A flow left half way (quit, crash) resumes at its step at the next launch.
-//! - A skipped step stays on the checklist ("Finish setup") until it is done or the checklist is dismissed.
+//! - A skipped step stays on the checklist ("Finish setup") until its task is done, there or anywhere in the app (a plan
+//!   linked in Settings, a project added from the sidebar), or the checklist is dismissed.
 //! - `--onboarding` (or `NEXUS_ONBOARDING=1`) starts the flow again, for a test or a demo.
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,22 @@ impl Step {
     pub fn prev(self) -> Option<Step> {
         self.index().checked_sub(1).map(|index| Step::ALL[index])
     }
+
+    /// Its task is done, wherever in the app it was done. Look has no task outside its step.
+    pub fn task_done(self, done: Done) -> bool {
+        match self {
+            Step::Look => false,
+            Step::Plan => done.plan,
+            Step::Project => done.project,
+        }
+    }
+}
+
+/// The checklist's tasks done anywhere in the app, read at render time: a plan is linked, a project is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    pub plan: bool,
+    pub project: bool,
 }
 
 /// The saved state.
@@ -146,9 +163,18 @@ impl State {
         self.mark(step, skipped);
     }
 
-    /// The checklist shows: the flow is done, some step was skipped, and the person did not dismiss it.
-    pub fn checklist(&self) -> bool {
-        self.done && !self.dismissed && !self.skipped.is_empty()
+    /// The checklist's rows: the skipped steps whose task is not done yet, in the flow's order.
+    pub fn listed(&self, done: Done) -> Vec<Step> {
+        self.skipped
+            .iter()
+            .copied()
+            .filter(|step| !step.task_done(done))
+            .collect()
+    }
+
+    /// The checklist shows: the flow is done, some skipped step's task is not done, and the person did not dismiss it.
+    pub fn checklist(&self, done: Done) -> bool {
+        self.done && !self.dismissed && !self.listed(done).is_empty()
     }
 
     fn mark(&mut self, step: Step, skipped: bool) {
@@ -186,7 +212,7 @@ mod tests {
         let (state, step) = State::at_launch(None);
         assert_eq!(step, None);
         assert!(state.done);
-        assert!(!state.checklist());
+        assert!(!state.checklist(Done::default()));
     }
 
     #[test]
@@ -224,10 +250,36 @@ mod tests {
         assert_eq!(state.advance(Step::Project, false), None);
         assert!(state.done);
         assert_eq!(state.skipped, vec![Step::Plan]);
-        assert!(state.checklist());
+        assert!(state.checklist(Done::default()));
         state.revisited(Step::Plan, false);
         assert!(state.skipped.is_empty());
-        assert!(!state.checklist());
+        assert!(!state.checklist(Done::default()));
+    }
+
+    #[test]
+    fn a_task_done_elsewhere_leaves_the_checklist_and_look_never_does() {
+        let mut state = State::start();
+        state.later(Step::Look);
+        let none = Done::default();
+        let plan = Done { plan: true, ..none };
+        let both = Done {
+            plan: true,
+            project: true,
+        };
+        assert_eq!(state.listed(none), vec![Step::Look, Step::Plan, Step::Project]);
+        assert_eq!(state.listed(plan), vec![Step::Look, Step::Project]);
+        assert_eq!(
+            state.listed(both),
+            vec![Step::Look],
+            "Look has no task outside its step"
+        );
+        assert!(state.checklist(both));
+        state.revisited(Step::Look, false);
+        assert!(!state.checklist(both), "nothing left to do");
+        assert!(
+            state.checklist(none),
+            "the saved skips come back when the plan or project goes"
+        );
     }
 
     #[test]
@@ -245,7 +297,7 @@ mod tests {
         let mut state = State::start();
         state.later(Step::Look);
         state.dismissed = true;
-        assert!(!state.checklist());
+        assert!(!state.checklist(Done::default()));
     }
 
     #[test]
