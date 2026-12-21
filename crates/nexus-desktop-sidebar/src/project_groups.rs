@@ -538,19 +538,21 @@ impl Groups {
         for local in every {
             merged.take_pick(file, local);
         }
-        for local in std::mem::take(&mut self.changed_picks) {
+        let changed = std::mem::take(&mut self.changed_picks);
+        for local in &changed {
             merged.pick_rev += 1;
-            merged.take_pick(self, &local);
+            merged.take_pick(self, local);
             let rev = merged.pick_rev;
-            if merged.gateway_links.contains_key(&local) {
+            if merged.gateway_links.contains_key(local) {
                 merged.gateway_link_revs.insert(local.clone(), rev);
-                merged.gateway_drops.remove(&local);
+                merged.gateway_drops.remove(local);
             } else {
                 merged.gateway_drops.insert(local.clone(), rev);
-                merged.gateway_link_revs.remove(&local);
+                merged.gateway_link_revs.remove(local);
             }
         }
-        // A replace drops the other folders the file has in that project now, each as a change of its own.
+        // A replace drops the other folders the file has in that project now, each as a change of its own. A folder put
+        // in that project here is spared: the replace took any earlier one out on screen, so this one came after it.
         for (gateway, copy) in std::mem::take(&mut self.replace_intents) {
             if merged.gateway_links.get(&copy) != Some(&gateway) {
                 continue;
@@ -558,7 +560,7 @@ impl Groups {
             let others: Vec<String> = merged
                 .gateway_links
                 .iter()
-                .filter(|(other, linked)| **linked == gateway && **other != copy)
+                .filter(|(other, linked)| **linked == gateway && **other != copy && !changed.contains(*other))
                 .map(|(other, _)| other.clone())
                 .collect();
             for other in others {
@@ -1110,5 +1112,18 @@ mod tests {
         let third = back.gateway_link_rev("l-third").unwrap();
         assert!(back.gateway_link_rev("l-old").is_some_and(|rev| rev > third));
         assert!(back.gateway_link_rev("l-new").is_some_and(|rev| rev > third));
+        // A folder put in Web after a replace that hasn't saved yet comes later: the replace leaves it there.
+        let mut e = load_at(&file, "org").unwrap();
+        e.replace_gateway_link("l-new", "web");
+        e.set_gateway_link("l-fourth", "web");
+        let back = save_at(&file, "org", &e).unwrap();
+        assert_eq!(
+            (
+                back.gateway_link("l-new"),
+                back.gateway_link("l-fourth"),
+                back.gateway_link("l-third")
+            ),
+            (Some("web"), Some("web"), None)
+        );
     }
 }
