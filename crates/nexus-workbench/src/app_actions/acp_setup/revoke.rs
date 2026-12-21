@@ -79,7 +79,7 @@ impl Revocation {
         if !eligible_caller(wb, caller, &self.authority, self.choice_identity.as_deref()) {
             return Err(unavailable());
         }
-        let review = wb.inner.host.acp_setup().ok_or_else(unavailable)?;
+        let review = wb.inner.host.acp_setup().map_err(|_| unavailable())?;
         review
             .revoke_profile(&self.authority, &self.target)
             .map_err(OrchError::from)?;
