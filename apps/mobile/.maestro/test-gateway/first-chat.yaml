@@ -24,10 +24,13 @@ appId: ${APP_ID}
 - tapOn: "Build anything.*"
 - inputText: "please fail once"
 - tapOn: "Send"
+# The chat words a failed answer itself (shownError), so the flow waits for Retry, which only a failed or stopped last
+# answer shows.
 - extendedWaitUntil:
-    visible: "The fake Gateway failed this answer\\."
+    visible: "Ask again"
     timeout: 60000
 - assertNotVisible: "Send your chats to AI providers\\?"
+- assertNotVisible: "The fake Gateway answered: please fail once"
 
 # action: chat.retry
 - tapOn: "Ask again"
