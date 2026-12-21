@@ -1,7 +1,9 @@
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CoreError, createCoreClient } from "@nexus/kit";
+import { consentText, providerName, providersFor } from "./ai-consent";
 import { keySignIn } from "./debug-key-sign-in";
+import { AUTO } from "./meta";
 // @ts-expect-error: a plain .mjs script, with no types.
 import { FAILED, fakeGateway, reply } from "../.maestro/test-gateway/fake-gateway.mjs";
 
@@ -54,6 +56,15 @@ describe("the fake Gateway of the signed-in flows", () => {
     expect((failed as CoreError).message).toBe(FAILED);
     const done = await core.streamChatMessage(id, { content: "please fail once" }, () => undefined);
     expect(done.message.content).toBe(reply("please fail once"));
+  });
+
+  it("lists one provider, so the chat's consent names it and keeps an Allow (first-chat.yaml asks once)", async () => {
+    const core = client();
+    const providers = providersFor(AUTO, (await core.models()).data);
+    expect(providers).toEqual(["fake"]);
+    const listed = (await core.listProviders()).data;
+    const names = providers.map((id) => providerName(id, listed));
+    expect(consentText(names).title).toBe("Send your chats to Fake Provider?");
   });
 
   it("lists no Cloud session and no GitHub account, and starts GitHub's authorization on another host", async () => {

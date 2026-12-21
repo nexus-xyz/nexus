@@ -3,6 +3,7 @@
 // debug-only API-key sign-in:
 // - `GET /v1/tenants/me`: the account for the right key, and 401 for any other. The other `/v1` routes answer 401 to a
 //   wrong key too, so a flow fails if the app stops sending it.
+// - one chat model and its provider (`GET /v1/models`, `GET /v1/providers`).
 // - a chat (`POST /v1/chat/sessions`, its messages as server-sent events). A message with "fail" in it fails the first
 //   time it is sent and is answered the second time, so a flow can test Retry.
 // - the lists a new Cloud session reads, no GitHub account, and `POST /v1/connections/github/oauth`, whose authorize
@@ -20,6 +21,16 @@ export const ACCOUNT = {
   tenant: { id: "t_test", name: "Test Org", slug: "test-org", kind: "company", createdAt: "2026-01-01T00:00:00.000Z" },
   user: { id: "u_test", name: "Maestro Tester", email: "tester@example.com" },
   role: "owner",
+};
+
+/**
+ * The one chat model, and its provider. With a provider known, the chat's AI consent keeps an Allow and asks once; with
+ * none, it asks before every send (ai-consent.ts `agreeTo`).
+ */
+export const PROVIDER = { id: "fake", name: "Fake Provider" };
+export const MODEL = {
+  id: "fake/echo", object: "model", created: 0, owned_by: PROVIDER.id, provider: PROVIDER.id, name: "Fake Echo", family: "fake",
+  status: "supported", allowed: true, surfaces: ["chat"],
 };
 
 /** What the fake answers to a chat message, and what a failed one says. */
@@ -56,6 +67,8 @@ export function fakeGateway(key) {
     if (request.headers.authorization !== `Bearer ${key}`) return send(401, { error: { code: "unauthorized", message: "invalid API key" } });
 
     if (route === "GET /v1/tenants/me") return send(200, ACCOUNT);
+    if (route === "GET /v1/models") return send(200, { object: "list", data: [MODEL] });
+    if (route === "GET /v1/providers") return send(200, { object: "list", data: [PROVIDER] });
     if (route === "GET /v1/sessions") return send(200, { sessions: [], enabledCloudAgents: ["claude"] });
     if (route === "GET /v1/cloud/machines") return send(200, { machines: [] });
     if (route === "GET /v1/connections") return send(200, { connections: [] });

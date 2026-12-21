@@ -10,8 +10,9 @@ appId: ${APP_ID}
 - tapOn: "Send"
 
 # action: chat.ai-consent
+# The fake lists one model, so the question names its provider, and an Allow is kept.
 - extendedWaitUntil:
-    visible: "Send your chats to AI providers\\?"
+    visible: "Send your chats to Fake Provider\\?"
     timeout: 30000
 - tapOn: "Allow"
 
@@ -29,7 +30,7 @@ appId: ${APP_ID}
 - extendedWaitUntil:
     visible: "Ask again"
     timeout: 60000
-- assertNotVisible: "Send your chats to AI providers\\?"
+- assertNotVisible: "Send your chats to .*\\?"
 - assertNotVisible: "The fake Gateway answered: please fail once"
 
 # action: chat.retry
