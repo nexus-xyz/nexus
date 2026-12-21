@@ -89,6 +89,8 @@ pub enum Work {
     /// A server the agent left running (`keep_running`) while someone previews it: a connection to its port is open
     /// (`nexus-host`'s `previews`).
     Preview,
+    /// The person keeps a cloud machine awake until they archive a session ([`crate::machine_awake::SessionHold`]).
+    SessionHold,
 }
 
 impl Work {
@@ -114,7 +116,8 @@ impl Work {
             | Work::Schedule
             | Work::Browser
             | Work::Mcp
-            | Work::Preview => None,
+            | Work::Preview
+            | Work::SessionHold => None,
         }
     }
 
@@ -125,7 +128,7 @@ impl Work {
     fn holds_an_update(self) -> bool {
         !matches!(
             self,
-            Work::Shell | Work::KeepAwake | Work::Schedule | Work::Browser | Work::Preview
+            Work::Shell | Work::KeepAwake | Work::Schedule | Work::Browser | Work::Preview | Work::SessionHold
         )
     }
 
@@ -145,6 +148,7 @@ impl Work {
             Work::Browser => "its browser is in use",
             Work::Mcp => "an agent waits for a tool",
             Work::Preview => "someone previews a server on it",
+            Work::SessionHold => "it stays awake until you archive a session",
         }
     }
 }
@@ -573,6 +577,8 @@ impl Workbench {
         // Only a cloud machine's servers count while previewed: Gateway sleeps it.
         if let Some(awake) = self.config().machine_awake.clone() {
             claims.extend(awake.preview_claims(&serving));
+            // The person's session holds, while their session is open. The store is read here, outside `live`.
+            claims.extend(awake.session_claims(now_ms(), |session| self.session_open(session)));
         }
         Outside {
             serving,

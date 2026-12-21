@@ -35,7 +35,7 @@ impl<O: Clone> Proposals<O> {
         let result = (|| {
             review.preview.declaration().map_err(SaveError::Retryable)?;
             let local = LocalProfile::new(profile, values).map_err(SaveError::Retryable)?;
-            let draft = profiles.review_new(owner.scope, local)?;
+            let draft = profiles.review_new(owner.scope, local, review.preview.icon.clone())?;
             if !review.preview.matches(owner, draft.review()) {
                 return Err(SaveError::PreviewChanged);
             }

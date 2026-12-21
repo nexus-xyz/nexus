@@ -139,6 +139,7 @@ async fn antigravity_check_usage_requires_the_crew_grant() {
             },
         );
         s.host.antigravity_sandbox.store(sandboxed, Ordering::SeqCst);
+        *s.host.antigravity_program.lock().expect("fixture program") = Some(crate::support::fake_acp_install(&s.root));
         {
             let mut env = s.host.extra.lock().expect("fixture environment");
             env.insert("FAKE_AGY_VERSION".into(), "1.5.24".into());

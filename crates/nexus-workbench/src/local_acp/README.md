@@ -35,6 +35,8 @@ Custom history needs this owner check in every reader, so it stays out of the sh
 
 The [profile registry](../acp_profile/registry.rs) supplies launch approval.
 Custom ACP checks that approval again when it starts or resumes a session.
+Use `acp.profiles.revoke` to revoke approval and stop the profile's running sessions.
+Past sessions stay readable.
 When an organization changes its handle, the local ACP owner coordinates the custom history move with the profile registry.
 The [generic scope rename](../scope_rename.rs) skips custom history.
 It leaves the profile registry unchanged.

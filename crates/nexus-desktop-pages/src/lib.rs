@@ -98,6 +98,7 @@ mod import_setup_view;
 pub(crate) mod instructions;
 mod keep_awake;
 mod keep_awake_cloud;
+mod keep_awake_cloud_now;
 pub mod local_providers;
 mod local_sessions;
 mod mcp;

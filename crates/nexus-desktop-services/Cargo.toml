@@ -85,6 +85,9 @@ alsa = "0.9"
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 rusqlite = "0.41.1"
+# tests/first_run_os: the agent lookup on each system, which crates.yml tests on Linux only.
+nexus-agents = { path = "../nexus-agents" }
+nexus-local-agents = { path = "../nexus-local-agents" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 nexus-workbench = { path = "../nexus-workbench", features = ["local-acp-test-support"] }
