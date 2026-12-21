@@ -25,6 +25,7 @@ impl Host for SignedIn {
     fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
         Box::pin(async { true })
     }
+    fn emit(&self, _: crate::Emit) {}
     fn price(&self, _: &str, _: &crate::event::Usage) -> Option<f64> {
         None
     }
@@ -110,7 +111,7 @@ impl Fixture {
     }
 
     fn thread(&self, id: &str) {
-        let record = crate::store::tests::record(id, SCOPE);
+        let record = crate::store::test_record(id, SCOPE);
         self.wb.store().insert_thread(&record).expect("thread");
     }
 }
