@@ -314,7 +314,7 @@ impl Workbench {
         }
         let args = if kind == SkillProbe::Claude {
             // A probe belongs to no session, so this computer's own trust answer applies.
-            self.claude_trust_launch(agent, &project, &cwd, review, &[], "").args
+            self.claude_trust_launch(agent, &project, &cwd, review, &[]).args
         } else {
             Vec::new()
         };

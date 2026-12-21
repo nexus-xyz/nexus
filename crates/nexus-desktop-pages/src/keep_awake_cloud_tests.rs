@@ -197,7 +197,6 @@ fn open<'a>(cx: &'a mut TestAppContext, server: &Server) -> (Entity<CloudKeepAwa
             new_cloud_session: Rc::new(|_, _| {}),
             codex_team_api: Rc::new(|_, _| {}),
             team: Rc::new(|_| Default::default()),
-            watch: Rc::new(|_, _, _| {}),
             fixer: crate::setup::Fixer::inert(),
         };
         cx.set_global(crate::Theme(crate::palette::Palette::for_choice(
