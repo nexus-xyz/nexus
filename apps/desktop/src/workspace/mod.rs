@@ -1122,10 +1122,15 @@ impl Workspace {
                 Some((watcher, changes)) => (Some(watcher), Some(changes)),
                 None => (None, None),
             };
+            let local_acp = crate::services::config::local_acp_enabled();
             loop {
-                let net = if changes.is_some() { CODE_NET } else { CODE_POLL };
+                let net = if changes.is_some() && !local_acp {
+                    CODE_NET
+                } else {
+                    CODE_POLL
+                };
                 let timer = cx.background_executor().timer(crate::wakeups::pace(net, cx));
-                match &mut changes {
+                let history_changed = match &mut changes {
                     Some(changes) => {
                         futures::select_biased! {
                             changed = changes.next().fuse() => {
@@ -1135,15 +1140,21 @@ impl Workspace {
                                 // A write comes as several events: take them as one.
                                 cx.background_executor().timer(CODE_SETTLE).await;
                                 while changes.try_recv().is_ok() {}
+                                true
                             }
-                            _ = timer.fuse() => {}
+                            _ = timer.fuse() => false
                         }
                     }
-                    None => timer.await,
-                }
+                    None => {
+                        timer.await;
+                        true
+                    }
+                };
                 let read = this.update(cx, |this, cx| {
                     if this.runner.is_none() && !this.connection_open() {
-                        this.refresh_code(cx)
+                        this.refresh_code(cx);
+                    } else if local_acp {
+                        this.poll_custom_sidebar(history_changed, cx);
                     }
                 });
                 if read.is_err() {
@@ -2443,6 +2454,9 @@ impl Workspace {
 
     fn open_code(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {
+            return;
+        }
+        if nexus_workbench::local_acp::is_custom_thread_id(id) && !self.may_open_custom_session(id, cx) {
             return;
         }
         // A cloud session still starting here opens where its messages wait.

@@ -460,7 +460,9 @@ impl Workspace {
             .gap(px(6.))
             // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
-                let name = crate::agents::ui(session.agent).short_name();
+                let name =
+                    super::session_peek::session_agent_label(session, |agent| crate::agents::ui(agent).short_name())
+                        .to_owned();
                 let selector = format!("session-agent-{}", session.id);
                 // In the state slot's box: on a row with no mark the slot folds and the logo ends the row, on the
                 // same centre as a moon or a working mark in the next row.
@@ -1832,14 +1834,7 @@ impl Workspace {
                 .start(&id, row_exit::Leave::Delete, std::time::Instant::now());
             cx.notify();
         });
-        let answer = runs.call(
-            "wb_thread_delete",
-            serde_json::json!({
-                "threadId": id,
-                "discardUncommitted": discard_uncommitted,
-                "offerDiscardUncommitted": !discard_uncommitted,
-            }),
-        );
+        let answer = runs.delete_session_answer(&id, discard_uncommitted);
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer
                 .await

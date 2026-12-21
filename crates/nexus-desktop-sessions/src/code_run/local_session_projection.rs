@@ -12,6 +12,7 @@ pub(super) fn session(thread: CustomThread) -> LocalSession {
     let identity = ProfileId::parse(&thread.profile).map(SessionIdentity::Acp);
     let agent = SessionAgent::Acp;
     LocalSession {
+        profile_name: None,
         identity,
         summary: ThreadSummary {
             id: thread.id,

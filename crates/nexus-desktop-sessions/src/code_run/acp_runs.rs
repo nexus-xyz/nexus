@@ -208,6 +208,57 @@ impl AcpRunner {
         self.read_history(|history| history.threads()).await
     }
 
+    pub(super) fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
+        self.adapter.sidebar_epoch(scope)
+    }
+
+    pub(super) async fn session_rows(&self) -> Result<Vec<super::LocalSession>, String> {
+        let wb = self.wb.clone();
+        self.adapter
+            .run_operation(&self.runtime, move |adapter, epoch, installation| {
+                let threads = wb.custom_acp_history().threads()?;
+                if threads.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let profiles = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new());
+                if let Err(error) = &profiles {
+                    log::warn!("Could not read local ACP profile names: {error}");
+                }
+                Ok(threads
+                    .into_iter()
+                    .map(|thread| {
+                        let mut session = super::local_session_projection::session(thread);
+                        let name = match (session.identity, &profiles) {
+                            (Some(SessionIdentity::Acp(id)), Ok((owner, profiles))) => {
+                                profiles.get(id, *owner).map(|saved| saved.profile().name())
+                            }
+                            _ => None,
+                        };
+                        if name.is_none() {
+                            session.summary.status = nexus_workbench::event::ThreadStatus::Error;
+                        }
+                        session.profile_name = Some(name.unwrap_or("Unreadable ACP profile").to_owned());
+                        session
+                    })
+                    .collect())
+            })
+            .await
+    }
+
+    pub(super) async fn delete(&self, id: String) -> Result<(), String> {
+        let runner = self.clone();
+        self.adapter
+            .run_operation(&self.runtime, move |adapter, epoch, _| {
+                let history = runner.wb.custom_acp_history();
+                history.thread(&id)?;
+                if let Some(process) = adapter.with_runs(epoch, |runs| Ok(runs.remove(&id)))? {
+                    runner.runtime.block_on(process.stop())?;
+                }
+                history.delete(&id)
+            })
+            .await
+    }
+
     pub(super) async fn read_history<T: Send + 'static>(
         &self,
         read: impl FnOnce(History<'_>) -> Result<T, String> + Send + 'static,

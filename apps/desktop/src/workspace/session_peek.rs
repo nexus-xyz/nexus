@@ -103,6 +103,16 @@ impl Peek {
     }
 }
 
+pub(super) fn session_agent_label(
+    session: &crate::code::CodeSession,
+    builtin: impl FnOnce(nexus_workbench::event::SessionAgent) -> &'static str,
+) -> &str {
+    session
+        .profile_name
+        .as_deref()
+        .unwrap_or_else(|| builtin(session.agent))
+}
+
 impl Workspace {
     /// A session row's `on_hover`.
     pub(super) fn hover_session_row(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
@@ -228,10 +238,10 @@ impl Workspace {
         let agent = match &session.model {
             Some(model) => format!(
                 "{} · {}",
-                super::code_title::code_meter::agent_name(session.agent),
+                session_agent_label(session, super::code_title::code_meter::agent_name),
                 code::model_label(model)
             ),
-            None => super::code_title::code_meter::agent_name(session.agent).to_string(),
+            None => session_agent_label(session, super::code_title::code_meter::agent_name).to_string(),
         };
         // What a cloud session waits for, in its machine's words (`cloud_row_state.rs`).
         let (cloud_label, cloud_detail) = self
@@ -428,6 +438,20 @@ mod tests {
     use super::*;
     // `gpui_kit::*` brings its own `test` macro.
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_session_agent_label_uses_the_profile_when_it_has_one() {
+        use nexus_workbench::event::SessionAgent;
+
+        let mut session = super::super::session_keys::tests::session("thread");
+        session.agent = SessionAgent::Codex;
+        let builtin = super::super::code_title::code_meter::agent_name;
+        assert_eq!(session_agent_label(&session, builtin), builtin(SessionAgent::Codex));
+
+        session.agent = SessionAgent::Acp;
+        session.profile_name = Some("Local review".into());
+        assert_eq!(session_agent_label(&session, builtin), "Local review");
+    }
 
     #[test]
     fn the_first_card_waits_and_a_press_closes_it() {

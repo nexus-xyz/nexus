@@ -21,6 +21,7 @@ pub struct LocalSession {
     /// A saved custom session can outlive the profile ID format this version understands.
     pub identity: Option<SessionIdentity>,
     pub summary: ThreadSummary,
+    pub profile_name: Option<String>,
 }
 
 impl LocalSession {
@@ -28,6 +29,7 @@ impl LocalSession {
         Ok(Self {
             identity: Some(SessionIdentity::new(summary.agent, None)?),
             summary,
+            profile_name: None,
         })
     }
 }
@@ -40,6 +42,10 @@ pub struct LocalSessions {
 }
 
 impl CodeRunner {
+    pub fn sidebar_sessions(&self) -> Option<LocalSessions> {
+        (crate::services::config::local_acp_enabled() && self.commands_in_process()).then(|| self.local_sessions())
+    }
+
     pub fn local_sessions(&self) -> LocalSessions {
         LocalSessions::new(self.api.clone(), self.acp_runner(), self.keep_running.clone())
     }
@@ -73,6 +79,11 @@ impl LocalSessions {
 
     pub async fn list(&self) -> Result<Vec<LocalSession>, String> {
         let (threads, _, _) = self.engine.sessions().await?;
+        self.list_from(threads).await
+    }
+
+    /// A window reads built-ins from its own scope, including any account-free rows it already shows.
+    pub(crate) async fn list_from(&self, threads: Vec<ThreadSummary>) -> Result<Vec<LocalSession>, String> {
         let mut sessions = threads
             .into_iter()
             .map(LocalSession::builtin)
@@ -83,14 +94,45 @@ impl LocalSessions {
 
     pub(crate) async fn append_custom<T>(&self, sessions: &mut Vec<T>, map: impl Fn(LocalSession) -> T) {
         if let Some(acp) = self.custom_enabled() {
-            match acp.threads().await {
-                Ok(threads) if self.custom_enabled().is_some() => {
-                    sessions.extend(threads.into_iter().map(project::session).map(map));
-                }
+            match acp.session_rows().await {
+                Ok(rows) if self.custom_enabled().is_some() => sessions.extend(rows.into_iter().map(map)),
                 Err(error) if error != LOCAL_ONLY => log::warn!("Could not list local ACP sessions: {error}"),
                 _ => {}
             }
         }
+    }
+
+    /// The owner admitted for this window. Check the ticket again before publishing a background read.
+    pub fn sidebar_epoch(&self, scope: &str) -> Option<uuid::Uuid> {
+        self.custom_enabled()?.sidebar_epoch(scope)
+    }
+
+    pub(super) async fn delete_custom(&self, id: String) -> Result<(), String> {
+        self.custom_for(&id)?.ok_or(LOCAL_ONLY)?.delete(id).await
+    }
+
+    pub async fn transcript(
+        &self,
+        id: String,
+        start: Option<i64>,
+        older: bool,
+    ) -> Result<crate::code::Transcript, String> {
+        let mut events = self.events(id, 0).await?;
+        let from = match start {
+            Some(start) => events.partition_point(|event| event.seq < start),
+            None => events.len().saturating_sub(crate::code::EVENTS),
+        };
+        let from = if older {
+            from.saturating_sub(crate::code::EVENTS)
+        } else {
+            from
+        };
+        let mut transcript = crate::code::Transcript::of_delivered(
+            events.drain(from..).map(|row| (row.seq, row.at, row.event)).collect(),
+        );
+        // A damaged event without a sequence can be placed before the first numbered event.
+        transcript.more = from > 0;
+        Ok(transcript)
     }
 
     pub async fn resolve(&self, id: &str) -> Result<LocalSession, String> {

@@ -11,7 +11,7 @@ use nexus_workbench::{
 use uuid::Uuid;
 
 use super::{AccountBinding, Adapter, Control, SESSION_AUTH_TRANSITION, local_acp};
-use crate::code_run::{CodeRunner, GpuiHost};
+use crate::code_run::{CodeEvent, CodeRunner, GpuiHost};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
@@ -221,6 +221,18 @@ impl Adapter {
         Ok((ready.owner, profiles))
     }
 
+    pub(in crate::code_run) fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
+        let control = self.control.lock().ok()?;
+        let (active, _) = control.ready().ok()?;
+        if active != scope {
+            return None;
+        }
+        let epoch = control.epoch;
+        drop(control);
+        let installation = self.checked_installation().ok()?;
+        self.require_epoch(epoch, installation).ok().map(|_| epoch)
+    }
+
     fn ready_epoch(&self) -> Result<Uuid, String> {
         let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
         control.ready()?;
@@ -324,11 +336,13 @@ impl CodeRunner {
         let Some(epoch) = adapter.set_account(account, || wb.request_stop_local_acp()) else {
             return;
         };
-        let (wb, adapter) = (wb.clone(), adapter.clone());
+        let (wb, adapter, events) = (wb.clone(), adapter.clone(), self.host.events());
+        let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
         self.runtime.spawn_boxed(async move {
             if let Err(error) = adapter.transition(wb, epoch).await {
                 log::debug!("local ACP account transition: {error}");
             }
+            let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
         });
     }
 
