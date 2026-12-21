@@ -405,7 +405,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
-// The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
+// The sidebar's session marks (`crates/nexus-desktop-ui/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod session_hints;
 mod sidebar_resize;

@@ -6747,6 +6747,7 @@ dependencies = [
  "nexus-desktop-core",
  "nexus-desktop-values",
  "nexus-remote",
+ "nexus-session-types",
  "nexus-theme-rules",
  "nexus-workbench",
  "objc2 0.6.5",
