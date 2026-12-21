@@ -1,6 +1,8 @@
 //! Agent input enters through validation. The local person reviews the resulting declaration.
 
-use super::{Declaration, LocalScope, Profile, Review, ToolGroup, policy};
+use super::{
+    Declaration, LocalScope, Profile, ProfileConflict, Profiles, Review, ToolGroup, policy, registry::conflict,
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -18,6 +20,13 @@ pub struct Proposal {
 impl Proposal {
     pub(crate) fn requires_environment(&self) -> bool {
         !self.profile.environment_names().is_empty()
+    }
+
+    /// Check the caller's saved profiles before entering the in-memory review queue.
+    pub fn conflict(&self, owner: OwnerEpoch, profiles: &Profiles) -> Option<ProfileConflict> {
+        let resolved = policy::resolve(self.profile.command()).ok();
+        let saved = profiles.approved_profiles(owner.scope).map(|(_, profile)| profile);
+        conflict::find(&self.profile, resolved.as_deref(), saved)
     }
 }
 

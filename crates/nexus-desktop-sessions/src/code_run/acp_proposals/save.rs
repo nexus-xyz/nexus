@@ -4,16 +4,17 @@ use std::{
 };
 
 use nexus_task::SpawnBoxed;
-use nexus_workbench::acp_profile::{Declaration, ProfileId, Profiles, ToolGroup, setup::SaveReview};
+use nexus_workbench::acp_profile::{Declaration, ProfileConflict, ProfileId, Profiles, ToolGroup, setup::SaveReview};
 
 use super::{AcpProposalReview, AcpProposalSurface, Adapter, Authority, STALE, UNAVAILABLE, Uuid, local_acp};
 use super::{Outcome, SaveError, message, owner_epoch};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AcpProposalSaveError {
     Retryable,
     PreviewChanged,
     Stale,
+    Conflict(ProfileConflict),
 }
 
 impl From<SaveError> for AcpProposalSaveError {
@@ -22,6 +23,7 @@ impl From<SaveError> for AcpProposalSaveError {
             SaveError::Stale => Self::Stale,
             SaveError::PreviewChanged => Self::PreviewChanged,
             SaveError::Retryable(_) => Self::Retryable,
+            SaveError::Conflict(conflict) => Self::Conflict(conflict),
         }
     }
 }
@@ -194,6 +196,7 @@ impl Adapter {
             .map_err(|_| AcpProposalSaveError::Stale)?
             .take()
             .ok_or(AcpProposalSaveError::Retryable)?;
+        let mut accepted = None;
         let result = self.proposals.commit(
             owner_epoch(authority),
             &prepared.review,
@@ -201,6 +204,7 @@ impl Adapter {
             |run, accept| {
                 self.accept(authority, surface, run, || {
                     accept();
+                    accepted = Some(run.clone());
                     Ok(())
                 })
             },
@@ -210,6 +214,12 @@ impl Adapter {
             Ok((id, run)) => {
                 run.record(Outcome::Applied);
                 return Ok(id);
+            }
+            Err(SaveError::Conflict(conflict)) => {
+                if let Some(run) = accepted {
+                    run.record(Outcome::ProfileConflict(conflict.clone()));
+                }
+                return Err(AcpProposalSaveError::Conflict(conflict));
             }
             Err(error) => error,
         };

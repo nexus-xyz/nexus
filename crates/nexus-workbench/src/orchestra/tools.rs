@@ -157,8 +157,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "description": format!(
                 "Starts a subsession: another session, a direct child of this one, in a worktree of its own on a new \
                  branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
-                 the person where to run it, unless they saved a preference. If the answer has choice here, continue \
-                 the task in this session: no subsession exists. Otherwise the subsession works on its own, on the \
+                 the person where to run it, unless they saved a preference; location only sets the place the card \
+                 offers first. The person sees one card at a time, so start one subsession per reply. If the answer \
+                 has choice here, continue the task in this session: no subsession exists. If the person dismisses \
+                 the card, the call fails at once: no subsession exists, and do not ask again unless they ask. Otherwise the subsession works on its own, on the \
                  branch the answer names. The answer includes its account ID when known. A \
                  {nesting} subsession can start subsessions of its own. With project, it runs \
                  in another project open in Nexus and trusted there. A subsession in another project can't hand off. \

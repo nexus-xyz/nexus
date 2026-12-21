@@ -356,6 +356,9 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     if start.thread().is_some() {
         return "The session started. Check its messages before you send anything again.".into();
     }
+    if let Some(cause) = start.run.local_host_error() {
+        return cause.message().into();
+    }
     if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
         return error.into();
     }
@@ -381,7 +384,7 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
         nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
         nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
-        nexus_cloud::Error::DataExpired => error.to_string(),
+        nexus_cloud::Error::DataExpired | nexus_cloud::Error::LocalHost(_) => error.to_string(),
         nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
         nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }

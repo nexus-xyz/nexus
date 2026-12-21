@@ -63,23 +63,23 @@ lints the WebAssembly build, runs them and builds the bundle.
 | File | What it is |
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window. |
-| `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. |
+| `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. Messages draw with Desktop's `nexus_desktop_ui::chat_message`. |
 | `src/gateway.rs` | The browser's `fetch` as `nexus-client-core`'s transport, and the nexus.inc session token. |
-| `src/theme.rs` | Desktop's palette and sizes, copied (see below). |
 | `src/preview.rs` | The sample chats. |
 | `web/` | `index.html`, `boot.js` and the static host's `vercel.json`, copied into `dist/`. |
 
 ## What is left for one codebase
 
-Today this crate copies a little from Desktop instead of sharing it. Each item below moves code from "Desktop only"
-to "shared", and the copy here goes away.
+Each item below moves code from "Desktop only" to "shared". Items 1 and 2 are done.
 
 1. **Done: the Gateway client is shared.** `crates/nexus-client-core` holds the paths, answer types, errors, the SSE
    decoder and the chat calls, with the transport behind its `Http` trait. `nexus-client` implements it with reqwest
    for Desktop and the CLI; `gateway.rs` here implements it with `fetch`. Only nexus.inc's session stays web-only.
-2. **`nexus-desktop-ui` without native crates.** The shared UI crate depends on `nexus-desktop-core`,
-   `nexus-remote` and `nexus-workbench` for a few plain types (chat width, panel motion, title bar, machine status,
-   workbench events). Move those types down into a small crate that builds everywhere, and `theme.rs` here is deleted.
+2. **Done: the shared UI crate builds for WebAssembly.** Plain values (chat width, panel motion, the title bar's
+   double click) moved to `crates/nexus-desktop-values`. On WebAssembly, `nexus-desktop-ui` leaves out its Code
+   session modules (machine status, workbench rows), which need `nexus-remote` and `nexus-workbench`. This crate uses
+   Desktop's palette, tokens and buttons, and Desktop's chat message view (`chat_message`) draws each message. Left:
+   move the workbench and remote types down, so Code session views can follow.
 3. **Async without tokio.** Desktop's gateway backend runs on a tokio runtime. In the browser there is only GPUI's
    executor. Code shared by both should run on GPUI's executor.
 4. **A platform trait for what browsers cannot do.** Processes and terminals, the filesystem, the keychain, SSH,

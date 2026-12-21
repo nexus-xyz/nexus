@@ -65,6 +65,7 @@ pub mod bot_triggers;
 pub mod bot_work;
 pub mod bots;
 pub mod client_notices;
+pub mod cloud_keep_awake;
 pub mod codes;
 pub mod commit_trailer;
 pub mod computers;

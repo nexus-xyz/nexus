@@ -21,6 +21,10 @@ mod reply_recovery;
 #[path = "tests/draft_order.rs"]
 mod draft_order;
 
+#[cfg(test)]
+#[path = "tests/lost_push.rs"]
+mod lost_push;
+
 /// The stand-in host's sessions: what `wb_overview` and `wb_thread_page` read, and the pushes it sends.
 #[derive(Default)]
 pub struct Host {

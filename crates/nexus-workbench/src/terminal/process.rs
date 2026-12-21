@@ -84,6 +84,10 @@ const PASSED: &[&str] = &[
     // The desktop session's: the X11 cookie, the D-Bus address (credential helpers, notifications) and signing.
     "XAUTHORITY",
     "DBUS_SESSION_BUS_ADDRESS",
+    // xdg-open uses these to choose the desktop's launcher.
+    "KDE_SESSION_VERSION",
+    "KDE_FULL_SESSION",
+    "DESKTOP_SESSION",
     "GPG_TTY",
     "GNUPGHOME",
     // The person's pager: a command they wrote keeps it; an agent's gets [`NO_PAGER`] instead.

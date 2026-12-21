@@ -7,6 +7,7 @@ import { useHeldThreads, useReader, useTitles, useUnconfirmedApprover } from "./
 import { accessOf, STATUS_WORDS, titleOpening, titleText, type TitleState } from "./code-sessions";
 import { aheadDue } from "./drawer-groups";
 import { useKeysMove } from "./end-to-end-org";
+import { COMPUTER_SESSIONS_ON_PHONE, phoneSessions } from "./phone-sessions";
 import { hasRecoveryCode } from "./recovery-unlock";
 import { visibleSessions } from "./team-sessions";
 import { useHiddenAuthors } from "./use-hidden-authors";
@@ -35,12 +36,13 @@ export function sessionDetail(session: UnifiedSession, titles: Record<string, Ti
 }
 
 /**
- * Each consumer owns its pager. Decrypted native titles stay in this client’s memory only. With `keep`, a refresh also
- * reads ahead for the computer sessions it matches past the first `limit` (`ahead`) when `aheadDue`, or now with
- * `refreshQuiet(true)`, and adds them once read; they stay until the next read ahead.
+ * Each consumer owns its pager. Chats only while the phone shows no computer sessions (`phone-sessions.ts`); cloud
+ * sessions come from their own list (`use-cloud-list.ts`). Decrypted native titles stay in this client’s memory only.
+ * With `keep`, a refresh also reads ahead for the computer sessions it matches past the first `limit` (`ahead`) when
+ * `aheadDue`, or now with `refreshQuiet(true)`, and adds them once read; they stay until the next read ahead.
  */
 export function useSessionHistory(core: Core, limit = 50, includeTeam = false, keep?: (session: UnifiedSession) => boolean) {
-  const pager = useMemo(() => createUnifiedHistory(core, includeTeam), [core, includeTeam]);
+  const pager = useMemo(() => createUnifiedHistory(core, includeTeam, COMPUTER_SESSIONS_ON_PHONE), [core, includeTeam]);
   const [state, setState] = useState<{ owner: typeof pager; sessions: UnifiedSession[]; more: boolean; error?: string }>({ owner: pager, sessions: [], more: true });
   const active = state.owner === pager ? state : { owner: pager, sessions: [], more: true };
   const [loading, setLoading] = useState(false);
@@ -87,7 +89,7 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false, k
   const { hidden } = useHiddenAuthors();
   // Every session Gateway's session server holds, on any computer or cloud machine, with its title: none is locked.
   const served = useServedThreads();
-  const listed = useMemo(() => visibleSessions(withServed(active.sessions, served.rows), hidden), [active.sessions, served.rows, hidden]);
+  const listed = useMemo(() => phoneSessions(visibleSessions(withServed(active.sessions, served.rows), hidden)), [active.sessions, served.rows, hidden]);
   const reader = useHistoryReader(core, listed);
   const titles = useMemo(() => (served.rows.length ? { ...reader.titles, ...served.titles } : reader.titles), [reader.titles, served]);
   // For a moment after the list opens, a computer session whose title is still on its way waits off the list, so it
@@ -145,11 +147,20 @@ export function useHistoryTitles(core: Core, sessions: readonly UnifiedSession[]
   return useHistoryReader(core, sessions).titles;
 }
 
+/** No sealed reader while the phone shows no computer sessions: no title to open, no approver, no recovery code. */
+function useNoReader(_core: Core, _sessions: readonly UnifiedSession[]): ReturnType<typeof useSealedReader> {
+  return NO_READER;
+}
+const NO_READER = { titles: {}, approver: undefined, recoveryCode: false };
+
+/** The sealed reader, or none, for the whole run of the app (`phone-sessions.ts`). */
+const useHistoryReader = COMPUTER_SESSIONS_ON_PHONE ? useSealedReader : useNoReader;
+
 /**
  * The titles, and the unconfirmed approver that keeps every session locked (`useUnconfirmedApprover`). When keys do not
  * move (`end-to-end-org.ts`), neither the approver nor a recovery code unlocks anything.
  */
-function useHistoryReader(core: Core, sessions: readonly UnifiedSession[]) {
+function useSealedReader(core: Core, sessions: readonly UnifiedSession[]) {
   const reader = useReader(core);
   const ready = reader.state.kind === "ready" ? reader.state : undefined;
   const keys = useKeysMove();
