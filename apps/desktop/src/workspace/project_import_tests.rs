@@ -78,7 +78,6 @@ fn import_links_makes_keeps_and_retries_only_the_failed_row(cx: &mut TestAppCont
     open_sheet(&workspace, cx);
     assert!(drawn(cx, "import-sheet"));
     assert!(drawn(cx, "import-joined"), "web is in Web App already");
-    assert!(!drawn(cx, "import-joined-manual"), "Web App lists web's repo");
     sheet(&workspace, cx).read_with(cx, |sheet, _| {
         let rows: Vec<&str> = sheet.plan.rows.iter().map(|row| row.local.as_str()).collect();
         assert_eq!(rows, ["shared-ui", "checkout", "notes", "dotfiles"]);

@@ -334,27 +334,12 @@ impl ImportSheet {
         let sheet = self;
         let review = sheet.phase == Phase::Review;
         let mut rows = v_flex();
-        if review {
-            // A folder whose project lists its repository joined by git remote; another, by the person's link.
-            for (by_remote, id, how) in [
-                (true, "import-joined", "by git remote"),
-                (false, "import-joined-manual", "because you linked it"),
-            ] {
-                let names: Vec<&str> = sheet
-                    .plan
-                    .joined
-                    .iter()
-                    .filter(|joined| joined.by_remote == by_remote)
-                    .map(|joined| joined.name.as_str())
-                    .collect();
-                if let Some(text) = joined_line(&names, how) {
-                    rows = rows.child(
-                        line(id, Lucide::Link, palette.icon, text, palette)
-                            .debug_selector(move || id.into())
-                            .pb(px(8.)),
-                    );
-                }
-            }
+        if review && let Some(text) = sheet.plan.joined_text() {
+            rows = rows.child(
+                line("import-joined", Lucide::Link, palette.icon, text, palette)
+                    .debug_selector(|| "import-joined".into())
+                    .pb(px(8.)),
+            );
         }
         for row in &sheet.plan.rows {
             let run = sheet.runs.get(&row.local);
@@ -401,7 +386,7 @@ impl ImportSheet {
                     }
                 }
                 (Some(run), _) if run.state == StepState::Waiting => "Waiting".into(),
-                (_, Outcome::Link { choices }) if choices.len() > 1 => {
+                (_, Outcome::Link { several: true, .. }) => {
                     "Links to a project. Its repo is in several; pick one.".into()
                 }
                 (_, Outcome::Link { .. }) => "Links to the project that lists its repo.".into(),
@@ -410,7 +395,7 @@ impl ImportSheet {
             };
             let failed = run.is_some_and(|run| matches!(run.state, StepState::Failed(_)));
             let side: Option<AnyElement> = match (&row.outcome, review) {
-                (Outcome::Link { choices }, true) if checked => {
+                (Outcome::Link { choices, .. }, true) if checked => {
                     let pick = sheet.pick(&row.local);
                     let name = choices
                         .iter()
@@ -769,16 +754,6 @@ impl ImportSheet {
         };
         footer.into_any_element()
     }
-}
-
-/// The line for the folders already in their projects, joined `how`. None for no folder.
-fn joined_line(names: &[&str], how: &str) -> Option<String> {
-    let verb = match names.len() {
-        0 => return None,
-        1 => "already joined its project",
-        _ => "already joined their projects",
-    };
-    Some(format!("{} {verb} {how}.", names.join(" and ")))
 }
 
 /// The primary button with a label that counts (`project_button` takes a fixed one).

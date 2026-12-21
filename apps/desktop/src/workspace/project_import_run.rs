@@ -256,7 +256,7 @@ impl ImportSheet {
         if self.phase != Phase::Review {
             return;
         }
-        let Some(Outcome::Link { choices }) = self
+        let Some(Outcome::Link { choices, .. }) = self
             .plan
             .rows
             .iter()
@@ -326,7 +326,7 @@ impl ImportSheet {
             return;
         };
         match &row.outcome {
-            Outcome::Link { choices } => {
+            Outcome::Link { choices, .. } => {
                 let pick = self.pick(&row.local);
                 let name = choices
                     .iter()

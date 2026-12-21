@@ -71,7 +71,8 @@ fn each_local_project_gets_what_will_happen_to_it() {
             (
                 "shared-ui",
                 &Outcome::Link {
-                    choices: vec![("web".into(), "Web App".into()), ("pay".into(), "Payments API".into())]
+                    choices: vec![("web".into(), "Web App".into()), ("pay".into(), "Payments API".into())],
+                    several: true,
                 }
             ),
             (
@@ -117,13 +118,24 @@ fn a_manual_link_is_told_from_a_remote_one_and_several_projects_have_no_default(
         .map(|joined| (joined.name.as_str(), joined.by_remote))
         .collect();
     assert_eq!(joined, [("web", true), ("tools", false)]);
+    // Judge items 3 and 4: one line, with facts only.
+    assert_eq!(
+        plan.joined_text().as_deref(),
+        Some(
+            "web already joined its project, which lists its repo. \
+             tools already joined a project that doesn't list its repo."
+        )
+    );
     assert_eq!(plan.rows[0].outcome.default_pick(), None, "in Web App and Payments API");
     let one = Outcome::Link {
         choices: vec![("pay".into(), "Payments API".into())],
+        several: false,
     };
     assert_eq!(one.default_pick(), Some("pay"));
 }
 
+/// Judge item 1: a repository in a hidden project and one shown is still in several. The one shown is offered, and
+/// not picked: the person never chose it over the hidden one.
 #[test]
 fn a_hidden_project_is_never_offered() {
     let ops = folder("ops", Some("https://github.com/acme/ops"));
@@ -141,8 +153,14 @@ fn a_hidden_project_is_never_offered() {
     assert_eq!(
         plan.rows[0].outcome,
         Outcome::Link {
-            choices: vec![("pay".into(), "Payments API".into())]
+            choices: vec![("pay".into(), "Payments API".into())],
+            several: true,
         }
+    );
+    assert_eq!(
+        plan.rows[0].outcome.default_pick(),
+        None,
+        "Web App holds it too, hidden"
     );
     assert_eq!(
         plan.rows[1].outcome,

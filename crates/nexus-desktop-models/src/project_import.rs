@@ -12,9 +12,13 @@ use crate::project_store::{ProjectSummary, remotes_key};
 /// What importing one local project does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// Its repository is in one project or several: it joins the one picked. One choice is picked already; with
-    /// several, nothing is until the person picks.
-    Link { choices: Vec<(String, String)> },
+    /// Its repository is in one project or several: it joins the one picked. A repository in one project is picked
+    /// already. One in `several`, counting those hidden here, has nothing picked until the person picks, even when
+    /// only one shows as a choice.
+    Link {
+        choices: Vec<(String, String)>,
+        several: bool,
+    },
     /// No project lists its repository, which the organization linked: a new project with it.
     New { repo: LinkedRepo },
     /// It stays on this computer, and why.
@@ -30,7 +34,10 @@ impl Outcome {
     /// none, so no folder joins a project nobody chose.
     pub fn default_pick(&self) -> Option<&str> {
         match self {
-            Outcome::Link { choices } if choices.len() == 1 => Some(choices[0].0.as_str()),
+            Outcome::Link {
+                choices,
+                several: false,
+            } => choices.first().map(|(id, _)| id.as_str()),
             _ => None,
         }
     }
@@ -66,6 +73,38 @@ impl Plan {
     /// How many rows can move.
     pub fn movable(&self) -> usize {
         self.rows.iter().filter(|row| row.outcome.moves()).count()
+    }
+
+    /// The sheet's one line for the folders already in a project, saying only what is so: whether each one's project
+    /// lists its repository. None for no folder.
+    pub fn joined_text(&self) -> Option<String> {
+        let names = |by_remote: bool| -> Vec<&str> {
+            self.joined
+                .iter()
+                .filter(|joined| joined.by_remote == by_remote)
+                .map(|joined| joined.name.as_str())
+                .collect()
+        };
+        let listed = match names(true).as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} already joined its project, which lists its repo.")),
+            many => Some(format!(
+                "{} already joined their projects, which list their repos.",
+                many.join(" and ")
+            )),
+        };
+        let unlisted = match names(false).as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} already joined a project that doesn't list its repo.")),
+            many => Some(format!(
+                "{} already joined projects that don't list their repos.",
+                many.join(" and ")
+            )),
+        };
+        match (listed, unlisted) {
+            (Some(listed), Some(unlisted)) => Some(format!("{listed} {unlisted}")),
+            (one, other) => one.or(other),
+        }
     }
 }
 
@@ -123,6 +162,7 @@ pub fn plan(
                             .filter(|owner| !hidden(&owner.id))
                             .map(|owner| (owner.id.clone(), owner.name.clone()))
                             .collect(),
+                        several: owners.len() > 1,
                     },
                 }
             }
@@ -130,7 +170,7 @@ pub fn plan(
         };
         // A repository in several projects, all hidden here: nothing to pick.
         let outcome = match outcome {
-            Outcome::Link { choices } if choices.is_empty() => {
+            Outcome::Link { choices, .. } if choices.is_empty() => {
                 Outcome::Stay("its projects are hidden on this computer".into())
             }
             outcome => outcome,
