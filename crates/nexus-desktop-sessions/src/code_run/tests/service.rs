@@ -283,6 +283,7 @@ pub fn next_with_timeout<T>(
 
 #[test]
 pub fn the_switch_off_keeps_sessions_here_and_starts_no_service() {
+    let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
     let root = root("off");
     let data = root.join("data");
     let (runner, _events) = CodeRunner::start_with(data.clone(), GATEWAY, "g|o", switch(Arc::new(|| false)), |_| {
@@ -538,6 +539,7 @@ pub fn outside_access_and_the_pull_request_watch_reach_the_services_sessions() {
     let outside = crate::outside::GpuiOutside {
         local_plans: nexus_workbench::provider::LocalProvidersOptIn::Disabled,
         api: runner.api.clone(),
+        sessions: runner.local_sessions(),
         runtime: runtime(),
         org: Arc::new(|| "acme".into()),
         client: Arc::new(|| None),
@@ -732,21 +734,22 @@ pub fn the_services_agents_reach_this_builds_tools_through_it() {
             "the value never reaches the agent"
         );
         let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
-        let path = text
-            .split_once("in the file ")
-            .and_then(|(_, rest)| rest.split_once(", readable"))
-            .map(|(path, _)| PathBuf::from(path))
-            .unwrap_or_else(|| panic!("no file in {text}"));
+        let delivery = &answer["result"]["structuredContent"];
+        let path = PathBuf::from(delivery["path"].as_str().expect("secret file path"));
+        assert!(text.contains(path.to_str().expect("UTF-8 test path")));
         assert!(
             path.starts_with(data.join("service-secret-files")),
             "the service owns the file"
         );
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("sk_test_value"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
-        let id = answer["result"]["structuredContent"]["grant_id"]
-            .as_str()
-            .expect("grant ID")
-            .to_owned();
+        let id = delivery["grant_id"].as_str().expect("grant ID").to_owned();
         assert!(text.contains(&id));
         (path, id)
     };

@@ -23,6 +23,7 @@ runner = ["dep:tokio-tungstenite", "dep:tokio-rustls", "dep:rustls-platform-veri
 
 [dependencies]
 nexus-client-core.workspace = true
+nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
 nexus-agents.workspace = true
 nexus-local-agents.workspace = true
