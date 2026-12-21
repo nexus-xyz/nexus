@@ -172,21 +172,30 @@ async fn serve(args: &[String]) -> Result<(), String> {
     let home = home();
     // The server's own logins and their limits: Auto and rotation on this server read them.
     nexus_host::local::set_plans(nexus_host::gateway::host_plans(Shell::Login));
-    nexus_host::serve(
-        Paths::from_env(&home),
-        home,
-        listen,
-        stopped,
-        Shell::Login,
-        |listening| {
-            // The first line is for the app's bootstrap script: where to point the tunnel.
-            match listening {
-                Listening::Socket(path) => println!("listening socket {}", path.display()),
-                Listening::Port(port) => println!("listening port {port}"),
-            }
-        },
-    )
-    .await
+    let paths = Paths::from_env(&home);
+    let (dir, lock) = (paths.dir.clone(), paths.lock());
+    let served = nexus_host::serve(paths, home, listen, stopped, Shell::Login, |listening| {
+        // This host holds the lock now: a host whose folder was replaced under it stops serving beside it (#2180).
+        nexus_host::one_host::end_replaced_hosts(&dir, &lock);
+        // The first line is for the app's bootstrap script: where to point the tunnel.
+        match listening {
+            Listening::Socket(path) => println!("listening socket {}", path.display()),
+            Listening::Port(port) => println!("listening port {port}"),
+        }
+    })
+    .await;
+    match served {
+        // A unit that restarts on failure would start this host again every few seconds while the other one serves.
+        Err(error)
+            if error == nexus_host::files::ALREADY_RUNNING
+                && nexus_host::one_host::started_by_systemd()
+                && nexus_host::one_host::another_serves(&lock) =>
+        {
+            eprintln!("nexus-host: {error} It serves, so this start ends without an error.");
+            Ok(())
+        }
+        served => served,
+    }
 }
 
 async fn login(args: &[String]) -> Result<(), String> {
