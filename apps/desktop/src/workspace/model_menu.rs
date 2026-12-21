@@ -55,6 +55,11 @@ impl Workspace {
                         row.model.as_deref().unwrap_or("<default>")
                     )
                 })
+                .chain(
+                    crate::workspace::acp_picker::profile_picker_rows(self, &self.composer.state(cx).picker.query, cx)
+                        .into_iter()
+                        .map(|row| format!("acp:{}", row.id)),
+                )
                 .chain(self.launch_panel(cx).calm.then(|| "all-models".to_string()))
                 .chain(self.missing_panel_rows(cx).into_iter().map(|row| row.key()))
                 .collect()
@@ -67,6 +72,9 @@ impl Workspace {
             return;
         }
         let picked = self.composer.state(cx).picker.cursor_on_open.then(|| {
+            if let Some(row) = crate::workspace::acp_picker::selected_profile(self, cx) {
+                return format!("acp:{}", row.id);
+            }
             let (agent, model) = self.picked_pair();
             let model = self.listed_pick(agent, model.as_deref());
             format!("code:{}:{}", agent.as_str(), model.as_deref().unwrap_or("<default>"))

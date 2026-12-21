@@ -115,10 +115,13 @@ impl Workspace {
 
     pub(super) fn budget_line(&self, cx: &App) -> Option<String> {
         let gateway = match &self.view {
-            View::Code(_) => self
-                .code_session()
-                .is_some_and(|session| session.via == nexus_workbench::event::Via::Nexus),
-            View::NewCode => self.code_form.effective_via() == nexus_workbench::event::Via::Nexus,
+            View::Code(_) => self.code_session().is_some_and(|session| {
+                session.profile_name.is_none() && session.via == nexus_workbench::event::Via::Nexus
+            }),
+            View::NewCode => {
+                crate::workspace::acp_picker::selected_profile(self, cx).is_none()
+                    && self.code_form.effective_via() == nexus_workbench::event::Via::Nexus
+            }
             View::Chat => true,
             _ => false,
         };

@@ -95,8 +95,12 @@ impl Harness for Codex {
             compact_instructions_refusal: Some(LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL),
             live_rename: false,
             reads_account: true,
-            discovers_skills: true,
+            skill_probe: Some(super::SkillProbe::Codex),
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: true,
             cursor_starts_turn: true,
             local_only: false,
             deny_reason_as_message: false,
@@ -122,7 +126,7 @@ impl Harness for Codex {
         effort_under(effort, ceiling)
     }
 
-    /// Offered when the model's own list is unknown: every level from Low to Ultra.
+    /// Without a model list, offer Low through Ultra. Only offer Persistent when Codex lists it.
     fn usual_efforts(&self) -> &'static [Effort] {
         &[
             Effort::Low,
@@ -148,6 +152,14 @@ impl Harness for Codex {
 
     fn native_model(&self, id: &str) -> String {
         self.provider_model_id(id)
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -340,6 +352,10 @@ impl Harness for Codex {
             auto_rotate_by_default: false,
             moves_running_session: false,
         })
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

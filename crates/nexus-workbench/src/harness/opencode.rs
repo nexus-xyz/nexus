@@ -40,7 +40,7 @@ const MODES: [PermissionMode; 4] = [
 ];
 
 static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
-    prepare: super::opencode_launch::check,
+    prepare: Some(super::opencode_launch::check),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "Bash",
     shell_aliases: &[],
@@ -80,7 +80,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     levels: Some(ThinkingLevels {
         option: "effort",
         value: |effort| match effort {
-            Effort::Ultra => None,
+            Effort::Ultra | Effort::Persistent => None,
             effort => Some(effort.as_str()),
         },
         unsupported: Cow::Borrowed("OpenCode takes only the reasoning levels its model lists."),
@@ -222,21 +222,26 @@ impl Harness for Opencode {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some("OpenCode does not offer compaction in Nexus."),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
@@ -281,6 +286,14 @@ impl Harness for Opencode {
 
     fn native_model(&self, id: &str) -> String {
         id.to_owned()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -449,6 +462,10 @@ impl Harness for Opencode {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

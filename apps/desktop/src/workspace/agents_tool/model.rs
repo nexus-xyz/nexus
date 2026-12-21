@@ -127,7 +127,7 @@ pub(super) fn activity(events: &[StoredEvent], node: &AgentNode) -> Vec<Activity
                 rows.push(Activity {
                     seq: stored.seq,
                     call: Some(id.clone()),
-                    title: Some(name.clone()),
+                    title: Some(nexus_workbench::tool_rows::display_name(name).to_owned()),
                     preview: crew_fold::first_line(
                         ["command", "file_path", "path", "description", "query", "pattern"]
                             .into_iter()

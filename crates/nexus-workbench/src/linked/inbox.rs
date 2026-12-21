@@ -20,6 +20,7 @@ mod nudge;
 pub mod pull;
 mod steer_claim;
 
+use nexus_task::SpawnBoxed;
 use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
@@ -232,7 +233,7 @@ impl Workbench {
     }
 
     /// A retry: the message `sender_id` already sent `target_id` with `key`, as it stands now. None without a key, or
-    /// for a key not used yet. The caller asks under the target's message gate, so two sends with one key can't both
+    /// for a key not used within the time to live ([`TTL_MS`]). The caller asks under the target's message gate, so two sends with one key can't both
     /// miss it.
     pub(crate) fn inbox_repeat(
         &self,
@@ -241,7 +242,7 @@ impl Workbench {
         key: Option<&str>,
     ) -> Result<Option<InboxRow>, OrchError> {
         match key {
-            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key)?),
+            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key, now_ms())?),
             None => Ok(None),
         }
     }
@@ -336,7 +337,7 @@ impl Workbench {
             return;
         };
         let (this, id) = (self.clone(), thread_id.to_string());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             if let Err(error) = this.pump_inbox(&id).await {
                 eprintln!("nexus-workbench: {id}: {error}");
             }
@@ -386,6 +387,11 @@ impl Workbench {
                 return Ok(Vec::new());
             }
             let mut batch = self.store().inbox_pending(thread_id, BATCH)?;
+            // One sender per turn: its `User` row names that sender, and a parent's message resets the watch budget
+            // (`send_logged`'s `from_parent`). The first row (a reservation first) picks it; the rest wait a turn.
+            if let Some(sender) = batch.first().map(|row| row.sender_id.clone()) {
+                batch.retain(|row| row.sender_id == sender);
+            }
             batch.sort_unstable_by_key(|row| row.id);
             let Some(first) = batch.first() else {
                 return Ok(Vec::new());
@@ -424,7 +430,8 @@ impl Workbench {
         Ok(Vec::new())
     }
 
-    /// Whether the session may take its inbox now: not halted, archived, stopping or starting, and idle.
+    /// Whether the session may take its inbox now: not halted, dormant (archived or settled), stopping or starting, and
+    /// idle.
     fn inbox_open(&self, thread_id: &str) -> crate::Result<bool> {
         if self.shutting_down() {
             return Ok(false);
@@ -432,7 +439,7 @@ impl Workbench {
         let Some(record) = self.reader().thread(thread_id)? else {
             return Ok(false);
         };
-        if record.summary.archived || Halt::of(&record).is_some() {
+        if record.summary.dormant() || Halt::of(&record).is_some() {
             return Ok(false);
         }
         Ok(match self.live(thread_id) {

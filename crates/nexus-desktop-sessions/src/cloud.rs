@@ -379,7 +379,7 @@ async fn running(
         if waiting.ended() {
             return Err(ENDED.into());
         }
-        let machine = machines.cloud().into_iter().find(|machine| machine.id == id);
+        let machine = machines.cloud_view(id);
         // Once another step shows, the retry is on its way: a failure from then on counts, the same one too.
         if machine.as_ref().is_some_and(|machine| machine.progress != stale) {
             stale = None;

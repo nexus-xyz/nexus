@@ -21,8 +21,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::hook;
-use super::keys::Keys;
 use super::transcript::{Seen, Transcript};
+use crate::agent_pty::Relay;
+use crate::agent_pty::keys::Keys;
 use crate::session_log::Performed;
 
 /// How long the terminal takes a paste before its Enter, and an Esc before the next key.
@@ -158,51 +159,6 @@ impl Control {
     /// The hook socket listens, or stopped.
     pub fn serving(&self, on: bool) {
         self.0.serving.store(on, Ordering::SeqCst);
-    }
-
-    /// The terminal runs, and `writer` is its input.
-    pub fn terminal(&self, writer: Box<dyn Write + Send>) {
-        *lock(&self.0.input) = Some(Input {
-            writer,
-            keys: Keys::default(),
-        });
-    }
-
-    /// The terminal ended: nothing more is typed, every open approval expires, and the session reads as ended.
-    pub fn closed(&self) {
-        self.0.ended.store(true, Ordering::SeqCst);
-        lock(&self.0.input).take();
-        self.expire_all();
-    }
-
-    /// Claude's TUI turned bracketed paste on or off.
-    pub fn paste(&self, on: bool) {
-        self.0.paste.store(on, Ordering::SeqCst);
-    }
-
-    /// The person's keys: noted, then passed to the terminal.
-    pub fn typed(&self, bytes: &[u8]) -> std::io::Result<()> {
-        let mut input = lock(&self.0.input);
-        let Some(input) = input.as_mut() else {
-            return Ok(());
-        };
-        {
-            let mut state = lock(&self.0.state);
-            let dialog = state.dialog();
-            let pressed = input.keys.feed(bytes, dialog);
-            if dialog
-                && pressed.key
-                && let Some(asked) = state.asked.iter_mut().find(|asked| asked.local != Local::Decided)
-            {
-                asked.local = if pressed.decisive {
-                    Local::Decided
-                } else {
-                    Local::Touched
-                };
-            }
-        }
-        input.writer.write_all(bytes)?;
-        input.writer.flush()
     }
 
     /// One hook call from Claude Code.
@@ -423,6 +379,25 @@ impl Control {
     /// Types the phone's message into Claude's prompt box and sends it, unless the person has a draft there or a
     /// dialog is open. Claude Code takes a message during a turn too, after the turn's current step.
     fn send(&self, text: &str) -> Result<(), String> {
+        self.type_line(text, notices::SENT.to_string())
+    }
+
+    /// Types `/model <id>` as the person would at the computer. A turn that runs would take it as a message, so the
+    /// change waits for the turn to end.
+    fn model(&self, model: &str) -> Result<(), String> {
+        if lock(&self.0.state).running {
+            return Err("Claude Code is working. Change the model once its turn ends.".into());
+        }
+        // Claude Code's `/model` also saves the model as the default for new sessions: the notice says so.
+        let notice = format!(
+            "{} Also your default for new Claude Code sessions.",
+            notices::model_notice(model)
+        );
+        self.type_line(&format!("/model {model}"), notice)
+    }
+
+    /// Types one line into Claude's prompt box and presses Enter. `notice` goes to the session first.
+    fn type_line(&self, text: &str, notice: String) -> Result<(), String> {
         let text = clean(text);
         if text.trim().is_empty() {
             return Err("The message is empty.".into());
@@ -443,7 +418,7 @@ impl Control {
         if !paste && text.contains('\n') {
             return Err("This terminal session takes one line at a time now.".into());
         }
-        self.emit(WbEvent::notice(notices::SENT));
+        self.emit(WbEvent::notice(notice));
         let typed = if paste {
             format!("\x1b[200~{text}\x1b[201~")
         } else {
@@ -548,6 +523,7 @@ impl Control {
         match action {
             Action::Send { text } => self.send(&text),
             Action::Stop => self.stop(),
+            Action::Model { model } => self.model(&model),
             Action::Approve {
                 request_id,
                 decision,
@@ -574,6 +550,51 @@ impl Performer for Control {
                 .await
                 .unwrap_or_else(|_| Err("The terminal session could not take that command.".into()))
         })
+    }
+}
+
+impl Relay for Control {
+    fn terminal(&self, writer: Box<dyn Write + Send>) {
+        *lock(&self.0.input) = Some(Input {
+            writer,
+            keys: Keys::default(),
+        });
+    }
+
+    /// Nothing more is typed, every open approval expires, and the session reads as ended.
+    fn closed(&self) {
+        self.0.ended.store(true, Ordering::SeqCst);
+        lock(&self.0.input).take();
+        self.expire_all();
+    }
+
+    fn paste(&self, on: bool) {
+        self.0.paste.store(on, Ordering::SeqCst);
+    }
+
+    /// A key in an open dialog marks its approval as answered at the computer.
+    fn typed(&self, bytes: &[u8]) -> std::io::Result<()> {
+        let mut input = lock(&self.0.input);
+        let Some(input) = input.as_mut() else {
+            return Ok(());
+        };
+        {
+            let mut state = lock(&self.0.state);
+            let dialog = state.dialog();
+            let pressed = input.keys.feed(bytes, dialog);
+            if dialog
+                && pressed.key
+                && let Some(asked) = state.asked.iter_mut().find(|asked| asked.local != Local::Decided)
+            {
+                asked.local = if pressed.decisive {
+                    Local::Decided
+                } else {
+                    Local::Touched
+                };
+            }
+        }
+        input.writer.write_all(bytes)?;
+        input.writer.flush()
     }
 }
 

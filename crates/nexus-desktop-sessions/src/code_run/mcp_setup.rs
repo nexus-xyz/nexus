@@ -7,6 +7,7 @@ use std::sync::{
 
 use nexus_desktop_gateway::account::AccountGateway;
 use nexus_desktop_services::mcp_setup as settings;
+use nexus_task::SpawnBoxed;
 use nexus_workbench::app_actions::{
     ActionRequest,
     mcp::{Definition, Error, Store, Target},
@@ -16,7 +17,7 @@ use super::CodeRunner;
 
 type Current = RwLock<Option<Arc<DesktopStore>>>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Slot(Arc<Current>);
 
 impl Slot {
@@ -27,6 +28,22 @@ impl Slot {
 
     pub(super) fn authority(&self) -> Option<String> {
         self.current().map(|store| store.id.clone())
+    }
+
+    pub(super) fn with_composer_authority<T>(
+        &self,
+        account: &AccountGateway,
+        scope: &str,
+        action: impl FnOnce(&str) -> T,
+    ) -> Option<T> {
+        // Admission can hold a Workbench live lock. A busy slot must fail closed.
+        let slot = self.0.try_read().ok()?;
+        let current = slot.as_ref()?;
+        (current.scope == scope
+            && account.current()
+            && current.account.current()
+            && current.account.same_sign_in(account))
+        .then(|| action(&current.id))
     }
 
     pub(super) fn clear(&self) {
@@ -43,7 +60,7 @@ impl Slot {
         }
     }
 
-    fn set(&self, scope: &str, target: Option<(AccountGateway, String)>) {
+    pub(super) fn set(&self, scope: &str, target: Option<(AccountGateway, String)>) {
         let Ok(mut slot) = self.0.write() else { return };
         let next = target.map(|(account, label)| {
             if let Some(existing) = slot.as_ref()
@@ -170,7 +187,7 @@ impl CodeRunner {
     ) -> super::Answer<serde_json::Value> {
         let wb = self.api.workbench().clone();
         let (send, receive) = futures::channel::oneshot::channel();
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_boxed(move || {
             let result = wb
                 .displayed_mcp_consent(&caller, &displayed)
                 .ok_or_else(|| "This MCP request is no longer available.".to_owned())

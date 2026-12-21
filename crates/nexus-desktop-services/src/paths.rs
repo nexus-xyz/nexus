@@ -9,9 +9,10 @@ use serde_json::Value;
 
 const APP_ID: &str = "xyz.nexus.desktop";
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }
 
@@ -65,10 +66,28 @@ pub fn data_dir() -> Option<PathBuf> {
     })
 }
 
+/// The custom ACP registry, inside the home folder that the agent sandbox closes.
+pub const LOCAL_ACP_DIR: &str = ".nexus/local-acp";
+
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+pub(crate) fn local_acp_dir(home: &std::path::Path) -> PathBuf {
+    home.join(LOCAL_ACP_DIR)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn local_acp_home() -> Option<PathBuf> {
+    person_dir("home", home).filter(|home| home.is_absolute())
+}
+
 /// This build's own data folder, apart from the shared one: its crash file (`crash.rs`), so neither app takes the
 /// other's crash.
 pub fn own_data_dir() -> Option<PathBuf> {
     data_dir().and_then(|dir| dir.parent().map(|base| base.join("nexus-desktop-gpui")))
+}
+
+/// The Desktop agents' empty CLI config folder.
+pub fn agent_cli_config_dir() -> Option<PathBuf> {
+    own_data_dir().map(|dir| dir.join(nexus_desktop_core::agent_cli_config::DIR))
 }
 
 /// This build's own cache folder (the web engine's profile): nothing there is shared.
@@ -128,8 +147,9 @@ pub struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>);
 #[cfg(any(test, feature = "test-support"))]
 impl IsolatedAppSettings {
     pub fn new() -> Self {
-        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`).
-        crate::ui_saved::install();
+        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`), through the platform `main`
+        // installs.
+        crate::ui_platform::install();
         TEST_APP_SETTINGS.with_borrow_mut(|dir| {
             assert!(dir.is_none());
             *dir = Some(tempfile::tempdir().expect("test app settings directory"));
@@ -309,6 +329,37 @@ pub fn set_signed_in_at(url: &str, at: i64) {
     });
 }
 
+/// Whether `url`'s saved sign-in is a token Gateway gave this app (a browser sign-in or an organization switch), which
+/// sign-out revokes. A pasted API key is not: revoking it would break it everywhere else it is used.
+pub fn sign_in_minted(url: &str) -> bool {
+    stored_setting("mintedSignIns")
+        .and_then(|value| {
+            value
+                .as_array()
+                .map(|urls| urls.iter().any(|saved| saved.as_str() == Some(url)))
+        })
+        .unwrap_or(false)
+}
+
+pub fn set_sign_in_minted(url: &str, minted: bool) {
+    update_app_settings(|settings| {
+        let mut urls: Vec<Value> = settings
+            .get("mintedSignIns")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        urls.retain(|saved| saved.as_str() != Some(url));
+        if minted {
+            urls.push(Value::String(url.into()));
+        }
+        if urls.is_empty() {
+            settings.remove("mintedSignIns");
+        } else {
+            settings.insert("mintedSignIns".into(), Value::Array(urls));
+        }
+    });
+}
+
 /// A Gateway chosen from Local keeps its saved credential parked across app launches.
 pub fn gateway_restore_suppressed(url: &str) -> bool {
     stored_setting("signedOutGateway")
@@ -393,6 +444,83 @@ pub fn sidebar_width() -> Option<f32> {
 pub fn save_sidebar_width(width: f32) {
     update_app_settings(|stored| {
         stored.insert("sidebarWidth".into(), Value::from(width.round() as i64));
+    });
+}
+
+/// The Board split is independent of the Code workbench. None restores the adaptive width.
+pub fn board_pane_width() -> Option<f32> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("boardPaneWidth")
+        .and_then(|value| value.as_f64())
+        .map(|width| width as f32)
+        .filter(|width| width.is_finite() && *width > 0.)
+}
+
+pub fn save_board_pane_width(width: Option<f32>) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        if let Some(width) = width.filter(|width| width.is_finite() && *width > 0.) {
+            stored.insert("boardPaneWidth".into(), Value::from(width.round() as i64));
+        } else {
+            stored.remove("boardPaneWidth");
+        }
+    });
+}
+
+/// The personal channel arrangement is local to the exact Board and signed-in
+/// actor. It never grants access or supplies channel names to the directory.
+pub fn board_groups(scope: &str) -> Option<Value> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("boardGroups").and_then(|groups| groups.get(scope).cloned())
+}
+
+pub fn save_board_groups(scope: &str, value: Value) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        let scopes = stored.entry("boardGroups").or_insert_with(|| serde_json::json!({}));
+        if let Some(scopes) = scopes.as_object_mut() {
+            if value.as_array().is_some_and(Vec::is_empty) {
+                scopes.remove(scope);
+            } else {
+                scopes.insert(scope.to_owned(), value);
+            }
+        }
+    });
+}
+
+/// Only remember the dismissed prompt. Link status always comes from the board.
+pub fn slack_intro_dismissed(key: &str) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return false;
+    }
+    stored_setting("dismissedSlackIntros").is_some_and(|value| value.get(key) == Some(&Value::Bool(true)))
+}
+
+pub fn dismiss_slack_intro(key: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        let entries = stored
+            .entry("dismissedSlackIntros")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(entries) = entries.as_object_mut() {
+            entries.insert(key.into(), Value::Bool(true));
+        }
     });
 }
 
@@ -965,6 +1093,104 @@ thread_local! {
 
 /// `sidebar_team`'s value in memory, in `AGENT_LOGOS`'s states.
 static SIDEBAR_TEAM: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "New design" (`newDesign`): the sidebar splits into a rail of tabs (Work, Chat, Inbox,
+/// Board, Artifacts) and the list of the tab picked (the app's `sidebar_rail.rs`). Off by default; on keeps `true`.
+/// The sidebar reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn new_design() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = NEW_DESIGN_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match NEW_DESIGN.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("newDesign")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            NEW_DESIGN.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_new_design(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("newDesign".into(), Value::Bool(true));
+        } else {
+            stored.remove("newDesign");
+        }
+    })?;
+    NEW_DESIGN.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests turn the new design on or off in memory only, for their own thread, as `set_pin_prompt_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_new_design_in_memory(on: bool) {
+    NEW_DESIGN_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The New design switch a test picked on this thread (`set_new_design_in_memory`).
+    static NEW_DESIGN_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `new_design`'s value in memory, in `AGENT_LOGOS`'s states.
+static NEW_DESIGN: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "Section in New session" (`newSessionSection`): New session's where line shows a section
+/// chip after the project's, to pick the section the session goes in (`section_chip.rs`). Off by default; on keeps
+/// `true`. With it off, a session still goes in a section when started from that section's "+". The where line reads
+/// it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn new_session_section() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = NEW_SESSION_SECTION_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match NEW_SESSION_SECTION.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("newSessionSection")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            NEW_SESSION_SECTION.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_new_session_section(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("newSessionSection".into(), Value::Bool(true));
+        } else {
+            stored.remove("newSessionSection");
+        }
+    })?;
+    NEW_SESSION_SECTION.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests show or hide New session's section chip in memory only, for their own thread, as `set_pin_prompt_in_memory`
+/// does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_new_session_section_in_memory(on: bool) {
+    NEW_SESSION_SECTION_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The section chip switch a test picked on this thread (`set_new_session_section_in_memory`).
+    static NEW_SESSION_SECTION_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `new_session_section`'s value in memory, in `AGENT_LOGOS`'s states.
+static NEW_SESSION_SECTION: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.

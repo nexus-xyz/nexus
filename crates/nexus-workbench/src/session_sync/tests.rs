@@ -50,9 +50,8 @@ struct FakeBackend {
     key_gate: AtomicBool,
     key_entered: tokio::sync::Notify,
     key_resume: tokio::sync::Notify,
-    /// Phone control: inbox reads, and the control loop's wake-up while its live stream is open.
+    /// Phone control: inbox reads, and the local-children wake-up while the live stream is open.
     inbox_reads: AtomicUsize,
-    watch_wake: Mutex<Option<Arc<tokio::sync::Notify>>>,
     watch_sessions: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// The device list names Gateway's trust.
     gateway_trust: AtomicBool,
@@ -95,6 +94,8 @@ struct FakeBackend {
     /// Each session server deletion asked, as `computer/session`, and whether the next ones fail.
     served_deletes: Mutex<Vec<String>>,
     fail_served_deletes: AtomicBool,
+    /// Every synced thread is a team session (`Backend::team_session`).
+    team: AtomicBool,
 }
 type Versions = Vec<(String, u64)>;
 impl FakeBackend {
@@ -122,7 +123,6 @@ impl FakeBackend {
             key_entered: tokio::sync::Notify::new(),
             key_resume: tokio::sync::Notify::new(),
             inbox_reads: AtomicUsize::new(0),
-            watch_wake: Mutex::new(None),
             watch_sessions: Mutex::new(None),
             gateway_trust: AtomicBool::new(false),
             inbox: Mutex::new(Vec::new()),
@@ -150,6 +150,7 @@ impl FakeBackend {
             end_to_end: Mutex::new(None),
             served_deletes: Mutex::new(Vec::new()),
             fail_served_deletes: AtomicBool::new(false),
+            team: AtomicBool::new(false),
         })
     }
     async fn delay(&self) {
@@ -194,7 +195,6 @@ impl Backend for FakeBackend {
         Box::pin(async { Ok(false) })
     }
     fn control_watch(&self, wakes: super::Wakes) -> BoxFuture<'_, Result<()>> {
-        *self.watch_wake.lock().expect("wake") = Some(wakes.commands);
         *self.watch_sessions.lock().expect("sessions") = Some(wakes.sessions);
         Box::pin(futures::future::pending())
     }
@@ -326,6 +326,10 @@ impl Backend for FakeBackend {
         }
         Box::pin(async { Ok(()) })
     }
+    fn team_session(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let team = self.team.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(team) })
+    }
     fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         let tried = self.attempts().len();
         self.private_calls
@@ -348,7 +352,6 @@ impl Backend for FakeBackend {
             Ok(crate::session_sync::ConsentRecord {
                 accepted_at: None,
                 end_to_end,
-                viewers_ready: false,
             })
         })
     }
@@ -810,6 +813,7 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             pinned: false,
             worktree: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             pending: None,
             capabilities: None,
             started_mode: None,
@@ -1170,7 +1174,7 @@ async fn account_switch_during_key_preparation_prevents_the_upload() {
     f.event("a", "private");
     f.backend.key_gate.store(true, Ordering::SeqCst);
     let wb = f.wb.clone();
-    let task = tokio::spawn(async move { wb.sync_sessions_once().await });
+    let task = nexus_task::spawn(async move { wb.sync_sessions_once().await });
     f.backend.key_entered.notified().await;
     *f.host.0.lock().expect("host") = Some(FakeBackend::new("user-b"));
     f.backend.key_resume.notify_one();
@@ -1269,7 +1273,7 @@ async fn a_live_session_event_reads_the_local_children_queue_before_its_poll() {
     f.wb.set_code_control(true).expect("phone control on");
     let wb = f.wb.clone();
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(async move { wb.run_session_sync(stopped).await });
+    let worker = nexus_task::spawn(async move { wb.run_session_sync(stopped).await });
     async fn until(done: impl Fn() -> bool) {
         for _ in 0..100_000 {
             if done() {
@@ -1300,43 +1304,6 @@ async fn a_live_session_event_reads_the_local_children_queue_before_its_poll() {
     stop.send(true).expect("stop");
     worker.await.expect("worker stopped");
 }
-
-/// A command announced live wakes the phone control loop at once, well before its 2 s poll.
-#[tokio::test(start_paused = true)]
-async fn a_live_command_wakes_the_control_loop_before_its_poll() {
-    let f = Fixture::new();
-    f.backend.controls.store(true, Ordering::SeqCst);
-    f.wb.set_code_control(true).expect("phone control on");
-    let wb = f.wb.clone();
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(async move { wb.run_session_sync(stopped).await });
-    // Yielding keeps the paused clock still, so the poll's tick cannot be what reads the inbox again.
-    async fn until(done: impl Fn() -> bool) {
-        for _ in 0..100_000 {
-            if done() {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-        panic!("the control loop did not run");
-    }
-    until(|| f.backend.watch_wake.lock().expect("wake").is_some() && f.backend.inbox_reads.load(Ordering::SeqCst) > 0)
-        .await;
-    let wake = f
-        .backend
-        .watch_wake
-        .lock()
-        .expect("wake")
-        .clone()
-        .expect("the live stream is open");
-    let before = f.backend.inbox_reads.load(Ordering::SeqCst);
-    let started = tokio::time::Instant::now();
-    wake.notify_one();
-    until(|| f.backend.inbox_reads.load(Ordering::SeqCst) > before).await;
-    assert!(started.elapsed() < CONTROL_INTERVAL, "{:?}", started.elapsed());
-    stop.send(true).expect("stop");
-    worker.await.expect("worker stopped");
-}
 #[tokio::test]
 async fn shutdown_cancels_a_hung_upload_and_keeps_its_durable_retry() {
     let f = Fixture::new();
@@ -1344,7 +1311,7 @@ async fn shutdown_cancels_a_hung_upload_and_keeps_its_durable_retry() {
     f.event("a", "keep me");
     f.backend.fault(Fault::Hang);
     let wb = f.wb.clone();
-    let worker = tokio::spawn(async move { wb.run_session_sync_until_shutdown().await });
+    let worker = nexus_task::spawn(async move { wb.run_session_sync_until_shutdown().await });
     f.backend.entered.notified().await;
     f.wb.shutdown().await;
     tokio::time::timeout(Duration::from_secs(1), worker)
@@ -1423,7 +1390,7 @@ async fn policy_change_during_key_preparation_sends_no_content() {
     f.event("a", "private");
     f.backend.key_gate.store(true, Ordering::SeqCst);
     let wb = f.wb.clone();
-    let task = tokio::spawn(async move { wb.sync_sessions_once().await });
+    let task = nexus_task::spawn(async move { wb.sync_sessions_once().await });
     f.backend.key_entered.notified().await;
     *f.backend.policy.lock().expect("policy") = ContentPolicy::NeverLeaves;
     f.backend.key_resume.notify_one();
@@ -1550,7 +1517,7 @@ async fn an_unconfigured_host_keeps_owned_and_new_sessions_local_until_shutdown(
     f.event("local", "local only");
     assert!(f.wb.store().sync_target("local").expect("target").is_none());
     let wb = f.wb.clone();
-    let worker = tokio::spawn(async move { wb.run_session_sync_until_shutdown().await });
+    let worker = nexus_task::spawn(async move { wb.run_session_sync_until_shutdown().await });
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
@@ -1942,7 +1909,7 @@ async fn unrelated_thread_deletion_does_not_wait_for_a_slow_upload() {
     f.event("b", "other");
     f.backend.fault(Fault::Hang);
     let wb = f.wb.clone();
-    let pass = tokio::spawn(async move { wb.sync_sessions_once().await });
+    let pass = nexus_task::spawn(async move { wb.sync_sessions_once().await });
     f.backend.entered.notified().await;
     tokio::time::timeout(Duration::from_millis(100), f.wb.delete_thread("unrelated"))
         .await
@@ -2036,6 +2003,7 @@ async fn remote_creation_rechecks_scope_after_the_creation_gate() {
             generation,
             sender: "phone".into(),
             selection: None,
+            desktop: None,
         };
         let mut blocked =
             Box::pin(f.wb.create_thread_once_mentioning_guarded(new, &request_id, String::new(), Some(guard)));

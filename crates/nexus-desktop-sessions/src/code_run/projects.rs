@@ -165,9 +165,10 @@ impl Projects {
         thread_id: String,
         request_id: String,
         action: nexus_workbench::session_sync::control::Action,
+        computer_id: Option<String>,
     ) -> Answer<serde_json::Value> {
         ask(&self.api, &self.runtime, move |api| async move {
-            api.synced_command(thread_id, request_id, action).await
+            api.synced_command(thread_id, request_id, action, computer_id).await
         })
     }
 
@@ -191,6 +192,13 @@ impl Projects {
         })
     }
 
+    /// Turns on or off whether phones on this network reach the computer straight, without the relay.
+    pub fn set_same_network(&self, on: bool) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.set_same_network(on).await
+        })
+    }
+
     /// The person's answer to "Enable Remote control on this computer?". `signed_in_at`: the app's last sign-in.
     pub fn answer_remote_control(
         &self,
@@ -199,6 +207,17 @@ impl Projects {
     ) -> Answer<nexus_workbench::session_sync::control::Settings> {
         ask(&self.api, &self.runtime, move |api| async move {
             api.answer_remote_control(accept, signed_in_at).await
+        })
+    }
+
+    /// The person's answer about a device that controls, or asks to control, this computer.
+    pub fn answer_controller(
+        &self,
+        device_id: String,
+        answer: nexus_workbench::session_sync::control_ask::ControllerAnswer,
+    ) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.answer_controller(device_id, answer).await
         })
     }
 
@@ -297,7 +316,7 @@ impl Projects {
     pub fn clean_up_now(&self) -> Answer<LastCleanup> {
         let (host, sweeps, settings) = (self.host.clone(), self.sweeps.clone(), self.settings.clone());
         ask(&self.api, &self.runtime, move |api| async move {
-            let rules = tokio::task::spawn_blocking(move || settings().worktree_cleanup.unwrap_or_default())
+            let rules = nexus_task::spawn_blocking(move || settings().worktree_cleanup.unwrap_or_default())
                 .await
                 .unwrap_or_default();
             if !rules.any() {

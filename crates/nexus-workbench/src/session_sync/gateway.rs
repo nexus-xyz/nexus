@@ -37,6 +37,8 @@ mod inbox_tests;
 mod link;
 #[cfg(test)]
 mod load_tests;
+#[cfg(test)]
+mod machine_device_tests;
 mod org;
 mod team;
 mod team_policy;
@@ -190,6 +192,11 @@ pub(crate) fn content_policy(settings: &Value) -> std::result::Result<ContentPol
         Some("user_and_org") => Ok(ContentPolicy::UserAndOrgAdmins),
         _ => Err(POLICY_UNKNOWN),
     }
+}
+
+/// `webSessionViewer` of `GET /v1/orgs/settings`: "Open sessions in a browser". Absent or null is the default, on.
+pub(crate) fn web_sessions_allowed(settings: &Value) -> bool {
+    settings.get("webSessionViewer").and_then(Value::as_bool) != Some(false)
 }
 
 /// A thread id as it goes in a path: the engine's lowercase UUID, nothing else.
@@ -840,6 +847,14 @@ impl Backend for GatewayBackend {
         true
     }
 
+    fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        Box::pin(async move { Ok(self.read_control().await?.commands) })
+    }
+
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        Box::pin(async move { self.read_control().await })
+    }
+
     fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
         let thread = thread.to_string();
         Box::pin(async move { self.publish_control(&thread, enabled).await })
@@ -847,14 +862,6 @@ impl Backend for GatewayBackend {
 
     fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { self.end_control(thread).await })
-    }
-
-    fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
-        Box::pin(async move { Ok(self.read_control().await?.commands) })
-    }
-
-    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
-        Box::pin(async move { self.read_control().await })
     }
 
     fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
@@ -955,12 +962,25 @@ impl Backend for GatewayBackend {
         Box::pin(self.delete_served(computer_id, session_id))
     }
 
+    fn vouch_machine_device<'a>(
+        &'a self,
+        computer_id: &'a str,
+        device_id: &'a str,
+        proof: &'a super::MachineProof,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.vouch_machine(computer_id, device_id, proof))
+    }
+
     fn link_phone<'a>(&'a self, device: &'a str, source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
         Box::pin(self.phone_key(device, source))
     }
 
     fn link_peers(&self, linked: bool) {
         self.cache.linked(linked);
+    }
+
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async move { Ok(web_sessions_allowed(&self.org_settings().await?)) })
     }
 
     fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
@@ -1100,6 +1120,11 @@ impl Backend for GatewayBackend {
                 .map_err(|error| refusal(&error))?;
             Ok(())
         })
+    }
+
+    fn team_session(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let thread = thread_path(thread).map(str::to_string);
+        Box::pin(async move { GatewayBackend::team_session(self, &thread?).await })
     }
 
     fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {

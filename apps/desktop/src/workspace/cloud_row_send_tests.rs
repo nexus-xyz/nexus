@@ -149,7 +149,7 @@ fn set_machine(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, machin
 fn send(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     let place = crate::workspace::cloud_outgoing::Place::Transcript;
     workspace.update(cx, |workspace, cx| {
-        workspace.sending_to_cloud("cs_1", "m_1".into(), "Fix it".into(), None, place, cx)
+        workspace.sending("cs_1", "m_1".into(), "Fix it".into(), None, place, cx)
     });
 }
 

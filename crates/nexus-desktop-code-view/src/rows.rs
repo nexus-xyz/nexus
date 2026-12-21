@@ -189,11 +189,48 @@ pub fn failed_tool(tool: FailedTool<'_>, palette: Palette, toggle: impl Click, f
         .into_any_element()
 }
 
-/// A session that could not start: why, with Copy, then Try again (`retry`) and Edit (`edit`).
-pub fn start_failed(error: SharedString, palette: Palette, retry: impl Click, edit: impl Click) -> Div {
+/// What a failed start says when its error is not a sentence Nexus wrote. The raw words wait under Details.
+pub const START_FAILED: &str = "This session didn't start. Try again, or copy the details for support.";
+
+/// The line a failed start shows, and the raw words its Details hold: a sentence Nexus wrote shows as it is.
+pub fn start_failure_words(error: &str) -> (&str, Option<&str>) {
+    if written(error) {
+        (error, None)
+    } else {
+        (START_FAILED, Some(error))
+    }
+}
+
+// ponytail: "a sentence Nexus wrote" is one line that starts with a capital and ends with a full stop, with no `:`,
+// backtick or brace. A start error typed as written or raw is the upgrade if this misreads one.
+fn written(error: &str) -> bool {
+    error.chars().next().is_some_and(char::is_uppercase)
+        && error.ends_with('.')
+        && !error.contains(['\n', ':', '`', '{', '}'])
+}
+
+/// A session that could not start: why in one sentence, with Copy, the raw words under Details when the sentence is
+/// not the error itself (`details` open, `toggle` folds them), then Try again (`retry`) and Edit (`edit`).
+pub fn start_failed(
+    error: SharedString,
+    details: bool,
+    palette: Palette,
+    retry: impl Click,
+    edit: impl Click,
+    toggle: impl Click,
+) -> Div {
+    let (line, raw) = start_failure_words(&error);
+    let (line, raw) = (SharedString::from(line.to_string()), raw.map(str::to_string));
+    // Copy takes the sentence and the raw words, as a tool error's Copy takes its detail.
+    let copy: SharedString = match &raw {
+        Some(raw) => format!("{line}\n\n{raw}").into(),
+        None => line.clone(),
+    };
     let action = |id: &'static str, label: &'static str| {
         div()
             .id(id)
+            // As the cloud row's buttons are (`cloud_view.rs`), so a test finds Try again and Edit.
+            .debug_selector(move || id.into())
             .px(px(10.))
             .py(px(4.))
             .rounded(px(6.))
@@ -218,13 +255,67 @@ pub fn start_failed(error: SharedString, palette: Palette, retry: impl Click, ed
                 .text_sm()
                 .text_color(palette.destructive)
                 .child(glyph(Lucide::CircleAlert, palette.destructive))
-                .child(div().flex_1().min_w(px(0.)).child(error.clone()))
-                .child(nexus_desktop_ui::code_block::copy_button(error, palette)),
+                .child(
+                    div()
+                        .debug_selector(|| "start-failed-text".into())
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(line),
+                )
+                .child(nexus_desktop_ui::code_block::copy_button(copy, palette)),
         )
+        .when_some(raw, |column, raw| {
+            column
+                .child(
+                    h_flex()
+                        .id("start-details")
+                        .debug_selector(|| "start-details".into())
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .text_color(palette.muted)
+                        .child(disclosure("start-details-chevron", details, palette.muted))
+                        .child("Details")
+                        .on_click(toggle),
+                )
+                .when(details, |column| {
+                    column.child(
+                        output_box(palette)
+                            .debug_selector(|| "start-failed-detail".into())
+                            .child(raw),
+                    )
+                })
+        })
         .child(
             h_flex()
                 .gap(px(8.))
                 .child(action("start-retry", "Try again").on_click(retry))
                 .child(action("start-edit", "Edit").on_click(edit)),
         )
+}
+
+#[cfg(test)]
+mod start_failure_tests {
+    use super::{START_FAILED, start_failure_words};
+
+    #[test]
+    fn a_sentence_nexus_wrote_shows_as_it_is_and_anything_else_goes_under_details() {
+        for written in [
+            "The account changed before the session could start.",
+            "Choose a project on this computer to use a local provider.",
+            "Antigravity could not start (exit 1).",
+        ] {
+            assert_eq!(start_failure_words(written), (written, None), "{written}");
+        }
+        for raw in [
+            "error decoding response body: missing field `id` at line 1 column 2",
+            "No such file or directory (os error 2)",
+            "The session ended before it started: connection reset",
+            "{\"code\":-32603,\"message\":\"Internal error\"}",
+            "spawn failed.\nexit status 127.",
+            "",
+        ] {
+            assert_eq!(start_failure_words(raw), (START_FAILED, Some(raw)), "{raw:?}");
+        }
+    }
 }
