@@ -113,7 +113,7 @@ impl CloudSessions {
                     let on = |machine: &str| message.machine.as_deref() == Some(machine);
                     let shown = listed
                         .iter()
-                        .any(|one| on(&one.machine) && one.ids.iter().any(|id| *id == message.session));
+                        .any(|one| on(&one.machine) && one.ids.contains(&message.session));
                     let asleep = machines
                         .iter()
                         .any(|machine| on(&machine.id) && is_asleep(&machine.info));
