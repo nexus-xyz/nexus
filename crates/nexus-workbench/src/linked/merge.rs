@@ -129,7 +129,7 @@ impl Workbench {
     pub async fn keep_subsession(&self, child_id: &str) -> Result<Kept> {
         let _one = KEEPING.lock().await;
         if self.record(child_id)?.summary.archived {
-            return Err("This attempt was discarded, so another one was kept. Restore it before you keep it.".into());
+            return Err("This attempt was discarded, because another one was kept.".into());
         }
         let merge = self.merge_subsession(child_id).await?;
         if matches!(merge, MergeOutcome::Conflict { .. }) {
