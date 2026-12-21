@@ -210,6 +210,13 @@ impl ProjectRun {
         self
     }
 
+    /// This run once Gateway refused it, with `line` in the person's words.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refused_with(self, line: &str) -> ProjectRun {
+        refuse(&self, line.into());
+        self
+    }
+
     /// Its machine, once known.
     pub fn machine(&self) -> Option<String> {
         self.with(|state| state.machine.clone())

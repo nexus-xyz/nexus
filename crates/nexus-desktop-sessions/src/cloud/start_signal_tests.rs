@@ -121,6 +121,25 @@ fn a_failed_step_with_gateways_code_ends_the_step() {
     assert!(clock.line().starts_with("cloud start: create "), "{}", clock.line());
 }
 
+/// A refused create logs as a refusal with Gateway's code, and a later step that failed logs as failed: neither reads
+/// as a start that worked (#2260).
+#[test]
+fn a_refusal_and_a_failed_step_log_as_what_they_are() {
+    let mut clock = StartClock::new();
+    clock.lap("create");
+    let refused = clock.line_for(Some(("create", Some("repo_setup_unavailable"))));
+    assert!(
+        refused.starts_with("cloud start refused at create (repo_setup_unavailable): create "),
+        "{refused}"
+    );
+    assert!(!refused.contains("first message"), "{refused}");
+
+    clock.lap("running");
+    let failed = clock.line_for(Some(("running", None)));
+    assert!(failed.starts_with("cloud start failed at running: create "), "{failed}");
+    assert!(!failed.contains("first message"), "{failed}");
+}
+
 #[test]
 fn a_failed_step_with_no_result_ends_the_step() {
     let mut clock = StartClock::new();

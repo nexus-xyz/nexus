@@ -209,6 +209,38 @@ fn a_hidden_github_refusal_restores_the_setup_action(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("composer-connect-github").is_some());
 }
 
+/// Gateway refuses the start while its own view is open: New session comes back with the message, and the composer
+/// says why and that the message now runs on this computer, frame after frame (#2260).
+#[gpui_kit::test]
+fn a_refused_start_says_why_and_where_its_message_goes(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    let line = crate::cloud::words::refusal(0, "repo_setup_unavailable").unwrap();
+    workspace.read_with(cx, |workspace, _| {
+        let start = workspace.starting_cloud().unwrap().clone();
+        let _ = start.run.refused_with(line);
+    });
+    fail(&workspace, draft, cx);
+    for _ in 0..3 {
+        workspace.update_in(cx, |workspace, window, cx| workspace.sync_draft(window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(matches!(workspace.view, View::NewCode));
+        assert!(!workspace.cloud_ui.on, "this computer");
+        assert!(
+            workspace.composer.text.read(cx).value().contains("Fix the login"),
+            "the message is kept"
+        );
+        let note = workspace.composer.state(cx).note.clone().map(|note| note.to_string());
+        let note = note.expect("the composer says why");
+        assert!(note.contains(line), "{note}");
+        assert!(note.contains("It runs here now."), "{note}");
+    });
+    assert!(cx.debug_bounds("composer-note-line").is_some(), "the note is drawn");
+}
+
 #[gpui_kit::test]
 fn a_hidden_start_keeps_its_reply_and_queued_messages(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);

@@ -126,25 +126,40 @@ impl StartClock {
     }
 
     fn write(&self, failed: Option<(&str, Option<&str>)>) {
-        eprintln!("nexus-desktop-gpui: {}", self.line());
+        eprintln!("nexus-desktop-gpui: {}", self.line_for(failed));
         if let Some((component, code)) = signal(&self.laps, failed) {
             signals::record(Kind::Other, component, &code, false);
             self.recorded.set(self.recorded.get() + 1);
         }
     }
 
-    /// The step line: each step and its time, then the total.
+    /// The step line of a start that worked: each step and its time, then the total.
+    #[cfg(test)]
     fn line(&self) -> String {
+        self.line_for(None)
+    }
+
+    /// The step line: each step and its time, then the total. A start that `failed` says so first, with the step and
+    /// Gateway's code: a refusal of the create is a refusal, never a create that took its time.
+    fn line_for(&self, failed: Option<(&str, Option<&str>)>) -> String {
         let laps = self
             .laps
             .iter()
             .map(|(name, took)| format!("{name} {:.1}s", took.as_secs_f64()))
             .collect::<Vec<_>>()
             .join(", ");
-        format!(
-            "cloud start: {laps}; first message in {:.1}s",
-            self.total().as_secs_f64()
-        )
+        let total = self.total().as_secs_f64();
+        let Some((step, gateway)) = failed else {
+            return format!("cloud start: {laps}; first message in {total:.1}s");
+        };
+        let how = match gateway {
+            Some(_) if step == "create" => "refused",
+            _ => "failed",
+        };
+        let code = gateway
+            .map(|code| format!(" ({})", signals::name(code)))
+            .unwrap_or_default();
+        format!("cloud start {how} at {step}{code}: {laps}; stopped after {total:.1}s")
     }
 }
 
