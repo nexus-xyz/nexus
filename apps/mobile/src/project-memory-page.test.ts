@@ -9,7 +9,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 // focused field and lowers it. A sheet has its own window: the page keeps its focused field while the sheet is up, and
 // that field takes focus and the keyboard back when the sheet's window goes.
 
-const native = vi.hoisted(() => ({ keyboard: false }));
+/** `underSheet`: the page's field that held focus as the last sheet opened. */
+const native = vi.hoisted(() => ({ keyboard: false, underSheet: null as string | null }));
 const el = (tag: string) => (props: Record<string, unknown> & { children?: ReactNode }) => createElement(tag, null, props.children);
 const row = ({ label, onPress }: { label: string; onPress?: () => void }) => createElement("button", { onClick: onPress }, label);
 const focused = () => document.activeElement?.getAttribute("aria-label") ?? null;
@@ -41,7 +42,10 @@ vi.mock("@/sheet", () => ({
   Sheet: function Sheet({ visible, children }: { visible: boolean; children: ReactNode }) {
     // The page's field that held focus as the sheet opened, which Android focuses again when the sheet's window goes.
     const kept = useRef<HTMLElement | null>(null);
-    if (visible && kept.current === null) kept.current = document.activeElement instanceof HTMLInputElement ? document.activeElement : document.body;
+    if (visible && kept.current === null) {
+      kept.current = document.activeElement instanceof HTMLInputElement ? document.activeElement : document.body;
+      native.underSheet = kept.current.getAttribute("aria-label");
+    }
     useEffect(() => {
       if (visible || !kept.current) return;
       if (kept.current !== document.body && native.keyboard) kept.current.focus();
@@ -89,6 +93,7 @@ const press = (label: string) => {
 
 beforeEach(async () => {
   native.keyboard = false;
+  native.underSheet = null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   document.body.append(host);
@@ -106,6 +111,8 @@ it("leaves no field focused and the keyboard down after a save, even when the pe
   (document.querySelector('[aria-label="Search notes"]') as HTMLInputElement).focus();
   expect(focused()).toBe("Search notes");
   await press("New note");
+  // The search field gave up focus before the sheet opened, so nothing under the sheet can take it back.
+  expect(native.underSheet).toBeNull();
   expect(focused()).toBe("Note");
   await act(async () => inputs.get("Note")!.onChangeText("[e2e] a note"));
   await press("Save");
