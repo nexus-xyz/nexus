@@ -8,6 +8,7 @@ mod agent_trust;
 mod agents;
 mod analytics;
 mod analytics_agents_adoption;
+mod analytics_cloud_artifacts;
 mod artifacts;
 mod billing;
 mod bots;
