@@ -86,7 +86,7 @@ impl CardContent {
 fn profile_details(mut detail: String, submitted_json: Option<&str>) -> (String, Option<SharedString>) {
     let proposal_json = submitted_json.map(|json| {
         detail.push_str(&format!(
-            "\nSaved to this computer's Nexus profile list (~/{LOCAL_ACP_DIR}). No agent configuration file changes."
+            "\nApproving saves it to this computer's Nexus profile list (~/{LOCAL_ACP_DIR}). No agent configuration file changes."
         ));
         serde_json::from_str::<serde_json::Value>(json)
             .and_then(|value| serde_json::to_string_pretty(&value))
