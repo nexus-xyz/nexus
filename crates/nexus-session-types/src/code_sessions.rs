@@ -38,7 +38,7 @@ pub struct CodeSession {
     pub acted_at: i64,
     pub agent: SessionAgent,
     pub profile_name: Option<String>,
-    pub profile_icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
+    pub profile_icon: Option<crate::profile_image::ProfileImage>,
     pub saved_provider: bool,
     /// None: the agent's default model.
     pub model: Option<String>,
