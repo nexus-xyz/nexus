@@ -573,7 +573,6 @@ impl CodeRunner {
                     execution.current()
                         && composer_account.current()
                         && composer_account.url() == gateway
-                        && account.personal
                         && sign_in.gateway == gateway
                         && scope.as_str() == expected
                 })?;

@@ -51,6 +51,7 @@ impl Harness for Acp {
             offers_workspace_choice: false,
             uses_simple_approvals: true,
             effort_selection: false,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: false,

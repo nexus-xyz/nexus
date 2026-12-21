@@ -1,7 +1,10 @@
-//! Claude Code's TUI in a terminal the CLI owns, so a phone's message can be typed into it. The person's terminal is
-//! put in raw mode and relayed both ways unchanged: keys in, the screen out, and its size on each SIGWINCH. SIGTERM and
-//! SIGHUP are passed on as `run_child` passes them; Ctrl-C reaches Claude Code as a key, as it did before. The exit
-//! code is Claude Code's, and the terminal is restored when it exits, when the run returns early and on a panic.
+//! An agent's TUI in a terminal the CLI owns, so a phone's message can be typed into it (`nexus claude`, `nexus agy`).
+//! The person's terminal is put in raw mode and relayed both ways unchanged: keys in, the screen out, and its size on
+//! each SIGWINCH. SIGTERM and SIGHUP are passed on as `run_child` passes them; Ctrl-C reaches the agent as a key, as it
+//! did before. The exit code is the agent's, and the terminal is restored when it exits, when the run returns early
+//! and on a panic.
+
+pub mod keys;
 
 use std::io::{Read, Write};
 use std::os::fd::AsFd as _;
@@ -12,9 +15,20 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use super::control::Control;
+/// The run's phone control, as the terminal sees it: it gets the terminal's input, the person's keys on their way,
+/// the screen's paste mode and the terminal's end.
+pub trait Relay: Clone + Send + 'static {
+    /// The terminal runs, and `writer` is its input.
+    fn terminal(&self, writer: Box<dyn Write + Send>);
+    /// The person's keys: noted, then passed to the terminal.
+    fn typed(&self, bytes: &[u8]) -> std::io::Result<()>;
+    /// The TUI turned bracketed paste on or off.
+    fn paste(&self, on: bool);
+    /// The terminal ended.
+    fn closed(&self);
+}
 
-/// How long the screen's last output may take once Claude Code exited.
+/// How long the screen's last output may take once the agent exited.
 const DRAIN: Duration = Duration::from_millis(500);
 /// How often the key relay looks up from a quiet terminal, so it can stop.
 const POLL_MS: u16 = 100;
@@ -44,7 +58,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
-/// Claude Code running in a new terminal.
+/// The agent running in a new terminal.
 pub struct Spawned {
     pub child: std::process::Child,
     pub master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -60,7 +74,7 @@ pub fn spawn(
     cwd: &Path,
     (cols, rows): (u16, u16),
 ) -> Result<std::io::Result<Spawned>, String> {
-    let opened = "a terminal for Claude Code could not be opened";
+    let opened = "a terminal for the agent could not be opened";
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(|_| opened)?;
     let _ = nexus_workbench::pty::utf8_line_editing(&*pair.master);
     let reader = pair.master.try_clone_reader().map_err(|_| opened)?;
@@ -127,10 +141,10 @@ pub fn paste_mode(tail: &mut Vec<u8>, chunk: &[u8]) -> Option<bool> {
     found
 }
 
-/// Runs Claude Code in its own terminal, relayed to the person's, until it exits. The outer error: the run could not
+/// Runs the agent in its own terminal, relayed to the person's, until it exits. The outer error: the run could not
 /// set up the terminal, and nothing started. `control` gets the terminal's input while it runs.
 pub fn run(
-    control: &Control,
+    control: &impl Relay,
     command: &std::process::Command,
     env: &std::collections::HashMap<String, String>,
     cwd: &Path,
@@ -170,7 +184,7 @@ pub fn run(
     control.terminal(writer);
 
     let stop = Arc::new(AtomicBool::new(false));
-    // The screen: Claude Code's output, as it comes. It also notes when the TUI turns bracketed paste on.
+    // The screen: the agent's output, as it comes. It also notes when the TUI turns bracketed paste on.
     let drained = Arc::new(AtomicBool::new(false));
     let screen = {
         let (control, drained, stop) = (control.clone(), drained.clone(), stop.clone());
@@ -185,7 +199,7 @@ pub fn run(
                         if let Some(on) = paste_mode(&mut tail, &buf[..n]) {
                             control.paste(on);
                         }
-                        // After the run ends, a process Claude Code left running may still write: dropped.
+                        // After the run ends, a process the agent left running may still write: dropped.
                         if !stop.load(Ordering::SeqCst) {
                             let _ = out.write_all(&buf[..n]);
                             let _ = out.flush();
@@ -234,7 +248,7 @@ pub fn run(
                             let _ = master.resize(size(cols, rows));
                         }
                     }
-                    // Ctrl-C is a key for Claude Code here; a SIGINT from elsewhere is not sent twice.
+                    // Ctrl-C is a key for the agent here; a SIGINT from elsewhere is not sent twice.
                     SIGINT => {}
                     _ => {
                         if let Ok(signal) = Signal::try_from(signal) {
@@ -306,7 +320,7 @@ mod tests {
             writer,
             ..
         } = spawned;
-        let control = Control::default();
+        let control = crate::antigravity_remote::control::Control::new(std::env::temp_dir());
         control.terminal(writer);
         control.typed(b"hello from the keys\r").expect("typed");
         assert!(read_until(&mut reader, "got:hello from the keys").contains("got:hello from the keys"));
