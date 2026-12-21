@@ -344,7 +344,7 @@ impl Adapter {
             let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
             let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
             control.check_revocation_authority(authority)?;
-            Ok(RevokeTarget::lookup(&profiles, ready.owner, id))
+            Ok(RevokeTarget::lookup(&profiles, ready.owner, id)?)
         })
     }
 

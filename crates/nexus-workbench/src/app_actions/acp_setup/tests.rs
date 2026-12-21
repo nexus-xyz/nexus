@@ -71,12 +71,11 @@ impl Review for ReviewQueue {
     }
 
     fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>> {
-        Ok(self
-            .profiles
-            .lock()
-            .expect("profiles")
-            .get(&authority.scope)
-            .and_then(|profiles| RevokeTarget::lookup(profiles, authority.local_scope, id)))
+        let registries = self.profiles.lock().expect("profiles");
+        let Some(profiles) = registries.get(&authority.scope) else {
+            return Ok(None);
+        };
+        Ok(RevokeTarget::lookup(profiles, authority.local_scope, id)?)
     }
 
     fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<()> {
@@ -629,12 +628,17 @@ async fn revocation_waits_for_confirmation_and_keeps_the_saved_profile() {
             .is_ok()
     );
 
-    let pending = client.action(REVOKE_PROFILE, args).await;
+    let pending = client.action(REVOKE_PROFILE, args.clone()).await;
     fixture.answer(pending, true).await.expect("confirm");
-    let registries = fixture.host.queue.profiles.lock().expect("profiles");
-    let registry = &registries[SCOPE];
-    assert!(registry.get(id, owner).is_some());
-    assert!(registry.check_approval(id, owner).is_err());
+    {
+        let registries = fixture.host.queue.profiles.lock().expect("profiles");
+        let registry = &registries[SCOPE];
+        assert!(registry.get(id, owner).is_some());
+        assert!(registry.check_approval(id, owner).is_err());
+    }
+    let answer = client.action(REVOKE_PROFILE, args).await;
+    assert!(answer["message"].is_string());
+    assert!(fixture.wb.app_action_requests(CALLER).is_empty());
 }
 
 #[tokio::test]

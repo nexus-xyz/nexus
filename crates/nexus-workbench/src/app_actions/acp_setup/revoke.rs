@@ -24,17 +24,22 @@ pub struct RevokeTarget {
 }
 
 impl RevokeTarget {
-    pub fn lookup(profiles: &Profiles, owner: LocalScope, id: ProfileId) -> Option<Self> {
-        let profile = profiles.get(id, owner)?.profile();
-        Some(Self {
-            id,
-            name: profile.name().into(),
-            command: profile.command().into(),
-        })
+    pub fn lookup(profiles: &Profiles, owner: LocalScope, id: ProfileId) -> Result<Option<Self>, &'static str> {
+        if let Some((_, profile)) = profiles.approved_profiles(owner).find(|(approved, _)| *approved == id) {
+            return Ok(Some(Self {
+                id,
+                name: profile.name().into(),
+                command: profile.command().into(),
+            }));
+        }
+        if profiles.get(id, owner).is_some() {
+            return Err("This custom ACP profile has no approval to revoke.");
+        }
+        Ok(None)
     }
 
     pub fn revoke(&self, profiles: &mut Profiles, owner: LocalScope) -> Result<(), &'static str> {
-        if Self::lookup(profiles, owner, self.id).ok_or(UNKNOWN)? != *self {
+        if Self::lookup(profiles, owner, self.id)?.ok_or(UNKNOWN)? != *self {
             return Err("The custom ACP profile changed. Ask the person to confirm again.");
         }
         profiles.revoke(self.id, owner)
@@ -63,7 +68,7 @@ impl Revocation {
         (
             format!("Revoke “{}”?", self.target.name),
             format!(
-                "{}\nRevocation blocks new launches. Past sessions stay readable.",
+                "{}\nRevocation blocks launches and removes Nexus tool access from running sessions. Past sessions stay readable.",
                 self.target.command
             ),
         )
