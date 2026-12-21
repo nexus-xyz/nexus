@@ -149,7 +149,7 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let retry = tokio::spawn(super::super::cleanup::retry_until_cleared(root.clone(), |_| {
+        let retry = nexus_task::spawn(super::super::cleanup::retry_until_cleared(root.clone(), |_| {
             Duration::ZERO
         }));
         // The same account signs in again before the retry ran.
