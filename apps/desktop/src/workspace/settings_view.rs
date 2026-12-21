@@ -975,7 +975,7 @@ impl Workspace {
                     .gap(px(2.))
                     .child(div().text_size(px(13.)).child(tr("New design")))
                     .child(note(
-                        tr("Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts."),
+                        tr("Show a column of tabs beside the selected list in the sidebar."),
                         palette,
                     )),
             )

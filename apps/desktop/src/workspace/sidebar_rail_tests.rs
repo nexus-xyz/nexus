@@ -93,10 +93,13 @@ fn on_the_rail_draws_and_its_tabs_change_the_list(cx: &mut TestAppContext) {
     assert!(!drawn(cx, "rail-work-list"));
     assert!(!drawn(cx, "code-one-title"), "sessions stay in Work");
 
+    // A stale tab selection after leaving the Board organization must reveal no previous channels.
     pick(&workspace, RailTab::Board, cx);
-    assert!(drawn(cx, "rail-board-list"));
+    assert!(!drawn(cx, "rail-board-list"));
+    assert!(drawn(cx, "rail-work-list"));
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(super::rail::showing(workspace, cx), RailTab::Board);
+        assert_eq!(super::rail::showing(workspace, cx), RailTab::Work);
+        assert!(workspace.org_scope.active_board().is_none());
     });
 
     // Switching back off from Settings draws today's sidebar again.

@@ -102,6 +102,7 @@ pub mod unanswered;
 pub mod update;
 mod usage;
 pub mod usage_signals;
+pub mod usage_tabs;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

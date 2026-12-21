@@ -1262,6 +1262,7 @@ impl Workspace {
             plain,
             project: project_label,
             short_project: tier.short_project,
+            project_mark: (!plain).then(|| self.project_mark(cx)).flatten(),
             section: shows_section.then_some(section_icon),
             machine: shows_machine.then_some(place),
             default_label,
@@ -2459,7 +2460,14 @@ impl Workspace {
                     favorite: false,
                     picked: launch.selected_profile == Some(profile.id),
                 };
-                render_model_row(self, launch.panel.rows.len() + ix, look, palette, cx)
+                nexus_desktop_new_session::model_row::render_model_row_with_subtitle(
+                    self,
+                    launch.panel.rows.len() + ix,
+                    look,
+                    Some(profile.command_label.clone()),
+                    palette,
+                    cx,
+                )
             }
             PanelItem::MoreModels => {
                 render_more_models_row(self, launch.panel.rows.len() + launch.profiles.len(), palette, cx)

@@ -267,7 +267,7 @@ export default function Sessions() {
           {history.loading || cloud.loadingMore ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
-      ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
+      ListEmptyComponent={history.loading || history.opening ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
           {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
         </Text>
