@@ -83,8 +83,28 @@ pub(super) fn begin(root: &Path) -> usize {
 
 /// Write the mark in the memory root, or beside it when the root takes no file.
 fn mark(root: &Path) -> io::Result<()> {
-    let inside = std::fs::create_dir_all(root).and_then(|()| std::fs::write(ProjectCache::sign_out_mark(root), b""));
-    inside.or_else(|_| std::fs::write(ProjectCache::sign_out_mark_beside(root), b""))
+    let write = |mark: PathBuf| refused(&mark).and_then(|()| std::fs::write(mark, b""));
+    let inside = std::fs::create_dir_all(root).and_then(|()| write(ProjectCache::sign_out_mark(root)));
+    inside.or_else(|_| write(ProjectCache::sign_out_mark_beside(root)))
+}
+
+/// Test seam: paths under which removing or writing fails, as on a disk that refuses them, whoever runs the tests.
+#[cfg(test)]
+pub(super) static REFUSED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Err when a test made the disk refuse `path` ([`REFUSED`]); always Ok in the app.
+fn refused(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if REFUSED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .any(|refused| path.starts_with(refused))
+    {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "refused by the test"));
+    }
+    let _ = path;
+    Ok(())
 }
 
 fn unmark(root: &Path) {
@@ -169,7 +189,9 @@ fn remove_entries(entries: impl Iterator<Item = io::Result<PathBuf>>, set_aside:
         };
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
         let removed = match (set_aside, name) {
-            (false, _) if path.extension().is_some_and(|extension| extension == "db") => ProjectCache::remove(&path),
+            (false, _) if path.extension().is_some_and(|extension| extension == "db") => {
+                refused(&path).and_then(|()| ProjectCache::remove(&path))
+            }
             (false, Some(name)) if name.ends_with(".db-wal") || name.ends_with(".db-shm") => remove_gone(&path),
             (true, Some(name)) if name.contains(".pre-v1-") => std::fs::remove_file(&path),
             _ => Ok(()),
@@ -230,34 +252,34 @@ mod tests {
 
     /// #2072 judge item 1: with no mark written anywhere, the cleanup still counts as pending in this process until it
     /// finishes, so no cache opens meanwhile.
-    #[cfg(unix)]
     #[test]
     fn a_cleanup_whose_mark_could_not_be_written_stays_pending_until_it_ends() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().expect("temp dir");
-        let parent = tmp.path().join("data");
-        let root = parent.join("project-memory");
+        let root = tmp.path().join("project-memory");
         let cache = ProjectCache::path(&root, "gw|person|org", "prj_1");
         ProjectCache::open(&cache).expect("open");
-        let account = ProjectCache::account_dir(&root, "gw|person|org");
-        let set_mode =
-            |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
-        // Neither the root nor the folder beside it takes a mark, and the cache won't go.
-        for path in [&account, &root, &parent] {
-            set_mode(path, 0o555);
-        }
-        if std::fs::write(parent.join("probe"), b"").is_ok() {
-            for path in [&parent, &root, &account] {
-                set_mode(path, 0o755);
+        // Neither the root nor the place beside it takes a mark, and the cache won't go.
+        let refused = [
+            ProjectCache::sign_out_mark(&root),
+            ProjectCache::sign_out_mark_beside(&root),
+            cache.clone(),
+        ];
+        let refuse = |on: bool| {
+            let mut set = REFUSED.lock().expect("seam");
+            for path in &refused {
+                if on {
+                    set.insert(path.clone());
+                } else {
+                    set.remove(path);
+                }
             }
-            return;
-        }
+        };
+        refuse(true);
         assert!(begin(&root) > 0);
         assert!(!ProjectCache::sign_out_pending_at(&root), "no mark on disk");
         assert!(!cleared(&root), "pending all the same");
-        for path in [&parent, &root, &account] {
-            set_mode(path, 0o755);
-        }
+        assert!(cache.exists(), "the cache stays as it was");
+        refuse(false);
         assert!(cleared(&root), "it ends once the cache goes");
         assert!(!cache.exists());
         assert!(cleared(&root), "and stays ended");
@@ -277,6 +299,11 @@ mod tests {
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("mode");
         if hidden.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
             assert!(pending);
+        } else {
+            // Run as a user that ignores folder permissions: the lookup can't fail here.
+            eprintln!(
+                "skipped: a_mark_that_cant_be_looked_up_counts_as_pending needs a user that folder permissions bind"
+            );
         }
         assert!(!ProjectCache::sign_out_pending_at(&root), "no mark");
     }

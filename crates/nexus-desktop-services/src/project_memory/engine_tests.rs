@@ -113,10 +113,9 @@ fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
 
 /// #2072 judge item 8: the populated cache itself won't go at sign-out. The same account signs in again before the
 /// background retry runs: nothing opens or restores it, and the retry, which outlives the sign-in, deletes it unread.
-#[cfg(unix)]
 #[test]
 fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
-    use std::os::unix::fs::PermissionsExt;
+    use super::super::cleanup::REFUSED;
     let tmp = tempfile::tempdir().expect("temp dir");
     let root = tmp.path().to_path_buf();
     let account = "gw|person|org";
@@ -132,15 +131,16 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
             .create(nexus_agent_memory::project::Draft::default())
             .expect("an unsent change");
     }
-    // Its folder takes no change now: the cache can't be removed.
-    let dir = ProjectCache::account_dir(&root, account);
-    let set_mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("mode");
-    set_mode(0o555);
-    if std::fs::write(dir.join("probe"), b"").is_ok() {
-        // Run as a user that ignores folder permissions: no failure to inject.
-        set_mode(0o755);
-        return;
-    }
+    // The disk refuses to remove it now.
+    let stick = |on: bool| {
+        let mut refused = REFUSED.lock().expect("seam");
+        if on {
+            refused.insert(leftover.clone());
+        } else {
+            refused.remove(&leftover);
+        }
+    };
+    stick(true);
     assert!(gate::advance(&root, |_| super::super::cleanup::begin(&root)) > 0);
     assert!(leftover.exists(), "the removal failed");
 
@@ -163,7 +163,7 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
         assert_eq!(restored(&target), None, "never restored");
         assert!(target.open().is_none(), "never synced");
         assert!(leftover.exists(), "still stuck");
-        set_mode(0o755);
+        stick(false);
         assert!(retry.await.expect("retry"), "the retry finished the cleanup");
         assert!(!leftover.exists(), "the leftover went, unread");
         assert!(matches!(target.open_existing(), Some(Ok(None))));
