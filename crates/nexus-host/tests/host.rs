@@ -408,6 +408,40 @@ async fn serve_keeps_its_files_private_and_stops_cleanly() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A cloud platform swapped the home folder under a running host: the host's files are now a retired copy, and the
+/// live folder holds fresh ones that another host serves. The old host stops with an error, so its service can start a
+/// host in the new folder. It leaves the new folder's socket alone.
+#[tokio::test]
+async fn a_host_whose_folder_is_replaced_stops_and_leaves_the_new_folder_alone() {
+    let root = root("swapped");
+    let paths = Paths::at(root.join("h"));
+    let (_stop, stopped) = watch::channel(false);
+    let (ready, listening) = tokio::sync::oneshot::channel();
+    let serving = nexus_task::spawn(nexus_host::serve(
+        paths.clone(),
+        root.join("home"),
+        Listen::Socket,
+        stopped,
+        Shell::sh(),
+        move |at: &Listening| {
+            let _ = ready.send(at.clone());
+        },
+    ));
+    listening.await.unwrap_or_else(|e| panic!("{e}"));
+    std::fs::rename(&paths.dir, root.join("h-retired")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir_all(paths.run()).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(paths.lock(), "").unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(paths.socket(), "").unwrap_or_else(|e| panic!("{e}"));
+
+    let wait = nexus_host::root_watch::CHECK * 3;
+    let served = tokio::time::timeout(wait, serving)
+        .await
+        .unwrap_or_else(|_| panic!("the host still serves a folder that was replaced"));
+    assert_eq!(served.ok(), Some(Err(nexus_host::root_watch::REPLACED.to_string())));
+    assert!(paths.socket().exists(), "the new folder's socket was removed");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A host that holds its lock and socket but never answers (stuck) does not hang `status --json`: the app's install
 /// script runs it to learn whether a host runs. It still says the host runs, with why it could not ask.
 #[tokio::test]

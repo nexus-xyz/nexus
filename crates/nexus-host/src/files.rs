@@ -320,6 +320,14 @@ impl Lock {
         Ok(Lock { _file: file })
     }
 
+    /// The file this lock holds, as the system names it: its device and inode. A host compares it with the file at
+    /// the lock's path ([`root_watch`](crate::root_watch)) to learn that its folder was replaced under it.
+    pub fn file_id(&self) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt as _;
+        let file: &File = &self._file;
+        file.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+
     /// Retries while the lock is busy: two probers hold a shared lock for an instant, `status` ([`Lock::held`]) and
     /// the desktop app's service (`held()` in nexus-remote's `local.rs`). Both run while a new host starts, so the
     /// app's "Update now" could otherwise refuse it. Any other error fails at once.

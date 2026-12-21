@@ -44,6 +44,7 @@ pub mod project_secrets;
 pub mod provision;
 pub mod relay;
 pub mod remote_control;
+pub mod root_watch;
 mod saved_mcp;
 mod secrets;
 pub mod server;
@@ -253,7 +254,7 @@ pub async fn serve_as(
     ready: impl FnOnce(&Listening),
 ) -> Result<()> {
     paths.create()?;
-    let _lock = Lock::take(&paths.lock())?;
+    let lock = Lock::take(&paths.lock())?;
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
@@ -525,6 +526,11 @@ pub async fn serve_as(
         });
         (quit, stop)
     };
+    // A folder replaced under the host stops it ([`root_watch`]).
+    let replaced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let root_watch = lock
+        .file_id()
+        .map(|held| nexus_task::spawn(root_watch::watch(paths.lock(), held, replaced.clone(), quit.clone())));
 
     let (listening, accept) = match listen {
         Listen::Socket => {
@@ -753,6 +759,9 @@ pub async fn serve_as(
     if let Some(idle) = idle {
         idle.abort();
     }
+    if let Some(root_watch) = root_watch {
+        root_watch.abort();
+    }
     // The sessions it cuts say what happened: on a cloud machine the machine stopped (it sleeps or restarts), not Nexus.
     if on_cloud {
         workbench.shutdown_machine().await;
@@ -776,6 +785,11 @@ pub async fn serve_as(
         // The workbench's shutdown stopped the worker; an upload in flight stays staged for the next start.
         let _ = worker.await;
     }
+    // The socket and port file at these paths now belong to the new folder's host.
+    if replaced.load(std::sync::atomic::Ordering::SeqCst) {
+        drop(lock);
+        return Err(root_watch::REPLACED.into());
+    }
     match listening {
         Listening::Socket(socket) => {
             let _ = std::fs::remove_file(socket);
@@ -784,6 +798,7 @@ pub async fn serve_as(
             let _ = std::fs::remove_file(paths.port());
         }
     }
+    drop(lock);
     Ok(())
 }
 
