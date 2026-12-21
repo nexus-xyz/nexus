@@ -177,3 +177,38 @@ fn the_first_wire_row_sets_the_history_window_without_a_page() {
         Delivery::Push
     ));
 }
+
+#[test]
+fn a_hole_opens_only_when_a_live_row_passes_a_missing_one_and_closes_once_read() {
+    let mut transcript = Transcript::default();
+    transcript.read_page("a", Some((1, 10)));
+    // A page ahead of the live rows still queued behind it is no hole yet.
+    transcript.read_page("a", Some((15, 20)));
+    assert!(matches!(transcript.observe("a", 11, Source::Wire), Delivery::Push));
+    assert_eq!(transcript.hole("a"), None);
+    // Row 12 never came: the wire is past it.
+    assert!(matches!(transcript.observe("a", 13, Source::Wire), Delivery::Push));
+    assert_eq!(transcript.hole("a"), Some(11));
+    // The read back delivers the lost row, though the wire is past it, and not the live one again.
+    assert!(matches!(transcript.observe("a", 12, Source::CatchUp), Delivery::Push));
+    assert!(matches!(transcript.observe("a", 13, Source::CatchUp), Delivery::Skip));
+    transcript.healed("a", Ok(Some(13)));
+    assert_eq!(transcript.hole("a"), None);
+    assert_eq!(
+        transcript.cursors(),
+        [("a".into(), 13)],
+        "the page ahead is not durable yet"
+    );
+}
+
+#[test]
+fn a_failed_read_back_waits_for_the_next_connection() {
+    let mut transcript = Transcript::default();
+    transcript.read_page("a", Some((1, 10)));
+    assert!(matches!(transcript.observe("a", 12, Source::Wire), Delivery::Push));
+    transcript.healed("a", Err(()));
+    assert!(matches!(transcript.observe("a", 13, Source::Wire), Delivery::Push));
+    assert_eq!(transcript.hole("a"), None, "no read again on every live row");
+    transcript.begin_connection();
+    assert_eq!(transcript.cursors(), [("a".into(), 10)], "catch-up reads from the hole");
+}

@@ -1,5 +1,5 @@
 //! The panel window's own motion on macOS: the window fades in and drops a few points into place as it opens, and
-//! fades out before it closes, on `nexus_desktop_core::panel::motion`'s durations and curve. With Reduce motion on
+//! fades out before it closes, on `nexus_desktop_values::panel_motion`'s durations and curve. With Reduce motion on
 //! (the system's or the app's), only the fade.
 //! AppKit animates the window's alpha and frame (`NSAnimationContext`), so the panel's content draws once, at rest.
 //!
@@ -26,7 +26,7 @@ pub fn close(window: &Window) -> Duration {
     #[cfg(target_os = "macos")]
     {
         mac::close(window);
-        nexus_desktop_core::panel::motion::CLOSE
+        nexus_desktop_values::panel_motion::CLOSE
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -49,7 +49,7 @@ mod mac {
     use std::time::Duration;
 
     use gpui_kit::Window;
-    use nexus_desktop_core::panel::motion::{self, EASE_OUT_SOFT};
+    use nexus_desktop_values::panel_motion::{self as motion, EASE_OUT_SOFT};
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
     use objc2_app_kit::{NSAnimatablePropertyContainer as _, NSAnimationContext, NSView, NSWindow};

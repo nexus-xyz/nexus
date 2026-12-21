@@ -188,11 +188,18 @@ fn listen(
         let mut events = stream::select(changes.map(|()| Message::Changed), replies);
         let mut request_id = Uuid::new_v4();
         while let Some(event) = events.next().await {
+            let mut refusal = None;
             pending = match event {
                 Message::Changed => Pending::load(&*surface).await,
                 Message::Answer(id, decision) if id == request_id => {
                     let Some(review) = pending.take() else { continue };
-                    review.answer(&*surface, decision).await
+                    match review.answer(&*surface, decision).await {
+                        Ok(pending) => pending,
+                        Err(conflict) => {
+                            refusal = Some((id, conflict));
+                            None
+                        }
+                    }
                 }
                 Message::Answer(..) => continue,
             };
@@ -211,6 +218,14 @@ fn listen(
                     identity: host.identity.clone(),
                     presentation: None,
                 });
+                if let Some((request, conflict)) = refusal
+                    && let Some(active) = current_review(cx).filter(|active| active.id == request)
+                    && let Some((_, workspace)) = target_window(&active.identity, &active.content, cx)
+                {
+                    workspace.update(cx, |workspace, cx| {
+                        view::show_save_conflict(workspace, conflict.to_string(), cx)
+                    });
+                }
                 set_review(review, cx);
             });
         }

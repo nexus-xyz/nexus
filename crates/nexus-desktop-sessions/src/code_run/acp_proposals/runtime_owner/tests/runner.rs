@@ -16,7 +16,7 @@ impl RunnerFixture {
         let data = dir.path().to_path_buf();
         let (runner, _) =
             CodeRunner::start_in_with_acp(data.clone(), GATEWAY, SCOPE, test_loops(&data), |data, _, composer| {
-                Some(Arc::new(Fixture::new_adapter(data, composer)))
+                Ok(Arc::new(Fixture::new_adapter(data, composer)))
             })
             .expect("open the runner")
             .expect("take the workbench store");
