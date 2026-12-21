@@ -123,6 +123,7 @@ pub(in crate::workspace) fn pending_code_view(
         new,
         profile: None,
         failed: None,
+        details: false,
         moved_from: None,
         cloud: None,
     });
@@ -788,6 +789,8 @@ impl Workspace {
             return false;
         };
         pending.failed = Some(error.to_string().into());
+        // A new failure opens folded: its sentence first, its raw words a click away.
+        pending.details = false;
         view.working_since = None;
         true
     }
@@ -2587,9 +2590,18 @@ impl Workspace {
                     Some(gap) => self.render_start_setup(&view.id, pending.new.agent, gap, palette, cx),
                     None => rows::start_failed(
                         error,
+                        pending.details,
                         palette,
                         cx.listener(|this, _, window, cx| this.retry_pending(window, cx)),
                         cx.listener(|this, _, window, cx| this.edit_pending(window, cx)),
+                        cx.listener(|this, _, _, cx| {
+                            if let View::Code(view) = &mut this.view
+                                && let Some(pending) = &mut view.pending
+                            {
+                                pending.details = !pending.details;
+                                cx.notify();
+                            }
+                        }),
                     )
                     .into_any_element(),
                 });
