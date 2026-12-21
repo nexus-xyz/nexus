@@ -210,8 +210,9 @@ fn main() {
     measure::start();
     // Log lines on stderr at `NEXUS_LOG`'s level (`services/logging.rs`), in every process this binary runs.
     logging::install();
-    // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
-    services::ui_saved::install();
+    // The interface runs on a computer (`ui/platform.rs`): every capability, and its choices (zoom, theme, language,
+    // ...) in this app's settings files (`ui/saved.rs`).
+    services::ui_platform::install();
     // Code sessions reach the app's windows and plans through hooks, set before the service path below runs.
     code_run::app_hooks::install(
         windows::agent::run,
