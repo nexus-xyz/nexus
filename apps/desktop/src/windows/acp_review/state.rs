@@ -82,7 +82,7 @@ impl<R, S: Clone, D> Pending<R, S, D> {
         match (state, decision) {
             (State::Ready(save) | State::SaveFailed(save), Decision::Approve) => {
                 match surface.save(save.clone()).await {
-                    Ok(()) => None,
+                    Ok(()) | Err(AcpProposalSaveError::Conflict) => None,
                     Err(AcpProposalSaveError::Retryable) => Some(Self {
                         origin,
                         state: State::SaveFailed(save),

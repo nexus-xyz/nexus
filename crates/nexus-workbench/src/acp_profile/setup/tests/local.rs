@@ -45,10 +45,14 @@ impl Fixture {
     }
 
     fn proposal(&self) -> Proposal {
+        self.proposal_with("Local example", &self.command, &["--label", "two words", "", "*?[x]"])
+    }
+
+    fn proposal_with(&self, name: &str, command: &Path, args: &[&str]) -> Proposal {
         validate(
             &json!({
-                "version": 1, "name": "Local example", "protocol": "acp", "command": self.command,
-                "args": ["--label", "two words", "", "*?[x]"],
+                "version": 1, "name": name, "protocol": "acp", "command": command,
+                "args": args,
                 "env": ["EXAMPLE_MODE"],
                 "nexusTools": {"enabled": false, "groups": ["terminal", "app"]}
             })
@@ -58,8 +62,12 @@ impl Fixture {
     }
 
     fn pending(&self) -> Proposals {
+        self.pending_with(self.proposal())
+    }
+
+    fn pending_with(&self, proposal: Proposal) -> Proposals {
         let proposals = active(self.owner);
-        proposals.submit(self.owner, self.proposal(), ()).expect("submit");
+        proposals.submit(self.owner, proposal, ()).expect("submit");
         proposals
     }
 
@@ -132,7 +140,6 @@ fn saves_the_exact_reviewed_declaration_and_reopens_it() {
     let (id, ()) = proposals
         .commit(f.owner, &draft, &mut profiles, allow)
         .expect("save reviewed entry");
-    assert_eq!(proposals.submit(f.owner, f.proposal(), ()), Err(SubmitError::Duplicate));
     assert!(proposals.commit(f.owner, &draft, &mut profiles, allow).is_err());
     assert_eq!(f.rows(), 1);
     drop(profiles);
@@ -145,6 +152,115 @@ fn saves_the_exact_reviewed_declaration_and_reopens_it() {
     })
     .expect("open with changed local configuration");
     assert!(changed.authorized(id, f.owner.scope).is_none());
+}
+
+#[test]
+fn resolved_command_conflicts_after_registry_reopen_and_again_at_save() {
+    use crate::acp_profile::ProfileConflict;
+
+    let f = Fixture::new();
+    let mut stale = f.open();
+    let candidate = || f.proposal_with("Alias", &f.original, &["--label", "two words", "", "*?[x]"]);
+    assert_eq!(candidate().conflict(f.owner, &stale), None);
+    let second = f.pending_with(candidate());
+    let staged = f.stage(&second, &stale);
+
+    let mut profiles = f.open();
+    let first = f.pending();
+    let draft = f.stage(&first, &profiles);
+    let (id, ()) = first
+        .commit(f.owner, &draft, &mut profiles, allow)
+        .expect("save first approval");
+    drop(profiles);
+
+    let mut reopened = f.open();
+    let name = reopened.get(id, f.owner.scope).unwrap().profile().name().to_owned();
+    let conflict = ProfileConflict::Command(name);
+    assert_eq!(candidate().conflict(f.owner, &reopened), Some(conflict.clone()));
+    assert_eq!(
+        second.commit(f.owner, &staged, &mut stale, allow),
+        Err(SaveError::Conflict(conflict))
+    );
+    assert!(second.pending(f.owner).is_none());
+    assert_eq!(f.rows(), 1);
+
+    reopened.revoke(id, f.owner.scope).expect("revoke first approval");
+    assert_eq!(f.proposal().conflict(f.owner, &reopened), None);
+    first
+        .submit(f.owner, f.proposal(), ())
+        .expect("propose again in the same epoch");
+    let draft = f.stage(&first, &reopened);
+    first
+        .commit(f.owner, &draft, &mut reopened, allow)
+        .expect("save after revocation");
+}
+
+#[test]
+fn saved_names_conflict_after_trimming_and_ignoring_case() {
+    use crate::acp_profile::ProfileConflict;
+
+    let f = Fixture::new();
+    let mut profiles = f.open();
+    let proposals = f.pending_with(f.proposal_with("  Straße  ", &f.command, &[]));
+    let draft = f.stage(&proposals, &profiles);
+    proposals
+        .commit(f.owner, &draft, &mut profiles, allow)
+        .expect("save first approval");
+
+    let candidate = f.proposal_with(" STRASSE ", &f.command, &["different"]);
+    assert!(matches!(
+        candidate.conflict(f.owner, &profiles),
+        Some(ProfileConflict::Name(_))
+    ));
+    let second = f.pending_with(candidate);
+    let draft = f.stage(&second, &profiles);
+    assert!(matches!(
+        second.commit(f.owner, &draft, &mut profiles, allow),
+        Err(SaveError::Conflict(ProfileConflict::Name(_)))
+    ));
+}
+
+#[test]
+fn built_in_display_names_are_reserved() {
+    use crate::{acp_profile::ProfileConflict, driver, event::SessionAgent};
+
+    let f = Fixture::new();
+    let mut profiles = f.open();
+    for agent in SessionAgent::ALL {
+        let label = format!(" {} ", driver::label(agent).to_uppercase());
+        let candidate = f.proposal_with(&label, &f.command, &[]);
+        assert!(matches!(
+            candidate.conflict(f.owner, &profiles),
+            Some(ProfileConflict::Name(_))
+        ));
+        let proposals = f.pending_with(candidate);
+        let draft = f.stage(&proposals, &profiles);
+        assert!(matches!(
+            proposals.commit(f.owner, &draft, &mut profiles, allow),
+            Err(SaveError::Conflict(ProfileConflict::Name(_)))
+        ));
+    }
+    assert_eq!(f.rows(), 0);
+}
+
+#[test]
+fn different_args_with_a_distinct_name_can_use_the_same_executable() {
+    let f = Fixture::new();
+    let mut profiles = f.open();
+    let first = f.pending();
+    let draft = f.stage(&first, &profiles);
+    first
+        .commit(f.owner, &draft, &mut profiles, allow)
+        .expect("save first approval");
+
+    let candidate = f.proposal_with("Work profile", &f.command, &["--profile", "work"]);
+    assert_eq!(candidate.conflict(f.owner, &profiles), None);
+    let second = f.pending_with(candidate);
+    let draft = f.stage(&second, &profiles);
+    second
+        .commit(f.owner, &draft, &mut profiles, allow)
+        .expect("save second approval");
+    assert_eq!(f.rows(), 2);
 }
 
 #[test]
@@ -312,7 +428,7 @@ fn prepare_requires_a_durable_registry_for_the_trusted_scope() {
 }
 
 #[test]
-fn capacity_preserves_saved_and_declined_results_until_the_owner_epoch_changes() {
+fn capacity_counts_saves_and_preserves_declines_until_the_owner_epoch_changes() {
     let f = Fixture::new();
     let mut profiles = f.open();
     let proposals = active(f.owner);
@@ -350,7 +466,6 @@ fn capacity_preserves_saved_and_declined_results_until_the_owner_epoch_changes()
     );
     assert!(proposals.pending(f.owner).is_none());
     assert_eq!(proposals.submit(f.owner, distinct(1), ()), Err(SubmitError::Declined));
-    assert_eq!(proposals.submit(f.owner, f.proposal(), ()), Err(SubmitError::Duplicate));
 
     let returning = owner(f.owner.scope);
     proposals.set_owner(Some(returning));

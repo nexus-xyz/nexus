@@ -14,6 +14,7 @@ pub enum AcpProposalSaveError {
     Retryable,
     PreviewChanged,
     Stale,
+    Conflict,
 }
 
 impl From<SaveError> for AcpProposalSaveError {
@@ -22,6 +23,7 @@ impl From<SaveError> for AcpProposalSaveError {
             SaveError::Stale => Self::Stale,
             SaveError::PreviewChanged => Self::PreviewChanged,
             SaveError::Retryable(_) => Self::Retryable,
+            SaveError::Conflict(_) => Self::Conflict,
         }
     }
 }
@@ -187,6 +189,7 @@ impl Adapter {
             .map_err(|_| AcpProposalSaveError::Stale)?
             .take()
             .ok_or(AcpProposalSaveError::Retryable)?;
+        let mut accepted = None;
         let result = self.proposals.commit(
             owner_epoch(authority),
             &prepared.review,
@@ -194,6 +197,7 @@ impl Adapter {
             |run, accept| {
                 self.accept(authority, surface, run, || {
                     accept();
+                    accepted = Some(run.clone());
                     Ok(())
                 })
             },
@@ -203,6 +207,12 @@ impl Adapter {
             Ok((id, run)) => {
                 run.record(Outcome::Applied);
                 return Ok(id);
+            }
+            Err(SaveError::Conflict(conflict)) => {
+                if let Some(run) = accepted {
+                    run.record(Outcome::ProfileConflict(conflict));
+                }
+                return Err(AcpProposalSaveError::Conflict);
             }
             Err(error) => error,
         };
