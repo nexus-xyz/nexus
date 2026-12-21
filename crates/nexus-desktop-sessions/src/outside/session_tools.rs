@@ -79,19 +79,28 @@ pub(super) async fn run(host: &GpuiOutside, name: &str, args: &Map<String, Value
                 }
             } else if pull.is_none() {
                 let mut profiles = HashMap::new();
-                let custom = local.custom_rows(None).await.into_iter().map(|session| {
-                    if let Some(name) = session.profile_name {
-                        profiles.insert(session.summary.id.clone(), name);
-                    }
-                    session.summary
-                }).collect();
-                sessions.extend(listed(custom, project.as_deref(), archived, limit).iter().map(|thread| {
-                    let mut shown = summary(thread, &projects, facts);
-                    if let Some(name) = profiles.remove(&thread.id) {
-                        shown["profileName"] = json!(name);
-                    }
-                    shown
-                }));
+                let custom = local
+                    .custom_rows(None)
+                    .await
+                    .into_iter()
+                    .map(|session| {
+                        if let Some(name) = session.profile_name {
+                            profiles.insert(session.summary.id.clone(), name);
+                        }
+                        session.summary
+                    })
+                    .collect();
+                sessions.extend(
+                    listed(custom, project.as_deref(), archived, limit)
+                        .iter()
+                        .map(|thread| {
+                            let mut shown = summary(thread, &projects, facts);
+                            if let Some(name) = profiles.remove(&thread.id) {
+                                shown["profileName"] = json!(name);
+                            }
+                            shown
+                        }),
+                );
             }
             Ok(json!({"sessions": sessions}))
         }

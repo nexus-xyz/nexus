@@ -96,7 +96,11 @@ impl LocalSessions {
                         log::warn!("Could not identify built-in session {}: {error}", summary.id);
                     })
                     .ok();
-                LocalSession { identity, summary, profile_name: None }
+                LocalSession {
+                    identity,
+                    summary,
+                    profile_name: None,
+                }
             })
             .collect();
         sessions.extend(self.custom_rows(sidebar_epoch).await);
