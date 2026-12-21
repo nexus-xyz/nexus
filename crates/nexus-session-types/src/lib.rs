@@ -1,5 +1,6 @@
 //! The plain data of Code sessions: what the workbench reports ([`event`]), how linked sessions nest
-//! ([`session_tree`]), the rule for a session's name ([`session_name`]), and the small types those name.
+//! ([`session_tree`]), the rule for a session's name ([`session_name`]), how a streamed reply shows ([`reply_reveal`]),
+//! and the small types those name.
 //!
 //! No I/O: nothing here reads files, runs processes or opens connections, so the crate builds for every target,
 //! WebAssembly included. Desktop and the browser app share it. `nexus-workbench` re-exports each module at its old
@@ -10,6 +11,8 @@ pub mod attention;
 pub mod branch_changes;
 pub mod event;
 pub mod placement;
+pub mod reply_paragraphs;
+pub mod reply_reveal;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_tree;
