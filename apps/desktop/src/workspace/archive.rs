@@ -66,18 +66,28 @@ impl Workspace {
             .collect()
     }
 
+    /// Whether session `id` still works: a turn, or work it left in the background.
+    fn session_busy(&self, id: &str) -> bool {
+        self.session_by_id(id).is_some_and(|session| {
+            session.crew.in_background || session.crew.status.is_some_and(|status| status.busy())
+        })
+    }
+
+    /// The Archive page's note for session `id` and its open subsessions `below` (`crew_chips::archive_tree_note`).
+    pub(super) fn archive_tree_note(&self, id: &str, below: &[String]) -> Option<String> {
+        let tree = || std::iter::once(id).chain(below.iter().map(String::as_str));
+        let running = tree().filter(|id| self.session_busy(id)).count();
+        let cloud = tree().any(|id| self.cloud_machine_for(id).is_some());
+        nexus_workbench::crew_chips::archive_tree_note(running, cloud)
+    }
+
     /// "Archive with subsessions": what still runs in the tree stops first (the person's Stop on the session, which
     /// reaches every session below it, `linked/halts.rs`), then the session and every subsession under it archive
     /// together, with one Undo.
     pub(super) fn archive_with_subsessions(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
         let below = self.open_subsessions(&id);
-        let busy = |id: &str| {
-            self.session_by_id(id).is_some_and(|session| {
-                session.crew.in_background || session.crew.status.is_some_and(|status| status.busy())
-            })
-        };
-        if (busy(&id) || below.iter().any(|below| busy(below)))
+        if (self.session_busy(&id) || below.iter().any(|below| self.session_busy(below)))
             && let Some(runs) = self.runs(&id)
         {
             runs.stop(id.clone());
@@ -343,3 +353,7 @@ fn archived(id: &str, archived: bool) -> UpdateArgs {
 #[cfg(test)]
 #[path = "archive_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "archive_page_tests.rs"]
+mod archive_page_tests;
