@@ -9,6 +9,11 @@
 //! A Claude Code session's next turn costs less while its prompt cache is warm, so the card also says how long
 //! it stays warm ("Cache warm · 4:12 left", then "Cache cold"), by `nexus_workbench::prompt_cache`'s rules.
 //! Codex and the Nexus agent report no cache lifetime and show no timer.
+//!
+//! Every agent that reports cache reads, Codex too, also gets a line on how its prompt cache did: the share of input
+//! read from it, and the misses with their likely causes ("92% of input from the cache · 2 misses (model changed,
+//! idle) sent 41K tokens again"), by `nexus_workbench::cache_report`. A miss costs the full input price or more, so
+//! this says why a session cost more than it needed to.
 
 use crate::ui::format::{compact_caps, count, usd_rounded_cents};
 use crate::ui::tooltip::Tip as _;
@@ -18,6 +23,7 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_workbench::cache_report::{CacheReport, Cause};
 use nexus_workbench::event::{PermissionMode, SessionAgent, Via};
 use nexus_workbench::prompt_cache::{CacheClock, Warmth, countdown};
 
@@ -42,6 +48,56 @@ pub(super) fn cache_line(clock: &CacheClock, now: i64) -> Option<String> {
         Warmth::Warm { left_ms } => format!("Cache warm · {} left", countdown(left_ms)),
         Warmth::Cold => "Cache cold".into(),
     })
+}
+
+/// The card's line on how the session used its prompt cache: "92% of input from the cache", then
+/// " · 2 misses (model changed, idle) sent 41K tokens again". None before any input.
+pub(super) fn cache_use_line(report: &CacheReport) -> Option<String> {
+    let share = report.hit_share()?;
+    let mut line = format!("{}% of input from the cache", (share * 100.0).round() as u32);
+    if report.misses.is_empty() {
+        return Some(line);
+    }
+    // Each cause once, in the order it first happened, with how often when more than once.
+    let mut causes: Vec<(&str, usize)> = Vec::new();
+    for miss in &report.misses {
+        let word = cause_word(&miss.cause);
+        match causes.iter_mut().find(|(seen, _)| *seen == word) {
+            Some((_, times)) => *times += 1,
+            None => causes.push((word, 1)),
+        }
+    }
+    let causes: Vec<String> = causes
+        .into_iter()
+        .map(|(word, times)| {
+            if times > 1 {
+                format!("{word} ×{times}")
+            } else {
+                word.to_string()
+            }
+        })
+        .collect();
+    let misses = match report.misses.len() {
+        1 => "1 miss".to_string(),
+        n => format!("{n} misses"),
+    };
+    line.push_str(&format!(
+        " · {misses} ({}) sent {} tokens again",
+        causes.join(", "),
+        compact_caps(report.sent_again())
+    ));
+    Some(line)
+}
+
+fn cause_word(cause: &Cause) -> &'static str {
+    match cause {
+        Cause::AgentSwitched => "agent switched",
+        Cause::ModelChanged { .. } => "model changed",
+        Cause::Compacted => "compacted",
+        Cause::Idle { .. } => "idle",
+        Cause::Restarted => "restarted",
+        Cause::Unknown => "cause unknown",
+    }
 }
 
 /// How long the repaint goes on after the cache goes cold, so the card turns to "Cache cold".
@@ -266,6 +322,19 @@ impl Workspace {
                     .child(line),
             );
         }
+        if let crate::workspace::View::Code(view) = &self.view
+            && view.id == session.id
+            && view.loaded
+            && let Some(line) = cache_use_line(&view.cache_use)
+        {
+            card = card.child(
+                div()
+                    .id("code-meter-cache-use")
+                    .text_size(px(12.))
+                    .text_color(palette.faint)
+                    .child(line),
+            );
+        }
         if let (Some((tokens, _)), crate::workspace::View::Code(view)) = (session.context, &self.view)
             && view.id == session.id
             && view.loaded
@@ -358,7 +427,7 @@ fn meter_bar(share: f32, width: impl Into<Length>, palette: Palette) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_line, meter_tip, meter_words, share};
+    use super::{cache_line, cache_use_line, meter_tip, meter_words, share};
     use crate::code::Transcript;
     use nexus_workbench::event::{CacheWrites, WbEvent};
     use nexus_workbench::prompt_cache::{FIVE_MINUTES_MS, ONE_HOUR_MS};
@@ -412,6 +481,38 @@ mod tests {
         // Codex reports cached input, but no cache lifetime.
         let read = Transcript::of(vec![(1, 1_000_000, usage(11_520, None))]);
         assert_eq!(cache_line(&read.cache, 1_000_000), None);
+    }
+
+    #[test]
+    fn a_codex_session_says_how_much_input_came_from_the_cache_and_why_it_missed() {
+        let call = |model: &str, uncached: u64, read: u64| WbEvent::Usage {
+            model: model.into(),
+            input_tokens: uncached,
+            output_tokens: 20,
+            cache_read_tokens: read,
+            cache_write_tokens: 0,
+            cache_writes: None,
+            cost_usd: 0.01,
+            parent: None,
+        };
+        let start = 1_000_000;
+        let read = Transcript::of(vec![(1, start, call("gpt-a", 30_000, 0))]);
+        assert_eq!(
+            cache_use_line(&read.cache_use).as_deref(),
+            Some("0% of input from the cache")
+        );
+        let read = Transcript::of(vec![
+            (1, start, call("gpt-a", 30_000, 0)),
+            (2, start + 1_000, call("gpt-a", 2_000, 30_000)),
+            (3, start + 2_000, call("gpt-b", 33_000, 0)),
+            (4, start + 3_000, call("gpt-b", 1_000, 33_000)),
+            (5, start + 3_000 + 20 * 60_000, call("gpt-b", 35_000, 0)),
+        ]);
+        assert_eq!(
+            cache_use_line(&read.cache_use).as_deref(),
+            Some("38% of input from the cache · 2 misses (model changed, idle) sent 66K tokens again")
+        );
+        assert_eq!(cache_use_line(&Transcript::of(vec![]).cache_use), None);
     }
 
     #[test]

@@ -64,6 +64,9 @@ pub struct Transcript {
     pub turn_cost: Option<f64>,
     /// How long the session's prompt cache stays warm, from its usage events (`nexus_workbench::prompt_cache`).
     pub cache: nexus_workbench::prompt_cache::CacheClock,
+    /// How much of the input the session's own calls read from the prompt cache, and its misses
+    /// (`nexus_workbench::cache_report`).
+    pub cache_use: nexus_workbench::cache_report::CacheReport,
     /// Server-start signals from the same event snapshot, for the local session's Browser.
     pub signals: Vec<Signal>,
     /// A turn ended interrupted since the person's last message (`nexus_workbench::interrupt`).
@@ -83,6 +86,8 @@ impl Transcript {
         let context_estimate =
             nexus_workbench::context_breakdown::Estimate::of(events.iter().map(|(_, _, event)| event));
         let cache = nexus_workbench::prompt_cache::CacheClock::of(events.iter().map(|(_, at, event)| (*at, event)));
+        let cache_use =
+            nexus_workbench::cache_report::CacheReport::of(events.iter().map(|(_, at, event)| (*at, event)));
         let start = events.first().map(|event| event.0);
         let last = events.last().map(|event| event.0).unwrap_or(0);
         let signals = auto_preview::signals(events.iter().map(|(seq, _, event)| (*seq, event)));
@@ -110,6 +115,7 @@ impl Transcript {
             starts,
             turn_cost,
             cache,
+            cache_use,
             last,
             start,
             // Event numbers start at 1 in each session.

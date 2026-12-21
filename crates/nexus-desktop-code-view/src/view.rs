@@ -159,6 +159,8 @@ pub struct CodeView {
     pub turn_cost: Option<f64>,
     /// How long the session's prompt cache stays warm: the meter's "Cache warm · 4:12 left" (`code_meter.rs`).
     pub cache: nexus_workbench::prompt_cache::CacheClock,
+    /// How much input the session read from its prompt cache, and its misses: the meter's cache line (`code_meter.rs`).
+    pub cache_use: nexus_workbench::cache_report::CacheReport,
     /// A turn ended interrupted since the person's last message, and what its crew still runs (`interrupt_bars.rs`).
     pub interrupted: bool,
     pub crew: nexus_workbench::crew_fold::CrewCounts,
@@ -258,6 +260,7 @@ impl CodeView {
             result_bodies: Default::default(),
             turn_cost: None,
             cache: Default::default(),
+            cache_use: Default::default(),
             interrupted: false,
             crew: Default::default(),
             continued_at: None,
@@ -323,6 +326,7 @@ impl CodeView {
             more,
             turn_cost,
             cache,
+            cache_use,
             interrupted,
             crew,
             versions,
@@ -415,6 +419,7 @@ impl CodeView {
         self.texts = texts;
         self.turn_cost = turn_cost;
         self.cache = cache;
+        self.cache_use = cache_use;
         self.relayout_from(&old_fold_keys);
         self.versions.set_groups(versions);
         self.relayout_versions(&old_starts);
