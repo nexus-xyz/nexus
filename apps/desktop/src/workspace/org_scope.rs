@@ -162,9 +162,10 @@ pub(super) struct OrgWindow {
     /// The organization's bots (`models/bots.rs`), only while `NEXUS_UI_BOTS` is on. It follows each account read and
     /// `Left` itself (`follow_org`, `sync_bots`), so `leave_org` does not list it.
     pub(super) bots: Option<Entity<Bots>>,
-    /// The scope the window writes project links for: Gateway mode's account, None otherwise. The runner reads it again
-    /// when a queued write is about to run, so a write the window no longer stands behind is dropped (`send_links`).
-    links_for: Arc<std::sync::Mutex<Option<String>>>,
+    /// The scope the window writes project links for (Gateway mode's account, None otherwise), and its visit, which each
+    /// `leave_org` ends. The runner reads it again when a queued write is about to run, so a write the window no longer
+    /// stands behind is dropped, one from an earlier visit to the same account included (`send_links`).
+    links_for: Arc<std::sync::Mutex<(Option<String>, u64)>>,
 }
 
 impl OrgWindow {
@@ -184,17 +185,29 @@ impl OrgWindow {
         }
     }
 
-    /// Sets the scope the window writes project links for (`links_for`).
+    /// Sets the scope the window writes project links for in this visit (`links_for`).
     fn write_links_for(&self, scope: Option<String>) {
         if let Ok(mut links_for) = self.links_for.lock() {
-            *links_for = scope;
+            links_for.0 = scope;
         }
     }
 
-    /// Whether the window still writes project links for `scope`, read when a queued write runs.
+    /// The window left its organization: no scope, and a new visit, so no write queued before runs.
+    fn leave_links(&self) {
+        if let Ok(mut links_for) = self.links_for.lock() {
+            *links_for = (None, links_for.1.wrapping_add(1));
+        }
+    }
+
+    /// Whether the window still writes project links for `scope` in this visit, read when a queued write runs.
     fn still_writes_for(&self, scope: String) -> Box<dyn Fn() -> bool + Send + Sync> {
         let links_for = self.links_for.clone();
-        Box::new(move || links_for.lock().is_ok_and(|now| now.as_deref() == Some(scope.as_str())))
+        let visit = links_for.lock().map(|now| now.1).unwrap_or_default();
+        Box::new(move || {
+            links_for
+                .lock()
+                .is_ok_and(|now| now.0.as_deref() == Some(scope.as_str()) && now.1 == visit)
+        })
     }
 
     /// Who is signed in and in which organization, while there is an account.
@@ -242,7 +255,7 @@ impl Workspace {
         // (`follow_org`).
         self.org_scope.entity.update(cx, |scope, cx| scope.leave(cx));
         // A project links write still queued was for that organization's account: it is dropped.
-        self.org_scope.write_links_for(None);
+        self.org_scope.leave_links();
         // No organization's picks until the next one is entered: a pick made meanwhile is not saved under this one.
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
@@ -751,9 +764,9 @@ impl Workspace {
     }
 
     /// Send the window's `changed` links to the store through `runner`. Links found before the runner held the store
-    /// (the window was read-only then), or that the store didn't take, are written again: the next call with a runner
-    /// sends them, once. They stay pending until the store answers that it took them. A write still queued when the
-    /// window leaves Gateway mode or the account is dropped before it runs.
+    /// (the window was read-only then) are written again: the next call with a runner sends them, once. Links the store
+    /// didn't take stay pending and go again after a wait, longer after each refusal in a row (`link_retry_wait`). A
+    /// write still queued when the window leaves Gateway mode or the account is dropped before it runs.
     pub(super) fn send_links(
         &mut self,
         changed: Option<(String, Vec<crate::models::project_store::AutoLink>)>,
@@ -786,14 +799,35 @@ impl Workspace {
         let still = self.org_scope.still_writes_for(scope.clone());
         let answer = runner.set_project_links(scope.clone(), rows, still);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(())) = answer.await {
-                return;
-            }
-            log::warn!("project links: the store didn't take them; the next chance writes them again");
+            let taken = matches!(answer.await, Ok(Ok(())));
+            let refusals = this
+                .update(cx, |this, cx| {
+                    this.org_scope.projects_mode.update(cx, |mode, _| {
+                        if taken {
+                            mode.mark_written_if_sent(&scope, &links);
+                            None
+                        } else {
+                            mode.mark_unwritten_if_sent(&scope, &links)
+                        }
+                    })
+                })
+                .ok()
+                .flatten();
+            let Some(refusals) = refusals else { return };
+            // The links stay pending, held until this retry: the refusal refreshes the window, which would otherwise
+            // send them again at once, in a loop.
+            log::warn!("project links: the store didn't take them; written again after a wait");
+            // A test waits a moment only: a longer wait would wake the window's polls, which its backend doesn't answer.
+            let wait = if cfg!(test) {
+                std::time::Duration::from_millis(1)
+            } else {
+                crate::wakeups::pace(link_retry_wait(refusals), cx)
+            };
+            cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |this, cx| {
-                this.org_scope
-                    .projects_mode
-                    .update(cx, |mode, _| mode.mark_unwritten_if_sent(&scope, &links));
+                this.org_scope.projects_mode.update(cx, |mode, _| mode.release());
+                let runner = this.runner.clone().map(|runner| runner as Rc<dyn LinkSink>);
+                this.send_links(None, runner, cx);
             });
         })
         .detach();
@@ -951,6 +985,12 @@ fn link_rows(
             manual: link.manual,
         })
         .collect()
+}
+
+/// How long a refused links write waits before it goes again, after `refusals` in a row: 2 s, doubling to a minute.
+fn link_retry_wait(refusals: u32) -> std::time::Duration {
+    let doublings = refusals.saturating_sub(1).min(5);
+    std::time::Duration::from_secs((2u64 << doublings).min(60))
 }
 
 /// Where the window's links go: the runner, which writes them to the store (`project_links`).
