@@ -13,18 +13,27 @@
 //!
 //! A discard stops the subsession (and the ones it started) if it runs, with no halt, then archives it as the archive
 //! path does: its worktree then follows the cleanup rules, and its branch is kept for them.
+//!
+//! A fan-out keeps one attempt. The merge notice records the merged subsession ([`NoticeKind::Merged`]), so a Keep
+//! refuses an attempt whose sibling was merged before, also after the person restores the attempt from the archive.
+//! A merge logged before the notice had a kind is not seen.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{ThreadSummary, WbEvent};
+use crate::event::{NoticeKind, ThreadSummary, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{Result, ThreadPatch, Workbench, git};
 
 /// One merge at a time on this computer: two into one folder at once would trip over each other's index.
 static MERGING: Mutex<()> = Mutex::new(());
+
+/// One "Keep this one" at a time on this computer. A Keep merges one attempt and discards its siblings as one step, so
+/// two Keeps on one fan-out cannot both merge: the second finds its attempt discarded.
+static KEEPING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What a merge did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,7 +100,10 @@ impl Workbench {
             && let Some(parent) = child.summary.parent_thread_id.as_deref()
         {
             let text = merged_notice(&child.summary.title, branch, into);
-            if let Err(error) = self.append(parent, WbEvent::notice(text)) {
+            let merged = NoticeKind::Merged {
+                child: child_id.to_string(),
+            };
+            if let Err(error) = self.append(parent, merged.notice(text)) {
                 eprintln!("nexus-workbench: {parent}: {error}");
             }
         }
@@ -121,8 +133,17 @@ impl Workbench {
 
     /// "Keep this one": merges attempt `child_id` into its parent, then discards its siblings of the same fan-out
     /// (same parent, `group_id` and task, [`siblings`]) that are not archived yet. After a conflict nothing is
-    /// discarded.
+    /// discarded. A fan-out keeps one: an attempt already discarded is refused, and so is an attempt whose sibling
+    /// was merged ([`Self::merged_attempt`]).
     pub async fn keep_subsession(&self, child_id: &str) -> Result<Kept> {
+        let _one = KEEPING.lock().await;
+        let child = self.record(child_id)?.summary;
+        if child.archived {
+            return Err("This attempt was discarded, because another one was kept.".into());
+        }
+        if let Some(kept) = self.merged_attempt(&child)? {
+            return Err(format!("\"{kept}\" was already kept. A fan-out keeps one attempt."));
+        }
         let merge = self.merge_subsession(child_id).await?;
         if matches!(merge, MergeOutcome::Conflict { .. }) {
             return Ok(Kept {
@@ -139,6 +160,32 @@ impl Workbench {
             }
         }
         Ok(Kept { merge, discarded })
+    }
+
+    /// The title of the attempt of `child`'s fan-out (archived or not, [`attempts`]) that was merged into the parent:
+    /// the parent's log records each merge. None when no other attempt was merged.
+    fn merged_attempt(&self, child: &ThreadSummary) -> Result<Option<String>> {
+        let Some(parent) = child.parent_thread_id.as_deref() else {
+            return Ok(None);
+        };
+        let threads = self.threads()?;
+        let attempts = attempts(&threads, child, |id| self.first_task(id));
+        if attempts.is_empty() {
+            return Ok(None);
+        }
+        let merged: HashSet<String> = self
+            .reader()
+            .events_after(parent, 0)?
+            .into_iter()
+            .filter_map(|stored| match stored.event.notice_kind() {
+                Some(NoticeKind::Merged { child }) => Some(child),
+                _ => None,
+            })
+            .collect();
+        Ok(attempts
+            .into_iter()
+            .find(|attempt| merged.contains(&attempt.id))
+            .map(|attempt| attempt.title.clone()))
     }
 
     /// The task subsession `id` was started on: its first message's text, the prompt its parent's `start_session`
@@ -224,14 +271,27 @@ impl Workbench {
     }
 }
 
-/// `child`'s siblings in its fan-out that are not archived: the same parent, the same `group_id`, and the same task
-/// (`task`: a session's first prompt, as its parent gave it). One turn may start several subsessions on different tasks;
-/// only those on one task are attempts at it. None when it has no group, or no task is known.
+/// `child`'s siblings in its fan-out that are not archived ([`attempts`]).
 pub fn siblings(
     threads: &[ThreadSummary],
     child: &ThreadSummary,
     task: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
+    attempts(threads, child, task)
+        .into_iter()
+        .filter(|other| !other.archived)
+        .map(|other| other.id.clone())
+        .collect()
+}
+
+/// `child`'s other attempts in its fan-out, archived or not: the same parent, the same `group_id`, and the same task
+/// (`task`: a session's first prompt, as its parent gave it). One turn may start several subsessions on different tasks;
+/// only those on one task are attempts at it. None when it has no group, or no task is known.
+fn attempts<'a>(
+    threads: &'a [ThreadSummary],
+    child: &ThreadSummary,
+    task: impl Fn(&str) -> Option<String>,
+) -> Vec<&'a ThreadSummary> {
     let Some(group) = child.group_id.as_deref() else {
         return vec![];
     };
@@ -242,12 +302,10 @@ pub fn siblings(
         .iter()
         .filter(|other| {
             other.id != child.id
-                && !other.archived
                 && other.parent_thread_id == child.parent_thread_id
                 && other.group_id.as_deref() == Some(group)
         })
         .filter(|other| task(&other.id).as_deref() == Some(own.as_str()))
-        .map(|other| other.id.clone())
         .collect()
 }
 

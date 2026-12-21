@@ -20,6 +20,7 @@ mod device_link;
 mod dormant_sessions;
 #[cfg(feature = "grok")]
 mod grok_session;
+mod keep_model;
 mod linked;
 mod linked_agents;
 mod linked_caller_trust;
