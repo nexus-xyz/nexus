@@ -461,9 +461,12 @@ pub fn measure_page_hover_ms() -> Option<u64> {
     std::env::var(MEASURE_PAGE_HOVER_MS).ok().and_then(|ms| ms.parse().ok())
 }
 
+/// The platforms where Desktop offers custom ACP setup.
+pub const LOCAL_ACP_SUPPORTED: bool = cfg!(target_os = "linux");
+
 /// Local ACP profile setup requires explicit opt-in on Linux.
 pub fn local_acp_enabled() -> bool {
-    cfg!(target_os = "linux") && std::env::var(DESKTOP_LOCAL_ACP).is_ok_and(|value| value == "1")
+    LOCAL_ACP_SUPPORTED && std::env::var(DESKTOP_LOCAL_ACP).is_ok_and(|value| value == "1")
 }
 
 // Addresses and launch

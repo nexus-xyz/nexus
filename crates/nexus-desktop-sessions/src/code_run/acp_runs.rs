@@ -122,7 +122,7 @@ impl AcpRunner {
         runtime: &Handle,
     ) -> Option<Self> {
         Some(Self {
-            adapter: host.acp_proposals.as_ref()?.clone(),
+            adapter: host.acp_proposals.as_ref().ok()?.clone(),
             wb: api.workbench().clone(),
             runtime: runtime.clone(),
         })
