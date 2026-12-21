@@ -32,6 +32,12 @@
 # What keeps the package small: the binary stripped here, only CEF's English locale
 # (crates/nexus-desktop-web/src/host.rs sets it), xz or LZMA compression instead of gzip or zip, and on macOS one small
 # helper binary (src/helper.rs) in the four helper apps instead of four copies of the app.
+#
+# Every package carries `cef-version.txt`, the list of its CEF files (`write_cef_list`): beside the binary on Linux, in
+# `Nexus.app/Contents/Resources` on macOS. Beside each package is its thin package, the same package without CEF's
+# files, for an update over an install that has the same CEF: `nexus-desktop-<version>-linux-x86_64-thin.tar.xz` or
+# `-macos-<arch>-thin.dmg`, and `<thin package>.cef`, the CEF id it needs (the list's first line). The script prints
+# both sizes.
 # Windows: packaging/package.ps1.
 set -euo pipefail
 
@@ -95,7 +101,48 @@ copy_cef_runtime() {
       *) cp -R "$entry" "$to/" ;;
     esac
   done
-  copy_cef_notices "$from" "$to" CREDITS.html
+}
+
+# CEF's version: the build metadata of the `cef` crate in the workspace Cargo.lock (`156.3.0+156.0.15` is CEF
+# 156.0.15), as licenses/notices.py reads it.
+cef_version() {
+  local found
+  found="$(awk -F'"' '$0 == "name = \"cef\"" { getline; split($2, parts, "+"); print parts[2]; exit }' "$crate/../../Cargo.lock")"
+  [[ -n "$found" ]] || { echo "no cef version in Cargo.lock" >&2; exit 1; }
+  echo "$found"
+}
+
+# The sha256 of the input, first on its line: sha256sum on Linux, shasum on macOS.
+sha256() {
+  if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi
+}
+
+# Write $2, the list of CEF's files under $1, as crates/nexus-desktop-updates/src/cef.rs reads it. The first line is
+# the id, `<CEF version>+<sha256 of the lines that follow>`. Each later line is `<sha256>  <path>`, the path relative to
+# $1 with `/`, in byte order. A thin update installs only over an install whose list has the same id.
+write_cef_list() {
+  local dir="$1" list="$2" lines cef hash
+  cef="$(cef_version)"
+  lines="$(cd "$dir" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r path; do
+    printf '%s  %s\n' "$(sha256 < "$path" | cut -d' ' -f1)" "$path"
+  done)"
+  [[ -n "$lines" ]] || { echo "no CEF files in $dir" >&2; exit 1; }
+  lines+=$'\n'
+  hash="$(printf '%s' "$lines" | sha256 | cut -d' ' -f1)"
+  printf '%s+%s\n%s' "$cef" "$hash" "$lines" > "$list"
+}
+
+# The paths a CEF list ($1) names, one per line: each line after the id, after its hash and two spaces.
+cef_paths() {
+  tail -n +2 "$1" | cut -c67-
+}
+
+# Say what the thin package ($2) saves against the full one ($1).
+report_sizes() {
+  local full thin
+  full="$(wc -c < "$1" | tr -d ' ')"
+  thin="$(wc -c < "$2" | tr -d ' ')"
+  echo "$(basename "$1"): $full bytes; $(basename "$2"): $thin bytes, $((thin * 100 / full))% of the full package" >&2
 }
 
 # CEF's license (BSD-3-Clause) and Chromium's credits: every package carries them beside CEF's binaries. CEF's
@@ -137,13 +184,16 @@ package_linux() {
   name="nexus-desktop-$version-linux-x86_64"
   stage="$out/$name"
   mkdir -p "$stage"
+  # CEF first, alone in the folder, so its list names CEF's files and nothing else.
+  copy_cef_runtime "$dir" "$stage"
+  # Linux's libcef.so ships with its debug info and symbol table: 1.4 GB, against 280 MB without.
+  strip --strip-unneeded "$stage"/*.so "$stage"/*.so.*
+  write_cef_list "$stage" "$stage/cef-version.txt"
+  copy_cef_notices "$dir" "$stage" CREDITS.html
   cp "$built/$bin" "$stage/"
   # The debug file keeps the line tables and the symbols; the shipped binary keeps the build id and a link to it.
   objcopy --only-keep-debug "$stage/$bin" "$out/$bin.debug"
   objcopy --strip-all --add-gnu-debuglink="$out/$bin.debug" "$stage/$bin"
-  copy_cef_runtime "$dir" "$stage"
-  # Linux's libcef.so ships with its debug info and symbol table: 1.4 GB, against 280 MB without.
-  strip --strip-unneeded "$stage"/*.so "$stage"/*.so.*
   # The binary must find libcef.so beside itself, wherever the folder is unpacked.
   if ! readelf -d "$stage/$bin" | grep -q '\$ORIGIN'; then
     echo "$bin has no \$ORIGIN rpath; rebuild after build.rs adds it" >&2
@@ -163,6 +213,18 @@ package_linux() {
   tar -C "$out" -cf - "$name" | xz -9 -T0 > "$out/$name.tar.xz"
   tar -C "$out" -cf - "$bin.debug" | xz -T0 > "$out/$name.debug.tar.xz"
   rm "$out/$bin.debug"
+  # The thin package: the same folder, under the same name, without the files cef-version.txt lists.
+  local thin="$out/thin" path
+  mkdir -p "$thin"
+  cp -al "$stage" "$thin/$name"
+  while IFS= read -r path; do
+    rm "$thin/$name/$path"
+  done < <(cef_paths "$stage/cef-version.txt")
+  find "$thin/$name" -type d -empty -delete
+  tar -C "$thin" -cf - "$name" | xz -9 -T0 > "$out/$name-thin.tar.xz"
+  rm -rf "$thin"
+  head -n 1 "$stage/cef-version.txt" > "$out/$name-thin.tar.xz.cef"
+  report_sizes "$out/$name.tar.xz" "$out/$name-thin.tar.xz"
   echo "$out/$name.tar.xz"
 }
 
@@ -249,6 +311,10 @@ package_macos() {
   local resources="$contents/Frameworks/Chromium Embedded Framework.framework/Resources"
   [[ -d "$resources/en.lproj" ]] || { echo "no en.lproj in CEF's framework" >&2; exit 1; }
   find "$resources" -maxdepth 1 -name '*.lproj' ! -name en.lproj -exec rm -rf {} +
+  # The framework's list, before signing: each release signs the framework again, and the signature's timestamp
+  # changes its binaries' bytes. The unsigned files are the same for every build of this CEF, so is the id. The paths
+  # are relative to the framework. An update checks the copied framework with codesign, not with these hashes.
+  write_cef_list "$contents/Frameworks/Chromium Embedded Framework.framework" "$contents/Resources/cef-version.txt"
   cp "$(app_icon icon.icns app-icon.icns)" "$contents/Resources/icon.icns"
   copy_cef_notices "$(dirname "$framework")" "$contents/Resources" CHROMIUM-CREDITS.html
   write_plist "$contents/Info.plist" "$bin" "xyz.nexus.desktop-gpui" "Nexus" 0
@@ -295,6 +361,17 @@ package_macos() {
   else
     echo "no $built/$bin.dSYM (build with CARGO_PROFILE_DIST_SPLIT_DEBUGINFO=packed): no debug symbols" >&2
   fi
+  # The thin package: the signed, notarized app without CEF's framework, which an update copies from the installed app.
+  # The app's seal still names the framework, so only the updater opens it, after that copy: it is not notarized on
+  # its own. create-dmg.sh makes it as the full one, so the two arches' runs take turns at hdiutil.
+  local thin="$out/thin"
+  mkdir -p "$thin"
+  ditto "$app" "$thin/Nexus.app"
+  rm -rf "$thin/Nexus.app/Contents/Frameworks/Chromium Embedded Framework.framework"
+  ln -s /Applications "$thin/Applications"
+  packaging/macos/create-dmg.sh "$thin" "$out/$name-thin.dmg"
+  rm -rf "$thin"
+  head -n 1 "$contents/Resources/cef-version.txt" > "$out/$name-thin.dmg.cef"
   local dmg_root="$out/dmg" dmg="$out/$name.dmg"
   mkdir -p "$dmg_root"
   mv "$app" "$dmg_root/"
@@ -309,6 +386,7 @@ package_macos() {
     notarize "$dmg" "$dmg"
     gatekeeper "$dmg_root/Nexus.app" "$dmg"
   fi
+  report_sizes "$dmg" "$out/$name-thin.dmg"
   echo "$dmg"
 }
 
