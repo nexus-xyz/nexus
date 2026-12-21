@@ -273,10 +273,15 @@ impl<O: Clone> Proposals<O> {
         resolve: impl FnOnce(&super::Profile) -> Result<super::Declaration, &'static str>,
     ) -> Result<ProposalReview, SaveError> {
         let ReviewReservation { owner, generation } = reservation;
-        let profile = self.state().current(owner, generation)?.proposal.profile.clone();
+        let (profile, submitted_json) = {
+            let mut state = self.state();
+            let proposal = &state.current(owner, generation)?.proposal;
+            (proposal.profile.clone(), proposal.submitted_json.clone())
+        };
         let preview = Preview {
             owner,
             name: profile.name().to_owned(),
+            submitted_json,
             environment_names: profile.environment_names().to_vec(),
             requested_groups: profile.0.nexus_tools.groups.clone(),
             declaration: resolve(&profile),

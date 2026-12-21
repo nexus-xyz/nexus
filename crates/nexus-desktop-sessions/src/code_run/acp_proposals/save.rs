@@ -29,6 +29,7 @@ impl From<SaveError> for AcpProposalSaveError {
 /// The verified declaration for the final approval screen. It carries only environment names.
 pub struct AcpProposalSavePreview {
     name: String,
+    submitted_json: String,
     declaration: Declaration,
     environment_names: Vec<String>,
     requested_groups: Vec<ToolGroup>,
@@ -37,6 +38,10 @@ pub struct AcpProposalSavePreview {
 impl AcpProposalSavePreview {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn submitted_json(&self) -> &str {
+        &self.submitted_json
     }
 
     pub fn declaration(&self) -> &Declaration {
@@ -93,6 +98,7 @@ impl AcpProposalSurface {
                 .map_err(|_| "Could not verify the local ACP profile scope.")?;
             let profiles = Profiles::open(&path, &authority.scope, authority.local_scope, |_, _| BTreeMap::new())?;
             let name = review.preview().name().to_owned();
+            let submitted_json = review.preview().submitted_json().to_owned();
             let environment_names = review.preview().environment_names().to_vec();
             let requested_groups = review.preview().requested_groups().to_vec();
             let review = adapter.proposals.prepare_save(owner_epoch(&authority), &review, values, &profiles).map_err(message)?;
@@ -100,6 +106,7 @@ impl AcpProposalSurface {
             let checked = review.review().declaration();
             let preview = Arc::new(AcpProposalSavePreview {
                 name,
+                submitted_json,
                 declaration: Declaration {
                     command: checked.command.clone(),
                     resolved: checked.resolved.clone(),

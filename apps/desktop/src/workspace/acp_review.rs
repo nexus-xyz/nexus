@@ -128,6 +128,18 @@ impl Render for ReviewCard {
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.key(&key_target, event, window, cx);
             }))
+            .children(self.content.proposal_json.clone().map(|json| {
+                div()
+                    .id("acp-proposal-json")
+                    .max_h(rems(10.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .bg(palette.hover)
+                    .text_color(palette.foreground)
+                    .font_family(crate::tokens::CODE_FONT)
+                    .child(json)
+            }))
             .child(buttons)
             .into_any_element();
         self.action

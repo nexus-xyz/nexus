@@ -67,9 +67,11 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// The custom ACP registry, inside the home folder that the agent sandbox closes.
+pub const LOCAL_ACP_DIR: &str = ".nexus/local-acp";
+
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 pub(crate) fn local_acp_dir(home: &std::path::Path) -> PathBuf {
-    home.join(".nexus").join("local-acp")
+    home.join(LOCAL_ACP_DIR)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

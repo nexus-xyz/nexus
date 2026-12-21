@@ -12,6 +12,7 @@ pub use save::SaveReview;
 pub struct Proposal {
     profile: Profile,
     digest: [u8; 32],
+    submitted_json: String,
 }
 
 impl Proposal {
@@ -34,6 +35,7 @@ pub fn validate(json: &str) -> Result<Proposal, String> {
     Ok(Proposal {
         profile,
         digest: Sha256::digest(normalized).into(),
+        submitted_json: json.to_owned(),
     })
 }
 
@@ -94,6 +96,7 @@ impl ProposalReview {
 pub struct Preview {
     owner: OwnerEpoch,
     name: String,
+    submitted_json: String,
     environment_names: Vec<String>,
     requested_groups: Vec<ToolGroup>,
     declaration: Result<Declaration, &'static str>,
@@ -102,6 +105,11 @@ pub struct Preview {
 impl Preview {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The validated profile text as submitted. It carries environment names only.
+    pub fn submitted_json(&self) -> &str {
+        &self.submitted_json
     }
 
     pub fn environment_names(&self) -> &[String] {
