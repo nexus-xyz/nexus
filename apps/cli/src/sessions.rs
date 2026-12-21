@@ -931,7 +931,7 @@ fn cloud_refusal(error: Error, url: &str) -> Error {
 
 /// A project as the app reads it: `.` or a relative folder becomes an absolute path from the current folder; an
 /// absolute path, an id or GitHub `owner/repo` stay as they are.
-fn project_of(ctx: &Context, project: &str) -> String {
+pub(crate) fn project_of(ctx: &Context, project: &str) -> String {
     let looks_like_path = project == "." || project.starts_with("./") || project.starts_with("../");
     if looks_like_path {
         let joined = ctx.cwd.join(project);

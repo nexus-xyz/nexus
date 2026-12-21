@@ -352,6 +352,14 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 
+    // Nexus for desktop's scheduled sessions, through the same outside access: no sign-in. Not `nexus routines`,
+    // which are Gateway's.
+    if command == "schedules" || command == "schedule" {
+        let help = ["help".to_string()];
+        let words = if args.has("help") { &help[..] } else { &rest[..] };
+        return crate::schedules::schedules_command(words, ctx, args, json, style);
+    }
+
     // The Nexus app's actions (`nexus app find|do`), through the same outside access: no sign-in. Not `nexus apps`,
     // which lists the organization's Vercel apps.
     if command == "app" {

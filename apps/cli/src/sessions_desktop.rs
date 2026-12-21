@@ -181,7 +181,11 @@ impl<'a> Desktop<'a> {
         if from_session && message["method"] == "tools/call" {
             let name = message["params"]["name"].as_str();
             let scoped_send = name == Some("send_message") && message["params"]["arguments"]["as_session"].is_object();
-            let read = matches!(name, Some("list_sessions" | "show_session" | "find_app_action"));
+            // A pause is always safe: a session may turn a schedule off, never on.
+            let read = matches!(
+                name,
+                Some("list_sessions" | "show_session" | "find_app_action" | "list_schedules" | "pause_schedule")
+            );
             if !read && !scoped_send {
                 return Err(CliError::new("This action needs a person outside the session.").into());
             }

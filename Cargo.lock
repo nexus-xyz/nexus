@@ -6030,6 +6030,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "chrono",
  "crossterm",
  "crossterm_winapi",
  "futures",
@@ -6457,6 +6458,7 @@ dependencies = [
 name = "nexus-desktop-mcp"
 version = "0.1.0"
 dependencies = [
+ "iana-time-zone",
  "nexus-agent-memory",
  "nexus-desktop-core",
  "nexus-process-tree",

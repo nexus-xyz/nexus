@@ -16,10 +16,12 @@
 //!   project's route, model, worktree choice and permission mode; a mode asked for is used only when it is lower.
 //! - The caller ([`caller`]): the socket names the process that connected. A process that one of the app's sessions
 //!   started may read, and may message a session as its own session. It may not start, stop or message as the person.
+//!   It may pause a schedule, but never run, resume or delete one ([`schedules`]).
 
 pub mod caller;
 pub mod grants;
 pub use nexus_workbench::pull_owner;
+pub mod schedules;
 #[cfg(unix)]
 pub mod socket;
 pub mod tools;
@@ -101,8 +103,8 @@ fn error(code: &str, message: &str) -> Value {
 pub const IN_SESSION: &str = "in_session";
 
 fn in_session_refusal() -> Value {
-    let message = "This process runs in a Nexus session, so it cannot start, stop or message sessions as the person. \
-                   Message a session as your own session: run nexus sessions send from the agent's terminal_run, or \
+    let message = "This process runs in a Nexus session, so it cannot start, stop or message sessions as the person, \
+                   or run, turn on or delete a schedule. Message a session as your own session: run nexus sessions send from the agent's terminal_run, or \
                    use inbox_send. Start a session with start_session. The person can run the command in their own \
                    terminal.";
     json!({
@@ -382,7 +384,38 @@ mod tests {
             &*fake,
             &json!({"token": token, "message": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}),
         );
-        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(4));
+        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(5));
+    }
+
+    /// Any client with act may pause a schedule, a session's own process included. Only the person turns one on, runs
+    /// it or deletes it, and a read grant changes none.
+    #[test]
+    fn a_session_process_pauses_a_schedule_but_never_turns_one_on() {
+        let mut grants = Grants::default();
+        let act = grants.add("nexus CLI", Scope::Act).expect("granted");
+        let read = grants.add("reader", Scope::Read).expect("granted");
+        let outside = Outside::new(grants);
+        let fake = Fake::default();
+        let from_session = Caller::Process {
+            sessions: vec!["t_a".into()],
+        };
+        let refused = |token: &str, name: &str, caller: &Caller| {
+            outside.handle_from(&fake, &call(token, name), caller)["result"]["isError"] == true
+        };
+        for name in [schedules::RESUME, schedules::RUN, schedules::DELETE] {
+            assert!(refused(&act, name, &from_session), "{name}");
+        }
+        for name in [schedules::RUN, schedules::PAUSE, schedules::RESUME, schedules::DELETE] {
+            assert!(refused(&read, name, &Caller::person()), "{name}");
+        }
+        assert!(fake.calls.lock().expect("lock").is_empty());
+        assert!(!refused(&act, schedules::PAUSE, &from_session));
+        assert!(!refused(&act, schedules::LIST, &from_session));
+        assert!(!refused(&act, schedules::RESUME, &Caller::person()));
+        assert_eq!(
+            *fake.calls.lock().expect("lock"),
+            [schedules::PAUSE, schedules::LIST, schedules::RESUME]
+        );
     }
 
     /// A read grant runs an app action that only reads, and nothing that changes the app. The call carries the grant's
