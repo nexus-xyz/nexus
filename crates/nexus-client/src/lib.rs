@@ -57,6 +57,7 @@ pub mod auto_route;
 pub mod base;
 pub mod billing;
 pub mod bot_admin;
+pub mod bot_memory;
 pub mod bot_sessions;
 pub mod bot_triggers;
 pub mod bot_work;
@@ -67,6 +68,7 @@ pub mod codes;
 pub mod commit_trailer;
 pub mod computers;
 pub mod config;
+pub mod connector_reads;
 pub mod connectors;
 pub mod countries;
 pub mod design_systems;
@@ -92,6 +94,7 @@ pub mod org_teams;
 pub mod page_comments;
 pub mod policies;
 pub mod profile;
+pub mod project_memory;
 pub mod projects;
 pub mod providers;
 pub mod qr;
@@ -117,6 +120,8 @@ pub mod mcp;
 #[cfg(feature = "mcp")]
 pub mod mcp_ask;
 pub mod mcp_catalog;
+#[cfg(feature = "mcp")]
+pub mod mcp_docs;
 
 pub use error::{CoreError, Error, Result, Transport};
 pub use sse::ChatOutcome;

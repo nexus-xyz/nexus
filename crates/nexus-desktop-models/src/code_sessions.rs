@@ -36,6 +36,7 @@ pub struct CodeSession {
     /// When the person last made it or sent it a message (`ThreadSummary::acted`): its place in its project.
     pub acted_at: i64,
     pub agent: SessionAgent,
+    pub profile_name: Option<String>,
     pub saved_provider: bool,
     /// None: the agent's default model.
     pub model: Option<String>,
@@ -68,6 +69,7 @@ pub struct CodeSession {
     pub via: nexus_workbench::event::Via,
     pub account: Option<String>,
     pub connection: Option<Box<nexus_workbench::event::SessionConnection>>,
+    pub native_commands: Option<Vec<String>>,
     /// The server it runs on (its machine id, `machines.rs`); None on this computer.
     pub machine: Option<String>,
     /// What its sidebar mark reads: its status and its last completion (`workspace/seen.rs`).
@@ -214,6 +216,7 @@ impl CodeSession {
             updated_at: thread.updated_at,
             created_at: thread.created_at,
             agent: thread.agent,
+            profile_name: None,
             model: thread.model.clone(),
             mode: thread.permission_mode,
             started_mode: thread.started_mode,
@@ -246,6 +249,7 @@ impl CodeSession {
             context: thread.context_tokens.zip(thread.context_window),
             pending: thread.pending,
             account: thread.account,
+            native_commands: thread.capabilities.as_ref().and_then(|caps| caps.commands.clone()),
             connection: thread.capabilities.and_then(|caps| caps.connection),
             via: thread.via,
         }

@@ -5599,6 +5599,7 @@ name = "nexus-agent-memory"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5685,6 +5686,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-local-agents",
  "nexus-providers",
+ "nexus-task",
  "nix 0.31.3",
  "qrcodegen",
  "reqwest",
@@ -5715,6 +5717,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-core",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "reqwest",
  "rustls",
@@ -5823,6 +5826,7 @@ dependencies = [
  "nexus-local-agents",
  "nexus-providers",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "rusqlite",
  "security-framework",
@@ -5853,6 +5857,7 @@ dependencies = [
  "nexus-desktop-voice",
  "nexus-desktop-web",
  "nexus-remote",
+ "nexus-task",
  "serde",
  "serde_json",
  "tokio",
@@ -5862,7 +5867,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop-gpui"
-version = "0.15.2"
+version = "0.15.3"
 dependencies = [
  "alsa",
  "anyhow",
@@ -5918,6 +5923,7 @@ dependencies = [
  "nexus-pull-requests",
  "nexus-remote",
  "nexus-resources",
+ "nexus-task",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -6010,6 +6016,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-providers",
  "nexus-workbench",
@@ -6041,6 +6048,7 @@ dependencies = [
  "nexus-desktop-keep-awake",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
+ "nexus-desktop-new-session",
  "nexus-desktop-record",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
@@ -6052,6 +6060,7 @@ dependencies = [
  "nexus-providers",
  "nexus-pull-requests",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "notify",
  "qrcodegen",
@@ -6134,6 +6143,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "nexus-agent-memory",
  "nexus-browser",
  "nexus-client",
  "nexus-desktop-core",
@@ -6143,6 +6153,7 @@ dependencies = [
  "nexus-desktop-updates",
  "nexus-process-tree",
  "nexus-resources",
+ "nexus-task",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -6197,6 +6208,7 @@ dependencies = [
  "nexus-host",
  "nexus-pull-requests",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "regex",
  "reqwest",
@@ -6258,6 +6270,7 @@ dependencies = [
  "nexus-desktop-ui",
  "nexus-desktop-web",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -6334,10 +6347,12 @@ dependencies = [
  "log",
  "nexus-desktop-core",
  "nexus-remote",
+ "nexus-theme-rules",
  "nexus-workbench",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "opener",
  "raw-window-handle",
  "regex",
  "rust-i18n",
@@ -6355,11 +6370,13 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "minisign-verify",
+ "nexus-task",
  "reqwest",
  "rustls",
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
 ]
 
@@ -6379,6 +6396,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-ui",
+ "nexus-task",
  "nexus-workbench",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6432,6 +6450,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "futures",
  "image",
@@ -6440,10 +6459,12 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-core",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "nix 0.31.3",
  "percent-encoding",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6452,6 +6473,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "toml 1.1.8+spec-1.1.0",
  "url",
+ "uuid",
  "zeroize",
 ]
 
@@ -6474,6 +6496,7 @@ dependencies = [
  "curve25519-dalek",
  "futures",
  "getrandom 0.4.3",
+ "nexus-task",
  "nix 0.31.3",
  "rcgen",
  "ring",
@@ -6496,6 +6519,7 @@ dependencies = [
  "nexus-agents",
  "nexus-credentials",
  "nexus-providers",
+ "nexus-task",
  "nix 0.31.3",
  "serde",
  "serde_json",
@@ -6546,6 +6570,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "nexus-desktop-updates",
+ "nexus-task",
  "nexus-workbench",
  "nix 0.31.3",
  "rustls",
@@ -6566,6 +6591,30 @@ dependencies = [
  "nix 0.31.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nexus-task"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "nexus-theme-rules"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "unicode-properties",
+]
+
+[[package]]
+name = "nexus-theme-rules-wasm"
+version = "0.1.0"
+dependencies = [
+ "nexus-theme-rules",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -6609,6 +6658,7 @@ dependencies = [
  "nexus-process-tree",
  "nexus-providers",
  "nexus-resources",
+ "nexus-task",
  "nix 0.31.3",
  "portable-pty",
  "regex",

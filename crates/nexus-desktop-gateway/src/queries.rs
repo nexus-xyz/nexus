@@ -1,6 +1,7 @@
 //! Saved reads and local writes share bounded freshness and credential guards.
 use super::{Gateway, Verb};
 use nexus_client::Client;
+use nexus_task::SpawnBoxed;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -56,6 +57,8 @@ struct Call {
     finished: Arc<AtomicBool>,
     /// A write's own `Idempotency-Key`, kept by its caller across tries; None takes the client's fresh one.
     key: Option<String>,
+    /// A keyed write's own `If-Match`: the version its caller showed, which wins over the client's cached tag.
+    if_match: Option<String>,
 }
 impl Call {
     fn invalidate(&self) {
@@ -123,8 +126,11 @@ impl Call {
                     _ => nexus_client::Method::DELETE,
                 };
                 let body = (verb != Verb::Delete).then_some(body);
-                let header = [("idempotency-key".to_string(), key.clone())];
-                self.client.call_with(method, &self.path, &header, body).await
+                let mut headers = vec![("idempotency-key".to_string(), key.clone())];
+                if let Some(tag) = &self.if_match {
+                    headers.push(("if-match".to_string(), tag.clone()));
+                }
+                self.client.call_with(method, &self.path, &headers, body).await
             }
             (None, Verb::Post) => self.client.post(&self.path, body).await,
             (None, Verb::Put) => self.client.put(&self.path, body).await,
@@ -255,6 +261,7 @@ impl Gateway {
             block_reads,
             finished: Arc::new(AtomicBool::new(false)),
             key: None,
+            if_match: None,
         };
         if verb != Verb::Get {
             call.begin();
@@ -265,7 +272,7 @@ impl Gateway {
     pub fn preload_session(&self, id: String) {
         let path = nexus_client::chat::session(&id);
         let call = self.prepare(Verb::Get, path, None);
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let saved =
                 crate::warm_cache::key(&call.client, &call.path).is_some_and(|key| call.cache.get(&key).is_some());
             if !saved {
@@ -297,13 +304,26 @@ impl Gateway {
         body: Option<Value>,
         key: Option<String>,
     ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
+        self.request_result_matched(verb, path, body, key, None)
+    }
+
+    /// [`Self::request_result_keyed`] with an explicit `If-Match` for a keyed write.
+    pub(super) fn request_result_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: Option<String>,
+        if_match: Option<String>,
+    ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
         let mut call = self.prepare(verb, path, body);
         call.key = key.filter(|_| verb != Verb::Get);
+        call.if_match = if_match.filter(|_| call.key.is_some());
         #[cfg(any(test, feature = "test-support"))]
         let offline = self.inner.offline.load(Ordering::SeqCst);
         #[cfg(not(any(test, feature = "test-support")))]
         let offline = false;
-        let first = (!offline).then(|| self.inner.runtime.spawn(call.clone().execute()));
+        let first = (!offline).then(|| self.inner.runtime.spawn_boxed(call.clone().execute()));
         let runtime = self.inner.runtime.clone();
         async move {
             let Some(mut task) = first else {
@@ -329,7 +349,7 @@ impl Gateway {
                         return call.failed("The data changed while refreshing. Try again.");
                     }
                     retries -= 1;
-                    task = runtime.spawn(call.clone().execute());
+                    task = runtime.spawn_boxed(call.clone().execute());
                     continue;
                 }
                 return result;
