@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use nexus_cloud::fake::{Config, FakeBoat};
 use nexus_cloud::fake_gateway::{FakeGateway, GatewayConfig};
 use nexus_cloud::link::Provision;
 use nexus_desktop_core::secrets::Vault;
-use nexus_desktop_core::settings::Settings;
+use nexus_desktop_core::settings::{CloudSetting, MachineSetting, Settings};
 use nexus_remote::install::{Fetch, Installer, Source};
 use nexus_remote::machine::{Backoff, Opened, Sink, Status};
 use nexus_remote::ssh::Target;
@@ -65,6 +65,7 @@ struct TestEnv {
     settings: Mutex<Settings>,
     vault: Vault,
     gateway: Mutex<Option<Client>>,
+    gateway_reads: AtomicUsize,
     machines: Arc<Machines>,
     host: Arc<Fake>,
     data: PathBuf,
@@ -88,6 +89,7 @@ impl CloudEnv for TestEnv {
     }
 
     fn gateway(&self) -> Option<Client> {
+        self.gateway_reads.fetch_add(1, Ordering::Relaxed);
         self.gateway.lock().ok().and_then(|g| g.clone())
     }
 
@@ -188,6 +190,7 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
         settings: Mutex::new(Settings::default()),
         vault: Vault::Memory(Default::default()),
         gateway: Mutex::new(None),
+        gateway_reads: AtomicUsize::default(),
         machines: machines.clone(),
         host: host.clone(),
         data: dir.join(format!("data-{token}")),
@@ -1033,6 +1036,72 @@ async fn an_ended_start_makes_no_session_and_sends_nothing() {
     let host = host.host.lock().expect("the host");
     assert!(host.sent.is_empty());
     assert!(host.threads.is_empty());
+}
+
+fn saved_machine(id: &str, state: CloudState) -> MachineSetting {
+    MachineSetting {
+        id: id.into(),
+        name: "Cloud".into(),
+        kind: "cloud".into(),
+        ssh: String::new(),
+        cloud: Some(CloudSetting {
+            state,
+            ..Default::default()
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_readiness_check_does_not_read_the_account_again_for_other_machines() {
+    use futures::FutureExt;
+
+    let dir = Scratch::new("readiness");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, _cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    // Poll once without yielding to the device's background sync. The last machine still awaits its host.
+    let reads = |count| {
+        machines.sync(&Settings {
+            machines: (1..count)
+                .map(|i| saved_machine(&format!("cm_{i}"), CloudState::Failed))
+                .chain([saved_machine("cm_0", CloudState::Ready)])
+                .collect(),
+            ..Default::default()
+        });
+        let before = env.gateway_reads.load(Ordering::Relaxed);
+        assert!(
+            running(&machines, "cm_0", None, &Waiting::default())
+                .now_or_never()
+                .is_none()
+        );
+        env.gateway_reads.load(Ordering::Relaxed) - before
+    };
+    let one = reads(1);
+    assert!(one > 0, "the target still checks its account");
+    assert_eq!(reads(8), one);
+    assert_eq!(machines.cloud_view("cm_0"), machines.cloud().pop());
+}
+
+#[tokio::test]
+async fn a_queued_start_can_end_without_a_machine_notification() {
+    let machines = machines(&Fake::new(PROTOCOL));
+    machines.sync(&Settings {
+        machines: vec![saved_machine("queued", CloudState::Queued)],
+        ..Default::default()
+    });
+    assert_eq!(machines.cloud_view("queued"), machines.cloud().pop());
+    let waiting = Waiting::default();
+    assert_eq!(
+        running(&machines, "missing", None, &waiting).await,
+        Err("The machine for this session was deleted.".into())
+    );
+    let start = running(&machines, "queued", None, &waiting);
+    tokio::pin!(start);
+    assert!(futures::poll!(&mut start).is_pending());
+    waiting.end();
+    let result = tokio::time::timeout(Duration::from_secs(3), start)
+        .await
+        .expect("cancellation");
+    assert_eq!(result, Err(ENDED.into()));
 }
 
 #[test]
