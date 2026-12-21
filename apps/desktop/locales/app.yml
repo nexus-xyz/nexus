@@ -987,9 +987,9 @@ _version: 2
 "Drop files to attach them":
   es: "Suelta archivos para adjuntarlos"
   pt-BR: "Solte arquivos para anexá-los"
-"Enter queues for after this turn · {now} sends now":
-  es: "Enter lo pone en cola para después de este turno · {now} lo envía ahora"
-  pt-BR: "Enter coloca na fila para depois deste turno · {now} envia agora"
+"Enter queues · {now} sends now":
+  es: "Enter: en cola · {now}: enviar ya"
+  pt-BR: "Enter: fila · {now}: enviar já"
 "Send now":
   es: "Enviar ahora"
   pt-BR: "Enviar agora"

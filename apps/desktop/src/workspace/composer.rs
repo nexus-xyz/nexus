@@ -907,7 +907,7 @@ impl Workspace {
                 PLACEHOLDER.into()
             } else if matches!(self.view, View::Code(_)) {
                 if self.code_running() && self.code_can_steer() {
-                    tr("Enter queues for after this turn · {now} sends now")
+                    tr("Enter queues · {now} sends now")
                         .replace("{now}", &crate::shortcut_label::label("ctrl-enter"))
                         .into()
                 } else if self.open_session_asleep() {

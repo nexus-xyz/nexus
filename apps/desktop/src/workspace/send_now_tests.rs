@@ -180,6 +180,14 @@ fn queue(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> tempfile:
 fn send_now_with_nothing_typed_sends_the_first_queued_message(cx: &mut TestAppContext) {
     let (workspace, cx, calls) = workspace(cx);
     let _data = queue(&workspace, cx);
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.sync_placeholder(window, cx);
+        let keys = crate::shortcut_label::label("ctrl-enter");
+        assert_eq!(
+            ws.composer.state(cx).placeholder,
+            format!("Enter queues · {keys} sends now")
+        );
+    });
     let sent = press(&workspace, cx, &calls, "my draft", "ctrl-enter", "wb_send");
     assert_eq!(
         sent,
