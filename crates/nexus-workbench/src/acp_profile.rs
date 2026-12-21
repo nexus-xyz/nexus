@@ -184,7 +184,6 @@ impl Profile {
     pub fn name(&self) -> &str {
         &self.0.name
     }
-
     pub fn environment_names(&self) -> &[String] {
         &self.0.env
     }
