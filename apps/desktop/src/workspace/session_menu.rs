@@ -61,6 +61,8 @@ pub(super) enum MenuPage {
     KeepAwake,
     /// "Delete “<title>”?" with what goes and what stays, and Cancel and Delete.
     Delete,
+    /// A session with open subsessions: archive it only, or with its subsessions (page `pag_7ik96xSCbKYk`).
+    Archive,
     /// The session's own project ("No section"), then the sections, then New section (`section_pick.rs`).
     MoveToSection,
     /// Where the session runs, checked, and "New session on …" each other machine (`move_menu.rs`). From the title's
@@ -947,6 +949,7 @@ impl Workspace {
                     | MenuPage::RestartOrchestration
                     | MenuPage::KeepAwake
                     | MenuPage::Delete
+                    | MenuPage::Archive
             ) {
                 crate::tokens::menu::CONFIRM_WIDTH
             } else if matches!(page, MenuPage::Snooze | MenuPage::SnoozeCustom) {
@@ -1270,43 +1273,39 @@ impl Workspace {
                 }
                 agent.extend(title_stop);
 
-                // Remove, last: Archive, then Delete in red.
-                let mut remove = vec![
-                    item(
-                        "archive",
-                        None,
-                        if session.archived {
-                            "Restore from the archive"
-                        } else {
-                            "Archive"
-                        }
-                        .into(),
-                    )
-                    .on_click(update(UpdateArgs {
-                        archived: Some(!session.archived),
-                        ..thread(&id)
-                    }))
-                    .into_any_element(),
-                ];
-                // CANON GAP: the canon's session menu has no such item (nav.yaml session_row menu); it sits after
-                // Archive, as the spec's Settle step asks.
-                if offer.read
+                // Remove, last: Archive, then Delete in red. With open subsessions, Archive opens a page that asks
+                // whether they go too; otherwise it acts at once.
+                let archive_page = offer.read
                     && nexus_workbench::crew_chips::archive_with_subsessions(
                         session.archived,
                         self.open_subsessions(&id).len(),
-                    )
-                {
-                    let id = id.clone();
-                    remove.push(
-                        item("archive-tree", None, "Archive with subsessions".into())
-                            .aria_description(super::archive::ARCHIVE_TREE_TIP)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.archive_with_subsessions(id.clone(), window, cx);
-                            }))
-                            .into_any_element(),
                     );
-                }
+                let archive = item(
+                    "archive",
+                    None,
+                    if session.archived {
+                        "Restore from the archive"
+                    } else {
+                        "Archive"
+                    }
+                    .into(),
+                );
+                let mut remove = vec![if archive_page {
+                    archive
+                        .child(chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Archive, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    archive
+                        .on_click(update(UpdateArgs {
+                            archived: Some(!session.archived),
+                            ..thread(&id)
+                        }))
+                        .into_any_element()
+                }];
                 remove.extend(title_remove_worktree);
                 remove.push(
                     item("delete", None, "Delete…".into())
@@ -1721,6 +1720,53 @@ impl Workspace {
                         .text_color(palette.muted)
                         .child(line)
                 }));
+            }
+            MenuPage::Archive => {
+                let below = self.open_subsessions(&id);
+                body = body
+                    .child(
+                        item("back", Some(Lucide::ChevronLeft), "Archive".into()).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_menu_page(MenuPage::Main, cx);
+                            },
+                        )),
+                    )
+                    // The same act as the single Archive row before this page, so it comes first.
+                    .child(
+                        item("archive-only", None, "Only this session".into())
+                            .child(hint(
+                                nexus_workbench::crew_chips::archive_alone_hint(below.len()),
+                                palette,
+                            ))
+                            .on_click(update(UpdateArgs {
+                                archived: Some(true),
+                                ..thread(&id)
+                            })),
+                    )
+                    .child(
+                        item(
+                            "archive-tree",
+                            None,
+                            nexus_workbench::crew_chips::archive_tree_label(below.len()).into(),
+                        )
+                        .aria_description(super::archive::ARCHIVE_TREE_TIP)
+                        .on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.archive_with_subsessions(id.clone(), window, cx);
+                            })
+                        }),
+                    )
+                    .children(self.archive_tree_note(&id, &below).map(|note| {
+                        div()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child(note)
+                    }));
             }
             MenuPage::Delete => {
                 body = body
