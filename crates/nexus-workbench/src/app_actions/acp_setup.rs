@@ -183,7 +183,7 @@ pub trait Review: Send + Sync {
         id: crate::acp_profile::ProfileId,
     ) -> Result<Option<RevokeTarget>, String>;
 
-    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String>;
+    fn revoke_profile(&self, wb: &Workbench, authority: &Authority, target: &RevokeTarget) -> Result<(), String>;
 
     /// Queue one draft per authority epoch through Submission::admit.
     /// The human decision path checks the owner again before saving.
