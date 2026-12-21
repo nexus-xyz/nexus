@@ -257,6 +257,7 @@ struct Asking {
     call: Option<String>,
 }
 
+/// A path from a location or diff, with blank values treated as absent.
 fn usable_file_path(location: &Value) -> Option<&str> {
     field(location, "path").filter(|path| !path.trim().is_empty())
 }
@@ -1454,7 +1455,7 @@ impl Driver {
             (kind @ ("read" | "edit"), None) => {
                 let title = call.title.trim();
                 let name = if title.is_empty() { kind } else { title };
-                (name.into(), call.raw_input.clone())
+                (crate::tool_rows::acp_title_name(name), call.raw_input.clone())
             }
             _ => {
                 let name = [&call.name, &call.title]
@@ -1554,8 +1555,12 @@ impl Driver {
         {
             call.status = status;
         }
-        if let Some(locations) = update["locations"].as_array().filter(|locations| !locations.is_empty()) {
-            call.path = locations.iter().find_map(usable_file_path).map(String::from);
+        if let Some(locations) = update["locations"].as_array() {
+            if let Some(path) = locations.iter().find_map(usable_file_path) {
+                call.path = Some(path.to_string());
+            } else if locations.first().and_then(|location| field(location, "path")).is_some() {
+                call.path = None;
+            }
         }
         if let Some(input) = update.get("rawInput") {
             call.raw_input = input.clone();

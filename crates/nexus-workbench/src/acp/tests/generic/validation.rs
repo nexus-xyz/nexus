@@ -41,6 +41,7 @@ fn locationless_read_uses_the_tool_title_and_raw_input() {
     for (locations, title, name) in [
         (Value::Null, "  skill_view: sample  ", "skill_view: sample"),
         (json!([{ "path": "" }]), "  ", "read"),
+        (Value::Null, "  Read  ", "Read"),
     ] {
         let mut peer = in_turn();
         let raw_input = json!({ "skill": "sample" });
@@ -53,9 +54,19 @@ fn locationless_read_uses_the_tool_title_and_raw_input() {
         let mut notification = call.clone();
         notification["sessionUpdate"] = json!("tool_call");
         let out = update(&mut peer, notification);
-        assert!(out.iter().any(|event| matches!(event,
-            Out::Event(WbEvent::Tool { name: actual, input, .. }) if actual == name && input == &raw_input
-        )));
+        let (actual, input) = out
+            .iter()
+            .find_map(|event| match event {
+                Out::Event(WbEvent::Tool { name, input, .. }) => Some((name, input)),
+                _ => None,
+            })
+            .expect("tool row");
+        assert_eq!(crate::tool_rows::display_name(actual), name);
+        assert_eq!(input, &raw_input);
+        assert_eq!(
+            crate::work_folds::fold_summary(&[crate::work_folds::Step::call(actual)]),
+            "Used a tool"
+        );
 
         let out = frame(&mut peer, ask(json!("skill"), call));
         let input = approval_input(&out);
