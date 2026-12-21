@@ -2900,14 +2900,23 @@ impl Workspace {
                     .map(move |session| (project.id.as_str(), project.name.as_str(), session))
             })
             .collect();
-        // Before the first read, the list waits at its size: rows that hold its place, still and then breathing.
+        // Before the first read, placeholder rows wait where the list goes, still and then breathing. They take no
+        // height: the read may find no session, and the centred home must not jump when they leave.
         if sessions.is_empty() && self.sidebar_loading(cx) {
             let since = self.home_load.lanes.recents.wait();
             let rows = self
                 .recents_frame(palette, cx)
                 .child(recents_head(palette))
                 .children([0.46, 0.62, 0.38].map(|title| recent_placeholder(title, palette)));
-            return Some(motion::waiting(rows, "recents-waiting", since, cx));
+            let rows = motion::waiting(rows, "recents-waiting", since, cx);
+            return Some(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(0.))
+                    .child(div().absolute().top_0().left_0().right_0().child(rows))
+                    .into_any_element(),
+            );
         }
         if sessions.is_empty() {
             return None;
