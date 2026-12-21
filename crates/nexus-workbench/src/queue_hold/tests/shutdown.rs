@@ -400,7 +400,7 @@ async fn quit_during_result_launch_keeps_result_resume_armed() {
 
     assert!(
         !workbench
-            .start(parent, user_input("child result"), 1, StartTurn::IDLE_RESULT, 0, None)
+            .start(parent, user_input("child result"), 1, StartTurn::IDLE_RESULT, 0)
             .await
             .expect("cancel result launch")
     );
