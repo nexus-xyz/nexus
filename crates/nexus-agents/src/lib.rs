@@ -2,7 +2,7 @@
 //! closed [`Agent`] enum names them in ids, serde and dispatch. Each agent's type implements [`AgentT`], which gives
 //! its plain facts, its [`AgentEntry`].
 //!
-//! A session's agent is the workbench's `SessionAgent` (`nexus-workbench/src/event.rs`). It adds Nexus's own agent,
+//! A session's agent is the workbench's `SessionAgent` (`nexus-session-types/src/event.rs`). It adds Nexus's own agent,
 //! which only sessions run.
 //!
 //! A domain crate defines its own trait the same way, implements it for each agent's type, and reaches the
@@ -28,7 +28,7 @@ macro_rules! agents {
     ($d:tt $($(#[$listed:meta])* $agent:ident,)+) => {
         /// A coding agent, as `nexus <agent>` names it. Its id ([`Agent::as_str`]) names it in the API, in policies,
         /// in sessions and in stored rows, and serde writes the same id. A session's agent is the workbench's
-        /// `SessionAgent` (`nexus-workbench/src/event.rs`). It adds Nexus's own agent, which only sessions run.
+        /// `SessionAgent` (`nexus-session-types/src/event.rs`). It adds Nexus's own agent, which only sessions run.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(rename_all = "lowercase")]
         pub enum Agent {
