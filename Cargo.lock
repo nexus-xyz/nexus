@@ -6544,6 +6544,7 @@ dependencies = [
  "nexus-agent-memory",
  "nexus-browser",
  "nexus-client",
+ "nexus-client-core",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
  "nexus-desktop-record",
