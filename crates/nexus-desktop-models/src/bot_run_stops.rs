@@ -31,12 +31,29 @@ pub fn not_started(card: &RunCard) -> Option<(String, String)> {
     }
 }
 
-/// What a start's error code means, as one sentence.
+/// What a start's error code means, and what to do about it. A limit names the limit, as Gateway's own answer does:
+/// the provider did not fail. Only `cloud_provider_error` blames the provider. An unknown code blames no one.
 fn cause(code: Option<&str>) -> &'static str {
     match code {
         Some("cloud_capacity") => "No cloud machine was free.",
         Some("cloud_busy") => "The cloud was busy starting machines.",
-        _ => "The cloud provider failed.",
+        Some("cloud_provider_error") => "The cloud provider failed.",
+        // The organization's free plan runs one machine at a time, and another was running.
+        Some("cloud_trial_limit") => {
+            "On Free, your organization runs one cloud machine at a time, and another was running. Put it to sleep, \
+             or pick a plan in Billing."
+        }
+        Some("cloud_trial_busy") => {
+            "Free cloud machines were all in use. Try again in a few minutes, or pick a plan in Billing."
+        }
+        Some("cloud_machine_limit") => "You have the most cloud machines you can keep. Delete one you no longer use.",
+        Some("cloud_daily_starts") => {
+            "The day's limit on cloud machine starts was reached. Starts open again at 00:00 UTC."
+        }
+        Some("session_failed") => "Its session failed before its turn.",
+        Some("session_stopped") => "Its session stopped before its turn.",
+        Some("session_not_ready") => "Its session did not reach its turn in time.",
+        _ => "Its cloud machine did not start.",
     }
 }
 
