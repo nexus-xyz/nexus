@@ -118,7 +118,7 @@ jobs:
         run: cargo nextest run --locked $DESKTOP_CRATES
       - name: Linux GPUI notification tests
         if: runner.os == 'Linux'
-        run: cargo nextest run --locked -p gpui-pre-linux -E 'test(system_notifications::)'
+        run: cargo nextest run --locked -p gpui_platform_linux -E 'test(system_notifications::)'
       # The version check of a beta build (packaging/above_stable.py), which release.yml's `plan` job runs.
       - name: Version script tests
         if: runner.os == 'Linux'
