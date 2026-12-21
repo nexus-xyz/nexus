@@ -1,10 +1,10 @@
-use nexus_agent_memory::{Scope, Source};
+use nexus_agent_memory::{CloudNotes, Scope, Source};
 
 use super::*;
 use crate::app_relay::AppRelay;
 use crate::server::Hub;
 
-fn queue(root: &std::path::Path) -> MemoryQueue {
+pub(super) fn queue(root: &std::path::Path) -> MemoryQueue {
     MemoryQueue::new(
         root.join("memory-queue.json"),
         root.join("memory-copy"),
@@ -12,18 +12,18 @@ fn queue(root: &std::path::Path) -> MemoryQueue {
     )
 }
 
-fn message(name: &str, arguments: Value) -> Value {
+pub(super) fn message(name: &str, arguments: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
 }
 
 /// The tool's result, and whether it is an error.
-fn result(answer: &Value) -> (Value, bool) {
+pub(super) fn result(answer: &Value) -> (Value, bool) {
     let text = answer["result"]["content"][0]["text"].as_str().expect("text");
     let value = serde_json::from_str(text).unwrap_or_else(|_| json!(text));
     (value, answer["result"]["isError"] == true)
 }
 
-fn shown(queue: &MemoryQueue) -> Vec<String> {
+pub(super) fn shown(queue: &MemoryQueue) -> Vec<String> {
     let mut texts: Vec<String> = queue
         .copy
         .copied_notes()
@@ -37,7 +37,7 @@ fn shown(queue: &MemoryQueue) -> Vec<String> {
 }
 
 /// The notes the app sends: one shared note.
-fn fresh(root: &std::path::Path) -> (CloudNotes, nexus_agent_memory::Uuid) {
+pub(super) fn fresh(root: &std::path::Path) -> (CloudNotes, nexus_agent_memory::Uuid) {
     let app = Store::new(root.join("app"));
     app.set_enabled(true).expect("memory on");
     let note = app
@@ -184,7 +184,7 @@ fn the_relay_keeps_a_write_while_no_app_is_connected() {
 }
 
 /// A write with `operationId`, marked as the session's first try or not.
-fn write(operation: &str, first: bool) -> Value {
+pub(super) fn write(operation: &str, first: bool) -> Value {
     let mut message = message("remember", json!({"text": "Use the VPN", "operationId": operation}));
     if first {
         message["params"][OPERATION_NEW] = true.into();
@@ -323,7 +323,7 @@ fn records_that_do_not_read_are_never_written_over() {
 }
 
 /// The queue at `root`, with its retry records on `disk` and its changes in `changes`.
-fn queue_on(root: &std::path::Path, changes: Box<dyn Changes>, disk: Arc<dyn Disk>) -> MemoryQueue {
+pub(super) fn queue_on(root: &std::path::Path, changes: Box<dyn Changes>, disk: Arc<dyn Disk>) -> MemoryQueue {
     MemoryQueue::on(
         changes,
         root.join("memory-queue.operations.json"),

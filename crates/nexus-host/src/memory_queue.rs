@@ -15,9 +15,10 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use nexus_agent_memory::{ChangeQueue, CloudNotes, QueuedChange, Repository, Store, tools};
+use nexus_agent_memory::{ChangeQueue, QueuedChange, Repository, Store, tools};
 use nexus_workbench::memory::{OPERATION_ID, OPERATION_NEW};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +26,8 @@ use serde_json::{Value, json};
 use crate::files::Paths;
 use crate::server::{Peer, Server};
 
+#[path = "memory_queue_copy.rs"]
+mod copy;
 #[path = "memory_queue_ports.rs"]
 pub(crate) mod ports;
 use ports::{Changes, Disk, Files};
@@ -45,8 +48,12 @@ pub struct MemoryQueue {
     operations: PathBuf,
     /// Where [`Self::operations`] is read and written.
     disk: Arc<dyn Disk>,
-    /// The notes' read-only copy, which the agents' `recall` reads.
+    /// The notes' read-only copy, which the agents' `recall` reads ([`copy`]).
     copy: Store,
+    /// The app's last copy, which [`Self::copy`] is rebuilt from: `memory-copy.base.json`.
+    base: PathBuf,
+    /// Whether the copy misses waiting changes, so the next `recall` or retry rebuilds it.
+    stale: AtomicBool,
     session: SessionOf,
     /// Held while the queue and the copy change, so both tell the same.
     held: Mutex<()>,
@@ -76,7 +83,9 @@ impl MemoryQueue {
             queue,
             operations,
             disk,
+            base: copy.with_extension("base.json"),
             copy: Store::new(copy),
+            stale: AtomicBool::new(false),
             session,
             held: Mutex::default(),
         }
@@ -91,7 +100,22 @@ impl MemoryQueue {
             let folder = nexus_workbench::reader::folder(&sessions, thread).ok()?;
             Some((agent, folder.path))
         };
-        Self::new(paths.memory_queue(), paths.memory_copy(), Arc::new(session))
+        let queue = Self::new(paths.memory_queue(), paths.memory_copy(), Arc::new(session));
+        // A crash between a push and the copy's update left a kept change out of the copy.
+        if let Err(error) = queue.repair() {
+            eprintln!("nexus-host: the notes' copy shows the waiting changes at the next write: {error}");
+        }
+        queue
+    }
+
+    /// The queue in the host's folder `root`, for the app's copy alone: it knows no session.
+    pub(crate) fn of_copy(root: &std::path::Path) -> Self {
+        use crate::files::{MEMORY_COPY, MEMORY_QUEUE};
+        Self::new(
+            root.join(MEMORY_QUEUE),
+            root.join(MEMORY_COPY),
+            Arc::new(|_: &str| None),
+        )
     }
 
     fn hold(&self) -> MutexGuard<'_, ()> {
@@ -120,8 +144,18 @@ impl MemoryQueue {
                 self.retried(operation, thread, name, arguments),
             ));
         }
-        if connected && !self.has_waiting(arguments) {
-            return None;
+        if connected {
+            match self.has_waiting(arguments) {
+                Ok(false) => return None,
+                Ok(true) => {}
+                // The app could change the note before a change that waits for it.
+                Err(error) => {
+                    return Some(nexus_workbench::memory::kept(
+                        message,
+                        Err(format!("The note was not saved: {error}")),
+                    ));
+                }
+            }
         }
         let kept = self.keep(name, arguments, repository.as_ref(), (&agent, thread), operation);
         Some(nexus_workbench::memory::kept(message, kept))
@@ -130,6 +164,8 @@ impl MemoryQueue {
     /// A retry's answer: the first one while its change waits, else [`UNKNOWN_RETRY`]. Never kept again. The retry must
     /// be the same change from the same session: an operationId alone names nothing another call can claim.
     fn retried(&self, operation: &str, thread: &str, name: &str, arguments: &Value) -> Result<Value, String> {
+        // The agent may recall next to check: its change shows by then.
+        self.refresh();
         let known = self.operations().ok().and_then(|mut known| known.remove(operation));
         let Some(known) = known else {
             return Err(UNKNOWN_RETRY.to_string());
@@ -183,14 +219,19 @@ impl MemoryQueue {
         self.save(&known)
     }
 
-    /// Writes the records and syncs them to the disk, file and folder, so a machine crash keeps them.
     fn save(&self, known: &BTreeMap<String, Operation>) -> std::io::Result<()> {
         let bytes = serde_json::to_vec(known).map_err(std::io::Error::other)?;
-        let partial = self.operations.with_extension("partial");
-        self.disk.create(&partial, &bytes)?;
+        self.write_durably(&self.operations, &bytes)
+    }
+
+    /// Replaces `path` with `bytes` and syncs it to the disk, file and folder, so a machine crash keeps either the old
+    /// file or the new one, whole.
+    fn write_durably(&self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+        let partial = path.with_extension("partial");
+        self.disk.create(&partial, bytes)?;
         self.disk.sync(&partial)?;
-        self.disk.rename(&partial, &self.operations)?;
-        if let Some(folder) = self.operations.parent() {
+        self.disk.rename(&partial, path)?;
+        if let Some(folder) = path.parent() {
             self.disk.sync_folder(folder)?;
         }
         Ok(())
@@ -206,19 +247,20 @@ impl MemoryQueue {
         };
         let session = tools::Session::on_copy(self.copy.clone(), &folder, agent, thread.to_string());
         let _held = self.hold();
+        self.refresh();
         nexus_workbench::memory::kept(message, session.call("recall", &message["params"]["arguments"]))
     }
 
-    /// Whether the note that `arguments` name has a change waiting.
-    fn has_waiting(&self, arguments: &Value) -> bool {
+    /// Whether the note that `arguments` name has a change waiting. Changes that do not read are an error, never taken
+    /// as none.
+    fn has_waiting(&self, arguments: &Value) -> std::io::Result<bool> {
         let Some(id) = arguments["id"].as_str() else {
-            return false;
+            return Ok(false);
         };
-        self.queue.changes().is_ok_and(|changes| {
-            changes
-                .iter()
-                .any(|change| change.note().to_string().eq_ignore_ascii_case(id.trim()))
-        })
+        let changes = self.queue.changes()?;
+        Ok(changes
+            .iter()
+            .any(|change| change.note().to_string().eq_ignore_ascii_case(id.trim())))
     }
 
     fn keep(
@@ -230,7 +272,11 @@ impl MemoryQueue {
         operation: Option<&str>,
     ) -> Result<Value, String> {
         let failed = |error: std::io::Error| format!("The note was not saved: {error}");
-        let shown = self.copy.copied_notes().map_err(failed)?;
+        // Checked against what the app will have once it took the waiting changes, never against a copy that may miss
+        // some. Nothing is kept yet, so a queue that does not read refuses the write.
+        let base = self.base().map_err(failed)?;
+        let mut waiting = self.queue.changes().map_err(failed)?;
+        let shown = base.clone().with_queued(&waiting);
         let change = QueuedChange::from_call(name, arguments, &shown.notes, repository, session)?;
         let answer = json!({ "id": change.note(), "kept": tools::QUEUED });
         // The record first: a retry may never find its change waiting with no record of it.
@@ -245,43 +291,25 @@ impl MemoryQueue {
             };
             self.record(operation, record).map_err(failed)?;
         }
-        if let Err(error) = self.queue.push(change) {
+        if let Err(error) = self.queue.push(change.clone()) {
             if let Err(error) = self.prune() {
                 eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
             }
             return Err(error);
         }
-        // On disk from here: the change is kept, whatever the copy can show now.
-        match self.queue.changes() {
-            Ok(changes) => {
-                if let Err(error) = self.show(shown, &changes) {
-                    eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
-                }
-            }
-            Err(error) => eprintln!("nexus-host: the kept changes did not read back: {error}"),
+        // On disk from here: the change is kept. The lock held since the read, so the queue is what was read, and this.
+        waiting.push(change);
+        if let Err(error) = self.show(base, &waiting) {
+            eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
         }
         Ok(answer)
-    }
-
-    /// Makes the copy `notes` with `changes` on top.
-    fn show(&self, notes: CloudNotes, changes: &[QueuedChange]) -> std::io::Result<()> {
-        self.copy.install_copy(&notes.with_queued(changes))
-    }
-
-    /// The app sent the fresh copy `notes`: the copy is it, with what still waits on top.
-    pub(crate) fn install(&self, notes: CloudNotes) -> std::io::Result<()> {
-        let _held = self.hold();
-        let changes = self.queue.changes().unwrap_or_else(|error| {
-            eprintln!("nexus-host: could not read the note changes that wait for the app: {error}");
-            Vec::new()
-        });
-        self.show(notes, &changes)
     }
 
     /// Removes the change the app is done with, if any, and answers the oldest one left.
     fn next(&self, done: Option<nexus_agent_memory::Uuid>) -> std::io::Result<Option<QueuedChange>> {
         let _held = self.hold();
         if let Some(done) = done {
+            self.fold(done)?;
             self.queue.done(done)?;
             if let Err(error) = self.prune() {
                 eprintln!("nexus-host: the record of a change the app took stays until the next write: {error}");
@@ -366,3 +394,7 @@ mod fakes;
 #[cfg(test)]
 #[path = "memory_queue_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "memory_queue_copy_tests.rs"]
+mod copy_tests;
