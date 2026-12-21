@@ -13,9 +13,9 @@ use gpui_kit::{
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
-#[cfg(target_family = "wasm")]
-use crate::sse;
 use crate::theme::{self, Palette};
+#[cfg(target_family = "wasm")]
+use nexus_client_core::sse;
 
 /// Where the app stands with the person's sign-in.
 #[derive(Debug, Clone, PartialEq)]
@@ -311,49 +311,29 @@ impl NexusWeb {
                     }
                 },
             };
-            let mut answer = match gateway::send_message(&token, &id, &text).await {
-                Ok(answer) => answer,
-                Err(error) => {
-                    this.update(cx, |this, cx| {
-                        this.open.streaming = None;
-                        this.fail(error);
-                        cx.notify();
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let mut decoder = sse::Decoder::default();
-            while let Some(bytes) = answer.next().await {
-                let events = match bytes {
-                    Ok(bytes) => decoder.push(&bytes),
-                    Err(error) => vec![sse::Event::Error(error.to_string())],
-                };
-                let open = this.update(cx, |this, cx| {
-                    for event in events {
-                        match event {
-                            sse::Event::Chunk(chunk) => {
-                                if let Some(delta) = sse::delta(&chunk)
-                                    && let Some(answer) = this.open.streaming.as_mut()
-                                {
-                                    answer.push_str(delta);
-                                }
-                                if let Some(title) = sse::session_title(&chunk).filter(|title| !title.is_empty()) {
-                                    this.open.title = title.to_string();
-                                    if let Some(row) = this.chats.iter_mut().find(|chat| chat.id == id) {
-                                        row.title = title.to_string();
-                                    }
-                                }
-                            }
-                            sse::Event::Error(message) => this.error = Some(message.into()),
+            let streamed = gateway::send_message(&token, &id, &text, |chunk| {
+                let delta = sse::delta(chunk).map(str::to_string);
+                let title = sse::session_title(chunk).map(str::to_string);
+                this.update(cx, |this, cx| {
+                    if let Some(delta) = delta
+                        && let Some(answer) = this.open.streaming.as_mut()
+                    {
+                        answer.push_str(&delta);
+                    }
+                    if let Some(title) = title {
+                        this.open.title = title.clone();
+                        if let Some(row) = this.chats.iter_mut().find(|chat| chat.id == id) {
+                            row.title = title;
                         }
                     }
                     this.transcript.scroll_to_bottom();
                     cx.notify();
-                });
-                if open.is_err() {
-                    return;
-                }
+                })
+                .ok();
+            })
+            .await;
+            if let Err(error) = streamed {
+                this.update(cx, |this, _| this.fail(error)).ok();
             }
             this.update(cx, |this, cx| this.finish_answer(cx)).ok();
         })
