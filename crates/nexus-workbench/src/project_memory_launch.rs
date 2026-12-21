@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
-use nexus_agent_memory::tools::{PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, PROJECT_PENDING_ENV};
+use nexus_agent_memory::tools::{
+    PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, PROJECT_PAUSED_ENV, PROJECT_PENDING_ENV,
+};
 
 /// A project's memory, as a session launched now gets it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,8 +25,9 @@ pub enum ProjectMemoryLaunch {
         instance: String,
         off: bool,
     },
-    /// Switched on, but the first sync has not finished: the session's answers say so.
-    Pending { name: String },
+    /// Switched on, but the first sync has not finished, or (`paused`) a sign-out's cleanup is unfinished: the
+    /// session's answers say which.
+    Pending { name: String, paused: bool },
 }
 
 impl ProjectMemoryLaunch {
@@ -38,7 +41,10 @@ impl ProjectMemoryLaunch {
                 (PROJECT_NAME_ENV, name.clone()),
                 (PROJECT_INSTANCE_ENV, instance.clone()),
             ],
-            Self::Pending { name } => vec![(PROJECT_PENDING_ENV, name.clone())],
+            Self::Pending { name, paused: false } => vec![(PROJECT_PENDING_ENV, name.clone())],
+            Self::Pending { name, paused: true } => {
+                vec![(PROJECT_PENDING_ENV, name.clone()), (PROJECT_PAUSED_ENV, "1".into())]
+            }
         }
     }
 
@@ -80,6 +86,15 @@ pub fn ready() -> Vec<(String, PathBuf)> {
     ready.sort();
     ready.dedup_by(|a, b| a.1 == b.1);
     ready
+}
+
+/// Whether any project's memory waits for a sign-out's cleanup: the person's Memory page says so.
+pub fn paused() -> bool {
+    PROJECTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .values()
+        .any(|state| matches!(state, ProjectMemoryLaunch::Pending { paused: true, .. }))
 }
 
 /// By local project ID, as the app last said.
@@ -151,7 +166,13 @@ mod tests {
             instance: "i1".into(),
             off: false,
         };
-        set_project("local-a", Some(ProjectMemoryLaunch::Pending { name: "Atlas".into() }));
+        set_project(
+            "local-a",
+            Some(ProjectMemoryLaunch::Pending {
+                name: "Atlas".into(),
+                paused: false,
+            }),
+        );
         bind_session("early", "local-a");
         set_project("local-a", Some(ready.clone()));
         bind_session("later", "local-a");
