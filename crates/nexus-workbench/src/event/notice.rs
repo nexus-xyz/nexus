@@ -37,6 +37,9 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// The branch of subsession `child` was merged where this session works (`linked::merge`). "Keep this one" reads it:
+    /// a fan-out keeps one attempt, also after the person restores a discarded one.
+    Merged { child: String },
 }
 
 /// Which stop cut a turn ([`NoticeKind::Cut`]).

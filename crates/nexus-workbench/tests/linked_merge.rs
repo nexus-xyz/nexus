@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use nexus_workbench::event::{SessionAgent, ThreadStatus, ThreadSummary, WbEvent};
 use nexus_workbench::linked::merge::MergeOutcome;
-use nexus_workbench::{Limits, Wait, WaitMode};
+use nexus_workbench::{Limits, ThreadPatch, Wait, WaitMode};
 use support::*;
 
 /// The parent reads `child`'s result once it ended, so no automatic turn follows it.
@@ -254,5 +254,34 @@ async fn one_fan_out_keeps_exactly_one_attempt() {
     assert!(refused.is_err(), "{refused:?}");
     assert!(!repo.join("c.rs").exists());
     assert!(!thread(&s.workbench, &kept.id).archived);
+    support::cross::done(s).await;
+}
+
+/// #2091: after a Keep, the person restores a discarded attempt. A Keep of it is refused: the parent keeps one attempt.
+#[tokio::test]
+async fn a_restored_attempt_of_a_kept_fan_out_is_refused() {
+    let s = setup("merge-keep-restore", Limits::default());
+    let repo = repo(&s);
+    let (lead, children) = fan_out(&s, &["Attempt A", "Attempt B"]).await;
+    end_turn(&s, &lead.id).await;
+    let (a, b) = (&children[0], &children[1]);
+    for (child, name) in [(a, "a.rs"), (b, "b.rs")] {
+        commit_in(Path::new(&worktree_of(&s, &child.id).path), name, "x\n");
+    }
+    let kept = s.workbench.keep_subsession(&a.id).await.expect("keep A");
+    assert_eq!(kept.discarded, std::slice::from_ref(&b.id));
+
+    let restore = ThreadPatch {
+        archived: Some(false),
+        ..ThreadPatch::default()
+    };
+    s.workbench.update(&b.id, restore).expect("restore B");
+    let refused = s.workbench.keep_subsession(&b.id).await;
+    assert!(
+        refused.as_ref().is_err_and(|error| error.contains("Attempt A")),
+        "{refused:?}"
+    );
+    assert!(repo.join("a.rs").exists());
+    assert!(!repo.join("b.rs").exists());
     support::cross::done(s).await;
 }
