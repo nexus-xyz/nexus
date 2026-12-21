@@ -5,6 +5,7 @@ use crate::draft_boundary::{DraftBoundary, DraftTarget, Publication, ReplyStop};
 use crate::event::{Delta, WbEvent};
 use crate::reply_stream::{Key, ReplyStreaming};
 use crate::{Emit, Live, LiveState, Sent, Workbench, delta_due, delta_suffix};
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -83,7 +84,7 @@ impl Workbench {
         };
         let this = self.clone();
         let thread_id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             loop {
                 let next = {
                     let state = &mut *live.state();
@@ -208,10 +209,13 @@ impl Workbench {
         }
     }
 
-    /// A screen read the session's log again and dropped its drafts: they go out again soon.
-    pub(crate) fn replies_reloaded(&self, thread_id: &str, live: &Arc<Live>) {
-        let arm = self.with_reply_producer(thread_id, live, |state, _| {
-            if state.done {
+    /// Schedules a full replay of the visible session's current drafts from its live producer.
+    pub fn request_reply_replay(&self, thread_id: &str) {
+        let Some(live) = self.live(thread_id) else {
+            return;
+        };
+        let arm = self.with_reply_producer(thread_id, &live, |state, producer| {
+            if state.done || !self.emits_scope(&producer.scope) {
                 return false;
             }
             state.streamed.clear();
@@ -223,7 +227,7 @@ impl Workbench {
             arm
         });
         if arm == Some(true) {
-            self.arm_reply_flush(thread_id, live.clone());
+            self.arm_reply_flush(thread_id, live);
         }
     }
 }

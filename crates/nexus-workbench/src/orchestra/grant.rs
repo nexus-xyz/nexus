@@ -49,12 +49,16 @@ pub struct Toolsets {
     pub report: bool,
     pub browser: bool,
     pub terminal: bool,
+    /// Shared memory reads and writes.
+    pub memory: bool,
     /// The app actions (`find_app_action` and `do_app_action`, [`super::actions`]).
     pub app: AppActions,
     /// The bot tools ([`super::bots`]).
     pub bots: bool,
     /// `keep_awake` ([`super::keep_awake`]): on a cloud machine only.
     pub awake: bool,
+    /// The bot memory tools ([`super::bot_memory`]): on a cloud machine, when Gateway serves bot memory.
+    pub bot_memory: bool,
 }
 
 impl Toolsets {
