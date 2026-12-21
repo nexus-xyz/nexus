@@ -337,29 +337,39 @@ fn cloud_prints_spend_by_person_and_by_team() {
 }
 
 #[test]
-fn a_null_cloud_figure_prints_not_measured_and_never_zero() {
+fn a_null_cloud_figure_stays_out_and_is_never_zero() {
     let table = run(
         &over_span(&["analytics", "cloud"]),
         but("/v1/analytics/cloud", "groupBy=day", 200, machines_unmeasured()),
     );
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    for tile in ["Sessions started", "Hours used"] {
-        let tile = line(&table.out, tile);
-        assert!(tile.contains("Not measured"), "{tile}");
-        assert!(!tile.contains('0'), "{tile}");
+    for label in ["Sessions started", "Hours used"] {
+        let tile = table.out.lines().find(|line| line.trim_start().starts_with(label));
+        assert!(tile.is_none(), "{}", table.out);
     }
+    assert!(!table.out.contains("Not measured"), "{}", table.out);
 }
 
 #[test]
-fn a_cloud_route_gateway_does_not_serve_prints_not_measured() {
+fn a_cloud_route_gateway_does_not_serve_says_so() {
     let table = run(
         &over_span(&["analytics", "cloud"]),
         but("/v1/analytics/cloud", "", 404, json!({})),
     );
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    let hours = line(&table.out, "Hours used");
-    assert!(hours.contains("Not measured"), "{hours}");
-    assert!(!hours.contains('0'), "{hours}");
+    assert!(
+        table
+            .out
+            .contains("This Gateway does not serve GET /v1/analytics/cloud yet."),
+        "{}",
+        table.out
+    );
+    let hours = table
+        .out
+        .lines()
+        .find(|line| line.trim_start().starts_with("Hours used"));
+    assert!(hours.is_none(), "{}", table.out);
+    assert!(!table.out.contains("Not measured"), "{}", table.out);
     assert!(!table.out.contains("Did not load"), "{}", table.out);
     // The spend does not come from that route: it stands.
     assert!(line(&table.out, "Cloud spend").contains("$42.50"), "{}", table.out);
@@ -403,7 +413,7 @@ fn a_failed_first_cloud_read_fails_the_verb() {
 }
 
 #[test]
-fn a_spend_body_that_does_not_name_cloud_compute_is_not_measured() {
+fn a_spend_body_that_does_not_name_cloud_compute_is_not_cloud_spend() {
     // A Gateway that ignores `product` answers every product's spend, with no `product` field, or another one.
     let ignored = json!({
         "from": "2026-10-01", "to": "2026-10-28", "groupBy": "person", "scope": "org",
@@ -420,7 +430,11 @@ fn a_spend_body_that_does_not_name_cloud_compute_is_not_measured() {
         assert_eq!(table.code, 0, "{}{}", table.out, table.err);
         assert!(!table.out.contains("777"), "{}", table.out);
         assert!(!table.out.contains("zed"), "{}", table.out);
-        assert!(table.out.contains("Not measured"), "{}", table.out);
+        assert!(
+            table.out.contains("This Gateway does not filter spend by product yet."),
+            "{}",
+            table.out
+        );
         // The reads that do name cloud spend are untouched.
         assert!(line(&table.out, "Cloud spend").contains("$42.50"), "{}", table.out);
     }
@@ -484,7 +498,7 @@ fn the_artifacts_tiles_count_what_was_published_and_opened_outside() {
 }
 
 #[test]
-fn by_audience_lists_each_audience_and_one_gateway_did_not_send_is_not_measured() {
+fn by_audience_lists_each_audience_and_leaves_out_one_gateway_did_not_send() {
     let table = run(&over_span(&["analytics", "artifacts"]), healthy);
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
     assert!(table.out.contains("By audience"), "{}", table.out);
@@ -493,10 +507,9 @@ fn by_audience_lists_each_audience_and_one_gateway_did_not_send_is_not_measured(
     assert!(row(&table.out, "teams").contains('4'), "{}", table.out);
     assert!(row(&table.out, "people ").contains('2'), "{}", table.out);
     assert!(row(&table.out, "people outside").contains('1'), "{}", table.out);
-    // Gateway sent no public row: it is not measured, not 0.
-    let public = row(&table.out, "public link");
-    assert!(public.contains("Not measured"), "{public}");
-    assert!(!public.contains('0'), "{public}");
+    // Gateway sent no public row: no row, never a 0.
+    assert!(!table.out.contains("Public link"), "{}", table.out);
+    assert!(!table.out.contains("Not measured"), "{}", table.out);
 }
 
 #[test]
@@ -524,7 +537,7 @@ fn outside_the_organization_counts_readers_requests_and_reports() {
 }
 
 #[test]
-fn a_null_artifacts_figure_prints_not_measured_and_never_zero() {
+fn a_null_artifacts_figure_stays_out_and_is_never_zero() {
     let mut body = artifacts_body();
     body["published"]["pages"] = Value::Null;
     body["external"]["readers"] = Value::Null;
@@ -533,23 +546,29 @@ fn a_null_artifacts_figure_prints_not_measured_and_never_zero() {
         but("/v1/analytics/artifacts", "", 200, body),
     );
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    for tile in ["Pages published", "Readers outside"] {
-        let tile = line(&table.out, tile);
-        assert!(tile.contains("Not measured"), "{tile}");
-        assert!(!tile.contains('0'), "{tile}");
+    for label in ["Pages published", "Readers outside"] {
+        assert!(!table.out.contains(label), "{}", table.out);
     }
+    assert!(!table.out.contains("Not measured"), "{}", table.out);
     // The figures Gateway did send still print.
     assert!(line(&table.out, "Chats shared").contains('5'), "{}", table.out);
 }
 
 #[test]
-fn an_artifacts_route_gateway_does_not_serve_prints_not_measured() {
+fn an_artifacts_route_gateway_does_not_serve_says_so() {
     let table = run(
         &over_span(&["analytics", "artifacts"]),
         but("/v1/analytics/artifacts", "", 404, json!({})),
     );
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert!(table.out.contains("Not measured"), "{}", table.out);
+    assert!(
+        table
+            .out
+            .contains("This Gateway does not serve GET /v1/analytics/artifacts yet."),
+        "{}",
+        table.out
+    );
+    assert!(!table.out.contains("Not measured"), "{}", table.out);
     assert!(!table.out.contains("Did not load"), "{}", table.out);
 }
 

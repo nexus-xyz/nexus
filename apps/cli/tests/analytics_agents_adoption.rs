@@ -433,7 +433,7 @@ fn running_never_goes_below_zero() {
 }
 
 #[test]
-fn a_figure_gateway_sends_as_null_prints_not_measured_never_zero() {
+fn a_figure_gateway_sends_as_null_stays_out_never_zero() {
     // Three sessions started and none ended: no rate and no duration.
     let open = sessions("day", counts(3, 0, 0, 0, 0, None, None), vec![]);
     let table = run(
@@ -441,31 +441,36 @@ fn a_figure_gateway_sends_as_null_prints_not_measured_never_zero() {
         with(served(), ok(SESSIONS, Some("groupBy=day"), open)),
     );
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
+    // No tile and no column for a figure no one measured: never a 0, never a "Not measured".
     for label in ["Success rate", "Median duration"] {
-        let line = tile(&table.out, label);
-        assert!(line.contains("Not measured"), "{line}");
-        assert!(
-            !line.contains("0%") && !has_cell(line, "0") && !line.contains("0 s"),
-            "{line}"
-        );
+        let tile = table.out.lines().find(|line| line.trim_start().starts_with(label));
+        assert!(tile.is_none(), "{}", table.out);
     }
+    assert!(!table.out.contains("Not measured"), "{}", table.out);
     assert!(has_cell(tile(&table.out, "Sessions"), "3"), "{}", table.out);
 }
 
 #[test]
-fn a_full_answer_prints_nothing_as_not_measured_or_did_not_load() {
+fn a_full_answer_prints_no_gap_and_no_failure() {
     let table = run(&["analytics", "coding-agents"], served());
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert!(!table.out.contains("Not measured"), "{}", table.out);
+    assert!(!table.out.contains("does not serve"), "{}", table.out);
     assert!(!table.out.contains("Did not load"), "{}", table.out);
 }
 
 #[test]
-fn a_secondary_read_that_is_not_served_prints_not_measured_and_the_verb_succeeds() {
+fn a_secondary_read_that_is_not_served_says_the_gateway_lacks_it_and_the_verb_succeeds() {
     for (path, query) in SECONDARY {
         let table = run(&["analytics", "coding-agents"], without(served(), path, query));
         assert_eq!(table.code, 0, "{path} {query:?}: {}{}", table.out, table.err);
-        assert!(table.out.contains("Not measured"), "{path} {query:?}: {}", table.out);
+        assert!(
+            table
+                .out
+                .contains(&format!("This Gateway does not serve GET {path} yet.")),
+            "{path} {query:?}: {}",
+            table.out
+        );
+        assert!(!table.out.contains("Not measured"), "{path} {query:?}: {}", table.out);
         assert!(!table.out.contains("Did not load"), "{path} {query:?}: {}", table.out);
     }
 }
@@ -474,7 +479,7 @@ fn a_secondary_read_that_is_not_served_prints_not_measured_and_the_verb_succeeds
 fn a_secondary_read_that_fails_prints_did_not_load_and_the_verb_succeeds() {
     // The adoption read is left out: the web leaves the tile unmeasured when it fails.
     for (path, query) in &SECONDARY[..4] {
-        let table = run(&["analytics", "coding-agents"], with(served(), boom(*path, *query)));
+        let table = run(&["analytics", "coding-agents"], with(served(), boom(path, *query)));
         assert_eq!(table.code, 0, "{path} {query:?}: {}{}", table.out, table.err);
         assert!(table.out.contains("Did not load"), "{path} {query:?}: {}", table.out);
         assert!(table.out.contains("boom"), "{path} {query:?}: {}", table.out);
@@ -492,10 +497,16 @@ fn a_failed_sessions_read_by_day_fails_the_verb() {
 }
 
 #[test]
-fn a_gateway_without_the_sessions_route_says_it_does_not_count_agent_sessions_yet() {
+fn a_gateway_without_the_sessions_route_says_it_does_not_serve_it() {
     let table = run(&["analytics", "coding-agents"], without(served(), SESSIONS, None));
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert!(table.out.contains("does not count agent sessions yet"), "{}", table.out);
+    assert!(
+        table
+            .out
+            .contains("This Gateway does not serve GET /v1/analytics/agents/sessions yet."),
+        "{}",
+        table.out
+    );
 }
 
 #[test]
@@ -507,7 +518,7 @@ fn own_plan_usage_says_reported_not_metered_and_prints_its_estimated_cost() {
 }
 
 #[test]
-fn an_own_plan_with_no_priced_call_prints_not_measured_for_its_cost() {
+fn an_own_plan_with_no_priced_call_leaves_its_cost_out() {
     let mut plan = own_plan();
     plan["totals"]["estimatedCostUsdDecimal"] = Value::Null;
     plan["groups"][0]["estimatedCostUsdDecimal"] = Value::Null;
@@ -516,12 +527,12 @@ fn an_own_plan_with_no_priced_call_prints_not_measured_for_its_cost() {
         with(served(), ok(SUBSCRIPTION, Some("groupBy=agent"), plan)),
     );
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert!(table.out.contains("Not measured"), "{}", table.out);
+    assert!(!table.out.contains("Estimated cost"), "{}", table.out);
     assert!(!table.out.contains("$0.00"), "{}", table.out);
 }
 
 #[test]
-fn a_pull_request_figure_gateway_sends_as_null_prints_not_measured() {
+fn a_pull_request_figure_gateway_sends_as_null_stays_out() {
     // No pull request has GitHub figures yet: merged and the lines are null, the count is not.
     let mut report = pull_requests();
     for key in ["merged", "measured", "linesAdded", "linesRemoved"] {
@@ -534,7 +545,9 @@ fn a_pull_request_figure_gateway_sends_as_null_prints_not_measured() {
     );
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
     assert!(table.out.contains("41"), "{}", table.out);
-    assert!(table.out.contains("Not measured"), "{}", table.out);
+    for label in ["Merged", "Lines added", "Lines removed"] {
+        assert!(!table.out.contains(label), "{label}: {}", table.out);
+    }
 }
 
 #[test]
@@ -655,10 +668,17 @@ fn a_range_with_no_active_engineer_says_so() {
 }
 
 #[test]
-fn a_gateway_without_the_adoption_route_prints_not_measured_and_the_verb_succeeds() {
+fn a_gateway_without_the_adoption_route_says_it_does_not_serve_it() {
     let table = run(&["analytics", "adoption"], without(served(), ADOPTION, None));
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert!(table.out.contains("Not measured"), "{}", table.out);
+    assert!(
+        table
+            .out
+            .contains("This Gateway does not serve GET /v1/analytics/agents yet."),
+        "{}",
+        table.out
+    );
+    assert!(!table.out.contains("Not measured"), "{}", table.out);
 }
 
 #[test]

@@ -12,11 +12,11 @@
 
 use serde_json::{Value, json};
 
-use super::{DID_NOT_LOAD, NOT_MEASURED, Read, count, head, read, read_first, span_path};
+use super::{Read, count, head, read, read_first, span_path, table, tiles, unserved_text};
 use crate::cli::Cmd;
 use crate::error::Result;
 use crate::json::{a, n, n_opt, s};
-use crate::style::{Style, col, iso, js_round, kv, list, locale, pairs, parse_ms, right, rows_of, usd};
+use crate::style::{Style, col, iso, js_round, list, locale, parse_ms, right, rows_of, usd};
 
 const USAGE: &str = "/v1/analytics/usage";
 const CLOUD: &str = "/v1/analytics/cloud";
@@ -25,9 +25,8 @@ const CLOUD_PRODUCT: &str = "cloud/compute";
 /// In the report by team: the calls with no team and no person.
 const NO_TEAM_NO_PERSON: &str = "product:cloud/compute";
 
-const USAGE_UNSERVED: &str = "this Gateway does not serve GET /v1/analytics/usage yet.";
-const CLOUD_UNSERVED: &str = "this Gateway does not serve GET /v1/analytics/cloud yet.";
-const FILTER_UNSERVED: &str = "this Gateway does not filter spend by product yet.";
+/// A Gateway that serves the usage report but ignores its `product` filter.
+const FILTER_UNSERVED: &str = "This Gateway does not filter spend by product yet.";
 
 struct Reads {
     spend: Read,
@@ -68,10 +67,10 @@ pub fn command(cmd: &Cmd) -> Result<i32> {
 fn lines(cmd: &Cmd, reads: &Reads) -> Vec<String> {
     let style = cmd.style;
     let mut lines = vec![head(style, "Cloud", reads.spend.value(), cmd), String::new()];
-    lines.extend(pairs(style, &tiles(style, reads)));
+    lines.extend(tiles(style, tile_figures(style, reads)));
     for line in [
-        why(style, &reads.spend, USAGE_UNSERVED),
-        why(style, &reads.machines, CLOUD_UNSERVED),
+        why(style, &reads.spend, &unserved_text(USAGE)),
+        why(style, &reads.machines, &unserved_text(CLOUD)),
     ]
     .into_iter()
     .flatten()
@@ -85,31 +84,25 @@ fn lines(cmd: &Cmd, reads: &Reads) -> Vec<String> {
     lines
 }
 
-fn tiles(style: &Style, reads: &Reads) -> Vec<(String, String)> {
-    let spend = match reads.spend.value() {
-        Some(report) => style.bold(&usd(cloud_spend(report))),
-        None => gap(style, &reads.spend),
-    };
-    let (sessions, hours_used) = match reads.machines.value() {
-        Some(body) => {
-            let totals = body.get("totals").cloned().unwrap_or(Value::Null);
-            let note = plan_note(body.get("allowance"));
-            (
-                count(style, &totals, "sessionsStarted"),
-                format!(
-                    "{} {} {}",
-                    hours(style, &totals, "machineHours"),
-                    style.bullet,
-                    style.dim(&note)
-                ),
-            )
-        }
-        None => (gap(style, &reads.machines), gap(style, &reads.machines)),
-    };
+fn tile_figures(style: &Style, reads: &Reads) -> Vec<(&'static str, Option<String>)> {
+    let spend = reads
+        .spend
+        .figure(style, |report| Some(style.bold(&usd(cloud_spend(report)))));
+    let totals = |body: &Value| body.get("totals").cloned().unwrap_or(Value::Null);
+    let sessions = reads
+        .machines
+        .figure(style, |body| count(&totals(body), "sessionsStarted"));
+    let hours_used = reads.machines.figure(style, |body| {
+        let used = hours(&totals(body), "machineHours")?;
+        Some(match plan_note(body.get("allowance")) {
+            Some(note) => format!("{used} {} {}", style.bullet, style.dim(&note)),
+            None => used,
+        })
+    });
     vec![
-        kv("Cloud spend", spend),
-        kv("Sessions started", sessions),
-        kv("Hours used", hours_used),
+        ("Cloud spend", spend),
+        ("Sessions started", sessions),
+        ("Hours used", hours_used),
     ]
 }
 
@@ -124,7 +117,7 @@ fn people(style: &Style, reads: &Reads) -> Vec<String> {
         .map(|body| a(body, "groups").iter().collect())
         .unwrap_or_default();
     let mut rest = spent.clone();
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut rows: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let groups = machines.value().map(|body| a(body, "groups")).unwrap_or_default();
     for group in groups {
         let Some(user) = s(group, "userId").filter(|user| !user.is_empty()) else {
@@ -132,43 +125,44 @@ fn people(style: &Style, reads: &Reads) -> Vec<String> {
         };
         let money = spent.iter().find(|entry| s(entry, "key") == Some(user)).copied();
         rest.retain(|entry| s(entry, "key") != Some(user));
-        let mut row = vec![person_name(user, money), spend_cell(style, &spend, money)];
-        row.extend([
-            count(style, group, "sessionsStarted"),
-            hours(style, group, "machineHours"),
-            hours(style, group, "planHours"),
+        let mut cells = vec![spend_cell(&spend, money)];
+        cells.extend([
+            count(group, "sessionsStarted"),
+            hours(group, "machineHours"),
+            hours(group, "planHours"),
         ]);
-        rows.push(row);
+        rows.push((person_name(user, money), cells));
     }
     rest.sort_by(|x, y| spent_usd(y).total_cmp(&spent_usd(x)));
     for group in rest {
         let user = s(group, "key").unwrap_or_default();
-        let mut row = vec![person_name(user, Some(group)), spend_cell(style, &spend, Some(group))];
-        row.extend(match machines {
-            Read::Served(_) => ["0".to_string(), hours_text(0.0), hours_text(0.0)],
-            other => [gap(style, other), gap(style, other), gap(style, other)],
+        let mut cells = vec![spend_cell(&spend, Some(group))];
+        // Served machines with no row for them: they ran none, as the web counts them.
+        cells.extend(match machines {
+            Read::Served(_) => [Some("0".to_string()), Some(hours_text(0.0)), Some(hours_text(0.0))],
+            _ => [None, None, None],
         });
-        rows.push(row);
+        rows.push((person_name(user, Some(group)), cells));
     }
-    if !rows.is_empty() {
-        lines.extend(list(
-            style,
-            &[
-                col("Person"),
-                right("Spend"),
-                right("Sessions started"),
-                right("Hours used"),
-                right("Plan hours"),
-            ],
-            rows_of(rows),
-            None,
-        ));
+    let shown = table(
+        style,
+        &[
+            col("Person"),
+            right("Spend"),
+            right("Sessions started"),
+            right("Hours used"),
+            right("Plan hours"),
+        ],
+        rows,
+    );
+    if !shown.is_empty() {
+        lines.extend(shown);
     } else if spend.value().is_some() || machines.value().is_some() {
         lines.push(style.dim("  No one used Nexus Cloud in this span."));
     }
     for line in [
         why(style, &spend, FILTER_UNSERVED).map(|text| format!("Spend: {text}")),
-        why(style, machines, CLOUD_UNSERVED).map(|text| format!("Sessions and hours: {text}")),
+        why(style, machines, &unserved_text(CLOUD)).map(|text| format!("Sessions and hours: {text}")),
     ]
     .into_iter()
     .flatten()
@@ -207,29 +201,19 @@ fn held_to_cloud(read: &Read) -> Read {
     }
 }
 
-/// A cell for a figure whose read gave no body.
-fn gap(style: &Style, read: &Read) -> String {
-    match read {
-        Read::Failed(_) => style.yellow(DID_NOT_LOAD),
-        _ => style.dim(NOT_MEASURED),
-    }
-}
-
 /// Why a read has no body, for a line under the tiles or a table. `unserved` says what a Gateway without it lacks.
 fn why(style: &Style, read: &Read, unserved: &str) -> Option<String> {
     match read {
         Read::Served(_) => None,
-        Read::Unserved => Some(style.dim(&format!("{NOT_MEASURED}: {unserved}"))),
-        Read::Failed(_) => read.missing_text(style),
+        Read::Unserved => Some(style.dim(unserved)),
+        Read::Failed(_) => read.missing_text(style, ""),
     }
 }
 
-/// The spend cell of a person: their cloud spend, $0.00 for a person with machines and no spend.
-fn spend_cell(style: &Style, spend: &Read, money: Option<&Value>) -> String {
-    match spend {
-        Read::Served(_) => usd(money.map(spent_usd).unwrap_or(0.0)),
-        other => gap(style, other),
-    }
+/// The spend cell of a person: their cloud spend, $0.00 for a person with machines and no spend; `None` when the
+/// spend read gave no body (the note under the table says why).
+fn spend_cell(spend: &Read, money: Option<&Value>) -> Option<String> {
+    spend.value().map(|_| usd(money.map(spent_usd).unwrap_or(0.0)))
 }
 
 /// A person's name: the spend report's label, else their id; "No one" for the calls with no person.
@@ -282,29 +266,23 @@ fn hours_text(hours: f64) -> String {
     format!("{} h", locale(js_round(hours * 10.0) / 10.0))
 }
 
-/// Hours, or "Not measured" when Gateway sent `null` or nothing.
-fn hours(style: &Style, value: &Value, key: &str) -> String {
-    match n_opt(value, key) {
-        Some(hours) => hours_text(hours),
-        None => style.dim(NOT_MEASURED),
-    }
+/// Hours; `None` when Gateway sent `null` or nothing.
+fn hours(value: &Value, key: &str) -> Option<String> {
+    n_opt(value, key).map(hours_text)
 }
 
-/// The plan's hours, for the note by Hours used.
-fn plan_note(allowance: Option<&Value>) -> String {
+/// The plan's hours, for the note by Hours used; `None` when the allowance lacks its hours.
+fn plan_note(allowance: Option<&Value>) -> Option<String> {
     let Some(plan) = allowance.filter(|plan| plan.is_object()) else {
-        return "the plan includes no cloud hours".into();
+        return Some("the plan includes no cloud hours".into());
     };
-    let figure = |key: &str| n_opt(plan, key).map_or_else(|| NOT_MEASURED.to_string(), hours_text);
+    let used = hours(plan, "usedHours")?;
+    let included = hours(plan, "includedHours")?;
     let resets = s(plan, "resetAt")
         .and_then(month_day)
         .map(|day| format!(", resets {day}"))
         .unwrap_or_default();
-    format!(
-        "{} of the plan's {} used{resets}",
-        figure("usedHours"),
-        figure("includedHours")
-    )
+    Some(format!("{used} of the plan's {included} used{resets}"))
 }
 
 /// `Jan 1`: the UTC day of an ISO time.
@@ -334,8 +312,15 @@ mod tests {
     fn the_plan_note_names_the_reset_day() {
         let plan =
             json!({ "resetAt": "2026-12-31T23:59:59.000Z", "includedHours": 10, "usedHours": 4.5, "leftHours": 5.5 });
-        assert_eq!(plan_note(Some(&plan)), "4.5 h of the plan's 10 h used, resets Dec 31");
-        assert_eq!(plan_note(Some(&Value::Null)), "the plan includes no cloud hours");
+        assert_eq!(
+            plan_note(Some(&plan)).as_deref(),
+            Some("4.5 h of the plan's 10 h used, resets Dec 31")
+        );
+        assert_eq!(
+            plan_note(Some(&Value::Null)).as_deref(),
+            Some("the plan includes no cloud hours")
+        );
+        assert_eq!(plan_note(Some(&json!({ "includedHours": 10 }))), None);
     }
 
     #[test]

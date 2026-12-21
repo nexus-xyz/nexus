@@ -8,11 +8,11 @@
 
 use serde_json::{Value, json};
 
-use super::{NOT_MEASURED, Read, count, head, read_first, span_path};
+use super::{Read, count, head, read_first, span_path, table, tiles};
 use crate::cli::Cmd;
 use crate::error::Result;
-use crate::json::{a, n, n_opt, s, s_nonempty};
-use crate::style::{Style, col, kv, list, pairs, right, rows_of};
+use crate::json::{a, n, s, s_nonempty};
+use crate::style::{Style, col, list, right, rows_of};
 
 const ROUTE: &str = "/v1/analytics/artifacts";
 /// How many authors the tab names (the route's own default).
@@ -39,84 +39,70 @@ pub fn command(cmd: &Cmd) -> Result<i32> {
 
 fn lines(cmd: &Cmd, artifacts: &Read) -> Vec<String> {
     let style = cmd.style;
-    let body = artifacts.value().cloned().unwrap_or(Value::Null);
+    let mut lines = vec![head(style, "Artifacts", artifacts.value(), cmd), String::new()];
+    let Some(body) = artifacts.value() else {
+        lines.extend(artifacts.missing_text(style, ROUTE));
+        return lines;
+    };
     let published = body.get("published").cloned().unwrap_or(Value::Null);
     let external = body.get("external").cloned().unwrap_or(Value::Null);
-    let opens = match n_opt(&external, "opens") {
-        Some(_) => format!(
-            "{} {} {}",
-            count(style, &external, "opens"),
-            style.bullet,
-            style.dim("all time")
-        ),
-        None => count(style, &external, "opens"),
-    };
-    let mut lines = vec![head(style, "Artifacts", artifacts.value(), cmd), String::new()];
-    lines.extend(pairs(
+    // Opens are counted all time, not over the span: the tile says so.
+    let opens = count(&external, "opens").map(|opens| format!("{opens} {} {}", style.bullet, style.dim("all time")));
+    lines.extend(tiles(
         style,
-        &[
-            kv("Pages published", count(style, &published, "pages")),
-            kv("Chats shared", count(style, &published, "chats")),
-            kv("Sessions shared", count(style, &published, "sessions")),
-            kv("Opens outside", opens),
+        vec![
+            ("Pages published", count(&published, "pages")),
+            ("Chats shared", count(&published, "chats")),
+            ("Sessions shared", count(&published, "sessions")),
+            ("Opens outside", opens),
         ],
     ));
-    match artifacts {
-        Read::Served(_) => {}
-        Read::Unserved => lines.push(style.dim(&format!(
-            "  {NOT_MEASURED}: this Gateway does not serve GET {ROUTE} yet."
-        ))),
-        Read::Failed(_) => lines.extend(artifacts.missing_text(style).map(|text| format!("  {text}"))),
+    let outside = tiles(
+        style,
+        vec![
+            ("Readers outside", count(&external, "readers")),
+            ("Access requests", count(&external, "requests")),
+            ("Reports", count(&external, "reports")),
+        ],
+    );
+    let mut sections = vec![audiences(style, body), top_authors(style, body)];
+    if !outside.is_empty() {
+        let mut section = vec![style.bold("Outside the organization")];
+        section.extend(outside);
+        sections.push(section);
     }
-    lines.push(String::new());
-    lines.extend(audiences(style, artifacts, &body));
-    lines.push(String::new());
-    lines.extend(top_authors(style, artifacts, &body));
-    lines.push(String::new());
-    lines.push(style.bold("Outside the organization"));
-    match artifacts.missing_text(style) {
-        Some(text) => lines.push(format!("  {text}")),
-        None => lines.extend(pairs(
-            style,
-            &[
-                kv("Readers outside", count(style, &external, "readers")),
-                kv("Access requests", count(style, &external, "requests")),
-                kv("Reports", count(style, &external, "reports")),
-            ],
-        )),
+    for section in sections.into_iter().filter(|section| !section.is_empty()) {
+        lines.push(String::new());
+        lines.extend(section);
     }
     lines
 }
 
-/// The five audiences in the route's order. One the answer leaves out is "Not measured", never 0.
-fn audiences(style: &Style, artifacts: &Read, body: &Value) -> Vec<String> {
-    let mut lines = vec![style.bold("By audience")];
-    if let Some(text) = artifacts.missing_text(style) {
-        lines.push(format!("  {text}"));
-        return lines;
-    }
+/// The audiences in the route's order. One the answer leaves out has no row, never a 0.
+fn audiences(style: &Style, body: &Value) -> Vec<String> {
     let entries = a(body, "byAudience");
     let rows = AUDIENCES
         .iter()
         .map(|(id, label)| {
-            let shares = match entries.iter().find(|entry| s(entry, "audience") == Some(*id)) {
-                Some(entry) => count(style, entry, "count"),
-                None => style.dim(NOT_MEASURED),
-            };
-            vec![label.to_string(), shares]
+            let shares = entries
+                .iter()
+                .find(|entry| s(entry, "audience") == Some(*id))
+                .and_then(|entry| count(entry, "count"));
+            (label.to_string(), vec![shares])
         })
-        .collect::<Vec<Vec<String>>>();
-    lines.extend(list(style, &[col("Audience"), right("Shares")], rows_of(rows), None));
+        .collect();
+    let shown = table(style, &[col("Audience"), right("Shares")], rows);
+    if shown.is_empty() {
+        return shown;
+    }
+    let mut lines = vec![style.bold("By audience")];
+    lines.extend(shown);
     lines
 }
 
 /// The top authors as ranks, not counts: the person's id, most shares first.
-fn top_authors(style: &Style, artifacts: &Read, body: &Value) -> Vec<String> {
+fn top_authors(style: &Style, body: &Value) -> Vec<String> {
     let mut lines = vec![style.bold("Top authors")];
-    if let Some(text) = artifacts.missing_text(style) {
-        lines.push(format!("  {text}"));
-        return lines;
-    }
     let ranked = ranks(body);
     if ranked.is_empty() {
         lines.push(style.dim("  No one shared in this span."));

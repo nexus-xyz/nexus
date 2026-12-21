@@ -3,11 +3,14 @@
 //!
 //! - A head line: the tab's name, then the span Gateway answered for.
 //! - Tiles as `kv` pairs, then one table per breakdown.
-//! - A figure Gateway sends as `null`, or a route this Gateway does not serve (404, or 405 `method_not_allowed`),
-//!   prints "Not measured", never 0.
+//! - A figure Gateway sends as `null` stays out: no tile, no column when no row has it, no row when it
+//!   has no figure. A single gap in a column that has figures prints a dash. A section with no figure at all stays
+//!   out, title included.
+//! - A route this Gateway does not serve (404, or 405 `method_not_allowed`) says so: an older Gateway lacks the
+//!   read. It is not called unmeasured.
 //! - A read that failed prints "Did not load" with Gateway's message. The verb's first read failing fails the verb.
-//! - `--json` prints one object: each read's body as Gateway sent it, `null` for an unserved route, and
-//!   `{"error": {"status", "code", "message"}}` for a read that failed.
+//! - `--json` prints one object: each read's body as Gateway sent it (its `null` figures kept), `null` for an
+//!   unserved route, and `{"error": {"status", "code", "message"}}` for a read that failed.
 
 pub mod adoption;
 pub mod artifacts;
@@ -20,7 +23,7 @@ use crate::cli::Cmd;
 use crate::client::search;
 use crate::error::{Error, Result};
 use crate::json::{js_string, n_opt, s};
-use crate::style::{Style, locale};
+use crate::style::{Column, Style, kv, list, locale, pairs, rows_of};
 
 /// The verbs, as `nexus analytics <verb>`, and the Usage tab each reads.
 pub const TABS: &[(&str, &str)] = &[
@@ -36,7 +39,6 @@ pub const TABS: &[(&str, &str)] = &[
     ("adoption", "Adoption: active engineers per day, by product"),
 ];
 
-pub const NOT_MEASURED: &str = "Not measured";
 pub const DID_NOT_LOAD: &str = "Did not load";
 
 /// `nexus analytics <tab>`, or `None` when `tab` names no tab.
@@ -81,14 +83,30 @@ impl Read {
         }
     }
 
-    /// "Not measured" or "Did not load: <message>" for a read with no body; `None` when it was served.
-    pub fn missing_text(&self, style: &Style) -> Option<String> {
+    /// Why a read has no body: the route this Gateway does not serve, or "Did not load: <message>". `None` when it
+    /// was served. `route` is the path without its query, as `GET <route>` names it.
+    pub fn missing_text(&self, style: &Style, route: &str) -> Option<String> {
         match self {
             Read::Served(_) => None,
-            Read::Unserved => Some(style.dim(NOT_MEASURED)),
+            Read::Unserved => Some(style.dim(&unserved_text(route))),
             Read::Failed(error) => Some(style.yellow(&format!("{DID_NOT_LOAD}: {}", error_text(error)))),
         }
     }
+
+    /// A figure from the body: `f`'s figure when served, "Did not load" when the read failed, and `None` (left out)
+    /// when the route is not served, which a note under the tiles names.
+    pub fn figure(&self, style: &Style, f: impl FnOnce(&Value) -> Option<String>) -> Option<String> {
+        match self {
+            Read::Served(body) => f(body),
+            Read::Unserved => None,
+            Read::Failed(_) => Some(style.yellow(DID_NOT_LOAD)),
+        }
+    }
+}
+
+/// What an older Gateway lacks: `This Gateway does not serve GET <route> yet.`
+pub fn unserved_text(route: &str) -> String {
+    format!("This Gateway does not serve GET {route} yet.")
 }
 
 fn error_text(error: &Error) -> String {
@@ -149,35 +167,64 @@ pub fn head(style: &Style, title: &str, body: Option<&Value>, cmd: &Cmd) -> Stri
     }
 }
 
-/// A count, or "Not measured" when Gateway sent `null` or nothing.
-pub fn count(style: &Style, value: &Value, key: &str) -> String {
-    match n_opt(value, key) {
-        Some(number) => locale(number),
-        None => style.dim(NOT_MEASURED),
-    }
+/// A count; `None` when Gateway sent `null` or nothing.
+pub fn count(value: &Value, key: &str) -> Option<String> {
+    n_opt(value, key).map(locale)
 }
 
-/// A share from 0 to 1 as a percentage, or "Not measured".
-pub fn rate(style: &Style, value: &Value, key: &str) -> String {
-    match n_opt(value, key) {
-        Some(share) => format!("{}%", crate::style::js_number((share * 1000.0).round() / 10.0)),
-        None => style.dim(NOT_MEASURED),
-    }
+/// A share from 0 to 1 as a percentage; `None` when Gateway sent `null` or nothing.
+pub fn rate(value: &Value, key: &str) -> Option<String> {
+    n_opt(value, key).map(|share| format!("{}%", crate::style::js_number((share * 1000.0).round() / 10.0)))
 }
 
-/// A duration in milliseconds as `~12 min`, `~40 s` or `~1.5 h`, or "Not measured".
-pub fn duration(style: &Style, value: &Value, key: &str) -> String {
-    let Some(ms) = n_opt(value, key) else {
-        return style.dim(NOT_MEASURED);
-    };
-    let seconds = ms / 1000.0;
-    if seconds < 60.0 {
+/// A duration in milliseconds as `~12 min`, `~40 s` or `~1.5 h`; `None` when Gateway sent `null` or nothing.
+pub fn duration(value: &Value, key: &str) -> Option<String> {
+    let seconds = n_opt(value, key)? / 1000.0;
+    Some(if seconds < 60.0 {
         format!("~{} s", seconds.round())
     } else if seconds < 3600.0 {
         format!("~{} min", (seconds / 60.0).round())
     } else {
         format!("~{} h", crate::style::js_number((seconds / 360.0).round() / 10.0))
+    })
+}
+
+/// The tiles that have a figure, as `kv` pairs; a tile with none stays out.
+pub fn tiles(style: &Style, entries: Vec<(&str, Option<String>)>) -> Vec<String> {
+    let shown: Vec<(String, String)> = entries
+        .into_iter()
+        .filter_map(|(label, figure)| figure.map(|figure| kv(label, figure)))
+        .collect();
+    pairs(style, &shown)
+}
+
+/// A table of rows, each a name and its figures. A column with no figure in any row stays out, and so does a row
+/// with no figure in any kept column; a gap in a kept column prints a dash. No row left: no lines.
+pub fn table(style: &Style, columns: &[Column], rows: Vec<(String, Vec<Option<String>>)>) -> Vec<String> {
+    let kept: Vec<usize> = (0..columns.len().saturating_sub(1))
+        .filter(|index| {
+            rows.iter()
+                .any(|(_, cells)| cells.get(*index).is_some_and(Option::is_some))
+        })
+        .collect();
+    let mut heads = vec![columns[0]];
+    heads.extend(kept.iter().map(|index| columns[index + 1]));
+    let cells: Vec<Vec<String>> = rows
+        .into_iter()
+        .filter(|(_, cells)| kept.iter().any(|index| cells.get(*index).is_some_and(Option::is_some)))
+        .map(|(name, cells)| {
+            let mut row = vec![name];
+            row.extend(
+                kept.iter()
+                    .map(|index| cells.get(*index).cloned().flatten().unwrap_or_else(|| style.dim("–"))),
+            );
+            row
+        })
+        .collect();
+    if cells.is_empty() {
+        return Vec::new();
     }
+    list(style, &heads, rows_of(cells), None)
 }
 
 /// A key as Gateway sent it, for a row's first cell.
@@ -210,16 +257,52 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_figure_is_not_measured_never_zero() {
-        let style = Style::new(false);
+    fn a_missing_figure_is_left_out_never_zero() {
         let body = json!({ "a": null, "b": 0, "rate": 0.875, "ms": 720_000 });
-        assert_eq!(count(&style, &body, "a"), NOT_MEASURED);
-        assert_eq!(count(&style, &body, "missing"), NOT_MEASURED);
-        assert_eq!(count(&style, &body, "b"), "0");
-        assert_eq!(rate(&style, &body, "rate"), "87.5%");
-        assert_eq!(rate(&style, &body, "a"), NOT_MEASURED);
-        assert_eq!(duration(&style, &body, "ms"), "~12 min");
-        assert_eq!(duration(&style, &body, "a"), NOT_MEASURED);
+        assert_eq!(count(&body, "a"), None);
+        assert_eq!(count(&body, "missing"), None);
+        assert_eq!(count(&body, "b").as_deref(), Some("0"));
+        assert_eq!(rate(&body, "rate").as_deref(), Some("87.5%"));
+        assert_eq!(rate(&body, "a"), None);
+        assert_eq!(duration(&body, "ms").as_deref(), Some("~12 min"));
+        assert_eq!(duration(&body, "a"), None);
+    }
+
+    #[test]
+    fn a_tile_with_no_figure_stays_out() {
+        let style = Style::new(false);
+        let shown = tiles(&style, vec![("Sessions", Some("4".into())), ("Success rate", None)]).join("\n");
+        assert!(shown.contains("Sessions") && !shown.contains("Success rate"), "{shown}");
+    }
+
+    #[test]
+    fn a_table_drops_the_column_and_the_row_with_no_figure() {
+        let style = Style::new(false);
+        let columns = [
+            crate::style::col("Agent"),
+            crate::style::right("Sessions"),
+            crate::style::right("Median"),
+        ];
+        let rows = vec![
+            ("claude".to_string(), vec![Some("3".to_string()), None]),
+            ("codex".to_string(), vec![None, None]),
+            ("amp".to_string(), vec![None, None]),
+        ];
+        let shown = table(&style, &columns, rows).join("\n");
+        assert!(shown.contains("claude") && shown.contains("Sessions"), "{shown}");
+        assert!(!shown.contains("Median") && !shown.contains("codex"), "{shown}");
+        let none = vec![("codex".to_string(), vec![None, None])];
+        assert!(table(&style, &columns, none).is_empty());
+    }
+
+    #[test]
+    fn an_unserved_route_says_the_gateway_lacks_it() {
+        let style = Style::new(false);
+        assert_eq!(
+            Read::Unserved.missing_text(&style, "/v1/analytics/cloud").as_deref(),
+            Some("This Gateway does not serve GET /v1/analytics/cloud yet.")
+        );
+        assert_eq!(Read::Served(json!({})).missing_text(&style, "/x"), None);
     }
 
     #[test]
