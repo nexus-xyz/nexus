@@ -4,6 +4,22 @@ use nexus_workbench::acp_profile::setup::validate;
 
 use super::{queue::fixture_run, *};
 
+#[test]
+fn unsupported_platform_precedes_service_mode() {
+    assert_eq!(startup_blocker(false, false, true), Some(Unavailable::Platform));
+}
+
+#[test]
+fn flag_off_precedes_service_mode_on_linux() {
+    assert_eq!(startup_blocker(true, false, true), Some(Unavailable::FlagOff));
+}
+
+#[test]
+fn service_mode_blocks_setup_even_with_the_flag_on() {
+    assert_eq!(startup_blocker(true, true, true), Some(Unavailable::ServiceMode));
+    assert_eq!(startup_blocker(true, true, false), None);
+}
+
 fn proposal(name: &str) -> Proposal {
     #[cfg(not(windows))]
     let command = "/opt/example/acp";
@@ -118,7 +134,7 @@ fn remount_preserves_draft_decisions_and_private_receipts_but_invalidates_clicks
     let old = f.surface();
     let review = f.review();
     f.adapter.unmount(old);
-    assert!(f.adapter.authority().is_none());
+    assert_eq!(f.adapter.authority().err(), Some(Unavailable::ReviewSurface));
     let (fresh, rx) = f.adapter.mount().unwrap();
     f.receiver = rx;
     f.receiver.try_recv().expect("remount wakes the new surface");
@@ -177,11 +193,13 @@ fn current_auth_and_a_live_review_receiver_are_required() {
     f.account("a");
     assert!(f.authority().same_epoch(&authority));
     f.read.fetch_add(1, Ordering::SeqCst);
-    assert!(f.adapter.authority().is_none());
+    assert_eq!(f.adapter.authority().err(), Some(Unavailable::Account));
     f.account("a");
     assert!(!f.authority().same_epoch(&authority));
     f.receiver.close();
-    assert!(f.adapter.authority().is_none());
+    assert_eq!(f.adapter.authority().err(), Some(Unavailable::ReviewSurface));
+    f.read.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(f.adapter.authority().err(), Some(Unavailable::Account));
 }
 
 #[test]

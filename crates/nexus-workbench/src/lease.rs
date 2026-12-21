@@ -154,7 +154,7 @@ impl Claim {
     }
 
     /// Whether it still holds the machine at `now` ([`Claim::until`]).
-    fn live(&self, now: i64) -> bool {
+    pub(crate) fn live(&self, now: i64) -> bool {
         self.until.is_none_or(|until| until > now)
     }
 
@@ -213,6 +213,11 @@ impl Lease {
     /// Every claim, those past their [`Claim::until`] too.
     pub fn claims(&self) -> &[Claim] {
         &self.claims
+    }
+
+    /// When it was read, epoch ms.
+    pub fn now(&self) -> i64 {
+        self.now
     }
 
     /// Whether session `thread` has a claim of a kind `kind` accepts, past its [`Claim::until`] or not.
@@ -511,7 +516,7 @@ impl Workbench {
         let config = self.config();
         let (now, grace) = (now_ms(), config.wake_timing.grace);
         let awake = config.machine_awake.clone();
-        let answer = awake.as_ref().map(|awake| awake.settings());
+        let answer = awake.as_ref().map(|awake| awake.applied_settings());
         let mut claims: Vec<Claim> = sessions
             .iter()
             .flat_map(|session| match &session.state {
