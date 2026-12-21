@@ -5,7 +5,6 @@
 //!
 //! TODO: move the open Gateway chat's transcript into `code_view.rs`, then delete this file.
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -81,12 +80,24 @@ impl Workspace {
 
     /// Pick a Gateway row for the open chat: the model of its next message.
     pub(super) fn pick_chat_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_chat_row(row, true, window, cx);
+    }
+
+    /// Make a Gateway row the open chat's model, then close the panel when `close` says so: a click keeps it open
+    /// (`panel_state.rs`).
+    pub(super) fn use_chat_row(&mut self, row: LaunchRow, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let model = row.model.as_deref().and_then(|id| pickable(&self.models, id)).cloned();
         if row.agent != SessionAgent::Nexus || (row.model.is_some() && model.is_none()) {
             return;
         }
-        self.overlay.close_launch_menu();
-        self.pick_model(model, window, cx);
+        if close {
+            self.overlay.close_launch_menu();
+            self.pick_model(model, window, cx);
+        } else {
+            self.model = model;
+            self.capture_gateway_choices(cx);
+            cx.notify();
+        }
     }
 
     /// The open chat's model chip shows the model's maker and opens the model panel.
@@ -96,7 +107,6 @@ impl Workspace {
             .model
             .as_ref()
             .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
-        let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
         let choice = self.model.as_ref();
         let maker = provider_model_maker(
             choice.map(|choice| choice.id.as_str()),
@@ -105,7 +115,6 @@ impl Workspace {
         let chip = super::code_dock::chip("chat-model-chip", maker.as_deref(), label, open, palette)
             .min_w_0()
             .flex_shrink(1.)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_launch_menu(LaunchMenu::Model, window, cx)));
         div()
             .relative()

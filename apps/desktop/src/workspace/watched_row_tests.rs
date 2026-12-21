@@ -28,7 +28,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, notices: &[&str]) -> &'a mut VisualTe
         workspace._code_poll = Task::ready(());
         workspace.runner = None;
         workspace.code = None;
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);
@@ -40,7 +40,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, notices: &[&str]) -> &'a mut VisualTe
         from: None,
         inbox_ids: vec![],
     }];
-    events.extend(notices.iter().map(|text| WbEvent::Notice { text: (*text).into() }));
+    events.extend(notices.iter().map(|text| WbEvent::notice(*text)));
     let transcript = Transcript::of(
         events
             .into_iter()

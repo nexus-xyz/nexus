@@ -15,8 +15,10 @@ license = "MIT"
 test-support = ["nexus-desktop-ui/test-support"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
+nexus-agent-memory = { path = "../nexus-agent-memory" }
 # The Browser's auto preview (auto_preview.rs) probes a dev server through it.
 nexus-browser = { path = "../nexus-browser" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
@@ -68,6 +70,12 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 block2 = "0.6.1"
 # The Assistant's text cards (`contacts.rs`): this Mac's contacts, read on the Mac, through Contacts.
 objc2-contacts = { version = "0.3.2", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
+# Whether the screen is locked (`idle.rs`): the session dictionary CoreGraphics answers.
+core-foundation = "=0.10.1"
+
+[target.'cfg(windows)'.dependencies]
+# The time since the person's last input (`idle.rs`).
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Dictation from a chosen microphone (`dictation.rs`): PipeWire's ALSA device opened with the source's name.
@@ -79,4 +87,5 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 rusqlite = "0.41.1"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+nexus-workbench = { path = "../nexus-workbench", features = ["local-acp-test-support"] }
 gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["font-kit"] }

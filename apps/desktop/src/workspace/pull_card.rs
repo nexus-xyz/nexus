@@ -6,8 +6,9 @@
 //!
 //! The watch (`pr_watch.rs`) reads the pull request and pushes each change; this reads what it last pushed, and asks it
 //! to read once when a session first shows. The words are `nexus_pull_requests::card`'s, shared with the Nexus app's
-//! `pull-watch.ts`. A session on a person's own server shows here too: this computer's watch reads its pull request
-//! (`machines/pull_sessions.rs`). A cloud session shows nothing here.
+//! `pull-watch.ts`. A session on a person's own server or cloud machine shows here too: this computer's watch reads its
+//! pull request by the repository's name (`machines/pull_sessions.rs`), once this computer has read the machine's
+//! sessions.
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,18 +47,25 @@ pub(super) struct PullCard {
     busy: bool,
     /// Why the last action failed, and for which session.
     problem: Option<(String, String)>,
+    /// Each parent session's pull requests with its subsessions' (`pull_rollup.rs`), for its row and its card.
+    pub(super) rollups: super::pull_rollup::PullRollups,
     _changes: Option<Task<()>>,
 }
 
 impl PullCard {
-    /// Draws the window again each time a session's watch changes: the section and the sidebar's dot read it.
+    /// Draws the window again each time a session's watch changes: the section and the sidebar's dot read it, and the
+    /// parents' roll-ups are worked out again.
     pub(super) fn new(cx: &mut Context<Workspace>) -> PullCard {
         let mut changes = crate::pr_watch::subscribe();
         let task = cx.spawn(async move |this, cx| {
             while changes.next().await.is_some() {
                 // A burst of changes draws once.
                 while changes.try_recv().is_ok() {}
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let drawn = this.update(cx, |this, cx| {
+                    this.roll_up_pulls();
+                    cx.notify();
+                });
+                if drawn.is_err() {
                     break;
                 }
             }
@@ -94,6 +102,12 @@ fn shows_check(state: &str, quiet: usize, whole: bool) -> bool {
     !check_is_quiet(state) || !folds_checks(quiet) || whole
 }
 
+/// Whether this computer's watch reads a session's pull request: a session of this computer, or one on a server or
+/// cloud machine whose sessions this computer has read (`read_there`).
+fn reads_pull(on_machine: bool, read_there: bool) -> bool {
+    !on_machine || read_there
+}
+
 /// Whether the section starts open: when something needs fixing.
 fn starts_open(fix: bool, kept: Option<(bool, bool)>) -> bool {
     match kept {
@@ -103,19 +117,38 @@ fn starts_open(fix: bool, kept: Option<(bool, bool)>) -> bool {
 }
 
 impl Workspace {
-    /// The session shown, on this computer or on an SSH server, whose pull request the section reads.
+    /// Works out each parent's roll-up again, from the listed sessions and the watch's last reads: after a watch
+    /// changed and after the session list landed. Whether any changed.
+    pub(super) fn roll_up_pulls(&mut self) -> bool {
+        let members = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| !session.archived)
+            .map(|session| super::pull_rollup::Member {
+                id: &session.id,
+                parent: session.parent.as_deref(),
+                title: &session.title,
+            });
+        self.pull_card.rollups.rebuild(members)
+    }
+
+    /// The session shown, on this computer, a server or a cloud machine, whose pull request the section reads.
     fn pull_session(&self) -> Option<String> {
         let View::Code(view) = &self.view else {
             return None;
         };
         let session = self.session_by_id(&view.id)?;
-        self.watches_pull(&session).then(|| session.id.clone())
+        self.watches_pull(session).then(|| session.id.clone())
     }
 
-    /// Whether this computer's watch reads `session`'s pull request: one of its own, or an SSH server's. A cloud
-    /// session's runs on its machine.
+    /// Whether this computer's watch reads `session`'s pull request ([`reads_pull`]).
     pub(super) fn watches_pull(&self, session: &crate::code::CodeSession) -> bool {
-        session.machine.is_none() || self.machine_source.ssh_session(&session.id).is_some()
+        let on_machine = session.machine.is_some();
+        reads_pull(
+            on_machine,
+            on_machine && self.machine_source.machine_session(&session.id).is_some(),
+        )
     }
 
     /// Asks the watch to read the shown session's pull request, once each time another session shows (the Nexus app's
@@ -164,6 +197,8 @@ impl Workspace {
                 PullAction::Send => crate::pr_watch::send(id.clone()).await,
                 PullAction::Auto(on) => crate::pr_watch::set_auto(&id, on),
                 PullAction::AgentOff => crate::pr_watch::agent_off(&id),
+                PullAction::Watch(on) => crate::pr_watch::set_person_watch(&id, on),
+                PullAction::Refresh => crate::pr_watch::read(id.clone()).await,
             };
             this.update(cx, |this, cx| {
                 this.pull_card.busy = false;
@@ -495,23 +530,91 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let fix = card::needs_fix(watch.status.as_ref());
-        if !watch.watching && !fix && !watch.agent_watch {
+        let open = watch.status.as_ref().is_some_and(|status| status.state == "OPEN");
+        let unwatched = open && !watch.watch_on;
+        let settle = !watch.auto_settle
+            && merged_and_done(&watch.pulls)
+            && self
+                .session_by_id(id)
+                .is_some_and(|session| !session.settled && !session.archived);
+        if !watch.watching && !fix && !watch.agent_watch && !watch.person_watch && !unwatched && !settle {
             return None;
         }
         let busy = self.pull_card.busy;
         let mut actions = v_flex().gap(px(6.));
+        // The person's own watch, or none at all: "Watch pull requests" is off (Settings › Desktop app).
+        if watch.person_watch {
+            let id = id.to_string();
+            actions = actions.child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(p.muted)
+                            .child("Nexus watches this one for you."),
+                    )
+                    .child(
+                        ui::ghost_button("pull-card-unwatch", "Stop watching", p).when(!busy, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.pull_action(id.clone(), PullAction::Watch(false), cx)
+                            }))
+                        }),
+                    ),
+            );
+        } else if unwatched {
+            let (refresh, watch_one) = (id.to_string(), id.to_string());
+            actions = actions.child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(p.muted)
+                            .child("Not watched. Nexus won't tell you or the agent when it changes."),
+                    )
+                    .child(
+                        ui::ghost_button("pull-card-refresh", "Refresh", p).when(!busy, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.pull_action(refresh.clone(), PullAction::Refresh, cx)
+                            }))
+                        }),
+                    )
+                    .child(
+                        ui::button("pull-card-watch", "Watch this one", p).when(!busy, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.pull_action(watch_one.clone(), PullAction::Watch(true), cx)
+                            }))
+                        }),
+                    ),
+            );
+        }
+        // Merged with "Settle merged sessions" off: the person settles it here, as from the session's menu.
+        if settle {
+            let id = id.to_string();
+            actions = actions.child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(p.muted)
+                            .child("Merged. Settle the session when you're done."),
+                    )
+                    .child(
+                        ui::primary_button("pull-card-settle", "Settle", p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.settle_sessions(vec![id.clone()], cx))),
+                    ),
+            );
+        }
         if watch.agent_watch {
             let id = id.to_string();
             actions =
                 actions.child(
                     h_flex()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(p.muted)
-                                .child(card::agent_watch_note(watch.wakes, host)),
-                        )
+                        .child(div().flex_1().text_color(p.muted).child(card::agent_watch_note(host)))
                         .child(
                             ui::ghost_button("pull-card-agent-off", "Turn off", p).when(!busy, |button| {
                                 button.on_click(cx.listener(move |this, _, _, cx| {
@@ -536,27 +639,8 @@ impl Workspace {
                             cx.listener(move |this, _, _, cx| this.pull_action(id.clone(), PullAction::Auto(!on), cx)),
                         )
                     })
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            "When a check fails, a review asks for changes or a conflict appears, the agent gets the \
-                             same message on its own.",
-                        )
-                        .build(window, cx)
-                    })
                     .child(ui::switch("pull-card-switch", on, busy, p))
-                    .child(
-                        h_flex()
-                            .min_w(px(0.))
-                            .flex_wrap()
-                            .gap_x(px(6.))
-                            .child("Send on its own")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(p.muted)
-                                    .child(card::wakes_left(watch.wakes)),
-                            ),
-                    ),
+                    .child(div().min_w(px(0.)).child("Send on its own")),
             );
         } else {
             bar = bar.child(div().flex_1());
@@ -586,11 +670,49 @@ enum PullAction {
     Send,
     Auto(bool),
     AgentOff,
+    /// "Watch this one" and "Stop watching".
+    Watch(bool),
+    /// Reads the pull request again, with no watch running.
+    Refresh,
+}
+
+/// Whether the session's pull requests are done and one merged: none open, one merged. The card offers Settle then.
+fn merged_and_done(pulls: &[PullRequestStatus]) -> bool {
+    pulls.iter().any(|pull| pull.state == "MERGED") && !pulls.iter().any(|pull| pull.state == "OPEN")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{review_is_long, shows_check, starts_open};
+    use super::{merged_and_done, reads_pull, review_is_long, shows_check, starts_open};
+
+    #[test]
+    fn settle_is_offered_once_every_pull_request_ended_and_one_merged() {
+        let pull = |state: &str| {
+            nexus_pull_requests::pull_request::parse(serde_json::json!({
+                "number": 1, "title": "Sample", "state": state, "isDraft": false,
+                "url": "https://github.com/example/repo/pull/1", "mergeable": "MERGEABLE"
+            }))
+            .expect("parses")
+        };
+        assert!(!merged_and_done(&[]));
+        assert!(merged_and_done(&[pull("MERGED")]));
+        assert!(merged_and_done(&[pull("MERGED"), pull("CLOSED")]));
+        assert!(!merged_and_done(&[pull("MERGED"), pull("OPEN")]), "one still open");
+        assert!(!merged_and_done(&[pull("CLOSED")]), "closed, not merged");
+    }
+
+    #[test]
+    fn the_card_reads_this_computers_sessions_and_the_machine_sessions_it_has_read() {
+        assert!(reads_pull(false, false), "a session on this computer");
+        assert!(
+            reads_pull(true, true),
+            "a server or cloud session this computer has read"
+        );
+        assert!(
+            !reads_pull(true, false),
+            "a cloud machine not read since it slept: its saved link shows instead"
+        );
+    }
 
     #[test]
     fn failed_and_running_checks_always_show_and_more_than_two_quiet_ones_fold() {

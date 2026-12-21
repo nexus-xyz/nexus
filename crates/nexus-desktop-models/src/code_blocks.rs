@@ -67,6 +67,15 @@ pub enum Block {
     /// A notice the session recorded (`WbEvent::Notice`): Claude Code compacted the conversation, the agent restarted,
     /// and the like. It shows as a divider at its place, so the person sees where the conversation changed.
     Notice(String),
+    /// A watched command ended (a `Notice` of kind `watch`): drawn as its step, not as the sentence the agent got.
+    Watched(Box<nexus_workbench::event::WatchNotice>),
+    /// The session runs on another plan account from this turn: the account's id (None: the agent's own login, or the
+    /// account every cloud machine gets), and its email when the log says it. The window names it and draws it as a
+    /// notice.
+    AccountMove {
+        account: Option<String>,
+        name: Option<String>,
+    },
     /// A voice call held in the session ended (`WbEvent::VoiceCall`): the end-of-call card the Assistant's thread
     /// shows too (`voice::summary_card`).
     Voice(Box<VoiceSummary>),

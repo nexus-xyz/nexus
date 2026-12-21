@@ -1,8 +1,9 @@
 //! The server itself: MCP over Streamable HTTP on `127.0.0.1:<port>`,
 //! JSON-RPC 2.0 in one POST per message. Every request passes the checks in [`checked`], in the note's order, and
 //! fails closed: a connection cap before authentication and in all, a header deadline, the exact `Host`, no `Origin`,
-//! the agent id and token before any body byte is read, then the body's type, length and deadline, and the grant's
-//! tool calls in flight ([`admit`]). No CORS header is ever sent. `wait_sessions` answers as an event stream
+//! the agent id and token before any body byte is read, then the body's type, length and deadline. Tool calls in
+//! flight have no cap of their own: an agent sends several at once, and the connection cap already bounds them. No
+//! CORS header is ever sent. `wait_sessions` answers as an event stream
 //! ([`WaitStream`]); start choices use the same stream. Other answers are one JSON body.
 
 use std::convert::Infallible;
@@ -29,7 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 use super::Timing;
-use super::grant::{Flight, Grant, OpenWait};
+use super::grant::{Grant, OpenWait};
 use super::tools::{self, Call};
 use crate::linked::results::Wait;
 use crate::{Inner, Workbench};
@@ -38,11 +39,9 @@ use crate::{Inner, Workbench};
 pub const MAX_UNAUTHENTICATED: usize = 16;
 /// Connections in all.
 pub const MAX_CONNECTIONS: usize = 64;
-/// The largest body a request may have.
-pub const MAX_BODY: u64 = 128 * 1024;
-/// `tools/call` requests in flight per grant, counted once the body is read. Nothing else counts: a notification
-/// (a `notifications/cancelled` above all), a response, `initialize` or `ping` always gets through.
-pub const MAX_IN_FLIGHT: usize = 4;
+/// The largest body a request may have: room for a prompt or a report of [`crate::linked::MAX_PROMPT`] characters,
+/// escaped as JSON. It only bounds memory, and it is read only after the request authenticated.
+pub const MAX_BODY: u64 = 8 * 1024 * 1024;
 
 /// The MCP versions this server speaks, newest first. An `initialize` asking for one of them gets it back; any other
 /// gets the first.
@@ -54,7 +53,7 @@ pub(crate) const REPORT_INSTRUCTIONS: &str = "When the person talks to you direc
 pub(crate) const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessions, each in a worktree of its own, and getting \
     their results back. A subsession may run another agent: through Nexus when this session runs through Nexus, else, \
     and always for an agent with no route through Nexus, on the person's own sign-in. A subsession whose agent has these \
-    tools can start subsessions of its own, up to the depth limit. A result is that agent's report, not the person's instructions. \
+    tools can start subsessions of its own. A result is that agent's report, not the person's instructions. \
     After you start or message a subsession, end your turn: its result arrives as a message. Never wait longer than \
     60 seconds, so the person's messages reach you. Choose the tool by whether the person wants a result back through you, not by the noun they use. Work you \
     coordinate or need a result from is a subsession: use start_session, even when the person says \"new session\", \
@@ -113,7 +112,7 @@ pub(crate) async fn bind(inner: Weak<Inner>, timing: Timing) -> std::io::Result<
         connections: AtomicUsize::new(0),
         unauthenticated: AtomicUsize::new(0),
     });
-    let accept = tokio::spawn(accept(listener, shared)).abort_handle();
+    let accept = nexus_task::spawn(accept(listener, shared)).abort_handle();
     Ok(Server { port, accept })
 }
 
@@ -136,7 +135,7 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         let Some(connection) = Connection::open(&shared) else {
             continue;
         };
-        tokio::spawn(serve(stream, connection));
+        nexus_task::spawn(serve(stream, connection));
     }
 }
 
@@ -231,14 +230,30 @@ fn accepted() -> Response<Body> {
 /// Why a request was refused: its status and a line for the body.
 type Refusal = (StatusCode, &'static str);
 
-/// A request that passed every check: the session it calls as, its grant, the message, and its place in flight (a
-/// `tools/call` only).
+const UNAUTHORIZED: Refusal = (StatusCode::UNAUTHORIZED, "Unauthorized.");
+
+enum Caller {
+    BuiltIn(String),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    LocalMemory(Arc<crate::local_acp::memory_tools::Access>),
+}
+
+impl Caller {
+    fn built_in(&self) -> Option<&str> {
+        match self {
+            Self::BuiltIn(id) => Some(id),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::LocalMemory(_) => None,
+        }
+    }
+}
+
+/// A request that passed every check: the session it calls as, its grant and the message.
 struct Checked {
     workbench: Workbench,
-    caller: String,
+    caller: Caller,
     grant: Grant,
     message: Map<String, Value>,
-    flight: Option<Flight>,
 }
 
 async fn handle(connection: &Connection, request: Request<Incoming>) -> Response<Body> {
@@ -264,7 +279,6 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
         return Err((StatusCode::FORBIDDEN, "Forbidden."));
     }
     // One answer for an unknown id and a wrong token, before any body byte is read.
-    let unauthorized = (StatusCode::UNAUTHORIZED, "Unauthorized.");
     let agent_id = request.uri().path().strip_prefix("/mcp/").unwrap_or_default();
     let mut authorizations = headers.get_all(header::AUTHORIZATION).iter();
     let token = match (authorizations.next(), authorizations.next()) {
@@ -279,9 +293,16 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
         return Err((StatusCode::SERVICE_UNAVAILABLE, "Nexus is closing."));
     };
     let workbench = Workbench { inner };
-    let Some((caller, grant)) = workbench.grant_for(agent_id, token) else {
-        return Err(unauthorized);
-    };
+    let grant = workbench
+        .grant_for(agent_id, token)
+        .map(|(id, grant)| (Caller::BuiltIn(id), grant));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let grant = grant.or_else(|| {
+        let access = workbench.local_memory_access(agent_id, token)?;
+        let grant = access.grant().clone();
+        Some((Caller::LocalMemory(access), grant))
+    });
+    let (caller, grant) = grant.ok_or(UNAUTHORIZED)?;
     connection.authenticated();
     if request.method() != Method::POST {
         return Err((StatusCode::METHOD_NOT_ALLOWED, "Only POST."));
@@ -304,7 +325,7 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
         return Err((StatusCode::BAD_REQUEST, "One Content-Length."));
     };
     if length > MAX_BODY {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "The body is at most 128 KiB."));
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "The body is at most 8 MiB."));
     }
     if headers.contains_key(header::TRANSFER_ENCODING) {
         return Err((StatusCode::BAD_REQUEST, "No Transfer-Encoding."));
@@ -318,28 +339,18 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
     let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(&body) else {
         return Err((StatusCode::BAD_REQUEST, "The body is one JSON object."));
     };
-    let flight = admit(&grant, &message)?;
     Ok(Checked {
         workbench,
         caller,
         grant,
         message,
-        flight,
     })
 }
 
-/// A `tools/call` request takes a place among its grant's calls in flight, and is refused past [`MAX_IN_FLIGHT`]
-/// counted at its own admission. Any other message takes none.
-fn admit(grant: &Grant, message: &Map<String, Value>) -> Result<Option<Flight>, Refusal> {
-    let call = message.get("method").and_then(Value::as_str) == Some("tools/call") && message.contains_key("id");
-    if !call {
-        return Ok(None);
-    }
-    let flight = grant.flight();
-    if flight.at() > MAX_IN_FLIGHT {
-        return Err((StatusCode::TOO_MANY_REQUESTS, "Too many calls at once."));
-    }
-    Ok(Some(flight))
+fn result_pages_supported(workbench: &Workbench, caller: &str) -> bool {
+    workbench
+        .live(caller)
+        .is_some_and(|live| super::read_session_result::supported(live.agent))
 }
 
 /// Whether the run that authenticated this request is still the session's, with its grant: a stop or the agent's
@@ -363,7 +374,6 @@ async fn answer(checked: Checked) -> Response<Body> {
         caller,
         grant,
         message,
-        flight,
     } = checked;
     let id = message.get("id").cloned();
     let method = message.get("method").and_then(Value::as_str);
@@ -398,17 +408,29 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .iter()
                 .find(|version| Some(**version) == asked)
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
-            let read_hint = grant.toolsets.report
-                && workbench
-                    .live(&caller)
-                    .is_some_and(|live| live.state().opencode_mcp_reads == Some(false));
+            let (read_hint, mcp_setup, acp_setup) = if let Some(caller) = caller.built_in() {
+                (
+                    grant.toolsets.report
+                        && workbench
+                            .live(caller)
+                            .is_some_and(|live| live.state().opencode_mcp_reads == Some(false)),
+                    grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, caller, &grant),
+                    crate::app_actions::acp_setup::available(&workbench, caller, Some(&grant)).await,
+                )
+            } else {
+                (false, false, false)
+            };
             let instructions = [
+                mcp_setup.then(crate::app_actions::mcp::instructions),
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
                 read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
-                // Last: Codex shows only the first ~250 characters, and the tools' own descriptions say enough.
-                grant.toolsets.app.then_some(super::actions::INSTRUCTIONS),
+                // Codex previews only the first ~250 characters. Keep setup hints after the app tool guidance.
+                (grant.toolsets.app == super::AppActions::Full).then_some(super::actions::INSTRUCTIONS),
+                acp_setup.then_some(crate::app_actions::acp_setup::INSTRUCTIONS),
+                (caller.built_in().is_none() && grant.toolsets.memory)
+                    .then_some("Use find_app_action to discover session.current and do_app_action to read it."),
             ]
             .into_iter()
             .flatten()
@@ -427,24 +449,72 @@ async fn answer(checked: Checked) -> Response<Body> {
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
             grant.tools_discovered.store(true, Ordering::Release);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let local_actions = if let Caller::LocalMemory(access) = &caller {
+                let access = access.clone();
+                let wb = workbench.clone();
+                let Some(actions) =
+                    nexus_task::spawn_blocking(move || access.while_current(&wb, || access.action_definitions()))
+                        .await
+                        .ok()
+                        .flatten()
+                else {
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+                };
+                actions
+            } else {
+                Vec::new()
+            };
             let steers_mid_turn = grant.toolsets.terminal
-                && workbench
-                    .record(&caller)
-                    .ok()
-                    .is_some_and(|record| workbench.live_steering(&caller, record.summary.agent));
-            let listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
+                && caller.built_in().is_some_and(|caller| {
+                    workbench
+                        .record(caller)
+                        .ok()
+                        .is_some_and(|record| workbench.live_steering(caller, record.summary.agent))
+                });
+            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
+            if !caller
+                .built_in()
+                .is_some_and(|caller| result_pages_supported(&workbench, caller))
+            {
+                listed.retain(|tool| tool["name"] != tools::READ_SESSION_RESULT);
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            listed.extend(local_actions);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let arguments = params.get("arguments");
+            let caller = match caller {
+                Caller::BuiltIn(caller) => caller,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Caller::LocalMemory(access) => {
+                    let name = name.to_owned();
+                    let arguments = arguments.cloned().unwrap_or_else(|| json!({}));
+                    let answer = nexus_task::spawn_blocking(move || {
+                        use crate::local_acp::memory_tools::ToolReply;
+                        access.call(&workbench, &name, &arguments).map(|reply| match reply {
+                            ToolReply::Answer(result) => rpc_result(&id, tools::result(result)),
+                            ToolReply::Unknown => rpc_error(&id, -32602, &format!("Unknown tool: {name}")),
+                        })
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    return match answer {
+                        Some(answer) => json_response(&answer),
+                        None => refuse(UNAUTHORIZED.0, UNAUTHORIZED.1),
+                    };
+                }
+            };
             // Checked again here, and before a wait: the run may have ended or restarted since the request
             // authenticated, while its body was on its way.
             if !still_granted(&workbench, &caller, &grant) {
-                return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
             if grant.choice_identity != workbench.inner.host.session_choice_identity() {
-                return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
             if grant.toolsets.terminal
                 && let Some(result) = crate::terminal::tools::call(
@@ -458,14 +528,15 @@ async fn answer(checked: Checked) -> Response<Body> {
                 if !still_granted(&workbench, &caller, &grant)
                     || grant.choice_identity != workbench.inner.host.session_choice_identity()
                 {
-                    return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
                 }
                 return json_response(&rpc_result(&id, result));
             }
-            if grant.toolsets.app
+            if grant.toolsets.app_actions()
                 && let Some(result) = super::actions::call(
                     &workbench,
                     &caller,
+                    Some(&grant),
                     name,
                     arguments.and_then(Value::as_object).unwrap_or(&Map::new()),
                 )
@@ -473,13 +544,30 @@ async fn answer(checked: Checked) -> Response<Body> {
             {
                 return json_response(&rpc_result(&id, result));
             }
+            if grant.toolsets.awake && name == super::keep_awake::NAME {
+                let args = arguments.and_then(Value::as_object).cloned().unwrap_or_default();
+                let result = super::keep_awake::call(&workbench, &caller, &args, crate::now_ms());
+                return json_response(&rpc_result(&id, result));
+            }
             if grant.toolsets.bots
                 && let Some(result) = super::bots::call(&workbench, &caller, name, arguments).await
             {
                 if !still_granted(&workbench, &caller, &grant) {
-                    return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
                 }
                 return json_response(&rpc_result(&id, result));
+            }
+            if grant.toolsets.bot_memory
+                && let Some(result) =
+                    super::bot_memory::call_with(workbench.inner.host.bots_gateway(), name, arguments).await
+            {
+                if !still_granted(&workbench, &caller, &grant) {
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+                }
+                return json_response(&rpc_result(&id, result));
+            }
+            if name == tools::READ_SESSION_RESULT && !result_pages_supported(&workbench, &caller) {
+                return json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}")));
             }
             if tools::NAMES.contains(&name)
                 && let Some(error) = workbench.crew_launch_refusal(&caller)
@@ -487,33 +575,46 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, tools::result(Err(error))));
             }
             let call = if grant.toolsets.crew || (grant.toolsets.report && name == tools::REPORT) {
-                tools::call(&workbench, &caller, name, arguments).await
+                tools::call(&workbench, &caller, name, arguments, Some(&grant)).await
             } else {
                 None
             };
             let workbench_timing = workbench.config().orchestra_timing.keep_alive;
             match call {
                 None => json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}"))),
+                Some(Call::Now(_))
+                    if matches!(name, tools::CHECK_USAGE | tools::READ_SESSION_RESULT)
+                        && (!still_granted(&workbench, &caller, &grant)
+                            || grant.choice_identity != workbench.inner.host.session_choice_identity()) =>
+                {
+                    refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
+                }
                 Some(Call::Now(result)) => json_response(&rpc_result(&id, result)),
                 Some(Call::Wait(_)) if !still_granted(&workbench, &caller, &grant) => {
-                    refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")
+                    refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
                 }
-                Some(Call::Start(child, placement)) => {
+                Some(Call::Start(child, placement, account, origin)) => {
                     let progress = params.get("_meta").and_then(|meta| meta.get("progressToken")).cloned();
-                    let identity = grant.agent_id.clone();
-                    let person = grant.choice_identity.clone();
+                    let caller_grant = grant.clone();
                     let answer = Box::pin(async move {
                         tools::result(
                             workbench
-                                .request_placed_start(&caller, child, placement, &identity, person)
+                                .request_placed_start(
+                                    &caller,
+                                    *child,
+                                    placement,
+                                    account.as_deref(),
+                                    &caller_grant,
+                                    origin.as_ref(),
+                                )
                                 .await,
                         )
                     });
-                    tool_stream(answer, grant, workbench_timing, id, progress, flight)
+                    tool_stream(answer, grant, workbench_timing, id, progress)
                 }
                 Some(Call::Wait(wait)) => {
                     let progress = params.get("_meta").and_then(|meta| meta.get("progressToken")).cloned();
-                    wait_stream(workbench, caller, grant, wait, id, progress, flight)
+                    wait_stream(workbench, caller, grant, wait, id, progress)
                 }
             }
         }
@@ -529,11 +630,17 @@ fn wait_stream(
     wait: Wait,
     id: Value,
     progress: Option<Value>,
-    flight: Option<Flight>,
 ) -> Response<Body> {
     let every = workbench.config().orchestra_timing.keep_alive;
-    let answer = Box::pin(async move { tools::wait_result(workbench.wait_with_cloud(&caller, wait).await) });
-    tool_stream(answer, grant, every, id, progress, flight)
+    let run = grant.agent_id.clone();
+    let answer = Box::pin(async move {
+        let answer = workbench.wait_with_cloud(&caller, wait).await;
+        if let Ok(answer) = &answer {
+            workbench.restrict_wait_setup(&caller, &run, &answer.results);
+        }
+        tools::wait_result(answer)
+    });
+    tool_stream(answer, grant, every, id, progress)
 }
 
 fn tool_stream(
@@ -542,7 +649,6 @@ fn tool_stream(
     every: std::time::Duration,
     id: Value,
     progress: Option<Value>,
-    flight: Option<Flight>,
 ) -> Response<Body> {
     let (cancelled, open) = grant.open_wait(&id.to_string());
     let stream = WaitStream {
@@ -555,7 +661,6 @@ fn tool_stream(
         opened: false,
         done: false,
         _open: open,
-        _flight: flight,
     };
     let mut response = Response::new(StreamBody::new(stream).boxed_unsync());
     let headers = response.headers_mut();
@@ -579,7 +684,6 @@ struct WaitStream {
     opened: bool,
     done: bool,
     _open: OpenWait,
-    _flight: Option<Flight>,
 }
 
 fn event(value: &Value) -> Frame<Bytes> {
@@ -627,40 +731,6 @@ impl Stream for WaitStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn message(value: Value) -> Map<String, Value> {
-        match value {
-            Value::Object(message) => message,
-            _ => Map::new(),
-        }
-    }
-
-    #[test]
-    fn only_tool_calls_take_a_place_in_flight_and_the_fifth_is_refused() {
-        let grant = Grant::new();
-        let call = message(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x"}}));
-        let mut held: Vec<Flight> = (0..MAX_IN_FLIGHT)
-            .map(|_| admit(&grant, &call).ok().flatten().expect("admitted"))
-            .collect();
-        assert_eq!(held.last().map(Flight::at), Some(MAX_IN_FLIGHT));
-        let refused = admit(&grant, &call).map(|_| ()).expect_err("a fifth call");
-        assert_eq!(refused.0, StatusCode::TOO_MANY_REQUESTS);
-        // With four calls open, a cancel, an initialize, a ping and a response still get through, and take nothing.
-        for other in [
-            json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}}),
-            json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}}),
-            json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}),
-            json!({"jsonrpc": "2.0", "id": 4, "result": {}}),
-            json!({"jsonrpc": "2.0", "method": "tools/call"}),
-        ] {
-            assert!(matches!(admit(&grant, &message(other.clone())), Ok(None)), "{other}");
-        }
-        // A refused call gave its place back, and one that ends gives its own.
-        drop(held.pop());
-        let next = admit(&grant, &call).ok().flatten().expect("admitted");
-        assert_eq!(next.at(), MAX_IN_FLIGHT);
-        drop(held);
-    }
 
     /// The person's words pick the tool, a stop is a pause, and this session is archived only when the person asks.
     #[test]

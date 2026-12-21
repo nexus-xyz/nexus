@@ -1,0 +1,643 @@
+//! The New bot dialog (canvas 02 "Make a bot": the form, adding a trigger, when the form says no). One short form:
+//! name and look, the job, when it runs, where it works, the owner and who can see it. The footer has the session's
+//! model chip beside Cancel and Create bot: its panel picks the coding agent and its model (board N1). Limits and the
+//! rest change later in the bot's Overview. Create sends through the window's [`Bots`] model; the triggers are saved
+//! once the bot is made, and the dialog then hands the new bot's id to the window to open.
+//!
+//! The parts live beside it: [`choices`] (what the form says), [`select`] (its selects, the trigger form's too),
+//! [`model`] (the model chip and its panel) and [`add`] (When it runs: its Add menu and the trigger form of
+//! [`crate::trigger_sheet`], which a bot's Overview shows too).
+
+mod add;
+mod choices;
+mod model;
+mod pays;
+pub(crate) mod select;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_client::bots::{BotAudience, BotOwnerKind};
+use nexus_desktop_models::bots::{Bots, BotsEvent, WriteState};
+use nexus_desktop_models::bots_rows::NewBot;
+use nexus_desktop_models::bots_triggers::TriggerDraft;
+use nexus_desktop_ui::facet::{Look, facet};
+use nexus_desktop_ui::glass::FloatingGround;
+use nexus_workbench::event::SessionAgent;
+
+use self::choices::{name_taken, owner_help, works_in_label};
+use self::model::{ModelMenu, Picked};
+pub use self::select::DIALOG_PRIORITY;
+pub(crate) use self::select::field_frame;
+use self::select::{Choice, Select, Selects as _};
+use super::{palette, ui};
+use crate::palette::Palette;
+use crate::trigger_sheet::repos::RepoOffer;
+use crate::trigger_sheet::{TriggerSheet, TriggerSheetEvent};
+
+/// The coding agents a bot's sessions can run, as Gateway names them.
+pub const AGENTS: [(&str, &str); 2] = [("claude", "Claude Code"), ("codex", "Codex")];
+
+const WIDTH: f32 = 620.;
+
+/// The line under Name when a bot the person sees has that name already.
+const NAME_TAKEN: &str = "You have a bot with this name. Pick another.";
+
+/// This computer's time zone, as an IANA name; UTC when it can't be read.
+pub fn local_timezone() -> String {
+    iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into())
+}
+
+/// What the dialog asks of its window.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewBotEvent {
+    /// Cancel, the ✕, Esc, or a click outside.
+    Close,
+    /// The bot was made: open it.
+    Made(String),
+}
+
+impl EventEmitter<NewBotEvent> for NewBotForm {}
+
+/// A project the bot can work in: Gateway's id, its name and its repositories (`owner/name`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectChoice {
+    pub id: String,
+    pub name: String,
+    pub repos: Vec<String>,
+}
+
+/// What the dialog needs from its window when it opens.
+pub struct NewBotSetup {
+    pub org_name: SharedString,
+    /// Only admins make company bots.
+    pub admin: bool,
+    pub projects: Vec<ProjectChoice>,
+    /// This computer's time zone (IANA), for schedules.
+    pub timezone: String,
+    /// Each agent's models, as the session's model panel lists them.
+    pub catalog: crate::bots::Catalog,
+    /// The person's first name, for the line that says how the bot signs its work.
+    pub first_name: Option<String>,
+    /// What the footer's gauge reads from the window: plans, logins and the budget. None: no gauge.
+    pub pay: Option<crate::bots::PayLinks>,
+}
+
+/// The Add menu, then the trigger form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adding {
+    None,
+    Menu,
+    Sheet,
+}
+
+pub struct NewBotForm {
+    bots: Entity<Bots>,
+    setup: NewBotSetup,
+    name: Entity<InputState>,
+    job: Entity<TextareaState>,
+    look: Look,
+    /// The coding agent, its level and speed, from the model chip's panel.
+    picked: Picked,
+    /// `None` is the agent's own default model.
+    model: Option<String>,
+    models: ModelMenu,
+    /// The footer's gauge: who pays and the login it runs on (`pays.rs`).
+    pays: pays::NewPays,
+    projects: Vec<String>,
+    company: bool,
+    private: bool,
+    triggers: Vec<TriggerDraft>,
+    adding: Adding,
+    /// The select whose menu is open.
+    open: Option<Select>,
+    /// The trigger form, open while `adding` is [`Adding::Sheet`].
+    sheet: Entity<TriggerSheet>,
+    /// The trigger whose form is open in its row, when one is being changed rather than added.
+    editing: Option<usize>,
+    /// The form's own check, under the field it names.
+    error: Option<&'static str>,
+    /// Create was pressed and the model is sending.
+    sent: bool,
+    _watch: Subscription,
+    _typing: Vec<Subscription>,
+}
+
+impl NewBotForm {
+    pub fn new(bots: Entity<Bots>, setup: NewBotSetup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let taken: Vec<Look> = bots
+            .read(cx)
+            .sidebar()
+            .bots
+            .iter()
+            .map(|bot| Look::of(bot.avatar.as_deref(), &bot.id))
+            .collect();
+        let input = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(hint))
+        };
+        let name = input("Name it", window, cx);
+        let job = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("What should it do, and when should it tell you?")
+                .rows(4)
+        });
+        let sheet = cx.new(|cx| TriggerSheet::new("new-bot", &setup.timezone, bots.clone(), window, cx));
+        let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
+            BotsEvent::Created(id) if this.sent => {
+                this.sent = false;
+                this.save_account(id, cx);
+                cx.emit(NewBotEvent::Made(id.clone()));
+            }
+            _ => cx.notify(),
+        });
+        let typing = vec![
+            cx.subscribe(&name, |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.error = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&job, |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && this.error.is_some() {
+                    this.error = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&sheet, |this: &mut Self, _, event: &TriggerSheetEvent, cx| {
+                this.on_sheet(event, cx)
+            }),
+        ];
+        let projects = setup
+            .projects
+            .first()
+            .map(|project| vec![project.id.clone()])
+            .unwrap_or_default();
+        let offer = RepoOffer::new(&setup.projects, &projects, true);
+        sheet.update(cx, |sheet, cx| sheet.set_offer(offer, cx));
+        let pays = pays::NewPays {
+            links: setup.pay.clone(),
+            ..Default::default()
+        };
+        Self {
+            bots,
+            setup,
+            name,
+            job,
+            look: Look::next_unused(&taken),
+            picked: Picked {
+                agent: SessionAgent::Claude,
+                effort: None,
+                fast: false,
+            },
+            model: None,
+            models: ModelMenu::default(),
+            pays,
+            projects,
+            company: false,
+            private: false,
+            triggers: Vec::new(),
+            adding: Adding::None,
+            open: None,
+            sheet,
+            editing: None,
+            error: None,
+            sent: false,
+            _watch: watch,
+            _typing: typing,
+        }
+    }
+
+    /// Fill the name and the job, as a bot Nexus proposed in a chat opens the form ("Edit first").
+    pub fn prefill(&mut self, name: &str, job: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, job) = (name.to_string(), job.to_string());
+        self.name.update(cx, |state, cx| state.set_value(name, window, cx));
+        self.job.update(cx, |state, cx| state.set_value(job, window, cx));
+        cx.notify();
+    }
+
+    /// Whether the person may pick the company as the owner.
+    pub fn company_allowed(&self) -> bool {
+        self.setup.admin
+    }
+
+    /// The form's own refusal, if Create found a field to fix.
+    pub fn error(&self) -> Option<&'static str> {
+        self.error
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.name.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Escape's first step: closes an open menu or the trigger form. `false` when none is open, so the window closes
+    /// the dialog itself (`Workspace::new_bot_key`). In the model panel, Escape goes back to the form's model first
+    /// (`panel_state.rs`). The window calls this inside its own update, and the panel's rows read the catalog from the
+    /// window, so the step runs once that update ends.
+    pub fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.models.open {
+            let form = cx.entity();
+            cx.defer(move |cx| {
+                form.update(cx, |form, cx| {
+                    form.step_panel(nexus_desktop_new_session::panel_state::PanelEvent::Escape, cx)
+                })
+            });
+            return true;
+        }
+        if std::mem::take(&mut self.pays.open) || self.open.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.adding == Adding::Sheet && self.sheet.update(cx, |sheet, cx| sheet.close_select(cx)) {
+            return true;
+        }
+        if self.adding == Adding::None {
+            return false;
+        }
+        self.adding = Adding::None;
+        self.editing = None;
+        cx.notify();
+        true
+    }
+
+    /// Whether a menu or the trigger form is open.
+    pub fn panel_open(&self) -> bool {
+        self.adding != Adding::None || self.open.is_some() || self.models.open || self.pays.open
+    }
+
+    /// Opens the Add menu, as its button does.
+    pub fn open_add_menu(&mut self, cx: &mut Context<Self>) {
+        self.adding = Adding::Menu;
+        self.open = None;
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if !self.busy(cx) {
+            cx.emit(NewBotEvent::Close);
+        }
+    }
+
+    /// Create was pressed and the bot is being made: the dialog stays until Gateway answers.
+    pub fn busy(&self, cx: &App) -> bool {
+        self.sent && *self.bots.read(cx).creating() == WriteState::Sending
+    }
+
+    /// What the form would send.
+    pub fn draft(&self, cx: &App) -> NewBot {
+        let (effort, fast) = self.picked_effort(cx);
+        NewBot {
+            name: self.name.read(cx).value().to_string(),
+            job: self.job.read(cx).value().to_string(),
+            owner_kind: if self.company {
+                BotOwnerKind::Company
+            } else {
+                BotOwnerKind::Person
+            },
+            agent: model::agent_key(self.picked.agent).unwrap_or(AGENTS[0].0).into(),
+            model: self.model.clone(),
+            effort,
+            fast,
+            projects: self.projects.clone(),
+            pays: self.draft_pays(cx),
+            avatar: Some(self.look.key().into()),
+            audience: Some(if self.private {
+                BotAudience::Private
+            } else {
+                BotAudience::Projects
+            }),
+            triggers: {
+                let every = self.repo_offer().every;
+                self.triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.requests(&every).ok())
+                    .flatten()
+                    .collect()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Create bot: a name the person sees already is refused here; the model checks the rest and sends. A field to
+    /// fix shows under it.
+    pub fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy(cx) {
+            return;
+        }
+        let draft = self.draft(cx);
+        let taken = {
+            let bots = self.bots.read(cx);
+            name_taken(&draft.name, bots.sidebar().bots.iter().map(|bot| bot.name.as_str()))
+        };
+        if taken {
+            self.error = Some(NAME_TAKEN);
+            cx.notify();
+            return;
+        }
+        match self.bots.update(cx, |bots, cx| bots.create(&draft, cx)) {
+            Ok(()) => {
+                self.error = None;
+                self.sent = true;
+            }
+            Err(error) => self.error = Some(error.line()),
+        }
+        cx.notify();
+    }
+
+    /// The GitHub trigger's repositories: those of the projects picked in Works in, else of every project.
+    fn repo_offer(&self) -> RepoOffer {
+        RepoOffer::new(&self.setup.projects, &self.projects, true)
+    }
+
+    /// Pick project `id` in Works in, or take it back; the trigger form's repositories follow.
+    fn toggle_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(at) = self.projects.iter().position(|picked| picked == id) {
+            self.projects.remove(at);
+        } else {
+            self.projects.push(id.to_string());
+        }
+        let offer = self.repo_offer();
+        self.sheet.update(cx, |sheet, cx| sheet.set_offer(offer, cx));
+    }
+
+    fn render_looks(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        h_flex().gap(px(6.)).children(Look::ALL.into_iter().map(|look| {
+            let picked = look == self.look;
+            div()
+                .id(SharedString::from(format!("new-bot-look-{}", look.key())))
+                .size(px(crate::tokens::ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(crate::tokens::ROW_RADIUS))
+                .cursor_pointer()
+                .border_color(if picked { palette.strong } else { palette.border })
+                .when(picked, |tile| tile.border_2())
+                .when(!picked, |tile| tile.border_1().hover(|style| style.bg(palette.hover)))
+                .child(facet(
+                    SharedString::from(format!("new-bot-look-mark-{}", look.key())),
+                    look,
+                    24.,
+                    palette.foreground,
+                    false,
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.look = look;
+                    cx.notify();
+                }))
+        }))
+    }
+
+    fn render_works_in(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let choices = self
+            .setup
+            .projects
+            .iter()
+            .map(|project| {
+                let id = project.id.clone();
+                Choice {
+                    label: project.name.clone().into(),
+                    hint: None,
+                    picked: self.projects.contains(&project.id),
+                    pick: Box::new(move |this: &mut Self, cx| this.toggle_project(&id, cx)),
+                }
+            })
+            .collect();
+        let label = works_in_label(&self.projects, &self.setup.projects);
+        ui::field(
+            "Works in",
+            self.render_select(Select::WorksIn, label, choices, true, palette, cx),
+            palette,
+        )
+    }
+
+    fn render_owner(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let org = self.setup.org_name.clone();
+        let you =
+            ui::tab("new-bot-owner-you", "You", !self.company, palette).on_click(cx.listener(|this, _, _, cx| {
+                this.company = false;
+                cx.notify();
+            }));
+        let company = ui::tab("new-bot-owner-org", org.clone(), self.company, palette);
+        let company = if self.setup.admin {
+            company.on_click(cx.listener(|this, _, _, cx| {
+                this.company = true;
+                cx.notify();
+            }))
+        } else {
+            company.opacity(nexus_desktop_ui::menu::UNAVAILABLE).cursor_default()
+        };
+        let name = self.name.read(cx).value().to_string();
+        let help = owner_help(
+            &org,
+            self.setup.admin,
+            self.company,
+            &name,
+            self.setup.first_name.as_deref(),
+        );
+        let audience = |label: &'static str, private: bool| Choice {
+            label: label.into(),
+            hint: None,
+            picked: self.private == private,
+            pick: Box::new(move |this: &mut Self, _| this.private = private),
+        };
+        let seen_by = if self.private { "Only me" } else { "Project members" };
+        h_flex()
+            .items_start()
+            .gap(px(14.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap(px(4.))
+                    .child(ui::label("Owner", palette))
+                    .child(h_flex().child(ui::tabs(palette).child(you).child(company)))
+                    .child(ui::footnote(help, palette)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap(px(4.))
+                    .child(ui::label("Who can see it", palette))
+                    .child(self.render_select(
+                        Select::Audience,
+                        seen_by,
+                        vec![audience("Project members", false), audience("Only me", true)],
+                        false,
+                        palette,
+                        cx,
+                    )),
+            )
+    }
+
+    fn render_form(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let error_under = |field: &'static str| {
+            self.error
+                .filter(|line| field_of(line) == field)
+                .map(|line| ui::error_line(line, palette))
+        };
+        v_flex()
+            .gap(px(16.))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(14.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap(px(4.))
+                            .child(ui::label("Name", palette))
+                            .child(field_frame(ui::input_box(&self.name, palette), palette))
+                            .children(error_under("name")),
+                    )
+                    .child(ui::field("Look", self.render_looks(palette, cx), palette)),
+            )
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .child(ui::label("Job", palette))
+                    .child(
+                        div()
+                            .p(px(8.))
+                            .rounded(px(crate::tokens::ROW_RADIUS))
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.hover)
+                            .text_size(px(13.))
+                            .child(Textarea::new(&self.job).appearance(false)),
+                    )
+                    .child(ui::footnote(
+                        "Write it like a note to a new teammate. The bot reads this before every run.",
+                        palette,
+                    ))
+                    .children(error_under("job")),
+            )
+            .child(self.render_triggers(palette, cx))
+            .when(!self.setup.projects.is_empty(), |form| {
+                form.child(self.render_works_in(palette, cx))
+            })
+            .child(self.render_owner(palette, cx))
+            .children(error_under("owner"))
+    }
+}
+
+/// Which field a form error sits under.
+fn field_of(line: &str) -> &'static str {
+    use nexus_desktop_models::bots_rows::NewBotError;
+    match line {
+        line if line == NewBotError::NoName.line() || line == NAME_TAKEN => "name",
+        line if line == NewBotError::NoJob.line() => "job",
+        line if line == NewBotError::NoAgent.line() => "agent",
+        _ => "owner",
+    }
+}
+
+impl Render for NewBotForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(cx);
+        let creating = self.bots.read(cx).creating().clone();
+        let busy = self.sent && creating == WriteState::Sending;
+        // A failure from Gateway (a taken name, an outage) sits over the footer.
+        let failed = match &creating {
+            WriteState::Failed(line) if self.error.is_none() && field_of(line) == "owner" => Some(line.clone()),
+            _ => None,
+        };
+        let head = h_flex()
+            .items_start()
+            .px(px(18.))
+            .pt(px(16.))
+            .pb(px(12.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.strong)
+                            .child("New bot"),
+                    )
+                    .child(ui::footnote(
+                        "A bot has one job and runs it on its own. It keeps one chat with you and remembers what it learns.",
+                        palette,
+                    )),
+            )
+            .child(
+                div()
+                    .id("new-bot-close")
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover))
+                    .child(ui::icon(Lucide::X, palette.icon))
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            );
+        let create = if busy {
+            ui::disabled_button("new-bot-create", "Creating…", palette)
+        } else {
+            ui::primary_button("new-bot-create", "Create bot", palette)
+                .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+        };
+        let foot = h_flex()
+            .gap(px(8.))
+            .px(px(18.))
+            .py(px(12.))
+            .border_t_1()
+            .border_color(palette.border)
+            .child(self.render_model_chip(palette, window, cx))
+            .children(self.render_pays(palette, cx))
+            .child(div().flex_1().min_w(px(0.)))
+            .child(
+                ui::button("new-bot-cancel", "Cancel", palette).on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+            .child(create);
+        let dialog = v_flex()
+            .id("new-bot-dialog")
+            .debug_selector(|| "new-bot-dialog".into())
+            .occlude()
+            .relative()
+            .w(px(WIDTH))
+            .max_h_full()
+            .rounded(px(14.))
+            .floating_ground(14., palette.pop, false, &palette)
+            .shadow(palette.pop_shadow(palette.border))
+            .text_color(palette.foreground)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(head)
+            .child(
+                div()
+                    .id("new-bot-body")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(18.))
+                    .pt(px(4.))
+                    .pb(px(16.))
+                    .child(self.render_form(palette, cx)),
+            )
+            .when_some(failed, |dialog, line| {
+                dialog.child(div().px(px(18.)).pb(px(8.)).child(ui::error_line(line, palette)))
+            })
+            .child(foot);
+        // The column holds the height the dialog may take (a definite height, so the dialog's `max_h_full` resolves and
+        // its body scrolls), and centers a shorter dialog in it; the overlay centers the column in the window.
+        let column = v_flex().h(relative(0.9)).items_center().justify_center().child(dialog);
+        div()
+            .id("new-bot-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(palette.scrim)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close(cx)))
+            .child(column)
+    }
+}

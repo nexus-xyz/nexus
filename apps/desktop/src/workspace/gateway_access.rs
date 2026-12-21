@@ -6,7 +6,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 
 pub(crate) use crate::gateway::account::AccountGateway;
 use crate::{
-    backend::{AccountCredential, Backend},
+    backend::{AccountCredential, Backend, ExecutionAuthority},
     gateway::Event,
 };
 
@@ -44,13 +44,14 @@ impl GatewayAccess {
         self.backend.marker()
     }
 
+    /// The account handle of an accepted account read, while that sign-in is still the app's ([`account_for_read`]).
+    pub(super) fn account_for(&self, authority: &ExecutionAuthority) -> Option<AccountGateway> {
+        account_for_read(&self.backend, authority)
+    }
+
     pub(super) fn signed_out_guard(&self) -> impl Fn() -> bool + Send + Sync + use<> {
         let backend = self.backend.clone();
         move || backend.marker().is_none()
-    }
-
-    pub(super) fn revoked(&self) -> Option<Arc<crate::revoked::Latch>> {
-        self.backend.revoked()
     }
 
     pub(super) fn saved_sign_in(&self) -> Option<bool> {
@@ -86,6 +87,13 @@ impl GatewayAccess {
     pub(super) fn runner_sign_in(&self) -> crate::backend::SessionClient {
         self.backend.session_client()
     }
+}
+
+/// Match a window's accepted account read to the app's Gateway.
+pub(crate) fn account_for_read(backend: &Arc<dyn Backend>, authority: &ExecutionAuthority) -> Option<AccountGateway> {
+    let read = AccountGateway::for_credential(backend.clone(), AccountCredential::SignedIn(authority.clone()))?;
+    let current = AccountGateway::for_credential(backend.clone(), backend.account_credential()?)?;
+    (read.same_sign_in(&current) && read.current()).then_some(read)
 }
 
 /// The account's calls that reach app code: Code sessions' routes, the services that follow the sign-in, and window

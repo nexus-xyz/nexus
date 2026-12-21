@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -23,6 +22,7 @@ use crate::palette::Palette;
 const MEDIA_WIDTH: f32 = 560.;
 const MEDIA_HEIGHT: f32 = 360.;
 
+#[cfg(test)]
 pub(super) use nexus_desktop_code_view::sent_images::SentImages;
 
 impl Workspace {
@@ -206,7 +206,7 @@ fn user_images(
                 .bg(palette.bubble)
                 .cursor_pointer()
                 .hover(|style| style.border_color(palette.faint))
-                .tooltip(|window, cx| Tooltip::new("Open full size").build(window, cx))
+                .aria_label("Open full size")
                 .child(
                     img(ImageSource::Image(image.image.clone()))
                         .size_full()

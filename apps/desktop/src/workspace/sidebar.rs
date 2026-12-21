@@ -1,9 +1,9 @@
 //! The sidebar, as the Nexus app draws it (Nexus UI's `shell.tsx` with the desktop's `DesktopSidebar`, v5 tokens in
-//! `ui/src/app/app/v5/shell.css`): the organization, the places (the Assistant first with an agent API, then New
-//! session, Search, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the person at the foot.
-//! It is a card on the window's ground, 8 px in from the window's edges (Frost, `frost.rs`), with no border, and slides
-//! shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while the groups are
-//! scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
+//! `ui/src/app/app/v5/shell.css`): the organization, the places (the Assistant first with an agent API and no Bots
+//! group, then New session, Search, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the
+//! person at the foot. It is a card on the window's ground, 8 px in from the window's edges (Frost, `frost.rs`), with
+//! no border, and slides shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while
+//! the groups are scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
 
 use crate::workspace::MenuTrigger;
 use crate::workspace::glass::FloatingGround;
@@ -22,6 +22,7 @@ use crate::code;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 #[cfg(test)]
 #[path = "cloud_child_tree_tests.rs"]
@@ -39,6 +40,15 @@ mod view_tests;
 #[cfg(test)]
 #[path = "project_row_count_tests.rs"]
 mod project_row_count_tests;
+
+// The new design's rail and its lists (Settings › Appearance › New design).
+#[path = "sidebar_rail.rs"]
+mod rail;
+#[cfg(test)]
+#[path = "sidebar_rail_tests.rs"]
+mod rail_tests;
+#[path = "sidebar_rail_work.rs"]
+pub(super) mod rail_work;
 
 /// A row in Recent: a chat, or a session in the empty workspace (`CodeProject::empty_workspace`), which is a session
 /// with no project like a chat is.
@@ -110,11 +120,13 @@ impl SidebarFrame {
 /// A session's state as a shape (`composer::status_marks`); the box it is drawn in.
 pub(super) use nexus_desktop_composer::status_marks::status_mark;
 pub(super) use nexus_desktop_sidebar::rows::{
-    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_NAME_SHARE, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count,
-    group_head, group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note,
-    place_row, place_row_with, render_skeleton, row_mark, row_tip, session_name_tag, session_state_word, shortcut_hint,
-    small_button, state_slot, state_text, state_word, thread_row, thread_row_marked,
+    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count, group_head,
+    group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note, place_row,
+    place_row_with, render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint, small_button,
+    state_slot, state_word, thread_row, thread_row_marked,
 };
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::rows::{ROW_NAME_SHARE, row_tip, state_text};
 pub(super) use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 
 /// The new-chat shortcut as this platform writes it.
@@ -140,6 +152,7 @@ impl Workspace {
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenBot(id) => self.open_bot(id, cx),
+            SidebarEvent::NewBot => self.open_new_bot(window, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
             SidebarEvent::PreloadChat(id) => self.preload_chat(id, cx),
             SidebarEvent::LoadArchived => self.load_archived(cx),
@@ -160,6 +173,11 @@ impl Workspace {
                 self.save_groups();
                 cx.notify();
             }
+            SidebarEvent::ReorderMixed(order) => {
+                self.groups.groups.set_mixed_order(order.clone());
+                self.save_groups();
+                cx.notify();
+            }
             SidebarEvent::ClearProjectErrors => {
                 // Only a line that went redraws the window: a fold with no error stays the sidebar's own redraw.
                 if self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors()) {
@@ -171,6 +189,7 @@ impl Workspace {
                 cx.notify();
             }
             SidebarEvent::NewSection => self.new_section(None, window, cx),
+            SidebarEvent::OpenResources => self.open_resources(window, cx),
         }
     }
 
@@ -314,11 +333,105 @@ impl Workspace {
         if let View::Settings(section) = &self.view {
             return self.render_settings_nav(*section, palette, window, cx);
         }
+        if crate::paths::new_design() {
+            return rail::panel(self, sb, palette, window, cx);
+        }
         let chat_selected = (matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none())
             || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
         let selecting = self.selecting(sb);
+        // Each place by its id (`theme_layout::PLACES`), in Nexus's order; a theme may arrange them.
+        let mut places: Vec<(&'static str, AnyElement)> = Vec::new();
+        // The Assistant first, above New session, with the Nexus mark and its state (brand v5 A21). Only with an agent
+        // API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`). While the window shows bots, the Bots group
+        // takes its place; its shortcut and the palette still open it.
+        if self.assistant_available() && !self.bots_shown(cx) {
+            let row = self.assistant.row;
+            places.push((
+                "assistant",
+                place_row_with(
+                    "your-agent",
+                    assistant_mark(row.thinking, palette),
+                    tr("Nexus"),
+                    matches!(self.view, View::Page(crate::pages::PageId::Agent)),
+                    palette,
+                )
+                .child(assistant_state(row, self.assistant.paused, palette))
+                .on_click(sb.ask(SidebarEvent::OpenAssistant))
+                .into_any_element(),
+            ));
+        }
+        places.push((
+            "new-session",
+            place_row(
+                "new-session",
+                Lucide::SquarePen,
+                tr("New session"),
+                chat_selected,
+                palette,
+            )
+            .child(shortcut_hint(NEW_HINT, palette))
+            .on_click(sb.ask(SidebarEvent::NewSession))
+            .into_any_element(),
+        ));
+        // Search, third among the places; the same palette the head's icon opens.
+        places.push((
+            "search",
+            place_row(
+                "search",
+                Lucide::Search,
+                tr("Search"),
+                self.overlay.palette().is_some(),
+                palette,
+            )
+            .child(shortcut_hint(SEARCH_HINT, palette))
+            .on_click(sb.ask(SidebarEvent::OpenSearch))
+            .into_any_element(),
+        ));
+        if self.account_gateway().is_some() {
+            places.push((
+                "inbox",
+                place_row(
+                    "inbox",
+                    Lucide::Inbox,
+                    tr("Inbox"),
+                    matches!(self.view, View::Inbox),
+                    palette,
+                )
+                .when(self.inbox_state.unread > 0, |row| {
+                    row.child(count(self.inbox_state.unread, palette))
+                })
+                .on_click(sb.ask(SidebarEvent::OpenInbox))
+                .into_any_element(),
+            ));
+            places.push((
+                "artifacts",
+                place_row(
+                    "artifacts",
+                    Lucide::FileText,
+                    tr("Artifacts"),
+                    library_selected,
+                    palette,
+                )
+                .on_click(sb.ask(SidebarEvent::OpenLibrary))
+                .into_any_element(),
+            ));
+        }
+        // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
+        places.push((
+            "more",
+            sb.render_more_row(palette, self.working_here()).into_any_element(),
+        ));
+        let layout = super::theme_layout::worn();
+        let order = layout.as_ref().and_then(|layout| layout.places.as_deref());
+        let ids = nexus_desktop_ui::theme_layout::arrange(places.iter().map(|(id, _)| *id), order);
+        let mut arranged = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(at) = places.iter().position(|(place, _)| *place == id) {
+                arranged.push(places.swap_remove(at).1);
+            }
+        }
         v_flex()
             .w(px(self.sidebar_width()))
             .h_full()
@@ -327,74 +440,7 @@ impl Workspace {
                 v_flex()
                     .px(px(8.))
                     .gap(px(1.))
-                    // The Assistant first, above New session, with the Nexus mark and its state (brand v5 A21). Only
-                    // with an agent API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`).
-                    .when(self.assistant_available(), |places| {
-                        let row = self.assistant.row;
-                        places.child(
-                            place_row_with(
-                                "your-agent",
-                                assistant_mark(row.thinking, palette),
-                                tr("Nexus"),
-                                matches!(self.view, View::Page(crate::pages::PageId::Agent)),
-                                palette,
-                            )
-                            .child(assistant_state(row, self.assistant.paused, palette))
-                            .on_click(sb.ask(SidebarEvent::OpenAssistant)),
-                        )
-                    })
-                    .child(
-                        place_row(
-                            "new-session",
-                            Lucide::SquarePen,
-                            tr("New session"),
-                            chat_selected,
-                            palette,
-                        )
-                        // Online teammates take the hint's place, as the web's home row puts them in its `meta`.
-                        .map(|row| match self.render_online_stack(palette, cx) {
-                            Some(stack) => row.child(stack),
-                            None => row.child(shortcut_hint(NEW_HINT, palette)),
-                        })
-                        .on_click(sb.ask(SidebarEvent::NewSession)),
-                    )
-                    // Search, third among the places; the same palette the head's icon opens.
-                    .child(
-                        place_row(
-                            "search",
-                            Lucide::Search,
-                            tr("Search"),
-                            self.overlay.palette().is_some(),
-                            palette,
-                        )
-                        .child(shortcut_hint(SEARCH_HINT, palette))
-                        .on_click(sb.ask(SidebarEvent::OpenSearch)),
-                    )
-                    .children(self.account_gateway().is_some().then(|| {
-                        place_row(
-                            "inbox",
-                            Lucide::Inbox,
-                            tr("Inbox"),
-                            matches!(self.view, View::Inbox),
-                            palette,
-                        )
-                        .when(self.inbox_state.unread > 0, |row| {
-                            row.child(count(self.inbox_state.unread, palette))
-                        })
-                        .on_click(sb.ask(SidebarEvent::OpenInbox))
-                    }))
-                    .children(self.account_gateway().is_some().then(|| {
-                        place_row(
-                            "artifacts",
-                            Lucide::FileText,
-                            tr("Artifacts"),
-                            library_selected,
-                            palette,
-                        )
-                        .on_click(sb.ask(SidebarEvent::OpenLibrary))
-                    }))
-                    // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
-                    .child(sb.render_more_row(palette))
+                    .children(arranged)
                     // In select mode the places can't be picked: they step back (`sidebar_select.rs`).
                     .when(selecting, |places| places.opacity(0.4)),
             )
@@ -431,7 +477,15 @@ impl Workspace {
                                 View::Bot(page) => Some(page.read(cx).id().to_string()),
                                 _ => None,
                             };
-                            groups.extend(super::sidebar_bots::group(bots, open.as_deref(), sb, palette, cx));
+                            groups.extend(super::sidebar_bots::group(
+                                self,
+                                bots,
+                                open.as_deref(),
+                                sb,
+                                palette,
+                                window,
+                                cx,
+                            ));
                         }
                         // The sidebar's order: the sections, then one group per project. The chats in no project
                         // and the sessions in the empty workspace are in the default section (`session_sections.rs`).
@@ -447,10 +501,6 @@ impl Workspace {
                         );
                         if self.account_gateway().is_some() {
                             groups.extend(self.render_following(palette, cx).map(IntoElement::into_any_element));
-                            groups.extend(
-                                self.render_team_presence(palette, cx)
-                                    .map(IntoElement::into_any_element),
-                            );
                         }
                         groups
                     })),
@@ -462,12 +512,11 @@ impl Workspace {
                     .then(|| self.render_cloud_strip(palette, cx))
                     .flatten(),
             )
-            // In select mode the bar takes the footer's place: the status cards step out, as the places step back, so
-            // no card of another radius and fill stacks under the bar (`sidebar_select.rs`). Errors (the cloud strip)
-            // stay.
+            // In select mode the bar takes the footer's place: the Team section and the status cards step out, as the
+            // places step back, so nothing stacks under the bar (`sidebar_select.rs`). Errors (the cloud strip) stay.
             .children(
                 (!selecting && self.account_gateway().is_some())
-                    .then(|| self.render_sidebar_budget(palette, cx))
+                    .then(|| self.render_sidebar_team(palette, cx))
                     .flatten(),
             )
             .children(
@@ -613,7 +662,7 @@ impl Workspace {
             .filter(|project| project.empty_workspace)
             .flat_map(|project| project.sessions.iter())
             .filter(|session| {
-                let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                let open = self.session_open(session);
                 session.shown_aside(now, open).is_none()
             })
             .collect()
@@ -653,7 +702,7 @@ impl Workspace {
                         .sessions
                         .iter()
                         .filter(|session| {
-                            let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                            let open = self.session_open(session);
                             session.shown_aside(now_ms, open).is_none()
                         })
                         .collect();
@@ -668,24 +717,37 @@ impl Workspace {
             .filter(|(_, sessions)| sessions.is_empty())
             .map(|(project, _)| project.id.as_str())
             .collect();
-        let (filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        // A cloud session not read yet is in the section it has once read (`sidebar_machines.rs`).
+        let unread = if filtering {
+            Default::default()
+        } else {
+            self.unread_by_section()
+        };
+        let (mut filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        for filed in &mut filed {
+            if let Some(unread) = unread.get(&filed.section.id) {
+                filed.sessions = self.with_unread(std::mem::take(&mut filed.sessions), unread);
+            }
+        }
         if filtering {
             listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
         }
         // The chats in no project are in the default section too, where Recents listed them.
         let chat_rows = self.chat_sessions.rows(cx);
-        let chats: Vec<&crate::model::SessionSummary> = if self.account_gateway().is_none() {
-            Vec::new()
-        } else if filtering && !self.project_filter_open(sb) {
-            self.filter_kept(sb, &chat_rows).chats
-        } else if filtering {
-            Vec::new()
-        } else {
-            chat_rows
-                .iter()
-                .filter(|session| self.chat_project(&session.id).is_none())
-                .collect()
-        };
+        // The new design lists the chats in its Chat tab, not here (`sidebar_rail.rs`).
+        let chats: Vec<&crate::model::SessionSummary> =
+            if self.account_gateway().is_none() || crate::paths::new_design() {
+                Vec::new()
+            } else if filtering && !self.project_filter_open(sb) {
+                self.filter_kept(sb, &chat_rows).chats
+            } else if filtering {
+                Vec::new()
+            } else {
+                chat_rows
+                    .iter()
+                    .filter(|session| self.chat_project(&session.id).is_none())
+                    .collect()
+            };
         let nothing_found =
             listed.is_empty() && chats.is_empty() && filed.iter().all(|filed| filed.sessions.is_empty());
         // Until the first read lands, the sections wait with the projects under one skeleton (`sidebar_loading`), so
@@ -696,16 +758,24 @@ impl Workspace {
                 Vec::new(),
                 false,
                 false,
+                None,
                 now_ms,
                 palette,
                 window,
                 cx,
             ));
         }
-        let sections = self.render_sections(sb, filed, chats, filtering, now_ms, palette, window, cx);
-        let group = self.render_project_groups(sb, listed, filtering, nothing_found, now_ms, palette, window, cx);
+        // The new design lists the sections and projects as one, in the order the person gave (`project_groups::mixed`).
+        let mixed = (crate::paths::new_design() && !filtering).then(|| self.mixed_keys(listed.clone(), cx));
+        let mut sections =
+            self.render_sections(sb, filed, chats, filtering, mixed.clone(), now_ms, palette, window, cx);
+        let mixed = mixed.map(|keys| (keys, &mut sections));
+        let group =
+            self.render_project_groups(sb, listed, filtering, nothing_found, mixed, now_ms, palette, window, cx);
         // The sections sit over the projects (board S1).
-        v_flex().children(sections).child(group)
+        v_flex()
+            .children(sections.into_iter().map(|(_, section)| section))
+            .child(group)
     }
 
     /// The sidebar's lists wait for their first read: this computer's projects and sessions (`refresh_code_overview`),
@@ -716,7 +786,9 @@ impl Workspace {
         (self.code_scope.is_some() && !self.code_list.loaded) || self.org_scope.projects_mode.read(cx).loading()
     }
 
-    /// The projects' group under the sections: its head, then each project with the sessions `listed` left it.
+    /// The projects' group under the sections: its head, then each project with the sessions `listed` left it. With
+    /// `mixed`, the new design's one list (`mixed_keys`) and its drawn sections by key: the sections it lists among the
+    /// projects in that order leave the vector, and the ones left go over the group.
     #[allow(clippy::too_many_arguments)]
     fn render_project_groups(
         &self,
@@ -724,27 +796,32 @@ impl Workspace {
         listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)>,
         filtering: bool,
         nothing_found: bool,
+        mixed: Option<OneList<'_>>,
         now_ms: i64,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let chat_rows = self.chat_sessions.rows(cx);
-        let group = v_flex().child(
-            h_flex()
-                .group("projects-head")
-                .h(px(28.))
-                .mt(px(16.))
-                .pl(px(8.))
-                .pr(px(2.))
-                .text_xs()
-                .text_color(palette.faint)
-                .gap(px(4.))
-                .child(self.render_project_filter_input(sb, palette, cx))
-                // Local mode's ⋯ (Import), left of the + so the + keeps its place (`sidebar_groups.rs`).
-                .children(self.render_local_projects_more(palette, cx))
-                .child(self.render_add_project(palette, cx)),
-        );
+        // The new design has no Projects head: the Work list's "+" adds projects, and the sections and projects are one
+        // list (`sidebar_rail_work.rs`).
+        let group = v_flex().when(!crate::paths::new_design(), |group| {
+            group.child(
+                h_flex()
+                    .group("projects-head")
+                    .h(px(28.))
+                    .mt(px(16.))
+                    .pl(px(8.))
+                    .pr(px(2.))
+                    .text_xs()
+                    .text_color(palette.faint)
+                    .gap(px(4.))
+                    .child(self.render_project_filter_input(sb, palette, cx))
+                    // Local mode's ⋯ (Import), left of the + so the + keeps its place (`sidebar_groups.rs`).
+                    .children(self.render_local_projects_more(palette, cx))
+                    .child(self.render_add_project(palette, cx)),
+            )
+        });
         // Gateway mode: the saved list while the Gateway can't be reached says so, and skeleton rows wait for the first.
         let group = group.children(super::gateway_rows::offline_line(
             self.org_scope.projects_mode.read(cx),
@@ -767,7 +844,7 @@ impl Workspace {
         let cloud: Vec<AnyElement> = if self.filtering(sb) {
             Vec::new()
         } else {
-            self.render_cloud_projects(sb, palette, cx)
+            self.render_cloud_projects(sb, palette, window, cx)
         };
         // The empty workspace is no project: its sessions are in the default section.
         let no_projects = self.projects.iter().all(|project| project.empty_workspace);
@@ -801,53 +878,37 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
                 );
         }
-        // Gateway mode: each Gateway project is a group first, its folders and cloud sessions in it; the rest stays under
-        // "On this computer" (`gateway_groups.rs`). Local mode has no Gateway groups.
         let gateway_view = self.gateway_view(cx);
         let gateway_mode = gateway_view.is_some();
         let leads = gateway_view.as_ref().map(|gateway| gateway.leads()).unwrap_or_default();
-        let (gateway_entries, listed) = if let Some(gateway) = &gateway_view {
-            let (groups, rest) = gateway.groups(&leads, listed);
-            let entries: Vec<_> = groups
-                .into_iter()
-                .filter(|group| !filtering || !group.sessions.is_empty())
-                .map(super::project_list::Entry::Code)
-                .collect();
-            let entries = if filtering {
-                entries
-            } else {
-                super::project_list::arrange(entries, &gateway.project_order())
-            };
-            (entries, rest)
-        } else {
-            (Vec::new(), listed)
-        };
-        // One repository is one project, wherever its copies run (`repo_groups.rs`). The person's own projects join
-        // them in one list: pinned Code projects first, then each by when it was added (`project_list.rs`).
-        let plain: &[crate::project_groups::PlainProject] = if filtering { &[] } else { &self.groups.groups.projects };
-        let merged = super::project_list::merge(super::repo_groups::group(listed), plain);
-        // The order the person dragged them in; a search lists them as found, and moves none (`project_drag.rs`).
-        let merged = if filtering {
-            merged
-        } else {
-            super::project_list::arrange(merged, self.groups.groups.project_order())
-        };
+        let (gateway_entries, merged) = self.project_entries(gateway_view.as_ref(), &leads, listed, filtering);
         // Every build drags projects. A search turns dragging off: its partial list can't give a whole order.
-        // Gateway projects move among themselves, and this computer's among theirs.
+        // Gateway projects move among themselves, and this computer's among theirs. The new design's one list moves
+        // each anywhere among the sections and projects (`project_groups::mixed`).
         let draggable = !filtering;
-        let gateway_keys: Option<std::rc::Rc<[String]>> =
-            draggable.then(|| gateway_entries.iter().map(|entry| entry.key()).collect());
-        let keys: Option<std::rc::Rc<[String]>> = draggable.then(|| merged.iter().map(|entry| entry.key()).collect());
+        let one_list = mixed.as_ref().map(|(keys, _)| keys.clone());
+        let gateway_keys: Option<std::rc::Rc<[String]>> = draggable.then(|| {
+            one_list
+                .clone()
+                .unwrap_or_else(|| gateway_entries.iter().map(|entry| entry.key()).collect())
+        });
+        let keys: Option<std::rc::Rc<[String]>> = draggable.then(|| {
+            one_list
+                .clone()
+                .unwrap_or_else(|| merged.iter().map(|entry| entry.key()).collect())
+        });
         let local_head = (gateway_mode && !merged.is_empty()).then_some(gateway_entries.len());
         let entries = gateway_entries
             .into_iter()
             .map(|entry| (entry, gateway_keys.clone()))
             .chain(merged.into_iter().map(|entry| (entry, keys.clone())));
-        let projects = entries.map(|(entry, keys)| {
+        let mut draw = |entry: super::project_list::Entry<'_, &code::CodeSession>,
+                        keys: Option<std::rc::Rc<[String]>>| {
             let slot = keys.map(|listed| super::project_drag::ProjectSlot {
                 key: entry.key(),
                 pinned: entry.pinned(),
                 listed,
+                mixed: one_list.is_some(),
             });
             let repo = match entry {
                 super::project_list::Entry::Plain(project) => {
@@ -861,7 +922,7 @@ impl Workspace {
                 machine.is_none_or(|id| {
                     self.servers.iter().any(|server| {
                         server.id == id && matches!(server.status, nexus_remote::machine::Status::Connected { .. })
-                    }) || self.cloud_machines.iter().any(|machine| {
+                    }) || self.cloud_ui.sessions.machines().iter().any(|machine| {
                         machine.id == id && matches!(machine.status, nexus_remote::machine::Status::Connected { .. })
                     })
                 })
@@ -883,19 +944,44 @@ impl Workspace {
             let gateway = repo.gateway;
             // The order the person dragged them in; a search lists them as found. A Gateway group never moved here takes
             // its folder's order.
-            let active = if filtering {
-                repo.sessions
+            let order = if filtering {
+                Vec::new()
             } else if gateway {
-                let order = self
-                    .gateway_view(cx)
+                self.gateway_view(cx)
                     .map(|view| view.session_order(&repo))
-                    .unwrap_or_default();
-                super::session_order::arrange(repo.sessions, &order)
+                    .unwrap_or_default()
             } else {
-                super::session_order::arrange(repo.sessions, self.groups.groups.session_order(&project.id))
+                self.groups.groups.session_order(&project.id).to_vec()
+            };
+            // Cloud sessions on its repositories that are not read yet have their rows here too, in their places.
+            let unread = if filtering {
+                super::sidebar_machines::Unread::default()
+            } else {
+                let keys: Vec<String> = if gateway {
+                    // Every repository of the Gateway project.
+                    project
+                        .remotes
+                        .iter()
+                        .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
+                        .collect()
+                } else {
+                    super::repo_groups::repo_key(&project.remotes).into_iter().collect()
+                };
+                self.unread_in(&keys, !repo.sessions.is_empty(), cx)
+            };
+            let active = self.with_unread(repo.sessions, &unread.sessions);
+            let active = if filtering {
+                active
+            } else {
+                let order = self.order_by_row(&order, &active);
+                super::session_order::arrange(active, &order)
             };
             // Rows do not move under the pointer, and glide when they move (`sidebar_hold.rs`). The count stays live.
-            let live = active.len();
+            // A row on its way out no longer counts.
+            let live = active
+                .iter()
+                .filter(|session| !sb.row_exits.leaving(&session.id))
+                .count();
             let moment = cx.background_executor().now();
             let active = if filtering {
                 active
@@ -919,23 +1005,7 @@ impl Workspace {
                     .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone()), &chat_rows))
                     .collect()
             };
-            // Cloud sessions on this repository whose machine was not read yet: their rows file here too.
-            let waiting: Vec<&crate::machines::CloudView> = if filtering {
-                Vec::new()
-            } else if gateway {
-                // Every repository of the Gateway project.
-                project
-                    .remotes
-                    .iter()
-                    .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
-                    .flat_map(|key| self.unread_cloud_machines_in(Some(&key), cx))
-                    .collect()
-            } else {
-                super::repo_groups::repo_key(&project.remotes)
-                    .map(|key| self.unread_cloud_machines_in(Some(&key), cx))
-                    .unwrap_or_default()
-            };
-            let total = live + filed.len() + waiting.len();
+            let total = live + filed.len() + unread.waiting;
             let menu_open = self.overlay.project_menu().map(String::as_str) == Some(project.id.as_str());
             let reveal = sb.project_hover_motion.get(&project.id).copied().unwrap_or_default();
             let expansion = if filtering {
@@ -980,23 +1050,16 @@ impl Workspace {
                         .on_click(|_, _, cx| cx.stop_propagation())
                 } else {
                     let ready = ready.clone();
-                    button
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.groups.section_pending = None;
-                            this.open_new_in_gateway(&lead, ready.clone(), window, cx);
-                        }))
+                    button.tip_icon(tip).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.groups.section_pending = None;
+                        this.open_new_in_gateway(&lead, ready.clone(), window, cx);
+                    }))
                 }
             });
             let ready = if gateway { None } else { ready };
-            let action_width = if ready.is_some() || gateway_plus.is_some() {
-                46.
-            } else {
-                22.
-            };
+            let has_plus = ready.is_some() || gateway_plus.is_some();
+            let action_width = if has_plus { 46. } else { 22. };
             let actions = h_flex()
                 .w(px(action_width))
                 .h(px(ROW))
@@ -1014,9 +1077,7 @@ impl Workspace {
                             Lucide::Plus,
                             palette,
                         )
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        })
+                        .tip_icon(tip)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             // A project's "+" files nothing in a section, even with New session open from one's.
@@ -1120,7 +1181,11 @@ impl Workspace {
                     &sb.filter.scroll,
                 ))
                 // A Gateway project is a folder wherever its copies run: where a session runs is its own tag.
-                .child(if gateway {
+                .child(if crate::paths::new_design() {
+                    // The new design marks a project by its kind: a repository's, or a plain folder's.
+                    let repo = gateway || !project.remotes.is_empty();
+                    glyph(if repo { Lucide::FolderGit2 } else { Lucide::Folder }, palette.icon).into_any_element()
+                } else if gateway {
                     glyph(Lucide::Folder, palette.icon).into_any_element()
                 } else {
                     self.project_place_icon(&places, folded, palette)
@@ -1132,6 +1197,12 @@ impl Workspace {
                 ))
                 // The project's cloud status chip (`projects_mode.rs`); nothing while projects are off.
                 .children(projects_mode::status_slot(self.project_link(&project.id, cx), palette))
+                // The set-up dialog, minimized (`project_clone_here_chip.rs`).
+                .children(
+                    gateway
+                        .then(|| super::project_clone_here::CloneHere::chip(self, &project.id, palette, cx))
+                        .flatten(),
+                )
                 // A folder whose Gateway project was deleted says so here (`gateway_project_delete.rs`).
                 .when_some(
                     (!gateway)
@@ -1178,7 +1249,7 @@ impl Workspace {
                 })
                 .when(menu_open, |head| {
                     if gateway {
-                        head.child(self.render_gateway_menu(project, palette, cx))
+                        head.child(self.render_gateway_menu(project, &ids, palette, window, cx))
                     } else {
                         head.child(self.render_project_actions(
                             project,
@@ -1256,14 +1327,9 @@ impl Workspace {
                         })
                         .collect();
                     let rows = super::session_tree::nest(rows, palette);
-                    let waiting: Vec<AnyElement> = if expansion.visible() && gateway {
-                        // A Gateway group's cloud sessions load on their own: skeleton rows, or one line with Retry.
-                        self.render_waiting_gateway(&project.id, waiting, palette, cx)
-                    } else if expansion.visible() {
-                        waiting
-                            .into_iter()
-                            .map(|machine| self.cloud_row(machine, 24., palette, cx).into_any_element())
-                            .collect()
+                    let waiting: Vec<AnyElement> = if expansion.visible() {
+                        // The cloud sessions it has no name for load on their own: a grey row, or a line with Retry.
+                        self.render_unnamed(&project.id, &unread, palette, cx)
                     } else {
                         Vec::new()
                     };
@@ -1298,10 +1364,21 @@ impl Workspace {
                 std::time::Instant::now(),
                 cx.reduce_motion(),
             ) - sb.hold.shortfall(&project.id, moment);
-            let height = if empty {
-                ROW
+            let empty_hint = empty.then(|| super::session_hints::empty_project_hint(has_plus));
+            let height = if let Some(hint) = &empty_hint {
+                // The sidebar's real width and the hint shaped in the window's font, so a wide sidebar leaves no gap
+                // and a narrow one leaves room for every line.
+                let shaped = super::code_title::title_fit::text_width(
+                    window,
+                    hint,
+                    super::session_hints::HINT_SIZE,
+                    None,
+                    FontWeight::NORMAL,
+                );
+                let room = super::session_hints::empty_project_hint_room(self.sidebar_width());
+                super::session_hints::empty_project_hint_height(shaped, room, ROW)
             } else {
-                (filed.len() + waiting.len() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
+                (filed.len() + unread.unnamed_rows() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
             };
             // Under its sessions, the project's foot takes a session dropped there, as its head does.
             let foot = v_flex()
@@ -1309,13 +1386,7 @@ impl Workspace {
                 .children(show_more)
                 .children(waiting)
                 .children(chats)
-                .when(empty, |column| {
-                    column.child(
-                        div()
-                            .pl(px(SESSION_INDENT - 8.))
-                            .child(note(tr("No sessions yet. + starts one here."), palette.faint)),
-                    )
-                });
+                .children(empty_hint.map(|hint| div().pl(px(SESSION_INDENT - 8.)).child(note(hint, palette.faint))));
             let foot = self.drop_zone(
                 sb,
                 foot.into_any_element(),
@@ -1366,12 +1437,32 @@ impl Workspace {
             let head = self.project_drag_source(head, &slot, &project.name, palette, cx);
             let block = v_flex().child(head).children(error).child(sessions).into_any_element();
             self.project_drop_target(sb, block, slot, palette, cx)
-        });
-        let mut projects: Vec<AnyElement> = projects.collect();
-        // Gateway mode: this computer's projects that match no Gateway project come after a head of their own.
-        if let Some(at) = local_head {
-            projects.insert(at, self.render_local_head(palette, cx));
-        }
+        };
+        let projects: Vec<(String, AnyElement)> =
+            entries.map(|(entry, keys)| (entry.key(), draw(entry, keys))).collect();
+        // Gateway mode: this computer's projects that match no Gateway project come after a head of their own: in the
+        // new design's one list, over the first of them.
+        let local_first = local_head.and_then(|at| projects.get(at)).map(|(key, _)| key.clone());
+        let projects: Vec<AnyElement> = if let Some((order, sections)) = mixed {
+            let rank: std::collections::HashMap<&str, usize> =
+                order.iter().enumerate().map(|(at, key)| (key.as_str(), at)).collect();
+            let mut all: Vec<(String, AnyElement)> = std::mem::take(sections).into_iter().chain(projects).collect();
+            all.sort_by_key(|(key, _)| rank.get(key.as_str()).copied().unwrap_or(usize::MAX));
+            let mut list = Vec::with_capacity(all.len() + 1);
+            for (key, element) in all {
+                if local_first.as_ref() == Some(&key) {
+                    list.push(self.render_local_head(palette, cx));
+                }
+                list.push(element);
+            }
+            list
+        } else {
+            let mut projects: Vec<AnyElement> = projects.into_iter().map(|(_, element)| element).collect();
+            if let Some(at) = local_head {
+                projects.insert(at, self.render_local_head(palette, cx));
+            }
+            projects
+        };
         // Local mode: the import offer at the foot, under every row (`sidebar_groups.rs`).
         let offer = if filtering {
             None
@@ -1379,6 +1470,67 @@ impl Workspace {
             self.render_local_offer_foot(palette, cx)
         };
         group.children(projects).children(cloud).children(offer)
+    }
+
+    /// The project list's entries, each part in the order the person dragged it in: in Gateway mode the Gateway projects
+    /// first, then the rest ("On this computer"); in Local mode the rest only. A search lists them as found.
+    fn project_entries<'b>(
+        &'b self,
+        gateway_view: Option<&super::gateway_groups::GatewayGroups<'_>>,
+        leads: &'b [code::CodeProject],
+        listed: Vec<(&'b code::CodeProject, Vec<&'b code::CodeSession>)>,
+        filtering: bool,
+    ) -> ProjectEntries<'b> {
+        // Gateway mode: each Gateway project is a group first, its folders and cloud sessions in it; the rest stays under
+        // "On this computer" (`gateway_groups.rs`). Local mode has no Gateway groups.
+        let (gateway_entries, listed) = if let Some(gateway) = gateway_view {
+            let (groups, rest) = gateway.groups(leads, listed);
+            let entries: Vec<_> = groups
+                .into_iter()
+                .filter(|group| !filtering || !group.sessions.is_empty())
+                .map(super::project_list::Entry::Code)
+                .collect();
+            let entries = if filtering {
+                entries
+            } else {
+                super::project_list::arrange(entries, &gateway.project_order())
+            };
+            (entries, rest)
+        } else {
+            (Vec::new(), listed)
+        };
+        // One repository is one project, wherever its copies run (`repo_groups.rs`). The person's own projects join
+        // them in one list: pinned Code projects first, then each by when it was added (`project_list.rs`).
+        let plain: &[crate::project_groups::PlainProject] = if filtering { &[] } else { &self.groups.groups.projects };
+        let merged = super::project_list::merge(super::repo_groups::group(listed), plain);
+        // The order the person dragged them in; a search lists them as found, and moves none (`project_drag.rs`).
+        let merged = if filtering {
+            merged
+        } else {
+            super::project_list::arrange(merged, self.groups.groups.project_order())
+        };
+        (gateway_entries, merged)
+    }
+
+    /// The new design's one list of sections and projects (`project_groups::mixed`): every section's key and every
+    /// project's, in the order the person dragged them in. `listed` is what `render_project_groups` gets.
+    fn mixed_keys(
+        &self,
+        listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)>,
+        cx: &App,
+    ) -> std::rc::Rc<[String]> {
+        let sections: Vec<String> = self
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .map(|section| crate::project_groups::section_key(&section.id))
+            .collect();
+        let gateway_view = self.gateway_view(cx);
+        let leads = gateway_view.as_ref().map(|gateway| gateway.leads()).unwrap_or_default();
+        let (gateway_entries, merged) = self.project_entries(gateway_view.as_ref(), &leads, listed, false);
+        let projects: Vec<String> = gateway_entries.iter().chain(&merged).map(|entry| entry.key()).collect();
+        crate::project_groups::mixed(self.groups.groups.mixed_order(), &sections, &projects).into()
     }
 
     pub(super) fn toggle_project_menu(&mut self, id: &str, ids: &[String], cx: &mut Context<Self>) {
@@ -1528,7 +1680,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let cancel = menu_row("project-delete-cancel", Lucide::X, tr("Cancel"), palette)
+        // Buttons, not menu rows: a row's icon and full-width hover read as a stray red block beside Cancel.
+        let cancel = crate::pages::ui::ghost_button("project-delete-cancel", tr("Cancel"), palette)
             .debug_selector(|| "project-delete-cancel".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
@@ -1536,9 +1689,8 @@ impl Workspace {
             }));
         let delete = {
             let (name, ids) = (name.to_string(), ids.to_vec());
-            menu_row("project-delete-confirm", Lucide::Trash, tr("Delete"), palette)
+            crate::pages::ui::danger_button("project-delete-confirm", tr("Delete"), palette)
                 .debug_selector(|| "project-delete-confirm".into())
-                .text_color(palette.destructive)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.delete_project(name.clone(), ids.clone(), cx);
@@ -1560,7 +1712,16 @@ impl Workspace {
                     .text_color(palette.muted)
                     .child(tr(super::project_delete::WHAT_HAPPENS)),
             )
-            .child(h_flex().gap(px(6.)).justify_end().child(cancel).child(delete))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .justify_end()
+                    .px(px(4.))
+                    .pt(px(4.))
+                    .pb(px(4.))
+                    .child(cancel)
+                    .child(delete),
+            )
     }
 
     /// Removes the project from each computer that has it, then says how that went.
@@ -1901,3 +2062,12 @@ pub(super) fn assistant_trailing(row: crate::pages::agent::RowState) -> Trailing
         Trailing::Hint
     }
 }
+
+/// What `Workspace::project_entries` lists: the Gateway projects, then the rest.
+type ProjectEntries<'b> = (
+    Vec<super::project_list::Entry<'b, &'b code::CodeSession>>,
+    Vec<super::project_list::Entry<'b, &'b code::CodeSession>>,
+);
+
+/// The new design's one list (`Workspace::mixed_keys`) and its sections drawn so far, by key.
+type OneList<'a> = (std::rc::Rc<[String]>, &'a mut Vec<(String, AnyElement)>);

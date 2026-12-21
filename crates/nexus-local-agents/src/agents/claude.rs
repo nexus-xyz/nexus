@@ -25,6 +25,12 @@ const CLAUDE_PLAN_METHODS: [&str; 2] = ["claude.ai", "oauth_token"];
 /// Set to `1`, a Claude plan run reports no usage to its session, so Claude Code runs without telemetry.
 pub const CLAUDE_NO_USAGE_ENV: &str = "NEXUS_CLAUDE_NO_USAGE";
 
+/// Claude Code's switch for 1-hour prompt cache entries (code.claude.com/docs/en/prompt-caching).
+const PROMPT_CACHE_1H_ENV: &str = "ENABLE_PROMPT_CACHING_1H";
+
+/// Claude Code disables Artifacts by default with `-p`. The `enableArtifact: true` setting cannot turn them back on.
+const ARTIFACT_ENV: &str = "CLAUDE_CODE_ARTIFACT";
+
 /// The name Claude Code reports for a plan. Its initialize answer may omit the sign-in method.
 pub fn claude_plan(account: &Value) -> Option<String> {
     if let Some(method) = account.get("authMethod")
@@ -39,6 +45,51 @@ pub fn claude_plan(account: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|plan| !plan.is_empty())
         .map(String::from)
+}
+
+/// Explicit sign-in evidence in a Claude Code account or auth status answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeAuth {
+    SignedOut,
+    ApiKey,
+}
+
+pub fn claude_auth(account: &Value) -> Option<ClaudeAuth> {
+    if account["loggedIn"] == false {
+        return Some(ClaudeAuth::SignedOut);
+    }
+    let may_be_signed_out = account["loggedIn"] != true;
+    match account.get("authMethod").and_then(Value::as_str) {
+        Some("api_key" | "console") => Some(ClaudeAuth::ApiKey),
+        Some("none") if may_be_signed_out => Some(ClaudeAuth::SignedOut),
+        None if may_be_signed_out && account.get("authMethod").is_none() && account["tokenSource"] == "none" => {
+            Some(ClaudeAuth::SignedOut)
+        }
+        Some(_) | None => None,
+    }
+}
+
+pub struct ClaudeLogin {
+    pub login: Login,
+    pub plan: Option<String>,
+    pub email: Option<String>,
+    pub auth: Option<ClaudeAuth>,
+}
+
+/// Read Claude Code's sign-in and the auth evidence behind its login classification.
+pub fn claude_login_with(bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<ClaudeLogin> {
+    let output = crate::status_output(Agent::Claude, bin, env, cwd)?;
+    let (login, plan, email) = crate::checked_login(Agent::Claude, output.as_ref());
+    let auth = output
+        .as_ref()
+        .and_then(|(_, stdout, _)| serde_json::from_str::<Value>(stdout).ok())
+        .and_then(|status| claude_auth(&status));
+    Some(ClaudeLogin {
+        login,
+        plan,
+        email,
+        auth,
+    })
 }
 
 /// Claude Code's `auth status --json` (its stdout): logged in, how, and the plan; nothing else is read.
@@ -122,6 +173,14 @@ impl LocalAgentT for Claude {
         }
         let mut env = options.env;
         let args = super::route_env(Agent::Claude, &credential).apply(&mut env);
+        if matches!(credential, Credential::AgentLogin { .. })
+            && env.get("CLAUDE_CODE_DISABLE_ARTIFACT").is_none_or(|value| value != "1")
+            && !env
+                .keys()
+                .any(|name| name == ARTIFACT_ENV || (cfg!(windows) && name.eq_ignore_ascii_case(ARTIFACT_ENV)))
+        {
+            env.insert(ARTIFACT_ENV.into(), "1".into());
+        }
         claude_model(&mut env, options.model);
         (after(args, options.args), env)
     }
@@ -142,6 +201,9 @@ impl LocalAgentT for Claude {
                         ("ANTHROPIC_BASE_URL", Cow::Borrowed("https://api.anthropic.com")),
                         ("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", Cow::Borrowed("1")),
                         ("DISABLE_TELEMETRY", Cow::Borrowed("1")),
+                        // Same as through Gateway: on an own key Claude Code writes 5-minute cache entries, so a
+                        // pause longer than that rewrites the whole conversation. FORCE_PROMPT_CACHING_5M still wins.
+                        (PROMPT_CACHE_1H_ENV, Cow::Borrowed("1")),
                     ],
                     remove,
                     args: Vec::new(),
@@ -173,6 +235,11 @@ impl LocalAgentT for Claude {
                         // this it reports fast mode as turned off by the organization and never sends
                         // `speed: "fast"` (claude 2.1.328).
                         ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", Cow::Borrowed("1")),
+                        // Claude Code writes 1-hour cache entries only on a Claude plan; through a gateway it writes
+                        // 5-minute ones. A session whose person pauses longer than 5 minutes, or whose cloud machine
+                        // sleeps, then writes its whole conversation again at the next message. The person can still
+                        // force 5 minutes with FORCE_PROMPT_CACHING_5M, which Claude Code ranks above this.
+                        (PROMPT_CACHE_1H_ENV, Cow::Borrowed("1")),
                     ],
                     remove,
                     args: Vec::new(),
@@ -402,5 +469,48 @@ fn claude_model(env: &mut HashMap<String, String>, model: Option<&str>) {
         && env.get("ANTHROPIC_MODEL").is_none_or(|m| m.is_empty())
     {
         env.insert("ANTHROPIC_MODEL".into(), model.into());
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::launch::Route;
+
+    fn own_key_env(env: HashMap<String, String>) -> HashMap<String, String> {
+        let credential = Credential::VendorKey {
+            vendor: nexus_providers::KeyVendor::Anthropic,
+            secret: nexus_providers::Secret::new("sk-ant-test".into()),
+        };
+        Claude
+            .launch_with_credential(
+                LaunchOptions {
+                    route: Route::Subscription,
+                    core_url: "",
+                    api_key: "",
+                    session_id: "",
+                    team: None,
+                    model: None,
+                    model_catalog: None,
+                    web_search: false,
+                    args: Vec::new(),
+                    env,
+                },
+                credential,
+            )
+            .1
+    }
+
+    #[test]
+    fn an_own_key_launch_keeps_the_prompt_cache_for_an_hour() {
+        let env = own_key_env(HashMap::new());
+        assert_eq!(env.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-test"));
+        assert_eq!(env.get(PROMPT_CACHE_1H_ENV).map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn an_own_key_launch_leaves_the_five_minute_opt_out_alone() {
+        let env = own_key_env(HashMap::from([("FORCE_PROMPT_CACHING_5M".into(), "1".into())]));
+        assert_eq!(env.get("FORCE_PROMPT_CACHING_5M").map(String::as_str), Some("1"));
     }
 }

@@ -7,9 +7,7 @@
 //! `NEXUS_CLI_BIN` naming a build of the real CLI, the last two tests
 //! check it, install it from a stand-in Gateway, and run a session on it against a local one.
 
-#![cfg(unix)]
-
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -766,7 +764,7 @@ async fn installs_at_once_take_turns() {
                 env.clone(),
                 gateway_serving((200, published(&binary, &target)), binary.clone()),
             );
-            tokio::spawn(async move { nexus_runtime::install_from("https://gw.example", env, fetch).await })
+            nexus_task::spawn(async move { nexus_runtime::install_from("https://gw.example", env, fetch).await })
         })
         .collect();
     for install in installs {

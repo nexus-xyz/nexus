@@ -144,6 +144,7 @@ fn claude_code_through_gateway() {
                 "x-nexus-session: ags_01 x\nx-nexus-team: web"
             ),
             ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1"),
+            ("ENABLE_PROMPT_CACHING_1H", "1"),
             ("CLAUDE_CODE_ENABLE_TELEMETRY", "0"),
             ("OPENAI_API_KEY", "sk-own"),
             ("NEXUS_API_KEY", "nx_stale"),
@@ -183,6 +184,7 @@ fn claude_code_on_its_plan() {
             ("NEXUS_CODEX_AUTH", "gateway"),
             ("NEXUS_ANTIGRAVITY_AUTH", "subscription"),
             ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-own"),
+            ("CLAUDE_CODE_ARTIFACT", "1"),
             ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
             ("OPENAI_API_KEY", "sk-own"),
             ("NEXUS_API_KEY", "nx_stale"),
@@ -358,6 +360,7 @@ fn least_input_on_each_route() {
                 ("ANTHROPIC_BASE_URL", "https://core.example/v1/anthropic"),
                 ("ANTHROPIC_CUSTOM_HEADERS", "x-nexus-session: s"),
                 ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1"),
+                ("ENABLE_PROMPT_CACHING_1H", "1"),
             ])
         )
     );
@@ -366,6 +369,7 @@ fn least_input_on_each_route() {
         (
             Vec::new(),
             vars(&[
+                ("CLAUDE_CODE_ARTIFACT", "1"),
                 ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
                 ("OTEL_LOGS_EXPORTER", "otlp"),
                 ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/json"),

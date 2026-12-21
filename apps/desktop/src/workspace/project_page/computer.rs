@@ -1,11 +1,10 @@
 //! The This computer tab (design `pag_8x0WthVvlrT8`, board S5): the person's own settings for the project here, admin
 //! or not. Its folder (the project's own copy) with which repositories are cloned in it, where its new sessions run,
 //! the setup each new session's worktree runs here (`computer_setup.rs`, boards TC2 and TC3), whether agents trust the
-//! folder and share memory from it, and how the sidebar shows it. The window reads and changes them
-//! (`project_settings_here.rs`); the page only draws them.
+//! folder and share memory from it. Pinning and hiding the project stay in the sidebar's menu. The window reads and
+//! changes them (`project_settings_here.rs`); the page only draws them.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -13,34 +12,45 @@ use gpui_kit::*;
 use super::super::glyph;
 use super::super::project_memory_menu::{CHOICES, radio};
 use super::super::project_settings_here::Here;
+use super::ProjectPage;
 use super::general::{card_row, icon_button, section, section_head};
-use super::view::{empty_box, list, primary_small, small_button};
-use super::{ProjectPage, Target};
+use super::view::{list, small_button};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 impl ProjectPage {
-    pub(super) fn render_computer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_computer(&mut self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(here) = self.here(cx) else {
             return div().into_any_element();
         };
         let gateway = self.gateway_id().is_some();
-        let mut column = v_flex().max_w(px(super::view::COLUMN));
-        column = column.child(self.render_folder(&here, palette, cx));
+        let now = std::time::Instant::now();
+        self.arrival.see(here.folder.is_some(), now);
+        // The set-up ended with no folder (Cancel, here or in the dialog): the choices come back (board M2).
+        self.choices_back.see(here.setting_up.is_none(), now);
+        // A folder linked just now: the parts that need it rise into place (board M1).
+        let (rising, seq) = (self.arrival.rising(now), self.arrival.seq);
+        let arrive = |element: Div, part: &'static str| -> AnyElement {
+            if rising {
+                crate::motion::arrive(element, ElementId::NamedInteger(part.into(), seq), 4.).into_any_element()
+            } else {
+                element.into_any_element()
+            }
+        };
+        let mut column = super::view::column();
+        column = column.child(arrive(self.render_folder(&here, palette, cx), "here-arrive-folder"));
         if here.locals.is_empty() && gateway {
-            // Nothing here yet: only the way to set it up, then how the sidebar shows it.
-            return column
-                .child(self.render_sidebar_part(&here, palette, cx))
-                .into_any_element();
+            // Nothing here yet: only the way to set it up.
+            return column.into_any_element();
         }
         if let Some(runs) = here.runs {
-            column = column.child(self.render_runs(runs, palette, cx));
+            column = column.child(arrive(self.render_runs(runs, palette, cx), "here-arrive-runs"));
         }
         if let (true, Some(local)) = (gateway, here.locals.first()) {
-            column = column.child(self.render_here_setup(local, palette, cx));
+            column = column.child(arrive(self.render_here_setup(local, palette, cx), "here-arrive-setup"));
         }
         column
-            .child(self.render_agents(&here, palette, cx))
-            .child(self.render_sidebar_part(&here, palette, cx))
+            .child(arrive(self.render_agents(&here, palette, cx), "here-arrive-agents"))
             .into_any_element()
     }
 
@@ -50,35 +60,14 @@ impl ProjectPage {
             let Some(id) = gateway else {
                 return div();
             };
-            let set_up = primary_small(
-                "project-here-set-up",
-                Some(Lucide::Download),
-                "Set up on this computer…",
-                true,
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let id = id.clone();
-                this.here_do(window, cx, move |workspace, row, _, window, cx| {
-                    Here::clone_from_page(workspace, row, &id, window, cx)
-                });
-            }));
-            return section(
-                section_head("Folder", None, None, palette),
-                None,
-                empty_box(
-                    "project-here-none",
-                    "Not on this computer yet",
-                    "Its repositories are cloned into one folder for this project. Other projects keep their own copies.",
-                    Some(set_up.into_any_element()),
-                    palette,
-                ),
-                palette,
-            );
+            if let Some(setting_up) = &here.setting_up {
+                return self.render_setting_up(setting_up, palette, cx);
+            }
+            return self.render_folder_choices(here, id, palette, cx);
         };
         let shown = crate::paths::shown(&folder);
         let reveal = icon_button("project-here-reveal", Lucide::ExternalLink, true, palette)
-            .tooltip(|window, cx| Tooltip::new("Show in files").build(window, cx))
+            .tip_icon("Show in files")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.here_do(window, cx, |workspace, row, gateway, _, cx| {
                     Here::reveal(workspace, row, gateway, cx)
@@ -273,7 +262,8 @@ impl ProjectPage {
     fn render_agents(&self, here: &Here, palette: Palette, cx: &mut Context<Self>) -> Div {
         let trust_locked = here.trusted.is_none() || here.trust_saving;
         let trusted = here.trusted.unwrap_or(false);
-        let switch = crate::pages::ui::switch("project-here-trust", trusted, trust_locked, palette);
+        let switch = crate::pages::ui::switch("project-here-trust", trusted, trust_locked, palette)
+            .debug_selector(|| "project-here-trust".into());
         let switch = if trust_locked {
             switch
         } else {
@@ -287,10 +277,40 @@ impl ProjectPage {
             "project-here-trust-row",
             Lucide::Shield,
             "Trust this folder",
-            Some("Agents use the project's own settings here without asking.".into()),
+            Some(
+                if here.trusted.is_none() && !here.trust_reading {
+                    "Could not check this folder's trust. Try again."
+                } else {
+                    "Agents use the project's own settings here without asking."
+                }
+                .into(),
+            ),
             palette,
         )
-        .child(switch);
+        .child(switch)
+        .when(here.trusted.is_none(), |row| {
+            row.child(
+                small_button(
+                    "project-here-trust-retry",
+                    None,
+                    if here.trust_reading {
+                        "Checking trust…"
+                    } else {
+                        "Retry trust check"
+                    },
+                    false,
+                    !here.trust_reading,
+                    palette,
+                )
+                .when(!here.trust_reading, |button| {
+                    button.on_click(cx.listener(|this, _, window, cx| {
+                        this.here_do(window, cx, |workspace, row, gateway, _, cx| {
+                            Here::read(workspace, row, gateway, cx)
+                        });
+                    }))
+                }),
+            )
+        });
         let memory_locked = here.memory.is_none() || here.memory_saving;
         let choices = CHOICES.map(|(sharing, key, label, detail)| {
             let on = here.memory == Some(sharing);
@@ -335,49 +355,6 @@ impl ProjectPage {
             section_head("Agents in this folder", None, None, palette),
             None,
             list(vec![trust.into_any_element(), memory.into_any_element()], palette),
-            palette,
-        )
-    }
-
-    fn render_sidebar_part(&self, here: &Here, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let pinned = here.pinned;
-        let pin = card_row("project-here-pin-row", Lucide::Pin, "Pin to the top", None, palette).child(
-            crate::pages::ui::switch("project-here-pin", pinned, false, palette).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.here_do(window, cx, move |workspace, row, gateway, _, cx| {
-                        Here::set_pinned(workspace, row, gateway, !pinned, cx)
-                    });
-                },
-            )),
-        );
-        let mut rows = vec![pin.into_any_element()];
-        if let (Some(hidden), Target::Gateway { id }) = (here.hidden, &self.target) {
-            let id = id.clone();
-            rows.push(
-                card_row(
-                    "project-here-hide-row",
-                    Lucide::EyeOff,
-                    "Hide on this computer",
-                    Some("It waits under Archived. Nothing changes for anyone else.".into()),
-                    palette,
-                )
-                .child(
-                    crate::pages::ui::switch("project-here-hide", hidden, false, palette).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            let id = id.clone();
-                            this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                                workspace.hide_gateway_project(&id, !hidden, cx)
-                            });
-                        },
-                    )),
-                )
-                .into_any_element(),
-            );
-        }
-        section(
-            section_head("Sidebar", None, None, palette),
-            None,
-            list(rows, palette),
             palette,
         )
     }

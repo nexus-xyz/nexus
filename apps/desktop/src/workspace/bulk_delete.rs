@@ -10,6 +10,7 @@
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::{self, BoxFuture};
+use nexus_task::SpawnBoxed;
 
 use super::row_exit;
 use super::runs::Runs;
@@ -26,18 +27,21 @@ const DELETED_PREFIX: &str = "The session is deleted. ";
 pub(super) struct Deleted {
     pub id: String,
     pub title: String,
-    /// A cloud session: its row never started to leave, so it has none to bring back.
-    pub cloud: bool,
+    /// A cloud session's machine, which has its rows (`cloud_ending.rs`).
+    pub machine: Option<String>,
     /// Ok(None): it all went. Ok(Some): it went, and this stayed. Err: it stayed, and why.
     pub answer: Result<Option<String>, String>,
 }
 
-/// The confirmation's lines under its title: what goes, then how many worktrees go with it (None: no worktree).
-pub(super) fn confirm_lines(count: usize, worktrees: usize) -> (String, Option<String>) {
-    let what = if count == 1 {
-        "The session and its history go away for everyone."
-    } else {
-        "The sessions and their history go away for everyone."
+/// The confirmation's lines under its title: what goes, with the cloud machines of `machines` sessions, then how many
+/// worktrees go with it (None: no worktree).
+pub(super) fn confirm_lines(count: usize, worktrees: usize, machines: usize) -> (String, Option<String>) {
+    let what = match (count, machines) {
+        (1, 0) => "The session and its history go away for everyone.".to_string(),
+        (1, _) => "The session, its history and its cloud machine go away for everyone.".to_string(),
+        (_, 0) => "The sessions and their history go away for everyone.".to_string(),
+        (_, 1) => "The sessions, their history and 1 cloud machine go away for everyone.".to_string(),
+        (_, n) => format!("The sessions, their history and {n} cloud machines go away for everyone."),
     };
     let worktrees = match worktrees {
         0 => None,
@@ -87,21 +91,12 @@ pub(super) fn batch_notice(done: &[Deleted]) -> (String, bool) {
     (text, !failed.is_empty())
 }
 
-/// The rows to bring back: the local sessions whose delete failed.
+/// The rows to bring back: the local sessions whose delete failed. A cloud one's come back with its machine.
 pub(super) fn brought_back(done: &[Deleted]) -> Vec<String> {
     done.iter()
-        .filter(|d| d.answer.is_err() && !d.cloud)
+        .filter(|d| d.answer.is_err() && d.machine.is_none())
         .map(|d| d.id.clone())
         .collect()
-}
-
-/// The runner's arguments for a confirmed delete: discard what the worktree holds, and do not ask.
-pub(super) fn confirmed_args(id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "threadId": id,
-        "discardUncommitted": true,
-        "offerDiscardUncommitted": false,
-    })
 }
 
 /// A delete on its way: what [`Deleted::answer`] will hold.
@@ -109,7 +104,7 @@ pub(super) type Answer = BoxFuture<'static, Result<Option<String>, String>>;
 
 /// The runner's answer to a confirmed delete (`wb_thread_delete`), as a [`Deleted::answer`].
 pub(super) fn runner_delete(runs: &Runs, id: &str) -> Answer {
-    runs.call("wb_thread_delete", confirmed_args(id))
+    runs.delete_session_answer(id, true)
         .map(|answer| match answer {
             Ok(Ok(value)) => Ok(value.as_str().map(str::to_owned)),
             Ok(Err(error)) => Err(error),
@@ -127,14 +122,17 @@ pub(super) async fn answered(mut done: Vec<Deleted>, answers: Vec<Answer>) -> Ve
 }
 
 /// Deletes the cloud machine `machine` with its session, forced past commits on no remote: the person confirmed.
-pub(super) fn cloud_delete(machine: String) -> Answer {
+/// It waits `wait` first, for the row to fold.
+pub(super) fn cloud_delete(machine: String, wait: std::time::Duration) -> Answer {
     let Some(cloud) = crate::cloud::get() else {
         return future::ready(Err(NOT_HERE.to_string())).boxed();
     };
     let (answer, answered) = oneshot::channel();
-    crate::code_run::runtime().spawn(async move {
+    crate::code_run::runtime().spawn_boxed(async move {
+        tokio::time::sleep(wait).await;
         let machines = crate::machines::get();
-        let _ = answer.send(crate::cloud::end_session(&machines, &cloud, &machine, true).await);
+        let _ = answer
+            .send(crate::cloud::end_session(&machines, &cloud, &machine, crate::cloud::words::End::Delete, true).await);
     });
     async move {
         match answered.await {

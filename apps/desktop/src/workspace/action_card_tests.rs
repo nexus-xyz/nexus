@@ -10,14 +10,13 @@ use crate::code::CodeProject;
 use crate::code::cloud_children::tests::session;
 use crate::workspace::View;
 use crate::workspace::card_input::Repeat;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 
 fn with_card(cx: &mut TestAppContext, exercise: impl FnOnce(Entity<Workspace>, &mut VisualTestContext)) -> Vec<Value> {
     with_runner(cx, false, |workspace, cx, _| exercise(workspace, cx))
 }
 
-fn with_runner(
+pub(in crate::workspace) fn with_runner(
     cx: &mut TestAppContext,
     hold: bool,
     exercise: impl FnOnce(Entity<Workspace>, &mut VisualTestContext, &dyn Fn() -> Vec<Value>),
@@ -54,7 +53,10 @@ fn with_runner(
         let runs = super::super::runs::Runs::deferred(
             "test-machine",
             Arc::new(move |command, args| {
-                if matches!(command, "wb_app_action_answer" | "wb_session_start_answer") {
+                if matches!(
+                    command,
+                    "wb_app_action_answer" | "wb_session_start_answer" | "wb_interrupt"
+                ) {
                     calls.lock().unwrap().push(args);
                 }
                 let (send, receive) = futures::channel::oneshot::channel();
@@ -68,7 +70,7 @@ fn with_runner(
         );
         workspace.code_state.run_fixtures.insert("other".into(), runs.clone());
         workspace.code_state.run_fixtures.insert("lead".into(), runs);
-        let mut view = CodeView::new("lead".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("lead".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace
@@ -110,7 +112,7 @@ fn with_runner(
     answers()
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(in crate::workspace) fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     dirty(cx);
     present(cx);
@@ -157,7 +159,7 @@ fn stale_key_cannot_decline_the_next_request(cx: &mut TestAppContext) {
 fn the_same_request_id_in_another_session_cannot_take_the_answer(cx: &mut TestAppContext) {
     let answers = with_card(cx, |workspace, cx| {
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.view = View::Code(CodeView::new("other".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("other".into(), window, cx));
         });
         cx.simulate_keystrokes("ctrl-enter");
     });
@@ -305,3 +307,6 @@ fn fresh_down(cx: &mut VisualTestContext) {
 
 #[path = "action_card_transition_tests.rs"]
 mod transitions;
+
+#[path = "start_card_view_tests.rs"]
+mod start_card_view;

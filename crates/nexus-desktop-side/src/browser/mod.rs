@@ -6,8 +6,9 @@
 //!
 //! A cloud session's browser shows the machine's ports that the Cloud panel's Preview forwards here, in the machine's
 //! own unsaved profile, without its agent, server checks or sign-in import, as in the Nexus app
-//! (`nexus_browser::place`). A server session's browser is the same, but it checks and opens the server's dev servers
-//! through an SSH forward ([`server_preview`]).
+//! (`nexus_browser::place`). With no page of the person's on screen, it shows the agent's own browser on the machine,
+//! read-only (`machine_view`). A server session's browser is the same, but it checks and opens the server's dev
+//! servers through an SSH forward ([`server_preview`]).
 //!
 //! The agent's browser tools reach a tab by its id: [`Browser::tabs`] and [`Browser::page`].
 
@@ -18,6 +19,7 @@ pub mod agent;
 pub use nexus_desktop_services::auto_preview;
 pub mod cookies;
 mod full;
+mod machine_view;
 pub mod popup;
 pub mod preview;
 mod retention;
@@ -29,12 +31,13 @@ pub use retention::RetainedBrowser;
 pub mod width;
 
 use crate::ui::glass::FloatingGround;
+use crate::ui::tooltip::{self, Tip as _};
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -117,6 +120,9 @@ pub struct Browser {
     /// A server session's forwards to its dev servers, and the one on its way for the tab on screen.
     server: Option<server_preview::ServerPreview>,
     forwarding: Option<Task<()>>,
+    /// A cloud session's agent's browser on the machine, and the task that follows it.
+    machine: machine_view::MachineView,
+    _machine: Option<Task<()>>,
     /// Its website profile: the sign-in's, or a cloud machine's own. Every tab's page, and their popups, keep their
     /// cookies there.
     profile: nexus_browser::profile::Profile,
@@ -245,9 +251,11 @@ impl Browser {
             session,
             server: place
                 .as_ref()
-                .and_then(Place::server)
+                .and_then(Place::machine)
                 .map(server_preview::ServerPreview::new),
             forwarding: None,
+            machine: machine_view::MachineView::default(),
+            _machine: None,
             place,
             profile,
             found: Vec::new(),
@@ -287,6 +295,7 @@ impl Browser {
             next_import: IMPORT_IDS,
             _subscriptions: subscriptions,
         };
+        browser._machine = browser.follow_machine(cx);
         if let Some(url) = url.as_deref().and_then(address::preview_url) {
             browser.open(&url, window, cx);
             // The dev server the agent started, not the person's choice: a server that answers may take its place.
@@ -463,9 +472,6 @@ impl Browser {
                 )
                 .child(
                     action("browser-request-always", "Always in this session")
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Every tab of this session's browser, until you take over").build(window, cx)
-                        })
                         .on_click(cx.listener(|this, _, _, cx| this.answer_request(agent::Answer::Always, cx))),
                 )
                 .child(
@@ -575,9 +581,6 @@ impl Browser {
                 )
                 .child(
                     action_button("browser-purchase-approve", "Approve", palette)
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Allow this purchase only. The next one asks again.").build(window, cx)
-                        })
                         .on_click(cx.listener(|this, _, _, cx| this.answer_purchase(true, cx))),
                 )
                 .child(
@@ -610,7 +613,6 @@ impl Browser {
                 )
                 .child(
                     action_button("browser-give-back", "Give back", palette)
-                        .tooltip(|window, cx| Tooltip::new("Let the agent use this browser again").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| this.give_back(cx))),
                 )
                 .child(
@@ -649,7 +651,7 @@ impl Browser {
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .active(|style| style.opacity(0.8))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tip_icon(tip)
                 .when(allowed, |button| button.bg(aura_color().opacity(0.16)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if allowed {
@@ -764,15 +766,11 @@ impl Browser {
             )
             .child(
                 action("browser-take-over")
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Use the page yourself; the agent keeps working on the rest").build(window, cx)
-                    })
                     .on_click(cx.listener(|this, _, _, cx| this.take_over_agent(cx)))
                     .child("Take over"),
             )
             .child(
                 action("browser-stop")
-                    .tooltip(|window, cx| Tooltip::new("Stop the agent").build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.take_over_agent(cx);
                         cx.emit(BrowserEvent::StopAgent);
@@ -929,7 +927,7 @@ impl Browser {
         let Some(server) = &self.server else {
             return;
         };
-        let job = crate::code_run::runtime().spawn((server.opener)(port));
+        let job = crate::code_run::runtime().spawn_boxed((server.opener)(port));
         self.forwarding = Some(cx.spawn_in(window, async move |this, cx| {
             let opened = job.await.unwrap_or_else(|error| Err(error.to_string()));
             let updated = this.update_in(cx, |this, window, cx| {
@@ -1121,9 +1119,9 @@ impl Browser {
     }
 
     /// The local addresses the session printed, newest first. New ones are checked at once.
-    /// A cloud machine's addresses are the machine's own, not this computer's: they are not checked or opened here.
+    /// A cloud machine's or a server's addresses are checked through a forward to it.
     pub fn set_found(&mut self, found: Vec<String>, cx: &mut Context<Self>) {
-        if !self.place.as_ref().is_some_and(Place::checks_servers) {
+        if self.place.is_none() {
             return;
         }
         let found: Vec<String> = found
@@ -1165,8 +1163,8 @@ impl Browser {
         let jobs: Vec<_> = addresses
             .into_iter()
             .map(|address| match &opener {
-                Some(opener) => runtime.spawn(server_preview::probe(opener.clone(), address)),
-                None => runtime.spawn(async move { (nexus_browser::preview::probe(address).await, None) }),
+                Some(opener) => runtime.spawn_boxed(server_preview::probe(opener.clone(), address)),
+                None => runtime.spawn_boxed(async move { (nexus_browser::preview::probe(address).await, None) }),
             })
             .collect();
         cx.spawn(async move |this, cx| {
@@ -1437,7 +1435,7 @@ impl Browser {
                         .when(!chosen, |chip| {
                             chip.text_color(palette.muted).hover(|style| style.bg(palette.hover))
                         })
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tip_status(tip)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.chose(cx);
                             this.open_found(&address, window, cx);
@@ -1485,13 +1483,6 @@ impl Browser {
             .children(self.tabs.tabs.iter().enumerate().map(|(index, tab)| {
                 let selected = index == self.tabs.current;
                 let label = tab.label();
-                let tip = tab.title.clone().filter(|_| !tab.url.is_empty()).unwrap_or_else(|| {
-                    if tab.url.is_empty() {
-                        "New tab".into()
-                    } else {
-                        tab.url.clone()
-                    }
-                });
                 h_flex()
                     .id(("browser-tab", index))
                     .flex_none()
@@ -1507,10 +1498,15 @@ impl Browser {
                     .when(!selected, |tab| {
                         tab.text_color(palette.muted).hover(|style| style.bg(palette.hover))
                     })
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.select(index, window, cx)))
                     .child(Icon::new(Lucide::Globe).size(px(14.)).text_color(palette.icon))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(tooltip::truncated(("browser-tab-label", index), label.clone())),
+                    )
                     .child(
                         div()
                             .id(("browser-tab-close", index))
@@ -1521,9 +1517,7 @@ impl Browser {
                             .justify_center()
                             .rounded(px(4.))
                             .hover(|style| style.bg(palette.hover))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(format!("Close {}", address::tab_label(&label))).build(window, cx)
-                            })
+                            .aria_label(format!("Close {}", address::tab_label(&label)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_tab(index, window, cx);
@@ -1577,7 +1571,7 @@ fn frame(id: &'static str, name: &'static str, enabled: bool, palette: Palette) 
         .items_center()
         .justify_center()
         .rounded(px(6.))
-        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx));
+        .tip_icon(name);
     if enabled {
         button
             .cursor_pointer()
@@ -1705,15 +1699,12 @@ impl Render for Browser {
                     ))
                     // A server session's addresses are the server's: the bar names it.
                     .children(self.server.as_ref().map(|server| {
-                        let tip = server.tooltip();
                         div()
-                            .id("browser-server-name")
                             .flex_none()
                             .max_w(px(120.))
                             .truncate()
                             .text_color(palette.muted)
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                            .child(server.name.clone())
+                            .child(tooltip::truncated("browser-server-name", server.name.clone()))
                     }))
                     .child(
                         div()
@@ -1796,13 +1787,19 @@ impl Render for Browser {
             .map(|(page, _)| page.clone());
         let (request, console) = self.render_agent(palette, cx);
         let aura = has_page && self.aura_lit(cx);
-        let body = match page {
-            Some(page) if has_page => self
+        let page = page.filter(|_| has_page);
+        let machine = match &page {
+            Some(_) => None,
+            None => self.render_machine(palette, cx),
+        };
+        let body = match (page, machine) {
+            (Some(page), _) => self
                 .render_page(page)
                 .relative()
                 .when(aura, |page| page.child(self.render_aura(palette, cx)))
                 .into_any_element(),
-            _ => {
+            (None, Some(machine)) => machine,
+            (None, None) => {
                 // This computer's recent addresses: a server's browser would open them on the server.
                 let recent = match &self.server {
                     Some(_) => Vec::new(),
@@ -1937,7 +1934,7 @@ fn empty(place: Option<&Place>, palette: Palette) -> Div {
                 .child("Nothing open"),
         )
         .child(div().text_size(px(12.)).text_color(palette.muted).child(match place {
-            Some(Place::Cloud(_)) => "Open a port with Preview under the session's Cloud button, or enter a URL above.",
+            Some(Place::Cloud(_)) => "Type a dev server's address on the machine, like localhost:3000, or start one.",
             Some(Place::Server(_)) => "Type a dev server's address on the server, like localhost:3000, or start one.",
             _ => "Type a URL, or start a dev server and its page opens here.",
         }))

@@ -12,10 +12,10 @@ pub(crate) const STOP_NOTICE: &str = "Nexus interrupted the automatic turn becau
 
 /// Restore the explanation when the process ended before a later prompt reached the agent.
 pub(crate) fn notice_pending(events: &[crate::event::StoredEvent]) -> bool {
-    use crate::event::WbEvent;
+    use crate::event::{NoticeKind, WbEvent};
     let Some(index) = events
         .iter()
-        .rposition(|row| matches!(&row.event, WbEvent::Notice { text } if text == STOP_NOTICE))
+        .rposition(|row| row.event.notice_kind() == Some(NoticeKind::SpendStop))
     else {
         return false;
     };
@@ -123,7 +123,7 @@ impl Workbench {
         }
         for task in agents {
             let (this, id, run, root) = (self.clone(), thread_id.to_string(), live.clone(), root.to_string());
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.ask_about_task_on(&id, &run, TaskAsk::Stop(&task)).await {
                     eprintln!("nexus-workbench: {id}: {task}: {error}");
                 }

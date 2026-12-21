@@ -9,7 +9,6 @@ use crate::cloud::CloudState;
 use crate::code::CodeProject;
 use crate::code::cloud_children::{adopt, tests};
 use crate::workspace::agents_tool::AgentsTool;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::navigation::test_backend::BackendProbe;
 use crate::workspace::{Auth, View, Workspace};
@@ -64,11 +63,11 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         ];
         adopt(&mut projects, &[tests::child("cs_1", "lead")], &machines);
         workspace.projects = projects;
-        workspace.cloud_machines = machines;
+        workspace.set_cloud_machines(machines);
         workspace.side.fixture_session("lead");
         workspace.side.agents = Some(AgentsTool::resting("lead".into(), cx));
         crate::project_commands::saved("project", Vec::new(), cx);
-        let mut view = CodeView::new("lead".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("lead".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace

@@ -17,10 +17,14 @@ mod answer;
 
 /// The notices each phone command leaves in the session, in the same words on every runner (the CLI's too).
 pub mod notices {
-    pub use super::answer::{Rejection, SENT, STOPPED, approval_notice, rejected_notice};
+    pub use super::answer::{
+        Rejection, SENT, STOPPED, approval_notice, model_notice, next_model_notice, rejected_notice,
+    };
 }
 
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
+/// The longest model id a phone may name.
+const MAX_MODEL_BYTES: usize = 256;
 /// The longest a phone's message may wait for this computer while it sleeps.
 pub const WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 /// The normal life of a phone command: Stop and approval answers older than this never run, even when they waited.
@@ -105,7 +109,7 @@ impl Command {
         };
         let longest = match self.action {
             Action::Send { .. } => WAIT_MS,
-            Action::Stop | Action::Approve { .. } => SHORT_MS,
+            Action::Stop | Action::Approve { .. } | Action::Model { .. } => SHORT_MS,
         };
         sent_at <= now.saturating_add(SKEW_MS) && now <= sent_at.saturating_add(longest + SKEW_MS)
     }
@@ -130,6 +134,11 @@ pub enum Action {
         message: Option<String>,
         answers: Option<Map<String, Value>>,
     },
+    /// The model the session's next turns run on: an id from the computer's offers for the session's agent. A runner
+    /// that predates it refuses it as an unknown action.
+    Model {
+        model: String,
+    },
 }
 
 impl Action {
@@ -137,6 +146,12 @@ impl Action {
         match self {
             Action::Send { text } => !text.trim().is_empty() && text.len() <= MAX_COMMAND_BYTES,
             Action::Stop => true,
+            Action::Model { model } => {
+                // A model id is one word: a runner may type it into a terminal after `/model`.
+                !model.is_empty()
+                    && model.len() <= MAX_MODEL_BYTES
+                    && !model.chars().any(|c| c.is_control() || c.is_whitespace())
+            }
             Action::Approve {
                 request_id,
                 decision,
@@ -159,7 +174,7 @@ impl Action {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub available: bool,
@@ -178,9 +193,28 @@ pub struct Settings {
     /// The person's other trusted devices whose commands this computer opens, as its last directory read named them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Controller>,
+    /// The devices that asked to control this computer and wait for the person's answer, the newest first. Empty while
+    /// Remote control is off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<ControlAsk>,
     /// Where this computer's device link host stands (LINK.md, Reliability). None for a store in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::device_link::LinkState>,
+    /// The person's answer to "Enable Remote control on this computer?" here. None: not asked yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<bool>,
+    /// Where the session server's socket stands, after a yes: `up`, `connecting`, `store_full`, `refused:<code>` or
+    /// `down:<reason>` (`device_link/serve.rs`). None before a yes, or while it is not wanted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// Whether the organization keeps end-to-end encrypted sessions, as Gateway said (`GET /v1/computers/consent`).
+    /// None until it answered. Such an organization stays on sealed sync, and the question is not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_to_end: Option<bool>,
+    /// Whether phones on this computer's network may reach it straight, without the relay: the direct listener runs
+    /// only while this and Remote control are on (LINK.md section 3). Off unless the person turned it on.
+    #[serde(default)]
+    pub same_network: bool,
 }
 
 /// One of the person's other trusted devices that can send this computer commands.
@@ -202,7 +236,41 @@ pub struct Controller {
     /// seen", now that a linked phone sends Gateway no presence. None: never, as far as this computer kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_linked: Option<i64>,
+    /// It said it is a web browser.
+    #[serde(default)]
+    pub browser: bool,
 }
+
+/// A device that asked to control this computer and waits for the person's Allow or Don't allow
+/// ([`super::control_ask`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlAsk {
+    pub device_id: String,
+    /// Its name in Gateway's device list at the last verified directory read. None when the read named none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// It said it is a web browser.
+    #[serde(default)]
+    pub browser: bool,
+    /// When it last asked, in Unix milliseconds by this computer's clock.
+    pub asked_at: i64,
+}
+
+impl ControlAsk {
+    /// "Allow Chrome on macOS to control this computer?"
+    pub fn title(&self) -> String {
+        let fallback = if self.browser { "a browser" } else { "a device" };
+        format!(
+            "Allow {} to control this computer?",
+            self.name.as_deref().unwrap_or(fallback)
+        )
+    }
+}
+
+/// What a yes allows, as every place that asks it says.
+pub const CONTROL_ASK_DETAIL: &str = "It can start sessions here, send messages, answer approvals and stop turns. \
+                                      Allow it only if you just signed in on it. You can remove it in Settings › Devices.";
 
 /// How long after a device's command ran here its session says it was controlled from that device.
 pub const CONTROLLED_RECENTLY_MS: i64 = 10 * 60 * 1000;
@@ -354,6 +422,14 @@ impl Workbench {
             .as_ref()
             .map(|backend| self.controllers(backend.as_ref(), enabled))
             .unwrap_or_default();
+        let consent = current
+            .as_ref()
+            .and_then(|backend| self.remote_control_consent(backend.as_ref()));
+        let asks = current
+            .as_ref()
+            .filter(|_| enabled)
+            .map(|backend| self.control_ask_list(backend.as_ref()))
+            .unwrap_or_default();
         Ok(Settings {
             available,
             enabled,
@@ -361,7 +437,17 @@ impl Workbench {
             presence,
             pairing,
             controllers,
+            asks,
             link: self.link_dir().map(|_| self.link_state()),
+            server: current
+                .as_ref()
+                .filter(|_| consent == Some(true))
+                .and_then(|backend| self.session_server_state(backend.identity())),
+            end_to_end: current
+                .as_ref()
+                .and_then(|backend| self.end_to_end_org(backend.identity())),
+            consent,
+            same_network: self.same_network(),
         })
     }
 
@@ -389,6 +475,13 @@ impl Workbench {
                         .unwrap_or(false),
                 last_used: used.get(&device_id).copied(),
                 last_linked: linked.get(&device_id).copied(),
+                browser: self
+                    .store()
+                    .control_client(identity, &device_id)
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(crate::store::control_asks::BROWSER),
                 device_id,
             })
             .collect()
@@ -438,7 +531,7 @@ impl Workbench {
     }
 
     /// The content policy Phone control last read for `backend`'s account.
-    fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
+    pub(crate) fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
         self.inner
             .control_policy
             .lock()
@@ -533,17 +626,21 @@ impl Workbench {
             return Err(UNAVAILABLE.to_string());
         }
         self.store().set_control_enabled(backend.identity(), enabled)?;
+        if !enabled {
+            // Turning Remote control off takes back a yes to the session server, here and in Gateway.
+            self.withdraw_remote_control(&backend)?;
+        }
         self.code_control()
     }
 
-    /// Poll one device mailbox independently of uploads. Completed sessions can accept the next prompt too.
+    /// Drains the device inbox once, as the link host does at start, on wake and on each host connection. The leases
+    /// that are due go first: Gateway lists a command, and lets this computer claim it, only while its lease is on.
     pub async fn control_sessions_once(&self) {
         self.control_leases_once().await;
         self.control_desktop_commands_once().await;
     }
 
-    /// Publishes the leases that are due. `run_sync` runs it on its own, so a command that runs for minutes cannot let
-    /// the leases lapse: the phone would show this computer offline. Only this pass keeps the lease bookkeeping.
+    /// Publishes the leases that are due, before the drain reads the inbox.
     pub(crate) async fn control_leases_once(&self) {
         let Some(backend) = self.control_backend() else {
             return;
@@ -552,7 +649,7 @@ impl Workbench {
             return;
         };
         // New bindings are registered a few at a time. Renewing any bound thread refreshes this device's shared
-        // lease, so old sessions remain reachable without polling or renewing the entire history.
+        // lease, so old sessions remain reachable without renewing the entire history.
         // nosemgrep: rust-permissive-default -- renewal checks `control_on` first
         let mut renew = self.store().control_heartbeat_due(backend.identity()).unwrap_or(true);
         // Asked only when a lease is due, so this pass adds no policy request between renewals.
@@ -587,7 +684,7 @@ impl Workbench {
         }
     }
 
-    /// Delivers results, then runs the inbox's commands while Phone control is on. Publishes no lease.
+    /// Delivers results, then runs the inbox's commands while Phone control is on.
     pub(crate) async fn control_desktop_commands_once(&self) {
         let Some(backend) = self.control_backend() else {
             return;
@@ -618,7 +715,7 @@ impl Workbench {
     /// Each action leaves a notice that names it, then runs as the person's own on this computer would. `waited`: when
     /// the phone sent a message that waited for this computer to wake.
     async fn perform_control(&self, local: &str, waited: Option<i64>, action: Action) -> Result<()> {
-        let notice = |text: String| self.append(local, WbEvent::Notice { text }).map(|_| ());
+        let notice = |text: String| self.append(local, WbEvent::notice(text)).map(|_| ());
         match action {
             Action::Send { text } => {
                 notice(waited.map_or_else(|| answer::SENT.into(), answer::waited_notice))?;
@@ -652,6 +749,17 @@ impl Workbench {
                 self.queue_denial_reason(local, &request_id, decision, message.as_deref())
                     .await?;
                 self.answer_approval(local, &request_id, decision, message, remember, answers)
+            }
+            // As the desktop's model picker: a running agent takes it, or the next turn starts on it.
+            Action::Model { model } => {
+                self.update(
+                    local,
+                    crate::ThreadPatch {
+                        model: Some(Some(model.clone())),
+                        ..crate::ThreadPatch::default()
+                    },
+                )?;
+                notice(answer::model_notice(&model))
             }
         }
     }

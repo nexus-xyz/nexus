@@ -39,12 +39,16 @@ use crate::palette::Palette;
 mod approver;
 mod gateway_trust;
 mod gateway_view;
+mod notices;
 mod org_key;
 mod remote_computers;
+mod remote_consent;
+mod reset;
 mod sign_in;
 mod trust_pin;
 mod view;
 use gateway_trust::{DeviceTrust, Parts, read_device_trust};
+pub use notices::{ACT_ELSEWHERE, DeviceNotices, NoticeAnswer, answer_notice, read_notices};
 pub use sign_in::register_this_computer;
 pub(super) use view::build_locked;
 
@@ -73,7 +77,17 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             state
         });
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("XXXX XXXX XXXX XXXX"));
+        let claim_code = cx.new(|cx| InputState::new(window, cx).placeholder("XXXXX-XXXXX"));
         let subscriptions = vec![
+            cx.subscribe_in(
+                &claim_code,
+                window,
+                |this: &mut DevicesPage, _, event: &InputEvent, _, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.claim_reset(cx);
+                    }
+                },
+            ),
             cx.subscribe_in(&name, window, |this: &mut DevicesPage, _, event: &InputEvent, _, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.register(None, cx);
@@ -94,6 +108,8 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             remote_preview: nexus_workbench::computer::remote_pairing_preview(),
             trust: DeviceTrust::default(),
             offered: DeviceTrust::default(),
+            org_requires_approvals: false,
+            reset: reset::ResetState::new(claim_code),
             settling: false,
             gateway_waits: None,
             auto_registered: false,
@@ -112,6 +128,7 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             phone_control: Load::Loading,
             control_busy: false,
             control_watched: false,
+            remote_consent: Default::default(),
             link_invitation: None,
             link_candidate: None,
             link_busy: false,
@@ -591,15 +608,8 @@ fn b64u_decode(text: &str) -> Option<Vec<u8>> {
 fn load_or_create(gateway: &str) -> Result<(DeviceKey, bool), String> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match crate::keychain::device_key(gateway)? {
-        Some(text) => {
-            let bytes = b64u_decode(text.trim()).unwrap_or_default();
-            let secret: &[u8; DEVICE_SECRET_LEN] = bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| "The keychain holds a device key Nexus cannot read.".to_string())?;
-            Ok((DeviceKey::from_secret_bytes(secret), false))
-        }
+    match stored(gateway)? {
+        Some(key) => Ok((key, false)),
         None => {
             let key = DeviceKey::generate();
             crate::keychain::save_device_key(gateway, &e2e::b64u(&key.secret_bytes()[..]))
@@ -607,6 +617,19 @@ fn load_or_create(gateway: &str) -> Result<(DeviceKey, bool), String> {
             Ok((key, true))
         }
     }
+}
+
+/// The stored key, if any, without making one. An entry that is not a key reads as an error.
+fn stored(gateway: &str) -> Result<Option<DeviceKey>, String> {
+    let Some(text) = crate::keychain::device_key(gateway)? else {
+        return Ok(None);
+    };
+    let bytes = b64u_decode(text.trim()).unwrap_or_default();
+    let secret: &[u8; DEVICE_SECRET_LEN] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "The keychain holds a device key Nexus cannot read.".to_string())?;
+    Ok(Some(DeviceKey::from_secret_bytes(secret)))
 }
 
 /// Delete the key, so the next load makes a new one.
@@ -697,6 +720,10 @@ struct DevicesPage {
     trust: DeviceTrust,
     /// The trust Gateway named at the last directory read.
     offered: DeviceTrust,
+    /// Whether the organization requires approvals for new devices, at the last directory read.
+    org_requires_approvals: bool,
+    /// The device reset an admin started for the person, and its Cancel or claim (`devices/reset.rs`).
+    reset: reset::ResetState,
     /// Whether the pin is being read for Gateway's trust.
     settling: bool,
     /// The key store owner, while Gateway offers its own trust and this computer waits for the person to opt in.
@@ -726,6 +753,8 @@ struct DevicesPage {
     control_busy: bool,
     /// Whether the loop that reads Phone control again runs.
     control_watched: bool,
+    /// "Enable Remote control on this computer?" (`devices/remote_consent.rs`).
+    remote_consent: remote_consent::Prompt,
     link_invitation: Option<PhoneLink>,
     link_candidate: Option<nexus_workbench::computer::LinkStatus>,
     link_busy: bool,
@@ -772,6 +801,7 @@ impl DevicesPage {
     /// applies once the pin allows it (`settle_trust`).
     fn take_directory(&mut self, value: &Value) -> Vec<Device> {
         self.offered = read_device_trust(value);
+        self.org_requires_approvals = gateway_trust::read_org_requires_approvals(value);
         if self.offered == DeviceTrust::Approvals {
             self.trust = DeviceTrust::Approvals;
             self.gateway_waits = None;
@@ -1026,12 +1056,40 @@ impl DevicesPage {
         if self.control_busy {
             return;
         }
+        // Under the session server, Remote control turns on through the question, once per account here.
+        if let Load::Ready(settings) = &self.phone_control
+            && remote_consent::switch_asks(settings, enabled)
+        {
+            self.remote_consent.reopened = true;
+            cx.notify();
+            return;
+        }
         let Some(commands) = (self.ctx.code)(cx).projects else {
             self.load_control(cx);
             return;
         };
+        self.save_control(commands.set_code_control(enabled), cx);
+    }
+
+    /// Turns on or off whether phones on this network reach the computer straight (`wb_same_network_set`).
+    fn set_same_network(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.control_busy {
+            return;
+        }
+        let Some(commands) = (self.ctx.code)(cx).projects else {
+            self.load_control(cx);
+            return;
+        };
+        self.save_control(commands.set_same_network(on), cx);
+    }
+
+    /// Saves a change to Phone control, and shows the settings it answers with.
+    fn save_control(
+        &mut self,
+        request: nexus_desktop_sessions::code_run::Answer<nexus_workbench::session_sync::control::Settings>,
+        cx: &mut Context<Self>,
+    ) {
         self.control_busy = true;
-        let request = commands.set_code_control(enabled);
         cx.spawn(async move |this, cx| {
             let answer = request
                 .await
@@ -1108,6 +1166,7 @@ impl DevicesPage {
             this.register_if_gateway(cx);
         });
         self.load_last_seen(cx);
+        self.load_reset(cx);
     }
 
     /// When each device last said it is here. Not cached: a saved answer's times would read as recent. An older Gateway
@@ -1302,15 +1361,36 @@ impl DevicesPage {
             _ => Vec::new(),
         };
         let handover = approver::handover_for(&self.ctx.gateway, &key.key, &devices, device);
+        let sealing = (self.ctx.code)(cx).approval_keys.map(|seal| {
+            seal(nexus_workbench::session_sync::ApprovalDevice {
+                id: device.id.clone(),
+                encryption_key: device.encryption_key.clone(),
+                signing_key: device.signing_key.clone(),
+            })
+        });
         let gateway = self.ctx.gateway.clone();
         self.busy = true;
         self.code.update(cx, |state, cx| state.set_value("", window, cx));
-        // This computer's trusted list and revoked ids go with the approval, sealed to the new device.
+        // This computer's trusted list and revoked ids go with the approval, sealed to the new device, and so do its
+        // session keys: the device's sessions open at once, and the backfill sends what did not fit.
         let request = async move {
             if let Some(handover) = handover.await {
                 body["handover"] = json!(handover);
             }
-            gateway.request(Verb::Post, path, Some(body)).await
+            let sealed = match sealing {
+                Some(sealing) => sealing.await,
+                None => None,
+            };
+            if let Some(sealed) = &sealed {
+                body["keys"] = json!(sealed.keys);
+            }
+            let answer = gateway.request(Verb::Post, path, Some(body)).await;
+            if answer.is_ok()
+                && let Some(sealed) = sealed
+            {
+                sealed.approved();
+            }
+            answer
         };
         fetch(cx, request, move |this, answer, cx| match answer {
             Ok(_) => this.show_approved(name, cx),

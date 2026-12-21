@@ -49,6 +49,10 @@ pub trait Machine: Send + Sync + 'static {
         let allowed = self.subscriptions_allowed();
         Box::pin(async move { Ok(allowed.await) })
     }
+    /// Why this machine refuses the destination before the old agent stops. The default adds no restrictions.
+    fn switch_refusal(&self, _target: &crate::agent_switch::AgentSwitch) -> Option<String> {
+        None
+    }
     /// The installed agent's own models ([`crate::agent_models::discover`]); None when discovery fails.
     fn discover_models(
         &self,
@@ -119,6 +123,9 @@ pub struct CreateArgs {
     pub model: Option<String>,
     pub permission_mode: String,
     pub effort: Option<String>,
+    /// Start in fast mode (`driver::fast_allowed`); absent: without it. Gateway sends it for a bot's run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     pub via: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<nexus_providers::InstanceId>,
@@ -133,6 +140,22 @@ pub struct CreateArgs {
     /// The session's unique name (session_name.rs); absent: none. Refused when invalid or taken.
     #[serde(default)]
     pub name: Option<String>,
+}
+
+/// Refuse custom starts before a host reserves resources for a legacy request.
+pub fn check_legacy_create(name: &str, args: &Value) -> Result<()> {
+    if matches!(
+        name,
+        "wb_thread_create" | "wb_thread_create_files" | "wb_thread_create_bound" | "wb_thread_create_once"
+    ) {
+        if args.get("profileId").is_some() {
+            return Err(crate::local_acp::LOCAL_ONLY.into());
+        }
+        if let Some(agent) = args.get("agent").and_then(Value::as_str) {
+            crate::local_acp::require_builtin_wire(agent)?;
+        }
+    }
+    Ok(())
 }
 
 /// Authority captured when the desktop composer submits a new thread.
@@ -198,6 +221,10 @@ pub const COMMANDS: &[&str] = &[
     "wb_threads",
     "wb_code_control",
     "wb_code_control_set",
+    "wb_same_network_set",
+    "wb_remote_control_answer",
+    "wb_controller_answer",
+    "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
@@ -216,6 +243,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_overrides",
     "wb_project_orchestration_set",
     "wb_session_start_preference_set",
+    "wb_session_start_place",
+    "wb_session_start_place_set",
     "wb_session_start_answer",
     "wb_app_action_undo",
     "wb_app_action_answer",
@@ -243,6 +272,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_file_read",
     "wb_file_preview",
     "wb_file_media",
+    "wb_file_write",
     "wb_file_search",
     "wb_mention_prs",
     "wb_pull_request",
@@ -264,6 +294,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_worktree_remove",
     "wb_worktrees",
     "wb_worktree_remove_orphan",
+    "wb_worktree_clear_output",
     "wb_worktree_cleanup",
     "wb_move_to_worktree",
     "wb_subsession_merge",
@@ -278,6 +309,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_thread_events",
     "wb_thread_stream",
     "wb_thread_page",
+    crate::session_results::snapshot::CALL,
     "wb_search",
     "wb_send",
     "wb_attachment_chunk",
@@ -292,9 +324,12 @@ pub const COMMANDS: &[&str] = &[
     "wb_task_stop",
     "wb_task_background",
     "wb_task_output",
+    "wb_process_stop",
+    "wb_idle_holds",
     "wb_stop",
     "wb_compact",
     "wb_connection",
+    crate::code_skills::CALL,
     "wb_thread_update",
     "wb_thread_switch_agent",
     "wb_settle_merged",
@@ -302,6 +337,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_link_pull_request",
     "wb_attach_pull_requests",
     "wb_detach_pull_requests",
+    "wb_pushed_branches",
     "wb_voice_call",
     "wb_receipt",
 ];
@@ -386,7 +422,7 @@ fn parse<T>(value: &str, parse: fn(&str) -> Option<T>, what: &str) -> Result<T> 
 
 /// Store work (SQLite) and other blocking work off the async runtime's workers.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    nexus_task::spawn_blocking(work)
         .await
         .map_err(|error| error.to_string())?
 }
@@ -409,6 +445,16 @@ fn json<T: Serialize>(answer: Result<T>) -> Result<Value> {
 #[serde(rename_all = "camelCase")]
 struct PathArg {
     path: String,
+}
+
+/// `wb_project_add`'s arguments. `own` is set by the app's Add a project only, never by an agent's tool: the person
+/// picked the folder, so it starts trusted ([`Workbench::trust_own_project`]). An older host ignores it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddArgs {
+    path: String,
+    #[serde(default)]
+    own: bool,
 }
 
 /// `wb_project_clone`'s arguments.
@@ -541,6 +587,14 @@ struct TaskArgs {
     task_id: String,
 }
 
+/// `wb_process_stop`'s arguments.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessArgs {
+    thread_id: String,
+    pid: u32,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CallArgs {
@@ -578,6 +632,19 @@ struct FilePreviewArgs {
     /// Set: an image or PDF comes in pieces from here ([`crate::output_files::read_piece`]).
     #[serde(default)]
     offset: Option<u64>,
+    /// The app copies the file to open it in its own computer's app ([`crate::output_files::read_copy`]).
+    #[serde(default)]
+    copy: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileWriteArgs {
+    thread_id: String,
+    path: String,
+    /// The text the editor read: a file changed since then is not overwritten.
+    expected: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -706,6 +773,19 @@ struct SendArgs {
     /// ignores it, and the message joins the turn.
     #[serde(default)]
     queued: bool,
+    /// The sender's id for this message ([`Api::send_once`]). An older host ignores it.
+    #[serde(default)]
+    message_id: Option<String>,
+}
+
+/// `wb_session_reach`: whether `nexus sessions send` from session `from`'s agent, with its run's send token, would
+/// reach each of `thread_ids` ([`Workbench::reach_as_session`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReachArgs {
+    pub from: String,
+    pub token: String,
+    pub thread_ids: Vec<String>,
 }
 
 /// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's send token
@@ -806,7 +886,16 @@ impl Api {
     /// The caller owns the scope: `call` never sets one, so sessions are listed and emitted under whatever scope the
     /// [`Workbench`] holds. Call [`Workbench::set_scope`] before each command (the app does it in `bench()`), or a
     /// host would see no sessions or another organization's.
-    pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
+    ///
+    /// Boxed behind a function that is never inlined: rustc compiles an `async fn`'s body again in every crate that
+    /// polls it, and this one reaches most of the Workbench. Boxed, each caller compiles only a call through the box.
+    #[inline(never)]
+    pub fn call<'a>(&'a self, name: &'a str, args: Value) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(self.call_unboxed(name, args))
+    }
+
+    async fn call_unboxed(&self, name: &str, args: Value) -> Result<Value> {
+        check_legacy_create(name, &args)?;
         match name {
             "wb_computer_list" => json(self.computer_list().await),
             "wb_computer_remove_from_list" => {
@@ -858,9 +947,14 @@ impl Api {
                     thread_id: String,
                     request_id: String,
                     action: crate::session_sync::control::Action,
+                    #[serde(default)]
+                    computer_id: Option<String>,
                 }
                 let a: A = args_of(name, args)?;
-                json(self.synced_command(a.thread_id, a.request_id, a.action).await)
+                json(
+                    self.synced_command(a.thread_id, a.request_id, a.action, a.computer_id)
+                        .await,
+                )
             }
             "wb_synced_command_get" => {
                 #[derive(Deserialize)]
@@ -946,6 +1040,37 @@ impl Api {
                 let choice: Choice = args_of(name, args)?;
                 json(self.set_code_control(choice.enabled).await)
             }
+            "wb_same_network_set" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Choice {
+                    on: bool,
+                }
+                let choice: Choice = args_of(name, args)?;
+                json(self.set_same_network(choice.on).await)
+            }
+            "wb_remote_control_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Answer {
+                    accept: bool,
+                    #[serde(default)]
+                    signed_in_at: Option<i64>,
+                }
+                let answer: Answer = args_of(name, args)?;
+                json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
+            }
+            "wb_controller_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    device_id: String,
+                    answer: crate::session_sync::control_ask::ControllerAnswer,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.answer_controller(a.device_id, a.answer).await)
+            }
+            "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -967,8 +1092,8 @@ impl Api {
                 .await,
             ),
             "wb_project_add" => {
-                let a: PathArg = args_of(name, args)?;
-                json(self.project_add(a.path).await)
+                let a: AddArgs = args_of(name, args)?;
+                json(self.project_add(a.path, a.own).await)
             }
             "wb_project_clone" => {
                 let a: CloneArgs = args_of(name, args)?;
@@ -1089,7 +1214,11 @@ impl Api {
                 if args.request_id.is_none() {
                     return Err("A session creation ID is required.".into());
                 }
-                json(self.thread_create(args).await)
+                let created = self.thread_create(args).await;
+                if created.is_ok() {
+                    self.setup.session_created();
+                }
+                json(created)
             }
             "wb_pull_requests" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1105,11 +1234,15 @@ impl Api {
             }
             "wb_file_preview" => {
                 let a: FilePreviewArgs = args_of(name, args)?;
-                json(self.file_preview(&a.thread_id, a.path, a.offset).await)
+                json(self.file_preview(&a.thread_id, a.path, a.offset, a.copy).await)
             }
             "wb_file_media" => {
                 let a: FileMediaArgs = args_of(name, args)?;
                 json(self.file_media(&a.thread_id, a.path, a.offset).await)
+            }
+            "wb_file_write" => {
+                let a: FileWriteArgs = args_of(name, args)?;
+                json(self.file_write(&a.thread_id, a.path, a.expected, a.text).await)
             }
             "wb_file_read" => {
                 let a: FileReadArgs = args_of(name, args)?;
@@ -1199,6 +1332,10 @@ impl Api {
                 let a: PathArg = args_of(name, args)?;
                 json(self.worktree_remove_orphan(&a.path).await)
             }
+            "wb_worktree_clear_output" => {
+                let a: PathArg = args_of(name, args)?;
+                json(self.worktree_clear_output(&a.path).await)
+            }
             "wb_move_to_worktree" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.move_to_worktree(&a.thread_id).await)
@@ -1271,6 +1408,11 @@ impl Api {
                 let a: EventsArgs = args_of(name, args)?;
                 json(self.thread_events(a.thread_id, a.after_seq).await)
             }
+            crate::session_results::snapshot::CALL => {
+                let request: crate::session_results::snapshot::Request = args_of(name, args)?;
+                let workbench = self.wb.clone();
+                blocking(move || json(Ok(request.read(&workbench)))).await
+            }
             "wb_thread_page" => {
                 let a: PageArgs = args_of(name, args)?;
                 json(self.thread_page(a.thread_id, a.before_seq, a.limit).await)
@@ -1279,14 +1421,9 @@ impl Api {
                 let a: SearchArgs = args_of(name, args)?;
                 json(self.search(a.query).await)
             }
-            "wb_send" | "wb_send_files" => {
-                let a: SendArgs = args_of(name, args)?;
-                json(
-                    self.send_files_as(&a.thread_id, &a.text, a.images, a.files, a.queued)
-                        .await,
-                )
-            }
+            "wb_send" | "wb_send_files" => json(self.send_once(args_of(name, args)?).await),
             "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
+            "wb_session_reach" => json(Ok(self.session_reach(args_of(name, args)?))),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
             "wb_attachment_cancel" => {
                 #[derive(Deserialize)]
@@ -1331,6 +1468,20 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.wb.set_session_start_preference(&a.project_id, a.preference))
             }
+            "wb_session_start_place" => {
+                let a: ProjectArg = args_of(name, args)?;
+                json(self.wb.session_start_place(&a.project_id))
+            }
+            "wb_session_start_place_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    project_id: String,
+                    place: crate::session_choice::StartPlace,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.wb.set_session_start_place(&a.project_id, a.place))
+            }
             "wb_session_start_answer" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
@@ -1340,12 +1491,22 @@ impl Api {
                     choice: crate::session_choice::Preference,
                     #[serde(default)]
                     remember: bool,
+                    /// The place picked on the card: `local` or `cloud`.
+                    #[serde(default)]
+                    location: Option<crate::linked::cloud::Location>,
+                    /// The place saved with `remember`.
+                    #[serde(default)]
+                    place: Option<crate::session_choice::StartPlace>,
                 }
                 let a: Args = args_of(name, args)?;
-                json(
-                    self.wb
-                        .answer_session_start(&a.thread_id, &a.request_id, a.choice, a.remember),
-                )
+                json(self.wb.answer_session_start_at(
+                    &a.thread_id,
+                    &a.request_id,
+                    a.choice,
+                    a.remember,
+                    a.location,
+                    a.place,
+                ))
             }
             "wb_app_action_undo" => {
                 #[derive(Deserialize)]
@@ -1431,6 +1592,11 @@ impl Api {
                 let a: TaskArgs = args_of(name, args)?;
                 json(self.task_stop(&a.thread_id, &a.task_id).await)
             }
+            "wb_process_stop" => {
+                let a: ProcessArgs = args_of(name, args)?;
+                json(self.process_stop(&a.thread_id, a.pid).await)
+            }
+            "wb_idle_holds" => json(self.idle_holds().await),
             "wb_task_background" => {
                 let a: CallArgs = args_of(name, args)?;
                 json(
@@ -1442,6 +1608,13 @@ impl Api {
             "wb_task_output" => {
                 let a: TaskArgs = args_of(name, args)?;
                 json(self.task_output(&a.thread_id, &a.task_id).await)
+            }
+            crate::code_skills::CALL => {
+                let request: crate::code_skills::Request = args_of(name, args)?;
+                match request.source {
+                    crate::code_skills::Source::Harness => json(self.wb.code_skills(request.target).await),
+                    crate::code_skills::Source::Mcp => json(self.wb.code_mcp(request.target).await),
+                }
             }
             "wb_connection" => {
                 let a: ThreadArg = args_of(name, args)?;
@@ -1481,7 +1654,13 @@ impl Api {
                 if args.target.via == Via::Subscription && !self.machine.subscriptions_check().await? {
                     return Err("Your organization has subscription plans turned off.".into());
                 }
-                json(self.wb.switch_agent(&args.thread_id, args.target).await)
+                json(
+                    self.wb
+                        .switch_agent_checked(&args.thread_id, args.target, |target| {
+                            self.machine.switch_refusal(target)
+                        })
+                        .await,
+                )
             }
             "wb_thread_update" => json(self.thread_update(args_of(name, args)?).await),
             "wb_settle_merged" => {
@@ -1539,6 +1718,17 @@ impl Api {
                 } else {
                     json(self.wb.detach_pull_requests(&a.thread_id, &a.urls))
                 }
+            }
+            // The branches the session's agent pushed: the pull request watch on another computer looks up their pull
+            // requests (`pushed_branches.rs`).
+            "wb_pushed_branches" => {
+                let a: ThreadArg = args_of(name, args)?;
+                let pushed = self.wb.pushed_branches(&a.thread_id).map(|list| {
+                    list.into_iter()
+                        .map(|(branch, at)| crate::pushed_branches::Pushed { branch, at })
+                        .collect::<Vec<_>>()
+                });
+                json(pushed)
             }
             // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
             "wb_voice_call" => {
@@ -1623,7 +1813,9 @@ impl Api {
         })
     }
 
-    pub async fn project_add(&self, path: String) -> Result<Project> {
+    /// Adds the folder at `path` as a project; `own` when the person picked it in the app, which trusts it if it was
+    /// never answered ([`Workbench::trust_own_project`]).
+    pub async fn project_add(&self, path: String, own: bool) -> Result<Project> {
         let wb = self.wb.clone();
         let tool_path = self.machine.tool_path();
         // `~/code` is the machine's home folder, as Add a project's field says.
@@ -1636,6 +1828,9 @@ impl Api {
         };
         blocking(move || {
             let project = wb.add_project(Path::new(&path))?;
+            if own {
+                wb.trust_own_project(&project.id)?;
+            }
             // A cloud project whose history never finished arriving (the host closed first) resumes now.
             clone::resume_deepen_if_blobless(PathBuf::from(&path), tool_path);
             Ok(project)
@@ -1725,6 +1920,13 @@ impl Api {
         let Ok(home) = self.machine.home() else {
             return;
         };
+        // While it clones or runs the setup script, the setup holds the machine ([`crate::lease::Work::Setup`]).
+        let setup = self.setup.clone();
+        self.wb.add_lease_source(Box::new(move || {
+            setup
+                .running()
+                .then(|| crate::lease::Claim::new("", crate::lease::Work::Setup))
+        }));
         self.setup.set_siblings(siblings);
         let Some(start) = self.setup.claim(&repo, file, token, &home) else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
@@ -1732,13 +1934,20 @@ impl Api {
             return;
         };
         let api = self.clone();
-        tokio::spawn(async move { api.run_cloud_setup(start).await });
+        nexus_task::spawn(async move { api.run_cloud_setup(start).await });
     }
 
     /// The project's saved setup script, run in the project's folder; none runs the Nexus default.
     /// nexus-host sets it before [`Api::begin_cloud_setup`].
     pub fn set_cloud_setup_script(&self, script: Option<String>) {
         self.setup.set_script(script);
+    }
+
+    /// The project's folder under the home folder, as Gateway's `cloud.json` names it: every repository is cloned into
+    /// it, and it is the session's project. None keeps them in the home folder, the primary as the project.
+    /// nexus-host sets it before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_project_folder(&self, folder: Option<String>) {
+        self.setup.set_project_folder(folder);
     }
 
     /// The primary's folder and base branch, as Gateway's `cloud.json` names them. nexus-host sets it before
@@ -1764,7 +1973,7 @@ impl Api {
     /// them) it runs as before, and the host logs why.
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let Ok(home) = home else {
                 return;
             };
@@ -1818,7 +2027,7 @@ impl Api {
     pub fn cloud_setup_retry(&self) -> cloud_setup::View {
         if let Some(start) = self.setup.restart() {
             let api = self.clone();
-            tokio::spawn(async move { api.run_cloud_setup(start).await });
+            nexus_task::spawn(async move { api.run_cloud_setup(start).await });
         }
         self.cloud_setup()
     }
@@ -1876,7 +2085,8 @@ impl Api {
                 &known,
                 &secrets,
             )?;
-            wb.add_project(&dest)
+            // The project's folder holds every repository: it is the project, and sessions start there.
+            wb.add_project(&setup.project_path(&home, &dest))
         })
         .await;
         match done {
@@ -1938,7 +2148,10 @@ impl Api {
         let wb = self.wb.clone();
         blocking(move || {
             std::fs::create_dir_all(&path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
-            wb.add_project(&path)
+            let project = wb.add_project(&path)?;
+            // The person's own empty folder: nothing in it came from someone else.
+            wb.trust_own_project(&project.id)?;
+            Ok(project)
         })
         .await
     }
@@ -2068,23 +2281,11 @@ impl Api {
         &self,
         args: CreateArgs,
         identity: &crate::session_sync::Identity,
-        expires: i64,
-        generation: i64,
-        sender: String,
+        request: &crate::computer::RequestTarget,
         selection: Option<(SessionAgent, crate::computer::Selection)>,
     ) -> Result<ThreadSummary> {
-        self.thread_create_guarded(
-            args,
-            Some(crate::CreationGuard {
-                identity: identity.clone(),
-                expires_at: expires,
-                generation,
-                sender,
-                selection,
-            }),
-            None,
-        )
-        .await
+        let guard = crate::CreationGuard::of_request(identity, request, selection);
+        self.thread_create_guarded(args, Some(guard), None).await
     }
     /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
     async fn thread_create_guarded(
@@ -2189,11 +2390,10 @@ impl Api {
                 let project = self.wb.project(&args.project_id)?;
                 let path = self.machine.tool_path();
                 let tool_path = path.clone();
-                let info = tokio::task::spawn_blocking(move || {
-                    git::pull_request_info(Path::new(&project.path), number, &path)
-                })
-                .await
-                .map_err(|e| e.to_string())??;
+                let info =
+                    nexus_task::spawn_blocking(move || git::pull_request_info(Path::new(&project.path), number, &path))
+                        .await
+                        .map_err(|e| e.to_string())??;
                 Some(NewReview {
                     number: info.number,
                     url: info.url,
@@ -2229,6 +2429,7 @@ impl Api {
             parent: None,
             orchestration,
             name: args.name.filter(|name| !name.is_empty()),
+            fast: args.fast.unwrap_or(false),
         };
         self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {
@@ -2274,13 +2475,22 @@ impl Api {
         thread_id: &str,
         path: String,
         offset: Option<u64>,
+        copy: bool,
     ) -> Result<crate::output_files::Preview> {
         let dir = self.wb.folder(thread_id)?;
         blocking(move || match offset {
+            _ if copy => crate::output_files::read_copy(&dir, &path, offset),
             Some(offset) => crate::output_files::read_piece(&dir, &path, offset),
             None => crate::output_files::read(&dir, &path),
         })
         .await
+    }
+
+    /// Save a file the Files tool edited, inside this session's folder on its machine, only while it still holds
+    /// `expected` ([`crate::output_files::write_capped`]).
+    pub async fn file_write(&self, thread_id: &str, path: String, expected: String, text: String) -> Result<()> {
+        let dir = self.wb.folder(thread_id)?;
+        blocking(move || crate::output_files::write_capped(&dir, &path, &expected, &text)).await
     }
 
     /// A piece of an image or video that a reply names, inside this session's folder on its machine
@@ -2460,6 +2670,23 @@ impl Api {
         self.wb.remove_orphan_worktree(path).await
     }
 
+    /// Removes a worktree's build output, unless its agent runs. The bytes freed.
+    pub async fn worktree_clear_output(&self, path: &str) -> Result<u64> {
+        self.wb.clear_build_output(path).await
+    }
+
+    /// Stops one command of a session and what it started, never the session's agent.
+    pub async fn process_stop(&self, thread_id: &str, pid: u32) -> Result<()> {
+        let (wb, thread_id) = (self.wb.clone(), thread_id.to_string());
+        blocking(move || wb.stop_process(&thread_id, pid)).await
+    }
+
+    /// Why each live session stays loaded, and when the idle stop ends it ([`crate::idle_hold`]).
+    pub async fn idle_holds(&self) -> Result<std::collections::HashMap<String, crate::idle_hold::Hold>> {
+        let wb = self.wb.clone();
+        blocking(move || Ok(wb.idle_holds())).await
+    }
+
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
         self.wb.rewind_message(thread_id, seq).await
     }
@@ -2544,7 +2771,12 @@ impl Api {
 
     pub async fn thread_events(&self, thread_id: String, after_seq: i64) -> Result<Vec<StoredEvent>> {
         let wb = self.wb.clone();
-        blocking(move || wb.events(&thread_id, after_seq)).await
+        blocking(move || {
+            let events = wb.events(&thread_id, after_seq)?;
+            wb.known_session(&thread_id, events.is_empty())?;
+            Ok(events)
+        })
+        .await
     }
 
     /// A page of a session's log: the latest when `before_seq` is None (page.rs).
@@ -2555,7 +2787,12 @@ impl Api {
         limit: Option<usize>,
     ) -> Result<EventsPage> {
         let wb = self.wb.clone();
-        blocking(move || wb.events_page(&thread_id, before_seq, limit)).await
+        blocking(move || {
+            let page = wb.events_page(&thread_id, before_seq, limit)?;
+            wb.known_session(&thread_id, page.events.is_empty())?;
+            Ok(page)
+        })
+        .await
     }
 
     /// The scope's sessions whose prompts or answers match `query` (3+ letters a word), newest first, at most 20.
@@ -2620,6 +2857,15 @@ impl Api {
         Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
     }
 
+    /// `wb_session_reach`: each of `thread_ids` with `ok` or the refusal a send from session `from` would give.
+    pub fn session_reach(&self, args: SessionReachArgs) -> serde_json::Map<String, serde_json::Value> {
+        let reach = self.wb.reach_as_session(&args.from, &args.token, &args.thread_ids);
+        args.thread_ids
+            .into_iter()
+            .zip(reach.into_iter().map(Into::into))
+            .collect()
+    }
+
     /// [`Api::send_files`], `queued`: the message waits for the running turn to end, editable and cancellable, rather
     /// than joining it ([`Workbench::send_message_as`]).
     pub async fn send_files_as(
@@ -2630,6 +2876,19 @@ impl Api {
         files: Vec<FileInput>,
         queued: bool,
     ) -> Result<()> {
+        self.send_files_once(thread_id, text, images, files, queued, None).await
+    }
+
+    /// [`Api::send_files_as`], logged once per `message_id` ([`Workbench::send_message_once`]).
+    async fn send_files_once(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        files: Vec<FileInput>,
+        queued: bool,
+        message_id: Option<&str>,
+    ) -> Result<()> {
         self.wb.check_saved_provider_launch(thread_id)?;
         if !files.is_empty() && self.wb.record(thread_id)?.summary.provider.is_some() {
             return Err("This computer cannot save shared files for a local provider session.".into());
@@ -2638,8 +2897,34 @@ impl Api {
         let context = self.mention_context(dir, text).await;
         let (text, _) = self.prepare_files(thread_id, text, files).await?;
         self.wb
-            .send_message_as(thread_id, &text, images, &context, queued)
+            .send_message_once(thread_id, &text, images, &context, queued, message_id)
             .await
+    }
+
+    /// `wb_send`: [`Api::send_files_as`], told to the agent once per `messageId` ([`crate::send_once`]). A send that
+    /// comes again with an id already logged answers as the first did and tells the agent nothing. The answer names
+    /// the id, so the sender knows this host keeps them.
+    async fn send_once(&self, a: SendArgs) -> Result<serde_json::Value> {
+        use crate::send_once::MESSAGE_ID_MAX;
+        let id = a.message_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        let Some(id) = id else {
+            return self
+                .send_files_as(&a.thread_id, &a.text, a.images, a.files, a.queued)
+                .await
+                .map(|()| serde_json::Value::Null);
+        };
+        if id.len() > MESSAGE_ID_MAX {
+            return Err(format!("A message id is at most {MESSAGE_ID_MAX} characters."));
+        }
+        let answer = serde_json::json!({ "messageId": id });
+        // Checked first, so a repeat neither takes the uploaded files nor waits for the session; the transaction that
+        // logs the message checks again, for a repeat that comes while the first is under way.
+        if self.wb.sent_before(&a.thread_id, id)? {
+            return Ok(answer);
+        }
+        self.send_files_once(&a.thread_id, &a.text, a.images, a.files, a.queued, Some(id))
+            .await
+            .map(|()| answer)
     }
 
     pub async fn send(&self, thread_id: &str, text: &str, images: Vec<Image>) -> Result<()> {
@@ -2663,6 +2948,40 @@ impl Api {
     pub async fn set_code_control(&self, enabled: bool) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.set_code_control(enabled)).await
+    }
+
+    /// Turns the same-network path on or off ([`Workbench::same_network`]).
+    pub async fn set_same_network(&self, on: bool) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.set_same_network(on)).await
+    }
+
+    /// The person's answer to "Enable Remote control on this computer?" ([`crate::device_link::consent`]).
+    pub async fn answer_remote_control(
+        &self,
+        accept: bool,
+        signed_in_at: Option<i64>,
+    ) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
+    }
+
+    /// The person's answer about a device that controls, or asks to control, this computer
+    /// ([`crate::session_sync::control_ask`]).
+    pub async fn answer_controller(
+        &self,
+        device_id: String,
+        answer: crate::session_sync::control_ask::ControllerAnswer,
+    ) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.answer_controller(&device_id, answer)).await
+    }
+
+    /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes
+    /// ([`crate::Workbench::sign_out_remote_control`]).
+    pub async fn remote_control_sign_out(&self) -> Result<()> {
+        self.wb.sign_out_remote_control().await;
+        Ok(())
     }
 
     pub async fn approve(
@@ -2699,8 +3018,22 @@ impl Api {
 
     /// Rewrites a queued message before the agent reads it.
     pub async fn queue_edit(&self, thread_id: String, seq: i64, text: String) -> Result<()> {
-        let wb = self.wb.clone();
-        blocking(move || wb.queue_edit(&thread_id, seq, &text)).await
+        self.queue_edit_attached(thread_id, seq, text, Vec::new(), Vec::new())
+            .await
+    }
+
+    /// Local Desktop rewrite, including attachments already uploaded for this session.
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<FileInput>,
+    ) -> Result<()> {
+        let authority = crate::app_actions::setup_rights::direct_input();
+        self.queue_edit_input(thread_id, seq, text, images, files, authority)
+            .await
     }
 
     /// [`Api::queue_edit`] with what the rewrite added: `images` join the message's own, and `files` are saved on this
@@ -2713,12 +3046,24 @@ impl Api {
         images: Vec<Image>,
         files: Vec<FileInput>,
     ) -> Result<()> {
+        self.queue_edit_input(thread_id, seq, text, images, files, None).await
+    }
+
+    async fn queue_edit_input(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<FileInput>,
+        authority: Option<crate::app_actions::setup_rights::Authority>,
+    ) -> Result<()> {
         if !files.is_empty() && self.wb.record(&thread_id)?.summary.provider.is_some() {
             return Err("This computer cannot save shared files for a local provider session.".into());
         }
         let (text, _) = self.prepare_files(&thread_id, &text, files).await?;
         let wb = self.wb.clone();
-        blocking(move || wb.queue_edit_adding(&thread_id, seq, &text, images)).await
+        blocking(move || wb.queue_edit_as(&thread_id, seq, &text, "", images, authority)).await
     }
 
     /// Moves a queued message just before the queued message `before`, or last when `before` is None.

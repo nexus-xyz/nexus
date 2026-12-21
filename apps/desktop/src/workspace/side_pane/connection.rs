@@ -99,10 +99,12 @@ impl Workspace {
                     .find(|server| server.id == machine)
                     .map(|server| server.name.clone())
                     .or_else(|| {
-                        self.cloud_machines
+                        self.cloud_ui
+                            .sessions
+                            .machines()
                             .iter()
                             .find(|cloud| cloud.id == machine)
-                            .map(|cloud| cloud.name.clone())
+                            .map(|cloud| cloud.label(crate::machines::Room::Compact))
                     });
                 let connected_as = machines.connected_as(&machine);
                 let host = words::execution_host(Some(words::Machine {

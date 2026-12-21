@@ -15,7 +15,6 @@ use crate::workspace::menu_item_hover;
 use std::collections::HashSet;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -29,12 +28,15 @@ use super::{View, Workspace, glyph};
 use crate::i18n::tr;
 use crate::palette::Palette;
 use crate::snooze;
-pub(super) use nexus_desktop_sidebar::picked::{BulkMenu, Check, Picked, check_of, hidden};
+use crate::ui::tooltip::Tip as _;
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::picked::Picked;
+pub(super) use nexus_desktop_sidebar::picked::{BulkMenu, Check, check_of, hidden};
 
 /// The bar's height, and how far its buttons sit from its edge on every side (the 1px ring included).
 const BAR_HEIGHT: f32 = 40.;
 const BAR_INSET: f32 = 4.;
-/// Where the count starts: the budget card's inset, the card the bar takes the place of.
+/// Where the count starts, in from the bar's edge.
 const BAR_TEXT_INSET: f32 = 12.;
 
 /// A bar button's corner: the bar's less the inset, so the two curves are concentric (`ui/tokens.rs`).
@@ -245,7 +247,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tip_icon(tip)
                 .child(round_check(state, palette))
                 // The head folds on click and drags on a press: the check takes both for itself.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -336,7 +338,7 @@ impl Workspace {
                     .sessions
                     .iter()
                     .filter(|session| {
-                        let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                        let open = self.session_open(session);
                         session.shown_aside(now, open).is_none()
                     })
                     .collect();
@@ -509,7 +511,7 @@ impl Workspace {
                         .debug_selector(|| "select-all".into())
                         .p(px(2.))
                         .cursor_pointer()
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tip_icon(tip)
                         .child(round_check(state, palette))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -596,8 +598,13 @@ impl Workspace {
                         .hover(|style| style.bg(palette.selected))
                         .active(|style| style.opacity(0.8))
                 })
-                .when(menu.is_none(), |button| {
-                    button.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                // No tooltip over an open menu.
+                .map(|button| {
+                    if menu.is_none() {
+                        button.tip_icon(label)
+                    } else {
+                        button.aria_label(label)
+                    }
                 })
                 .child(glyph(icon, palette.icon).size(px(15.)))
         };
@@ -682,7 +689,12 @@ impl Workspace {
             Some(BulkMenu::Delete) => Some({
                 // Confirming deletes them all, worktrees and uncommitted changes too: nothing asks again.
                 let worktrees = picked.iter().filter(|session| session.has_worktree).count();
-                let (what, worktrees) = super::bulk_delete::confirm_lines(count, worktrees);
+                let machines = picked
+                    .iter()
+                    .filter_map(|session| self.cloud_machine_for(&session.id))
+                    .collect::<std::collections::HashSet<_>>()
+                    .len();
+                let (what, worktrees) = super::bulk_delete::confirm_lines(count, worktrees, machines);
                 let line = |text: String| div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(text);
                 bulk_menu_box(BulkMenu::Delete, palette)
                     .child(

@@ -127,7 +127,17 @@ fn set_resume_flag(s: &Setup, id: &str, value: i64) {
 async fn a_parent_whose_agent_crashed_resumes_for_a_child_result() {
     let s = reaper_setup("crashed-parent");
     let (lead, child) = settled_crew(&s).await;
+    // The turn a crash resumes crashes too, so the parent's agent stays ended.
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_CLAUDE_CRASH_ON_CONTINUE".into(), "1".into());
     s.workbench.send(&lead, "crash now").await.expect("crash the parent");
+    wait_for(&s.workbench, &lead, |events| {
+        events.iter().any(|e| matches!(e.event, WbEvent::Error { .. }))
+    })
+    .await;
     until_stopped(&s.workbench, &lead).await;
     assert!(armed(&s, &lead));
     report_and_wait(&s.workbench, &lead, &child, "The build is blocked").await;
@@ -340,7 +350,7 @@ async fn a_parent_that_fails_its_first_launch_is_not_armed() {
 
     let workbench = s.workbench.clone();
     let new = new_root(&s.project, "Coordinate");
-    let starting = tokio::spawn(async move { workbench.create_thread(new).await });
+    let starting = nexus_task::spawn(async move { workbench.create_thread(new).await });
     until("the parent is waiting to launch", || {
         !s.host.launches.lock().expect("launches").is_empty()
     })

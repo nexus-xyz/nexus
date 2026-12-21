@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::{Duplex, Result, relay};
+use crate::{CallError, Duplex, relay};
 
 /// How long the upgrade and the hello may take.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
@@ -44,10 +44,11 @@ impl std::fmt::Display for HelloError {
     }
 }
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CallError>>>>>;
 
 /// A connection after its hello. Dropping it closes the connection.
 pub struct Connection {
+    pub(crate) active: crate::machine::ActiveSecrets,
     out: mpsc::UnboundedSender<Message>,
     pending: Pending,
     next_id: AtomicU64,
@@ -78,7 +79,7 @@ fn read(message: Option<std::result::Result<Message, tokio_tungstenite::tungsten
 }
 
 /// What a call waiting for its answer hears when the connection goes. The host may still be doing the call.
-pub const LOST: &str = "Lost the connection to the machine.";
+const LOST: &str = "Lost the connection to the machine.";
 
 /// Upgrades `stream`, says hello with `token` (and, to the app's own service, the app's Gateway sign-in), and starts
 /// reading. The receiver gets every pushed event in order, and closes when the connection does.
@@ -110,7 +111,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let handshake = async {
-        let mut hello = json!({ "hello": { "token": token, "protocol": PROTOCOL } });
+        let mut hello = json!({ "hello": { "token": token, "protocol": PROTOCOL,"clientFeatures":[nexus_workbench::secret_files::ACTIVE_FEATURE] } });
         if let Some(sign_in) = sign_in {
             hello["hello"]["signIn"] = sign_in.clone();
         }
@@ -149,7 +150,7 @@ where
     let pending: Pending = Arc::default();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
     let (pushes, pushed) = mpsc::unbounded_channel::<Pushed>();
-    let writer = tokio::spawn(async move {
+    let writer = nexus_task::spawn(async move {
         let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + relay::PING, relay::PING);
         loop {
             let message = tokio::select! {
@@ -165,7 +166,7 @@ where
         }
         let _ = sink.close().await;
     });
-    let reader = tokio::spawn({
+    let reader = nexus_task::spawn({
         let pending = pending.clone();
         async move {
             loop {
@@ -202,19 +203,20 @@ where
                 if let Some(waiting) = waiting {
                     let _ = waiting.send(match reply.answer {
                         Answer::Ok(value) => Ok(value),
-                        Answer::Error(error) => Err(error),
+                        Answer::Error(error) => Err(CallError::Refused(error)),
                     });
                 }
             }
             // Whoever still waits hears the connection is gone; the push receiver closes with `pushes`.
             if let Ok(mut pending) = pending.lock() {
                 for (_, waiting) in pending.drain() {
-                    let _ = waiting.send(Err(LOST.into()));
+                    let _ = waiting.send(Err(lost()));
                 }
             }
         }
     });
     let connection = Connection {
+        active: Default::default(),
         out,
         pending,
         next_id: AtomicU64::new(1),
@@ -225,23 +227,31 @@ where
 
 impl Connection {
     /// Sends `call` and waits for its answer (or for the connection to go).
-    pub async fn call(&self, call: &str, args: Value) -> Result<Value> {
+    pub async fn call(&self, call: &str, args: Value) -> Result<Value, CallError> {
+        // A connection that is going (one of its tasks ended, or `abort` ran) may still take the frame before its
+        // writer stops, and then nobody would answer it: the call never leaves.
+        if !self.is_open() {
+            return Err(CallError::NotSent(LOST.into()));
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = Request {
             id,
             call: call.to_string(),
             args,
         };
-        let text = serde_json::to_string(&request).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string(&request).map_err(|e| CallError::NotSent(e.to_string()))?;
         let (answer, answered) = oneshot::channel();
-        self.pending.lock().map_err(|_| LOST.to_string())?.insert(id, answer);
+        self.pending
+            .lock()
+            .map_err(|_| CallError::NotSent(LOST.into()))?
+            .insert(id, answer);
         if self.out.send(Message::text(text)).is_err() {
             if let Ok(mut pending) = self.pending.lock() {
                 pending.remove(&id);
             }
-            return Err(LOST.into());
+            return Err(CallError::NotSent(LOST.into()));
         }
-        answered.await.unwrap_or_else(|_| Err(LOST.into()))
+        answered.await.unwrap_or_else(|_| Err(lost()))
     }
 
     /// Whether the connection is still up.
@@ -261,8 +271,17 @@ impl Connection {
         }
         if let Ok(mut pending) = self.pending.lock() {
             for (_, waiting) in pending.drain() {
-                let _ = waiting.send(Err(LOST.into()));
+                let _ = waiting.send(Err(lost()));
             }
         }
     }
 }
+
+/// What a call that left hears when the connection goes before its answer: the host may still do it.
+fn lost() -> CallError {
+    CallError::MaybeApplied(LOST.into())
+}
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;

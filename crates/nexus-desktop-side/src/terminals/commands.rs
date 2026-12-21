@@ -15,25 +15,26 @@ use crate::pages::ui;
 use crate::palette::Palette;
 use crate::shared_terminals::{ROW, ROW_RADIUS, folder_slot, pane_frame, pane_item, row_button};
 use crate::ui::buttons::glyph;
+use crate::ui::i18n::tr;
+use crate::ui::tooltip::Tip as _;
 use crate::well;
 
 /// What New shell does, from the toolbar or the empty state.
 pub type NewShell = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The detail under "No commands running": the agent's commands come once the session starts.
-pub const EMPTY_DETAIL: &str =
-    "Commands the agent runs show here once the session starts. Open a shell of your own with New shell.";
-
-/// The pane with no shell: the toolbar and the empty state, as the Commands tab with no command.
+/// The pane with no shell: the toolbar and the empty state, as the Commands tab with no command. Its detail says the
+/// agent's commands come once the session starts.
 pub fn render_empty(new_shell: NewShell, palette: Palette) -> AnyElement {
     let again = new_shell.clone();
+    let detail =
+        tr("Commands the agent runs show here once the session starts. Open a shell of your own with New shell.");
     let body = div()
         .id("commands-pane-empty")
         .size_full()
         .overflow_y_scroll()
         .child(
-            ui::empty_state(Lucide::SquareTerminal, "No commands running", EMPTY_DETAIL, palette).child(
-                ui::button("commands-empty-shell", "New shell", palette)
+            ui::empty_state(Lucide::SquareTerminal, tr("No commands running"), detail, palette).child(
+                ui::button("commands-empty-shell", tr("New shell"), palette)
                     .on_click(move |_, window, cx| again(window, cx)),
             ),
         )
@@ -44,16 +45,19 @@ pub fn render_empty(new_shell: NewShell, palette: Palette) -> AnyElement {
 /// The Active tab, alone as the Commands tab's while History is off, and New shell: dimmed, saying why, with no
 /// `new_shell` at the terminal limit.
 fn toolbar(active: usize, new_shell: Option<NewShell>, palette: Palette) -> AnyElement {
-    let button = ui::ghost_button("commands-native-shell", "New shell", palette);
+    let button = ui::ghost_button("commands-native-shell", tr("New shell"), palette);
     let button = match new_shell {
         Some(new_shell) => button.on_click(move |_, window, cx| new_shell(window, cx)),
-        None => button
-            .opacity(0.55)
-            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(super::FULL).build(window, cx)),
+        None => button.opacity(0.55).tip_disabled(super::FULL),
     };
     h_flex()
         .gap(px(8.))
-        .child(ui::tabs(palette).child(ui::tab("commands-active", format!("Active {active}"), true, palette)))
+        .child(ui::tabs(palette).child(
+            ui::tab("commands-active", format!("Active {active}"), true, palette).tooltip(|window, cx| {
+                let tip = crate::shared_terminals::Tab::Active.tip();
+                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            }),
+        ))
         .child(div().flex_1())
         .child(button)
         .into_any_element()

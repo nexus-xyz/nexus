@@ -24,6 +24,8 @@ use crate::palette::Palette;
 mod explorer_resize;
 pub mod recent;
 mod tabs;
+mod vim;
+mod vim_keys;
 use explorer_resize::MAX_EXPLORER_SHARE;
 use tabs::{SavedTabs, Tabs};
 
@@ -91,6 +93,12 @@ pub struct Files {
     _filter: Option<Subscription>,
     scroll: UniformListScrollHandle,
     _load: Option<Task<()>>,
+    /// "Vim mode" (Settings › App): IDE mode's editor takes vim's keys (`vim_keys.rs`).
+    vim_on: bool,
+    vim: vim::Vim,
+    /// The editor `vim`'s mode belongs to: another one starts in Normal mode.
+    vim_for: Option<EntityId>,
+    _vim: [Subscription; 2],
 }
 
 impl Files {
@@ -167,6 +175,10 @@ impl Files {
             _filter: Some(events),
             scroll,
             _load: None,
+            vim_on: false,
+            vim: vim::Vim::default(),
+            vim_for: None,
+            _vim: Self::watch_vim(cx),
         };
         files.restore_tabs(state.tabs, window, cx);
         files
@@ -326,6 +338,11 @@ impl Files {
             .is_some_and(|filter| filter.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// Whether the last read failed and no file is open: there is nothing to show.
+    pub fn failed(&self) -> bool {
+        self.error.is_some() && self.tabs.current().is_none()
+    }
+
     /// List the files and their git status again, off the UI thread.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.is_current() {
@@ -354,6 +371,15 @@ impl Files {
                 cx.notify();
             });
         }));
+    }
+
+    /// The session's machine answers again after it slept or its connection dropped: list the files again, and read
+    /// what could not be read meanwhile. Unsaved edits stay.
+    pub fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        for view in self.tabs.views() {
+            view.update(cx, |view, cx| view.recover(window, cx));
+        }
     }
 
     fn list_read(&mut self, valid: Guard, cx: &mut Context<Self>) -> Task<Read> {
@@ -780,7 +806,8 @@ impl Render for Files {
                     .min_h(px(0.))
                     .overflow_hidden()
                     .child(content),
-            );
+            )
+            .children(self.render_vim(palette, cx));
         if !self.ide {
             return editor.w_full().into_any_element();
         }
@@ -1148,3 +1175,5 @@ mod tests {
 
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod vim_tests;

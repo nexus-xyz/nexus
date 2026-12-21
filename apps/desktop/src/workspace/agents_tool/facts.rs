@@ -3,6 +3,7 @@
 //! on its own, so the agents above keep the rest.
 use super::*;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 
@@ -209,7 +210,7 @@ impl Workspace {
                     Lucide::Copy,
                     p,
                 )
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+                .tip_icon(tip)
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
             });
             let value = fact_parts::grid_value(icon, value, field.copyable(), quiet, p).children(copy);
@@ -260,7 +261,12 @@ impl Workspace {
                     .child(format!(
                         "{} · {}",
                         crew_fold::agent_name(summary.agent),
-                        usd_rounded_cents(summary.cost_usd)
+                        // On the person's plan no dollar figure applies.
+                        if summary.plan_billed() {
+                            "Your plan".to_string()
+                        } else {
+                            usd_rounded_cents(summary.cost_usd)
+                        }
                     ))
                     .into_any_element(),
                 lines,

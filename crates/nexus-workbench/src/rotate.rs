@@ -19,6 +19,24 @@ pub const ROTATE_AT: f64 = 90.0;
 /// How long the probes' answer stands before an agent start checks again.
 pub const FRESH_FOR: Duration = Duration::from_secs(120);
 
+/// The session log's line when the person picked the account its next turn starts on.
+pub fn picked(name: &str, plan: &str) -> String {
+    format!("Moved to {name}'s {plan} plan.")
+}
+
+/// The account in a [`picked`] line: its email, or None inside when the line could only say "another account".
+pub fn picked_name(line: &str) -> Option<Option<&str>> {
+    let rest = line.strip_prefix("Moved to ")?.strip_suffix(" plan.")?;
+    let (name, _) = rest.rsplit_once("'s ")?;
+    Some(Some(name).filter(|name| name.contains('@')))
+}
+
+/// Whether `line` is [`Accounts::moved`]'s: the session moved by itself, and the line says why.
+pub fn says_moved(line: &str) -> bool {
+    line.strip_prefix("Running on ")
+        .is_some_and(|rest| rest.contains(" plan: "))
+}
+
 /// Whether extra subscription accounts rotate automatically before a person chooses a setting.
 pub fn auto_rotate_by_default(agent: SessionAgent) -> bool {
     harness(agent)
@@ -38,6 +56,7 @@ pub fn reads_signed_out(error: &str) -> bool {
 pub struct Seen {
     pub email: Option<String>,
     pub signed_in: bool,
+    pub(crate) signed_out: bool,
     pub session: Option<f64>,
     pub weekly: Option<f64>,
     /// The limits of one model family (`Weekly · Fable`): the family's name and how much is used.
@@ -146,6 +165,7 @@ impl Accounts {
                 let seen = Seen {
                     email: plan.email.clone(),
                     signed_in: plan.signed_in || plan.error.is_some(),
+                    signed_out: plan.no_reading == Some(crate::plans::NoReading::SignedOut),
                     session: limit("Session"),
                     weekly: limit("Weekly"),
                     scoped,
@@ -191,7 +211,14 @@ impl Accounts {
 
     /// [`Accounts::choose`] for a session on `model`: a model family's limit (`Weekly · Fable`) counts as one of the
     /// account's limits, so a Fable session leaves an account whose Fable week is used up for one where Fable has room.
+    ///
+    /// A token account ([`crate::accounts::token_id`]) is the person's pick for one session: the session stays on it,
+    /// even when its sign-in is gone (the start then says so), and no other session moves to it.
     pub fn choose_for(&self, preferred: &Option<String>, gone: bool, model: Option<&str>) -> Option<String> {
+        let token = |account: &Option<String>| account.as_deref().is_some_and(crate::accounts::token_id);
+        if token(preferred) {
+            return preferred.clone();
+        }
         let used = |seen: &Seen| seen.used_for(model);
         let current = self.seen.get(preferred);
         // The account the person chose takes a session that has to leave its own, while it has room.
@@ -218,7 +245,7 @@ impl Accounts {
             .seen
             .iter()
             .filter(|(account, seen)| {
-                seen.signed_in && !(gone && *account == preferred) && !self.skip.contains(account)
+                seen.signed_in && !(gone && *account == preferred) && !self.skip.contains(account) && !token(account)
             })
             .max_by(|a, b| room(a.1).total_cmp(&room(b.1)));
         let Some((account, seen)) = best else {
@@ -418,6 +445,22 @@ mod tests {
         assert!(known.near_limit(&None));
         assert!(!known.near_limit(&Some("a_1".into())));
         assert!(!known.near_limit(&Some("a_9".into())));
+    }
+
+    #[test]
+    fn no_session_moves_to_or_from_a_token_account() {
+        let picked = Some("c_1".to_string());
+        let full = accounts(&[
+            plan(None, "a@x.com", 0.0, 0.0),
+            plan(Some("c_1"), "b@x.com", 100.0, 100.0),
+        ]);
+        assert_eq!(full.choose(&picked, false), picked);
+        assert_eq!(full.choose(&picked, true), picked, "never quietly on another plan");
+        let room = accounts(&[
+            plan(None, "a@x.com", 100.0, 0.0),
+            plan(Some("c_1"), "b@x.com", 0.0, 0.0),
+        ]);
+        assert_eq!(room.choose(&None, false), None);
     }
 
     #[test]

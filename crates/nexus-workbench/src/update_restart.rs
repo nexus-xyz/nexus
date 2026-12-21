@@ -1,10 +1,21 @@
 //! An update may stop only the active sessions the person confirmed. New work must ask again.
 
-use std::sync::atomic::Ordering;
+use std::collections::HashMap;
+use std::sync::{Arc, atomic::Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, Workbench};
+use crate::lease::{self, Locked};
+use crate::{Live, Result, Workbench};
+
+// Hold every state until the restart check finishes, without waiting for one ([`lease::try_lock`]).
+fn try_lock_sessions(lives: &HashMap<String, Arc<Live>>) -> Result<Vec<Locked<'_>>> {
+    let sessions = lease::try_lock(lives);
+    if sessions.iter().any(|session| session.state.is_none()) {
+        return Err("A session is changing. Wait a moment, then try restarting again.".into());
+    }
+    Ok(sessions)
+}
 
 /// A conversation to offer after the app restarts. No prompts, credentials or native agent identifiers are kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,41 +29,51 @@ pub struct Session {
 }
 
 impl Workbench {
-    /// Active work across every organization, including approvals and background work. Idle processes are omitted.
-    pub fn update_restart_sessions(&self) -> Result<Vec<Session>> {
+    /// Reserve an update restart when the machine's lease is free ([`lease`]), across all organizations.
+    /// Idle processes may remain. Shut them down before installing.
+    /// Hold the registry and state guards through reservation to keep launches and new turns out.
+    pub fn reserve_update_restart(&self) -> Result<()> {
+        let outside = self.outside();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        let states: Vec<_> = lives.values().map(|live| live.state()).collect();
-        lives
+        let sessions = try_lock_sessions(&lives)?;
+        if self.lease_of(&sessions, outside).held() {
+            return Err("Code sessions are still running. Finish or stop them, then choose Restart now again.".into());
+        }
+        self.inner.update_restart.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// The running sessions the machine's lease holds ([`lease`]), in every organization: their turns, approvals,
+    /// background work and wake-ups. Idle processes are omitted.
+    pub fn update_restart_sessions(&self) -> Result<Vec<Session>> {
+        let outside = self.outside();
+        let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
+        let sessions = try_lock_sessions(&lives)?;
+        let lease = self.lease_of(&sessions, outside);
+        sessions
             .iter()
-            .zip(states.iter())
-            .filter(|(_, state)| !state.done && state.has_active_work())
-            .map(|((id, live), _)| {
-                Ok(Session {
-                    id: id.clone(),
-                    scope: live.scope.clone(),
-                    identity: live.recovery_identity.clone(),
-                    last_user: self.reader().last_seqs(id, 0)?.user.unwrap_or(0),
-                    last_turn_end: self.reader().last_seqs(id, 0)?.turn_end.unwrap_or(0),
-                })
-            })
+            .filter(|session| lease.holds(session.id, |_| true))
+            .map(|session| self.update_session(session.id, session.live))
             .collect()
     }
 
     /// Freeze new work and return what will stop. Sessions started since the dialog opened require another confirmation.
     pub fn reserve_confirmed_update_restart(&self, confirmed: &[Session]) -> Result<Vec<Session>> {
+        let outside = self.outside();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        let states: Vec<_> = lives.values().map(|live| live.state()).collect();
+        let locked = try_lock_sessions(&lives)?;
         if self.inner.update_restart.load(Ordering::SeqCst) {
             return Err("An update restart is already in progress.".into());
         }
-        if self.inner.update_activities.load(Ordering::SeqCst) != 0 {
+        let lease = self.lease_of(&locked, outside);
+        if lease.holds("", |work| work == crate::lease::Work::Starting) {
             return Err(
                 "A session is starting or receiving a message. Wait a moment, then try restarting again.".into(),
             );
         }
         let mut sessions = Vec::new();
-        for ((id, live), state) in lives.iter().zip(states.iter()) {
-            if state.done || !state.has_active_work() {
+        for Locked { id, live, .. } in &locked {
+            if !lease.holds(id, |_| true) {
                 continue;
             }
             if !confirmed.iter().any(|session| {
@@ -60,16 +81,20 @@ impl Workbench {
             }) {
                 return Err("More agents started working. Review the running agents before restarting.".into());
             }
-            sessions.push(Session {
-                id: id.clone(),
-                scope: live.scope.clone(),
-                identity: live.recovery_identity.clone(),
-                last_user: self.reader().last_seqs(id, 0)?.user.unwrap_or(0),
-                last_turn_end: self.reader().last_seqs(id, 0)?.turn_end.unwrap_or(0),
-            });
+            sessions.push(self.update_session(id, live)?);
         }
         self.inner.update_restart.store(true, Ordering::SeqCst);
         Ok(sessions)
+    }
+
+    fn update_session(&self, id: &str, live: &Live) -> Result<Session> {
+        Ok(Session {
+            id: id.to_string(),
+            scope: live.scope.clone(),
+            identity: live.recovery_identity.clone(),
+            last_user: self.reader().last_seqs(id, 0)?.user.unwrap_or(0),
+            last_turn_end: self.reader().last_seqs(id, 0)?.turn_end.unwrap_or(0),
+        })
     }
 
     /// Continue only an unchanged conversation in the current scope. A later message must never receive another Continue.
@@ -84,14 +109,26 @@ impl Workbench {
         if record.scope != session.scope {
             return Err("This session belongs to another organization.".into());
         }
-        if record.summary.archived {
-            return Err("This session is archived. Open it to continue.".into());
+        if record.summary.dormant() {
+            return Err("This session is archived or settled. Open it to continue.".into());
         }
         if self.is_live(&session.id) {
             return Ok(());
         }
         let ends = self.reader().last_turn_ends(&session.id)?;
         let last_user = self.reader().last_seqs(&session.id, 0)?.user.unwrap_or(0);
+        // The start resumed this cut turn by itself (`restart_resume`) and its Continue is on the way: not a second.
+        if last_user == session.last_user {
+            let since = session.last_user.max(session.last_turn_end);
+            let resumed = self
+                .reader()
+                .events_after(&session.id, since)?
+                .iter()
+                .any(|event| crate::restart_resume::is_resume(&event.event));
+            if resumed {
+                return Ok(());
+            }
+        }
         if last_user > session.last_user {
             let failed_launch = ends.first().is_some_and(|event| {
                 event.seq > last_user

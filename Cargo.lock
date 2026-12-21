@@ -3705,8 +3705,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-platform"
 version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "175f55bd6a80ea3bb0cf44d9ba454a3312381d66e702b3b5e99f73a7ca1738ee"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3790,7 +3788,6 @@ dependencies = [
  "futures",
  "parking_lot",
  "rand 0.9.5",
- "wasm_thread",
  "web-time",
 ]
 
@@ -3831,8 +3828,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-web"
 version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad51fcf6e251d45b092fd4a98a26325eb9cf6ad4e6228b0c6bc50672db9e0563"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3853,7 +3848,6 @@ dependencies = [
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm_thread",
  "web-sys",
  "web-time",
 ]
@@ -5605,6 +5599,7 @@ name = "nexus-agent-memory"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5688,9 +5683,11 @@ dependencies = [
  "hex",
  "hpke",
  "nexus-agents",
+ "nexus-client-core",
  "nexus-credentials",
  "nexus-local-agents",
  "nexus-providers",
+ "nexus-task",
  "nix 0.31.3",
  "qrcodegen",
  "reqwest",
@@ -5704,6 +5701,17 @@ dependencies = [
  "tokio-tungstenite 0.29.0",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "nexus-client-core"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "http",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5721,6 +5729,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-core",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "reqwest",
  "rustls",
@@ -5728,6 +5737,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "uuid",
 ]
 
@@ -5766,15 +5776,18 @@ dependencies = [
 name = "nexus-desktop-code-view"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui-kit",
  "gpui-pre",
  "log",
+ "nexus-desktop-agents",
  "nexus-desktop-command-tray",
  "nexus-desktop-composer",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-setup",
  "nexus-desktop-ui",
  "nexus-workbench",
  "regex",
@@ -5825,6 +5838,7 @@ dependencies = [
  "nexus-local-agents",
  "nexus-providers",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "rusqlite",
  "security-framework",
@@ -5855,6 +5869,7 @@ dependencies = [
  "nexus-desktop-voice",
  "nexus-desktop-web",
  "nexus-remote",
+ "nexus-task",
  "serde",
  "serde_json",
  "tokio",
@@ -5864,7 +5879,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop-gpui"
-version = "0.15.2"
+version = "0.15.3"
 dependencies = [
  "alsa",
  "anyhow",
@@ -5903,6 +5918,7 @@ dependencies = [
  "nexus-desktop-new-session",
  "nexus-desktop-pages",
  "nexus-desktop-record",
+ "nexus-desktop-resources",
  "nexus-desktop-rich-text",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
@@ -5919,6 +5935,7 @@ dependencies = [
  "nexus-pull-requests",
  "nexus-remote",
  "nexus-resources",
+ "nexus-task",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -5968,9 +5985,11 @@ version = "0.1.0"
 dependencies = [
  "nexus-agent-memory",
  "nexus-desktop-core",
+ "nexus-process-tree",
  "nexus-pull-requests",
  "nexus-remote",
  "nexus-workbench",
+ "nix 0.31.3",
  "serde",
  "serde_json",
  "tokio",
@@ -5987,6 +6006,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "nexus-client",
+ "nexus-cloud",
  "nexus-desktop-core",
  "nexus-desktop-services",
  "nexus-desktop-ui",
@@ -6025,6 +6045,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
+ "iana-time-zone",
  "libc",
  "log",
  "nexus-agent-memory",
@@ -6032,11 +6053,14 @@ dependencies = [
  "nexus-cloud",
  "nexus-credentials",
  "nexus-desktop-agents",
+ "nexus-desktop-code-view",
+ "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
  "nexus-desktop-keep-awake",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
+ "nexus-desktop-new-session",
  "nexus-desktop-record",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
@@ -6048,6 +6072,7 @@ dependencies = [
  "nexus-providers",
  "nexus-pull-requests",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "notify",
  "qrcodegen",
@@ -6081,6 +6106,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-resources"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-resources",
+ "nexus-workbench",
+]
+
+[[package]]
 name = "nexus-desktop-rich-text"
 version = "0.1.0"
 dependencies = [
@@ -6103,6 +6142,7 @@ dependencies = [
  "block2 0.6.2",
  "bytes",
  "chrono",
+ "core-foundation 0.10.1",
  "cpal",
  "dirs 6.0.0",
  "futures",
@@ -6115,6 +6155,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "nexus-agent-memory",
  "nexus-browser",
  "nexus-client",
  "nexus-desktop-core",
@@ -6124,6 +6165,7 @@ dependencies = [
  "nexus-desktop-updates",
  "nexus-process-tree",
  "nexus-resources",
+ "nexus-task",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -6143,6 +6185,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6177,9 +6220,11 @@ dependencies = [
  "nexus-host",
  "nexus-pull-requests",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -6237,6 +6282,7 @@ dependencies = [
  "nexus-desktop-ui",
  "nexus-desktop-web",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -6313,10 +6359,12 @@ dependencies = [
  "log",
  "nexus-desktop-core",
  "nexus-remote",
+ "nexus-theme-rules",
  "nexus-workbench",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "opener",
  "raw-window-handle",
  "regex",
  "rust-i18n",
@@ -6334,11 +6382,13 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "minisign-verify",
+ "nexus-task",
  "reqwest",
  "rustls",
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
 ]
 
@@ -6358,6 +6408,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-ui",
+ "nexus-task",
  "nexus-workbench",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6411,6 +6462,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "futures",
  "image",
@@ -6419,10 +6471,12 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-core",
  "nexus-remote",
+ "nexus-task",
  "nexus-workbench",
  "nix 0.31.3",
  "percent-encoding",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6431,6 +6485,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "toml 1.1.8+spec-1.1.0",
  "url",
+ "uuid",
  "zeroize",
 ]
 
@@ -6453,6 +6508,7 @@ dependencies = [
  "curve25519-dalek",
  "futures",
  "getrandom 0.4.3",
+ "nexus-task",
  "nix 0.31.3",
  "rcgen",
  "ring",
@@ -6475,6 +6531,8 @@ dependencies = [
  "nexus-agents",
  "nexus-credentials",
  "nexus-providers",
+ "nexus-task",
+ "nix 0.31.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6524,6 +6582,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "nexus-desktop-updates",
+ "nexus-task",
  "nexus-workbench",
  "nix 0.31.3",
  "rustls",
@@ -6541,8 +6600,53 @@ dependencies = [
 name = "nexus-resources"
 version = "0.1.0"
 dependencies = [
+ "nix 0.31.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nexus-task"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "nexus-theme-rules"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "unicode-properties",
+]
+
+[[package]]
+name = "nexus-theme-rules-wasm"
+version = "0.1.0"
+dependencies = [
+ "nexus-theme-rules",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "nexus-web-gpui"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "gpui-kit",
+ "js-sys",
+ "log",
+ "nexus-client-core",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -6562,17 +6666,22 @@ dependencies = [
  "nexus-agents",
  "nexus-client",
  "nexus-credentials",
+ "nexus-importers",
  "nexus-link",
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-providers",
+ "nexus-resources",
+ "nexus-task",
  "nix 0.31.3",
  "portable-pty",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
  "url",
@@ -11307,18 +11416,6 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "wasm_thread"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7516db7f32decdadb1c3b8deb1b7d78b9df7606c5cc2f6241737c2ab3a0258e"
-dependencies = [
- "futures",
- "js-sys",
- "wasm-bindgen",
  "web-sys",
 ]
 

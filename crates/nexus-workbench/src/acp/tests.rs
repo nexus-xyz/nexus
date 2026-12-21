@@ -6,6 +6,7 @@ use crate::harness::{
 use nexus_agents::Antigravity;
 
 mod antigravity_app;
+mod generic;
 mod grok;
 mod levels;
 
@@ -27,6 +28,7 @@ fn start() -> Start<'static> {
         cwd: "/work/repo",
         rewind: None,
         rewind_required: false,
+        on_subscription: false,
         instructions: None,
         prompt: None,
         name: None,
@@ -112,7 +114,7 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     let notices = |out: &[Out]| -> Vec<String> {
         out.iter()
             .filter_map(|out| match out {
-                Out::Event(WbEvent::Notice { text }) => Some(text.clone()),
+                Out::Event(WbEvent::Notice { text, .. }) => Some(text.clone()),
                 _ => None,
             })
             .collect()
@@ -491,13 +493,18 @@ fn recorded_load_reopens_the_conversation_without_its_replay() {
         (load["sessionId"].as_str(), load["cwd"].as_str()),
         (Some(SESSION), Some("/work/repo"))
     );
+    // The advertised commands describe the reopened session, not its replayed transcript, so they are kept.
     assert!(
         after
             .iter()
-            .all(|out| !matches!(out, Out::Event(_) | Out::Delta { .. } | Out::Taken { .. })),
+            .all(|out| matches!(out, Out::Event(WbEvent::Commands { .. }))
+                || !matches!(out, Out::Event(_) | Out::Delta { .. } | Out::Taken { .. })),
         "{after:?}"
     );
     assert!(matches!(&after[0], Out::Init { native_id, .. } if native_id == SESSION));
+    assert!(after.iter().any(
+        |out| matches!(out, Out::Event(WbEvent::Commands { commands }) if commands.iter().any(|name| name == "goal"))
+    ));
 }
 
 #[test]
@@ -607,7 +614,7 @@ fn messages_wait_for_the_conversation_and_for_the_turn_under_way() {
             text: "two".into(),
             images: Vec::new()
         }),
-        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+        [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
     );
     let out = opened(&mut acp);
     let prompt = sent(&out).pop().unwrap_or_default();
@@ -677,6 +684,7 @@ fn a_steer_during_a_turn_reserves_a_turn_for_its_sender() {
         text: text.into(),
         images: Vec::new(),
         person,
+        setup_authority: None,
     };
     assert!(
         acp.say(Say::User {
@@ -691,7 +699,7 @@ fn a_steer_during_a_turn_reserves_a_turn_for_its_sender() {
     );
     assert_eq!(
         acp.say(steer("the person's", true)),
-        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+        [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
     );
 }
 
@@ -706,7 +714,7 @@ fn interrupt_before_the_conversation_opens_keeps_the_queued_message() {
     assert!(acp.say(say("one")).is_empty());
     assert_eq!(
         acp.say(say("two")),
-        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+        [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
     );
     let stopped = acp.say(Say::Interrupt { request: "stop".into() });
     assert!(
@@ -830,6 +838,7 @@ fn message_sent_into_own_turn_goes_at_once_and_its_answer_ends_the_turn() {
         text: "Are you finished?".into(),
         images: Vec::new(),
         person: true,
+        setup_authority: None,
     });
     let prompt = sent(&out).pop().unwrap_or_default();
     assert_eq!(prompt["method"], "session/prompt");
@@ -960,12 +969,20 @@ fn message_without_an_echo_is_read_once_agy_acts() {
 fn allow_picks_always_only_when_the_person_did() {
     let mut acp = antigravity(&start());
     opened(&mut acp);
-    let ask = |acp: &mut Driver, id: &str| -> String {
-        let line = json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+    let ask = |acp: &mut Driver, id: &str, offers_once: bool| -> String {
+        let mut line = json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
             "sessionId": SESSION,
             "toolCall": { "toolCallId": format!("call-{id}"), "kind": "execute", "title": "ls" },
-            "options": [{ "optionId": "always", "name": "Always", "kind": "allow_always" }, { "optionId": "no", "kind": "reject_once" }],
+            "options": [{ "optionId": "always", "name": "Always", "kind": "allow_always" },
+                         { "optionId": "always-alt", "name": "Always here", "kind": "allow_always" },
+                         { "optionId": "no", "kind": "reject_once" }],
         }});
+        if offers_once {
+            line["params"]["options"]
+                .as_array_mut()
+                .expect("options array")
+                .push(json!({ "optionId": "once", "name": "Once", "kind": "allow_once" }));
+        }
         acp.read(&line.to_string())
             .iter()
             .find_map(|out| match out {
@@ -975,6 +992,7 @@ fn allow_picks_always_only_when_the_person_did() {
                     ..
                 }) => {
                     assert_eq!(suggestions[0].raw, json!("always"));
+                    assert_eq!(suggestions[1].raw, json!("always-alt"));
                     Some(request_id.clone())
                 }
                 _ => None,
@@ -987,12 +1005,15 @@ fn allow_picks_always_only_when_the_person_did() {
         answers: None,
         remember,
     };
-    let once = ask(&mut acp, "1");
+    let once = ask(&mut acp, "1", false);
     let answer = sent(&acp.say(allow(once, None)));
     assert_eq!(answer[0]["result"]["outcome"]["outcome"], "cancelled");
-    let always = ask(&mut acp, "2");
-    let answer = sent(&acp.say(allow(always, Some(json!("always")))));
-    assert_eq!(answer[0]["result"]["outcome"]["optionId"], "always");
+    let always = ask(&mut acp, "2", true);
+    let answer = sent(&acp.say(allow(always, Some(json!("always-alt")))));
+    assert_eq!(answer[0]["result"]["outcome"]["optionId"], "always-alt");
+    let stale = ask(&mut acp, "3", true);
+    let answer = sent(&acp.say(allow(stale, Some(json!("stale")))));
+    assert_eq!(answer[0]["result"]["outcome"]["optionId"], "once");
 }
 
 /// The picker's row for `agy models`' `gemini-4-hydrogen-xhigh` is `gemini-4-hydrogen` at Extra high: the model and
@@ -1097,7 +1118,7 @@ fn settings_apply_as_the_conversation_opens_and_after() {
                   Antigravity thinks at low, medium, high or extra high. This session uses its default.";
     assert!(matches!(
         &refused[..],
-        [Out::Event(WbEvent::Notice { text }), Out::Reply(_)] if text == notice
+        [Out::Event(WbEvent::Notice { text, .. }), Out::Reply(_)] if text == notice
     ));
     assert_eq!(methods(&refused), ["session/prompt"]);
 
@@ -1190,7 +1211,7 @@ fn forks_and_message_edits_are_refused() {
     let out = opened(&mut reverted);
     assert!(
         out.iter()
-            .any(|out| matches!(out, Out::Event(WbEvent::Notice { text }) if text.contains("reverted")))
+            .any(|out| matches!(out, Out::Event(WbEvent::Notice { text, .. }) if text.contains("reverted")))
     );
 }
 
@@ -1254,14 +1275,14 @@ fn has_notice(out: &[Out]) -> bool {
 fn notices(out: &[Out]) -> Vec<String> {
     out.iter()
         .filter_map(|out| match out {
-            Out::Event(WbEvent::Notice { text }) => Some(text.clone()),
+            Out::Event(WbEvent::Notice { text, .. }) => Some(text.clone()),
             _ => None,
         })
         .collect()
 }
 
 fn notice(text: &str) -> Out {
-    Out::Event(WbEvent::Notice { text: text.into() })
+    Out::Event(WbEvent::notice(text))
 }
 
 /// Where agy offers `auto`, Auto runs it. Full access runs `accept-edits` with `always-proceed` instead, because agy's
@@ -1893,11 +1914,44 @@ fn antigravity_composer_steer_keeps_its_queued_turn() {
         acp.say(Say::Steer {
             text: "Follow up".into(),
             images: Vec::new(),
-            person: true
+            person: true,
+            setup_authority: None,
         }),
-        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+        [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
     );
     let finished = prompt_reply(&mut acp, &first[0], "end_turn");
     assert!(finished.iter().any(|out| matches!(out, Out::Result { .. })));
     assert_eq!(sent(&finished)[0]["params"]["prompt"][0]["text"], "Follow up");
+}
+
+#[test]
+fn slash_commands_belong_to_the_open_acp_session_and_go_back_in_the_prompt() {
+    let mut acp = antigravity(&start());
+    acp.open();
+    let mut handshake = include_str!("../../tests/fixtures/agy-1.5.8-acp-turns.jsonl").lines();
+    acp.read(handshake.next().expect("initialize reply"));
+    let update = |session: &str, names: &[&str]| {
+        json!({
+            "jsonrpc":"2.0", "method":"session/update", "params":{
+                "sessionId": session, "update": {
+                    "sessionUpdate":"available_commands_update",
+                    "availableCommands": names.iter().map(|name| json!({"name":name})).collect::<Vec<_>>()
+                }
+            }
+        })
+        .to_string()
+    };
+
+    assert!(acp.read(&update(SESSION, &["fixture"])).is_empty());
+    let out = acp.read(handshake.next().expect("session/new reply"));
+    assert!(out.contains(&Out::Event(WbEvent::Commands {
+        commands: vec!["fixture".into()]
+    })));
+    assert!(acp.read(&update("another", &["wrong"])).is_empty());
+    assert_eq!(
+        acp.read(&update(SESSION, &[])),
+        [Out::Event(WbEvent::Commands { commands: vec![] })]
+    );
+    let input = Driver::prompt_params(SESSION, "/fixture hello", vec![]);
+    assert_eq!(input["prompt"][0]["text"], "/fixture hello");
 }

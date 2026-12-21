@@ -1609,6 +1609,24 @@ export interface PresenceSettings {
   showOnline: boolean;
 }
 
+/** A colour theme the person keeps on their account: `custom-…`, and the theme as Nexus UI wrote it. */
+export interface AccountThemeEntry {
+  id: string;
+  /** Untrusted: check it before it reaches the screen. */
+  theme: unknown;
+}
+
+/** `PUT /v1/theme`: which colour theme the person wears (`nexus`, a built-in's id or an entry's), and their themes. */
+export interface ThemeChoice {
+  selected: string;
+  imported: AccountThemeEntry[];
+}
+
+/** `GET` and `PUT /v1/theme`: the choice and its version, 0 when the person never chose on any device. */
+export interface AccountTheme extends ThemeChoice {
+  version: number;
+}
+
 /** One member in `GET /v1/presence`. */
 export interface PresenceMember {
   userId: string;
@@ -1738,6 +1756,47 @@ export interface InvitationsRequest {
   dryRun?: boolean;
   /** Required to send more than one: the number of invitations you confirmed (409 `count_changed` if it differs). */
   expect?: number;
+  /**
+   * Buy the seats the invitations need first (owners and billing managers; 403 `seats_need_billing` for anyone else).
+   * Without it, a send that needs seats is refused with 409 `no_free_seat` and nothing is sent.
+   */
+  addSeats?: boolean;
+}
+
+/**
+ * The seats invitations need, in an organization whose seats have a limit: the dry run's `seats`, and `error.nexus` of
+ * a 409 `no_free_seat` (which has no prices). A pending invitation holds a seat.
+ */
+export interface InviteSeats {
+  limit?: number;
+  free: number;
+  /** Live invitations and pending team memberships. */
+  pending: number;
+  /** `free` less `pending`. */
+  available: number;
+  /** The seats to buy before the invitations can go. */
+  needed: number;
+  /** The seats come from a Stripe plan that is not ending, and no contract sets them. */
+  canBuy: boolean;
+  /** A seat's price for one `interval`, as a decimal string. */
+  perSeatUsd?: string;
+  /** What `needed` seats cost today, prorated, as a decimal string. */
+  amountDueUsd?: string;
+  interval?: "month" | "year";
+}
+
+/** `GET /v1/orgs/seats`: the organization's seats. `limit: null`: every member holds a seat. */
+export interface OrgSeats {
+  limit: number | null;
+  /** `stripe` (bought with the plan) or `grant` (set by Nexus). */
+  source?: "stripe" | "grant";
+  assigned: number;
+  free?: number;
+  pending?: number;
+  /** The most seats the owner can buy now; null when they cannot buy. */
+  max?: number | null;
+  canBuy?: boolean;
+  members: { userId: string; email: string; name: string; holdsSeat: boolean }[];
 }
 
 /** `not_signed_in`: in the Clerk organization with no Gateway user yet; they need to sign in once, not an invitation. */
@@ -1761,6 +1820,10 @@ export interface InvitationsResponse {
   toSend: number;
   results: InvitationResult[];
   counts: Record<InvitationStatus, number>;
+  /** Only where seats have a limit: whether the invitations need more seats than are free. */
+  seats?: InviteSeats;
+  /** The seats a real send bought (`addSeats`); 0 when none. */
+  seatsAdded?: number;
 }
 
 /** How people with a verified email on a domain join. `enterprise_sso` is set in Clerk, never through the API. */
@@ -4180,7 +4243,12 @@ export interface OrgSettings extends Partial<ArtifactSharingSettings>, Partial<W
    * Changing it needs `synced_sessions.manage_policy`.
    */
   webSessionViewer?: boolean;
-  defaults: { chatRetentionDays: number; agentSubscriptions: boolean; growthEvents?: boolean; chatSuggestions?: boolean; hiddenMobilePlaces?: MobilePlace[]; sessionContent?: SessionContent; multiplayerSessions?: boolean; cloudHistory?: boolean; webSessionViewer?: boolean } & Partial<ArtifactSharingSettings> &
+  /**
+   * Whether a person's new device needs a trusted device's approval before it opens sessions (Rust gateway; off by
+   * default). On, the session server refuses an unapproved device: 409 `device_approval_required`.
+   */
+  requireDeviceApprovals?: boolean;
+  defaults: { chatRetentionDays: number; agentSubscriptions: boolean; growthEvents?: boolean; chatSuggestions?: boolean; hiddenMobilePlaces?: MobilePlace[]; sessionContent?: SessionContent; multiplayerSessions?: boolean; cloudHistory?: boolean; webSessionViewer?: boolean; requireDeviceApprovals?: boolean } & Partial<ArtifactSharingSettings> &
     Partial<WebSearchSettings>;
   updatedAt?: string;
 }
@@ -4443,6 +4511,8 @@ export interface DeviceList {
    * at once, with no approver. Absent from an older Gateway: read that as `approvals`.
    */
   trust?: "approvals" | "gateway";
+  /** Whether the organization requires a trusted device to approve each new device. Absent from an older Gateway. */
+  orgRequiresApprovals?: boolean;
 }
 
 /** `POST /v1/devices`: your first device is trusted at once; anything later is pending until a trusted device approves it. */
@@ -4504,6 +4574,84 @@ export interface RevokeDeviceRequest {
   revokerDeviceId: string;
   /** Ed25519 over `nexus-device-revoke:v1:{deviceId}`, base64url. */
   signature: string;
+}
+
+/** A device a person added, which their older devices see until one dismisses it or revokes the device. */
+export interface DeviceNotice {
+  deviceId: string;
+  name: string;
+  /** ISO 3166 alpha-2 country of the request that added it, or null when Gateway does not know it. */
+  country: string | null;
+  /** Milliseconds since the epoch. */
+  createdAt: number;
+  state: "trusted" | "pending";
+}
+
+/** `GET /v1/devices/notices`: newest first. A client hides the notice for its own device. */
+export interface DeviceNoticesResponse {
+  notices: DeviceNotice[];
+}
+
+/**
+ * `POST /v1/devices/{id}/notice/dismiss`: "It was me". Only a device older than the new one dismisses
+ * (403 `dismisser_not_older`). "Not me" is `RevokeDeviceRequest`.
+ */
+export interface DismissNoticeRequest {
+  dismisserDeviceId: string;
+  /** Ed25519 over `nexus-device-notice-dismiss:v1:{deviceId}`, base64url. */
+  signature: string;
+}
+
+/** Where a device reset is. A later Gateway may add states: read an unknown one as closed. */
+export type DeviceResetState = "waiting" | "canceled" | "claimed" | "expired" | (string & {});
+
+/**
+ * A reset of a person's devices that an admin starts: once `readyAt` passes, a new device claims it with the
+ * claim code and becomes the person's new root. Until then any trusted device of the person cancels it.
+ * Times are milliseconds since the epoch.
+ */
+export interface DeviceReset {
+  id: string;
+  tenantId: string;
+  personId: string;
+  /** The admin who started it. */
+  startedBy: string;
+  state: DeviceResetState;
+  createdAt: number;
+  readyAt: number;
+  expiresAt: number;
+  closedAt: number | null;
+  /** Who canceled or claimed it. */
+  closedBy: string | null;
+  /** The device that claimed it. */
+  deviceId: string | null;
+  /** Only in the admin's answer to a start: give it to the person out of band. */
+  claimCode?: string;
+}
+
+/** `GET /v1/devices/reset`, `GET /v1/orgs/members/{userId}/device-reset`: the open reset, or null. */
+export interface DeviceResetResponse {
+  reset: DeviceReset | null;
+}
+
+/** `POST /v1/devices/reset/cancel`, signed by one of the person's trusted devices. */
+export interface CancelDeviceResetRequest {
+  resetId: string;
+  deviceId: string;
+  /** Ed25519 over `nexus-device-reset-cancel:v1:{resetId}`, base64url. */
+  signature: string;
+}
+
+/**
+ * `POST /v1/devices/reset/claim`: the new device's keys and the admin's claim code. Before `readyAt` Gateway
+ * answers 409 `device_reset_not_ready`; a wrong code is 403 `invalid_claim_code`.
+ */
+export interface ClaimDeviceResetRequest {
+  resetId: string;
+  claimCode: string;
+  name: string;
+  encryptionKey: string;
+  signingKey: string;
 }
 
 /**

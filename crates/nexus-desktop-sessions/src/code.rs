@@ -10,7 +10,7 @@ use nexus_desktop_core::page_links;
 use nexus_workbench::crew_fold::{CrewCounts, fold_crew};
 #[cfg(test)]
 use nexus_workbench::event::Decision;
-use nexus_workbench::event::{PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
+use nexus_workbench::event::{NoticeKind, PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::session_scope::SessionScope;
@@ -18,6 +18,7 @@ use nexus_workbench::store::Store;
 use nexus_workbench::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
+mod account_moves;
 pub mod cloud_children;
 mod inbox_fold;
 #[cfg(test)]
@@ -77,7 +78,20 @@ pub struct Transcript {
 impl Transcript {
     /// The transcript of `events`, oldest first, that hold every event from the first one's to the session's end.
     pub fn of(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
-        let queue = Queue::of(&events);
+        Self::fold(events, true)
+    }
+
+    /// Custom ACP records each prompt only when its runtime takes it from the queue.
+    pub(crate) fn of_delivered(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
+        Self::fold(events, false)
+    }
+
+    fn fold(events: Vec<(i64, i64, WbEvent)>, track_queue: bool) -> Transcript {
+        let queue = if track_queue {
+            Queue::of(&events)
+        } else {
+            Queue::default()
+        };
         let reads = reads(&events);
         let context_estimate =
             nexus_workbench::context_breakdown::Estimate::of(events.iter().map(|(_, _, event)| event));
@@ -98,8 +112,10 @@ impl Transcript {
         // The agent only names the lead and its controls; the counts read the same for each.
         let crew = fold_crew(&stored, SessionAgent::Claude).counts;
         let interrupted = interrupted_since_message(&stored);
-        let (blocks, starts, turn_cost) =
-            read_blocks(stored.into_iter().map(|stored| (stored.seq, stored.at, stored.event)));
+        let (blocks, starts, turn_cost) = read_blocks(
+            stored.into_iter().map(|stored| (stored.seq, stored.at, stored.event)),
+            track_queue,
+        );
         Transcript {
             queue,
             reads,
@@ -170,6 +186,58 @@ pub fn started_subsession(tool: &str, text: &str, failed: bool) -> Option<String
     }
     let id = answer.get("session_id")?.as_str()?.trim();
     (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// A `start_session` call that put its subsession in the cloud, as the parent's transcript tells it (board W2 of the
+/// cloud subsessions design page).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudStart {
+    /// Gateway took it (`"location": "cloud"` in the answer): the child starts on a machine of its own.
+    Starting,
+    /// The start was refused, with this reason. The call failed, so the parent's agent never waits on a child.
+    Refused(String),
+}
+
+/// The codes only Gateway gives a refused start (`OrchError::gateway_code`): the tree's limits and its parent.
+const GATEWAY_START_CODES: [&str; 3] = ["depth_limit", "fan_out_limit", "invalid_started_by"];
+
+/// Whether `call` (a `tool` call with its result in) started a cloud subsession, or tried and was refused. A refusal
+/// counts as a cloud one when the agent asked for the cloud (`location` in the input), the error names the cloud
+/// (`location` in the error) or Gateway refused it. None for a local child.
+pub fn cloud_start(tool: &str, call: &ToolCall) -> Option<CloudStart> {
+    if !matches!(tool, "start_session" | "mcp__nexus_app__start_session") {
+        return None;
+    }
+    let output = call.output.as_ref()?;
+    let text = output.text.trim();
+    let answer: Option<Value> = match (text.find('{'), text.rfind('}')) {
+        (Some(start), Some(end)) if start < end => serde_json::from_str(&text[start..=end]).ok(),
+        _ => None,
+    };
+    let field = |name: &str| {
+        answer
+            .as_ref()
+            .and_then(|answer| answer.get(name))
+            .and_then(Value::as_str)
+    };
+    if !output.error {
+        let started = started_subsession(tool, &output.text, false).is_some();
+        return (started && field("location") == Some("cloud")).then_some(CloudStart::Starting);
+    }
+    let asked = call.input.get("location").and_then(Value::as_str) == Some("cloud");
+    // The error names the place a refused start was to run in, such as Cloud picked on the start card.
+    let placed = field("location") == Some("cloud");
+    let gateway = field("code").is_some_and(|code| GATEWAY_START_CODES.contains(&code));
+    if !asked && !placed && !gateway {
+        return None;
+    }
+    // Claude Code wraps its own refusals in a tag, as the failed row strips it.
+    let bare = text
+        .strip_prefix("<tool_use_error>")
+        .and_then(|inner| inner.strip_suffix("</tool_use_error>"))
+        .unwrap_or(text);
+    let reason = field("message").unwrap_or(bare).trim();
+    Some(CloudStart::Refused(reason.to_owned()))
 }
 
 /// The todos in a TodoWrite's input (`timeline.ts` `parseTodos`); anything malformed is skipped.
@@ -461,24 +529,72 @@ impl CodeReader {
     /// The sidebar's active projects and archived sessions, from one scoped thread snapshot.
     /// A project read failure still leaves the archived sessions available.
     pub fn overview(&self) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
-        let threads = match self.visible_threads() {
-            Ok(threads) => threads,
-            Err(error) => return (Err(error.to_string()), Err(error.to_string())),
+        self.overview_from(self.sidebar_threads(), HashMap::new())
+    }
+
+    pub async fn sidebar_overview(
+        &self,
+        local: Option<&crate::code_run::LocalSessions>,
+    ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
+        let epoch = local.and_then(|local| local.sidebar_epoch(self.scope.as_str()));
+        let Some((local, epoch)) = local.zip(epoch) else {
+            return self.overview();
         };
-        let (archived, active): (Vec<_>, Vec<_>) = threads
+        let threads = match self.sidebar_threads() {
+            Ok(threads) => threads,
+            Err(error) => return (Err(error.clone()), Err(error)),
+        };
+        let sessions = local.list_from(threads, Some(epoch)).await;
+        let admitted = local.sidebar_epoch(self.scope.as_str()) == Some(epoch);
+        let mut names = HashMap::new();
+        let threads = sessions
+            .into_iter()
+            .filter_map(|session| {
+                if let Some(name) = session.profile_name {
+                    if !admitted {
+                        return None;
+                    }
+                    names.insert(session.summary.id.clone(), name);
+                }
+                Some(session.summary)
+            })
+            .collect();
+        self.overview_from(Ok(threads), names)
+    }
+
+    fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
+        Ok(self
+            .visible_threads()?
             .into_iter()
             .map(|record| live(record.summary))
-            .partition(|thread| thread.archived);
+            .collect())
+    }
+
+    fn overview_from(
+        &self,
+        threads: Result<Vec<nexus_workbench::event::ThreadSummary>, String>,
+        mut names: HashMap<String, String>,
+    ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
+        let threads = match threads {
+            Ok(threads) => threads,
+            Err(error) => return (Err(error.clone()), Err(error)),
+        };
+        let (archived, active): (Vec<_>, Vec<_>) = threads.into_iter().partition(|thread| thread.archived);
+        let mut row = |thread| {
+            let mut session = CodeSession::of(thread);
+            session.profile_name = names.remove(&session.id);
+            session
+        };
         let mut archived: Vec<_> = archived
             .into_iter()
             .filter(|thread| !thread.side_chat)
-            .map(CodeSession::of)
+            .map(&mut row)
             .collect();
         archived.sort_by(list_order);
         let projects = self
             .store()
             .projects()
-            .map(|projects| group(projects, active, None))
+            .map(|projects| group_rows(projects, active, None, row))
             .map_err(|error| error.to_string());
         (projects, Ok(archived))
     }
@@ -620,7 +736,11 @@ impl CodeReader {
                 self.reader.events_after(thread_id, from - 1)?
             }
         };
-        crate::stream::settle(thread_id, events.iter().map(|stored| &stored.event));
+        crate::stream::settle(
+            &crate::stream::DraftStore::Local,
+            thread_id,
+            events.iter().map(|stored| &stored.event),
+        );
         Ok(Transcript::of(
             events
                 .into_iter()
@@ -702,6 +822,15 @@ pub fn group(
     threads: impl IntoIterator<Item = nexus_workbench::event::ThreadSummary>,
     machine: Option<&str>,
 ) -> Vec<CodeProject> {
+    group_rows(projects, threads, machine, CodeSession::of)
+}
+
+fn group_rows(
+    projects: Vec<nexus_workbench::event::Project>,
+    threads: impl IntoIterator<Item = nexus_workbench::event::ThreadSummary>,
+    machine: Option<&str>,
+    mut row: impl FnMut(nexus_workbench::event::ThreadSummary) -> CodeSession,
+) -> Vec<CodeProject> {
     let mut sessions: HashMap<String, Vec<CodeSession>> = HashMap::new();
     let mut sides: HashMap<String, Vec<SideChatActivity>> = HashMap::new();
     for thread in threads {
@@ -717,7 +846,7 @@ pub fn group(
             }
             continue;
         }
-        let mut session = CodeSession::of(thread);
+        let mut session = row(thread);
         session.machine = machine.map(str::to_string);
         sessions.entry(session.project_id.clone()).or_default().push(session);
     }
@@ -757,7 +886,7 @@ pub fn blocks(events: impl IntoIterator<Item = (i64, WbEvent)>) -> Vec<Block> {
 
 /// [`blocks`] from events with their times (ms since 1970): a message shows when it was sent.
 pub fn blocks_at(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> Vec<Block> {
-    read_blocks(events).0
+    read_blocks(events, true).0
 }
 
 /// Where an event shows, using its block's first event or the closest earlier event.
@@ -774,12 +903,15 @@ pub fn locate(starts: &[i64], seq: i64) -> Option<usize> {
 
 /// Nested blocks and their starting events, kept together when the tree changes reading order.
 pub fn blocks_and_starts(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Block>, Vec<i64>) {
-    let (blocks, starts, _) = read_blocks(events);
+    let (blocks, starts, _) = read_blocks(events, true);
     (blocks, starts)
 }
 
 /// Fold nested blocks, their first events, and the running turn's cost.
-fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Block>, Vec<i64>, Option<f64>) {
+fn read_blocks(
+    events: impl IntoIterator<Item = (i64, i64, WbEvent)>,
+    track_queue: bool,
+) -> (Vec<Block>, Vec<i64>, Option<f64>) {
     let mut running = false;
     let mut before: Option<i64> = None;
     let events: Vec<(i64, i64, WbEvent)> = events.into_iter().collect();
@@ -804,6 +936,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     let mut taken_back: Vec<(i64, i64)> = Vec::new();
     let mut queue = Queue::default();
     let mut plan = PlanFold::default();
+    let mut account = account_moves::AccountMoves::default();
     let mut turn = 0;
     // The blocks placed when the running turn began: a turn that placed none drew nothing. And whether the person
     // wrote since the last turn ended: the workbench logs their message before the turn it starts.
@@ -822,7 +955,10 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
         match &event {
             WbEvent::TurnStart { .. } => running = true,
             WbEvent::TurnEnd { .. } => running = false,
-            WbEvent::AgentSwitched { to, .. } => agent = Some(*to),
+            WbEvent::AgentSwitched { to, .. } => {
+                agent = Some(*to);
+                account.agent_switched();
+            }
             _ => {}
         }
         if !matches!(
@@ -837,11 +973,14 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::Read { seq: read } if queue.sending.iter().any(|message| message.seq == *read) => Some(*read),
             _ => None,
         };
-        queue.apply(seq, at, &event);
+        if track_queue {
+            queue.apply(seq, at, &event);
+        }
         plan.apply(&event);
         if let Some(read) = read_now {
             move_to_end(&mut blocks, &mut users, read);
         }
+        let notice_kind = event.notice_kind();
         match event {
             WbEvent::Setup {
                 id,
@@ -1105,7 +1244,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     }
                 }
             }
-            WbEvent::Notice { text } if text == crate::machines::OMITTED => {
+            WbEvent::Notice { .. } if notice_kind == Some(NoticeKind::Omitted) => {
                 // The missing event could have separated two distinct errors.
                 turn_error = None;
                 turn_notices.clear();
@@ -1154,14 +1293,20 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             // A command the agent ran outside the shared terminal: the first notice of each code says why, and the
             // repeats are left out. An agent with its own shell bypasses on every command, which would bury the
             // conversation. The Terminal tab lists each command with its reason, but not under the background service.
-            WbEvent::Notice { text }
+            WbEvent::Notice { text, .. }
                 if text
                     .strip_prefix(nexus_workbench::terminal::BYPASS_NOTICE)
                     .and_then(|rest| rest.split_once(')'))
                     .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
-            WbEvent::Notice { text } if !text.trim().is_empty() => {
+            WbEvent::Notice { text, .. } if !text.trim().is_empty() => {
                 turn_notices.insert(text.trim().to_owned());
-                blocks.place((seq, Block::Notice(text)), None);
+                // A watched command's end reads as its step, not as the sentence the agent got.
+                let block = match notice_kind {
+                    Some(NoticeKind::Watch(watch)) => Block::Watched(Box::new(watch)),
+                    _ => Block::Notice(text.clone()),
+                };
+                let slot = blocks.place((seq, block), None);
+                account.notice(&text, slot);
             }
             WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
                 blocks.place((seq, Block::Notice(text)), None);
@@ -1174,6 +1319,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::Receipt(receipt) => {
                 blocks.place((seq, Block::Notice(receipt.line())), None);
             }
+            WbEvent::Connection { connection } => account.connected(&connection, seq, &mut blocks),
             WbEvent::ModeChanged { agent, mode, .. } => {
                 blocks.place((seq, Block::Notice(mode_marker(agent, mode))), None);
             }
@@ -2477,7 +2623,7 @@ mod tests {
             error: None,
             cursor: None,
         };
-        let notice = |text: &str| WbEvent::Notice { text: text.into() };
+        let notice = |text: &str| WbEvent::notice(text);
         let compacted = "Claude Code compacted the conversation to fit its context window.";
         let bypass = format!(
             "{}native_execution_unintercepted): The provider bypassed shared terminal routing; the cause is unknown.",
@@ -2630,9 +2776,7 @@ mod tests {
             (2, end()),
             (
                 3,
-                WbEvent::Notice {
-                    text: "The agent could not start, so it did not read your last message.".into(),
-                },
+                WbEvent::notice("The agent could not start, so it did not read your last message."),
             ),
             (4, error()),
             (5, start()),
@@ -2652,9 +2796,7 @@ mod tests {
             (11, end()),
             (
                 12,
-                WbEvent::Notice {
-                    text: crate::machines::OMITTED.into(),
-                },
+                nexus_workbench::event::NoticeKind::Omitted.notice(crate::machines::OMITTED),
             ),
             (13, error()),
         ]);
@@ -3355,5 +3497,60 @@ mod handoff_tests {
         assert_eq!(started_subsession(tool, new, true), None, "a refusal keeps its row");
         assert_eq!(started_subsession("mcp__nexus_app__handoff_session", new, false), None);
         assert_eq!(started_subsession(tool, "not json", false), None);
+    }
+
+    #[test]
+    fn a_cloud_start_reads_its_location_and_a_refusal_its_reason() {
+        use super::{CloudStart, ToolCall, ToolOutput, cloud_start};
+        use serde_json::json;
+        let tool = "mcp__nexus_app__start_session";
+        let call = |location: Option<&str>, text: &str, error: bool| ToolCall {
+            id: "c1".into(),
+            input: match location {
+                Some(location) => json!({"prompt": "Run the e2e suite", "location": location}),
+                None => json!({"prompt": "Run the e2e suite"}),
+            },
+            output: Some(ToolOutput {
+                text: text.into(),
+                error,
+                ..ToolOutput::default()
+            }),
+        };
+        let cloud = r#"{"choice":"new","session_id":"cs_1","location":"cloud","status":"starting","next":"wait"}"#;
+        let local =
+            r#"{"choice":"new","session_id":"t_1","branch":"nexus/e2e","location":"local","status":"starting"}"#;
+        assert_eq!(cloud_start(tool, &call(None, cloud, false)), Some(CloudStart::Starting));
+        // The person may pick This computer on the card for a cloud request: the answer says where it went.
+        assert_eq!(cloud_start(tool, &call(Some("cloud"), local, false)), None);
+        let refused = r#"{"code":"fan_out_limit","message":"This session can't start more subsessions."}"#;
+        assert_eq!(
+            cloud_start(tool, &call(None, refused, true)),
+            Some(CloudStart::Refused("This session can't start more subsessions.".into())),
+            "Gateway's own code marks a cloud refusal"
+        );
+        let failed = r#"{"code":"failed","message":"This computer can't start a cloud subsession."}"#;
+        assert_eq!(
+            cloud_start(tool, &call(Some("cloud"), failed, true)),
+            Some(CloudStart::Refused(
+                "This computer can't start a cloud subsession.".into()
+            ))
+        );
+        // The agent asked for this computer and the person picked Cloud on the start card: the error names the place.
+        let picked = r#"{"code":"failed","message":"Cloud machines are having trouble right now.","location":"cloud"}"#;
+        assert_eq!(
+            cloud_start(tool, &call(Some("local"), picked, true)),
+            Some(CloudStart::Refused(
+                "Cloud machines are having trouble right now.".into()
+            ))
+        );
+        assert_eq!(
+            cloud_start(tool, &call(Some("local"), failed, true)),
+            None,
+            "a local refusal keeps its row"
+        );
+        assert_eq!(
+            cloud_start("mcp__nexus_app__handoff_session", &call(None, cloud, false)),
+            None
+        );
     }
 }

@@ -29,6 +29,8 @@ pub enum SidebarEvent {
     OpenLibrary,
     /// A bot's row (the app's `sidebar_bots.rs`), by the bot's id.
     OpenBot(String),
+    /// The Bots group's "+", or its "Make a bot" row: the New bot dialog.
+    NewBot,
     /// A chat's row.
     OpenChat(SessionSummary),
     /// The pointer rests on a chat's row: read the chat ahead.
@@ -44,12 +46,16 @@ pub enum SidebarEvent {
     ReorderSections(Vec<String>),
     /// A dragged Gateway project landed: the Gateway projects' new order.
     ReorderGatewayProjects(Vec<String>),
+    /// A section or project dragged in the new design's one list landed: the list's new order, by keys.
+    ReorderMixed(Vec<String>),
     /// An action on the sidebar: a refused Gateway write's line goes (`ProjectsMode::clear_errors`).
     ClearProjectErrors,
     /// A project's head was clicked: a project just made or imported is no longer the one picked.
     ProjectHeadClicked,
     /// More's New section: a section under all the others, its name to type (`more.rs`).
     NewSection,
+    /// More's Resources: the page of what sessions hold on this computer.
+    OpenResources,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -120,6 +126,8 @@ pub struct Sidebar {
     pub more: crate::more::MoreMenu,
     /// The folds as last kept for the next start (`folds.rs`).
     pub saved_folds: crate::folds::Folds,
+    /// The new design's rail tab whose list shows (`rail.rs`). Work at each start.
+    pub rail: crate::rail::RailTab,
 }
 
 impl Sidebar {
@@ -164,6 +172,7 @@ impl Sidebar {
             history_hover_motion: Default::default(),
             more: Default::default(),
             saved_folds: Default::default(),
+            rail: Default::default(),
         };
         // The folds the person left at the last quit.
         sidebar.apply_folds(&saved_folds);

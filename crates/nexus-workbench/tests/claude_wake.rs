@@ -1,7 +1,7 @@
 //! A wake-up Claude Code sets for itself (`ScheduleWakeup`), followed by the workbench: the session shows it, the idle
 //! reaper spares the agent that holds it, and a run that ends first says the wake-up will not come.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Notice { text } => Some(text.clone()),
+            WbEvent::Notice { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()

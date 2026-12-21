@@ -59,6 +59,10 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's
   plans as read, the agents still waiting and the running reading. Read them with `plan_probe.reading()`, `plans()`
   and `waiting()`, read again with `forget()`; `probe_plans` (`new_code.rs`) asks it whether a reading is `due`.
+  The workbench contract lists `wb_plans` as an app-only command (`crates/nexus-workbench/tests/api.rs:926`).
+  Desktop reads plan usage locally for cloud sessions.
+  The gauge shows local usage only when the running cloud agent reports a matching account email.
+  SSH sessions still request usage from their own server.
   The organization shown is its own entity (`OrgScope`, `org_scope.entity`): it owns the account and the spend reads.
   Read the account with `org_scope.account(cx)`. It changes only through `enter` and `leave`, and it sends
   `OrgScopeEvent` (`Changed`, `Left`).
@@ -154,6 +158,29 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Flex shrinks every child at once. `flex_shrink` factors share the missing room in proportion, so all chips in a
   row truncate together. GPUI has no shrink order and no container queries. `render` runs before layout, so a view
   cannot read its own width. To shed items in order, see [When a row runs out of room](#when-a-row-runs-out-of-room).
+
+## Tooltips
+
+A tooltip appears only where it helps.
+Attach every tooltip through `crates/nexus-desktop-ui/src/tooltip.rs`.
+A review rule flags any other tooltip (`.review-bot/rules/tooltips-only-where-they-help.md`).
+
+1. An icon-only control whose icon alone does not say what it does: `tip_icon`, or `tip_icon_keys` with its shortcut.
+   An icon that everyone reads, such as close × or the send arrow beside a text box, gets none.
+2. A disabled control: `tip_disabled` says why. Set it only while the control is disabled.
+3. Text cut with an ellipsis: `tooltip::truncated` shows the full text, only when the text is cut.
+4. A status shown without words, such as a dot, a colour or a badge: `tip_status` names it.
+
+A control with a visible label gets no tooltip.
+A shortcut goes in an icon's tooltip only, as in macOS and VS Code.
+`tip_icon` and `tip_status` also set the accessible name.
+When you remove a tooltip from a control with no visible text, give the control an `aria_label`.
+GPUI Kit's `Button` takes `ButtonTip` instead.
+
+The first tooltip shows after `motion::TOOLTIP_DELAY` (1 s).
+While a tooltip shows, and for `motion::TOOLTIP_HANDOFF` (500 ms) after it hides, the next one shows at once.
+`tooltip::install` sets this timing for GPUI and for GPUI Kit when the app starts.
+GPUI reads it when the pointer enters a control (`TooltipTiming`, `vendor/README.md`).
 
 ## When a row runs out of room
 

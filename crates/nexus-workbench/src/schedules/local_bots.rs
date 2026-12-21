@@ -112,7 +112,7 @@ pub fn agent_of(id: &str) -> Option<SessionAgent> {
         #[cfg(feature = "grok")]
         SessionAgent::Grok,
     ];
-    agents.into_iter().find(|agent| agent_id(*agent) == id)
+    agents.into_iter().find(|agent| agent_id(*agent) == Some(id))
 }
 
 /// The session a claimed run starts, from the claim (`bot`, `trigger`, `prompt`); an error names what is missing.
@@ -150,6 +150,7 @@ pub fn new_thread(claim: &Value, orchestration: bool) -> std::result::Result<New
             .then(NewWorktree::default),
         parent: None,
         orchestration,
+        fast: false,
     })
 }
 
@@ -329,7 +330,7 @@ impl Workbench {
         };
         let name = run.claim["bot"]["name"].as_str().unwrap_or("a bot");
         let text = format!("Nexus started this session for the bot “{name}”, from a run on this computer.");
-        if let Err(error) = self.append(&thread.id, WbEvent::Notice { text }) {
+        if let Err(error) = self.append(&thread.id, WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {}: {error}", thread.id);
         }
         run.thread_id = Some(thread.id);
@@ -389,7 +390,7 @@ mod tests {
             SessionAgent::Nexus,
             SessionAgent::Antigravity,
         ] {
-            assert_eq!(agent_of(agent_id(agent)), Some(agent));
+            assert_eq!(agent_of(agent_id(agent).expect("built-in agent")), Some(agent));
         }
         assert_eq!(agent_of("nope"), None);
     }

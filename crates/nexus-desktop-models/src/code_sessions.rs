@@ -36,6 +36,7 @@ pub struct CodeSession {
     /// When the person last made it or sent it a message (`ThreadSummary::acted`): its place in its project.
     pub acted_at: i64,
     pub agent: SessionAgent,
+    pub profile_name: Option<String>,
     pub saved_provider: bool,
     /// None: the agent's default model.
     pub model: Option<String>,
@@ -68,6 +69,7 @@ pub struct CodeSession {
     pub via: nexus_workbench::event::Via,
     pub account: Option<String>,
     pub connection: Option<Box<nexus_workbench::event::SessionConnection>>,
+    pub native_commands: Option<Vec<String>>,
     /// The server it runs on (its machine id, `machines.rs`); None on this computer.
     pub machine: Option<String>,
     /// What its sidebar mark reads: its status and its last completion (`workspace/seen.rs`).
@@ -86,9 +88,9 @@ pub struct CodeSession {
     pub handoff_from: Option<nexus_workbench::event::HandoffFrom>,
     /// Its agent can move a running command to the background (`capabilities.background` holds "shell").
     pub background: bool,
-    /// Its agent left work running past its turn (`nexus_workbench::attention::busy_in_background`).
+    /// Its agent waits on work past its turn (`nexus_workbench::attention::busy_in_background`).
     pub background_busy: bool,
-    /// What that work is, oldest first; empty from an older host (`ThreadSummary::background`).
+    /// What its agent left running, what it waits on first; empty from an older host (`ThreadSummary::background`).
     pub background_work: Vec<nexus_workbench::event::BackgroundWork>,
     /// How many things that work is in all, past the list's cap too (`ThreadSummary::background_total`).
     pub background_total: usize,
@@ -133,15 +135,34 @@ impl SideChatActivity {
 }
 
 impl CodeSession {
+    /// Whether it runs on the person's plan subscription, so the app shows the plan's usage, not a dollar cost
+    /// ([`nexus_workbench::event::plan_billed`]).
+    pub fn plan_billed(&self) -> bool {
+        nexus_workbench::event::plan_billed(self.agent, self.via, self.saved_provider)
+    }
+
     /// Its side chat `id`, as the last overview read it.
     pub fn side_chat_activity(&self, id: &str) -> Option<&SideChatActivity> {
         self.side_chats.iter().find(|side| side.id == id)
     }
 
-    /// How many things its agent left running that the sidebar can name: its background work and the linked
-    /// sessions it waits on. 0 when only an older host's flag says it works in the background.
-    pub fn background_count(&self) -> usize {
-        self.background_total.max(self.background_work.len()) + self.waits_on.len()
+    /// How many things its agent waits on that the sidebar can name: background work whose end wakes it, and linked
+    /// sessions. 0 when only an older host's flag says it works in the background.
+    pub fn waiting_count(&self) -> usize {
+        let listed = self.background_work.iter().filter(|work| work.waits).count();
+        // The list puts this work first: when it fills the list, more of it may be past the cap.
+        let work = if listed > 0 && listed == self.background_work.len() {
+            self.background_total.max(listed)
+        } else {
+            listed
+        };
+        work + self.waits_on.len()
+    }
+
+    /// How many commands only run: its agent does not wait on them.
+    pub fn kept_count(&self) -> usize {
+        let total = self.background_total.max(self.background_work.len());
+        total.saturating_sub(self.waiting_count() - self.waits_on.len())
     }
 
     /// Ordinary streaming activity does not move a row; older hosts fall back to their activity time.
@@ -195,6 +216,7 @@ impl CodeSession {
             updated_at: thread.updated_at,
             created_at: thread.created_at,
             agent: thread.agent,
+            profile_name: None,
             model: thread.model.clone(),
             mode: thread.permission_mode,
             started_mode: thread.started_mode,
@@ -227,6 +249,7 @@ impl CodeSession {
             context: thread.context_tokens.zip(thread.context_window),
             pending: thread.pending,
             account: thread.account,
+            native_commands: thread.capabilities.as_ref().and_then(|caps| caps.commands.clone()),
             connection: thread.capabilities.and_then(|caps| caps.connection),
             via: thread.via,
         }

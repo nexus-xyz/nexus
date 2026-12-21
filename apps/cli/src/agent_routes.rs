@@ -10,7 +10,7 @@ use nexus_client::agent_setup::{
     SetupOptions, agent_entry, offline_agent_access, payer_label, route_label, route_of, setup_ready, setup_steps,
 };
 use nexus_client::agents::Route;
-use nexus_client::local_agents::{LocalAgent, Login, local_with};
+use nexus_client::local_agents::{LocalAgent, Login, local_with_installation};
 
 use crate::Context;
 use crate::catalog::{AGENT_SHARE_COMMANDS, agent_commands};
@@ -57,7 +57,9 @@ pub fn agents_help(style: &Style) -> Vec<String> {
             .iter()
             .map(|(usage, description)| format!("  {}{description}", pad_end(&format!("nexus agents {usage}"), 58))),
     );
+    // An agent on a provider the person configured (OpenCode) has no vendor plan to name.
     let plans: Vec<String> = launchers()
+        .filter(|agent| agent.entry().billing.configured_provider.is_none())
         .map(|agent| agent.entry().identity.plan.to_string())
         .collect();
     lines.extend([String::new(), style.bold("Sharing a session")]);
@@ -144,7 +146,11 @@ fn report(
     }
     let ready = setup_ready(&steps);
     let mut out = entry.as_object().cloned().unwrap_or_default();
-    out.insert("local".into(), json!(local));
+    let mut local_json = json!(local);
+    if let Some(description) = local.install_description() {
+        local_json["installDescription"] = json!(description);
+    }
+    out.insert("local".into(), local_json);
     out.insert("steps".into(), json!(steps));
     out.insert("ready".into(), json!(ready));
     Value::Object(out)
@@ -169,6 +175,7 @@ impl Agents<'_> {
                 installed: false,
                 path: None,
                 version: None,
+                installation: None,
                 login: None,
                 plan: None,
             };
@@ -176,7 +183,7 @@ impl Agents<'_> {
         let bin = nexus_client::agents::find_agent(known, &self.ctx.env, cfg!(windows), &self.ctx.cwd)
             .ok()
             .flatten();
-        local_with(known, bin.as_deref(), &self.ctx.env, &self.ctx.cwd)
+        local_with_installation(known, bin.as_deref(), &self.ctx.env, &self.ctx.cwd)
     }
 
     /// Gateway's answer, or what this machine can say without it, and why.
@@ -493,7 +500,7 @@ fn local_line(style: &Style, local: &Value, entry: &Value) -> String {
         ),
         Some("api_key") => format!("{} signed in with an API key, not your {plan} plan", style.warn),
         Some("signed_out") => format!("{} not signed in to your {plan} plan", style.dim("○")),
-        // Unset on an installed agent: its entry has no sign-in check (`local_with`), so nothing ran.
+        // Unset on an installed agent: its entry has no sign-in check (`local_with_installation`), so nothing ran.
         None => style.dim("sign-in not checked"),
         _ => style.dim("sign-in unknown"),
     };
@@ -508,11 +515,14 @@ pub fn agent_lines(style: &Style, agent: &Value) -> Vec<String> {
         style.bold(&pad_end(s(agent, "name").unwrap_or_default(), 12)),
         local_line(style, &local, agent)
     )];
+    if let Some(method) = s(&local, "installDescription") {
+        lines.push(format!("  {}", style.dim(method)));
+    }
     // As in `report`: a Gateway entry without a route is on Gateway.
     let current = s(agent, "route").and_then(Route::parse).unwrap_or(Route::Gateway);
     let reports_usage = s(agent, "agent")
         .and_then(Agent::parse)
-        .is_none_or(|agent| agent.entry().billing.accepts_subscription_usage);
+        .is_none_or(|agent| crate::agent_capabilities::usage_reporting(agent).is_some());
     for route in Route::ALL {
         let view = route_of(agent, route);
         let chosen = current == route;
@@ -631,6 +641,7 @@ fn local_agent_of(local: &Value) -> Option<LocalAgent> {
         installed: local.get("installed") == Some(&Value::Bool(true)),
         path: s(local, "path").map(String::from),
         version: s(local, "version").map(String::from),
+        installation: None,
         login,
         plan: s(local, "plan").map(String::from),
     })
@@ -647,6 +658,7 @@ mod tests {
             installed: true,
             path: None,
             version: None,
+            installation: None,
             login: Some(Login::Plan),
             plan: None,
         };
@@ -662,12 +674,12 @@ mod tests {
         // Grok is listed only with nexus-agents' `grok` feature.
         let (launchers, plans) = if Agent::ALL.contains(&Agent::Grok) {
             (
-                "nexus claude, nexus codex, nexus agy and nexus grok",
+                "nexus claude, nexus codex, nexus agy, nexus opencode and nexus grok",
                 "Claude, ChatGPT, Google AI or Grok",
             )
         } else {
             (
-                "nexus claude, nexus codex and nexus agy",
+                "nexus claude, nexus codex, nexus agy and nexus opencode",
                 "Claude, ChatGPT or Google AI",
             )
         };
@@ -675,6 +687,21 @@ mod tests {
         assert!(help.contains(&format!("on your own {plans} plan")), "{help}");
         assert_eq!(prose_list(&["a".into()], "or"), "a");
         assert_eq!(prose_list(&[], "or"), "");
+    }
+
+    #[test]
+    fn lists_subscription_usage_only_for_launchers_that_report_it() {
+        for (agent, reports) in [
+            (Agent::Antigravity, true),
+            (Agent::Opencode, false),
+            (Agent::Grok, false),
+        ] {
+            if Agent::ALL.contains(&agent) {
+                let entry = agent_entry(None, agent);
+                let lines = agent_lines(&Style::new(false), &entry);
+                assert_eq!(lines.iter().any(|line| line.contains(", usage reported")), reports);
+            }
+        }
     }
 
     #[test]
@@ -706,6 +733,7 @@ mod tests {
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
         };

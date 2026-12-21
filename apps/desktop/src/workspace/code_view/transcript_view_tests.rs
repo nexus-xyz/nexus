@@ -29,7 +29,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.auth = crate::workspace::Auth::SignedIn;
         // No store read: the test lands the transcript reads itself.
         workspace._code_poll = Task::ready(());
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);
@@ -154,13 +154,14 @@ fn a_streamed_token_leaves_the_code_composer_cached(cx: &mut TestAppContext) {
     let transcript = drawn::count(Region::CodeTranscript);
 
     // The agent writes on: the transcript draws again, the composer keeps its cached frame.
-    crate::stream::delta(&nexus_workbench::event::Delta {
+    let draft = nexus_workbench::event::Delta {
         thread_id: SESSION.into(),
         id: "answer".into(),
         text: "Running".into(),
         parent: None,
         offset: None,
-    });
+    };
+    crate::stream::delta_from(&crate::stream::DraftSource::InProcess, &draft);
     workspace.update(cx, |workspace, cx| workspace.sync_stream(cx));
     draw(cx);
     assert!(

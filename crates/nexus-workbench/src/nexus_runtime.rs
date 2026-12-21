@@ -275,6 +275,8 @@ impl Scratch {
     /// someone else made.
     fn new() -> std::io::Result<Scratch> {
         let dir = std::env::temp_dir().join(format!("nexus-agent-handshake-{}", uuid::Uuid::new_v4().simple()));
+        // Only Unix sets a mode on it.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut folder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
@@ -534,7 +536,7 @@ pub async fn install_from(gateway: &str, env: HashMap<String, String>, fetch: Fe
         ));
     }
     let dir = install_dir(&env).ok_or("There is no home folder to install the nexus CLI in.")?;
-    tokio::task::spawn_blocking(move || install(&dir, &binary, &base, &env, cfg!(windows)))
+    nexus_task::spawn_blocking(move || install(&dir, &binary, &base, &env, cfg!(windows)))
         .await
         .map_err(|error| error.to_string())?
 }

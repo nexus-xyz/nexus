@@ -40,7 +40,7 @@ impl Protocol for Silent {
     fn open(&mut self) -> Vec<Out> {
         vec![]
     }
-    fn say(&mut self, _: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, _: Say, _seq: Option<i64>) -> Vec<Out> {
         vec![]
     }
     fn read(&mut self, _: &str) -> Vec<Out> {
@@ -130,6 +130,7 @@ async fn a_notice_deadline_releases_the_persons_parked_prompt_without_a_sweep() 
         state.steered_notices.push(
             "unanswered notice".into(),
             crate::steered_notices::NoticeKind::Watch,
+            None,
             Some("previous turn".into()),
             tokio::time::Instant::now().into_std(),
         );
@@ -161,6 +162,7 @@ async fn a_notice_deadline_releases_the_persons_parked_prompt_without_a_sweep() 
                 row.seq
             )),
             true,
+            crate::steered_notices::TurnCause::Ordinary,
         )
         .expect("accept the person's message")
     );
@@ -173,4 +175,96 @@ async fn a_notice_deadline_releases_the_persons_parked_prompt_without_a_sweep() 
     assert!(!state.paused);
     assert!(state.turns.front().is_some_and(|turn| turn.held.is_none()));
     assert!(!state.steered_notices.holds());
+}
+
+#[tokio::test]
+async fn a_wait_from_an_old_run_cannot_authorize_a_result_read() {
+    let (wb, _, old_run) = fixture();
+    let mut parent = wb.reader().thread("t").expect("read parent").expect("parent");
+    parent.summary.orchestration = true;
+    wb.store().save_thread(&parent).expect("save parent");
+    let mut child = parent;
+    child.summary.id = "child".into();
+    child.summary.parent_thread_id = Some("t".into());
+    child.native_id = "native-child".into();
+    wb.store().insert_thread(&child).expect("save child");
+    let answer = "&".repeat(2_000);
+    let turn_id = "turn".to_owned();
+    for event in [
+        WbEvent::User {
+            text: "Do the work".into(),
+            images: vec![],
+            from: Some(Sender::Session {
+                thread_id: "t".into(),
+                title: "Parent".into(),
+            }),
+            inbox_ids: vec![],
+        },
+        WbEvent::TurnStart {
+            turn_id: turn_id.clone(),
+        },
+        WbEvent::Text {
+            id: "answer".into(),
+            text: answer.clone(),
+            parent: None,
+        },
+        WbEvent::TurnEnd {
+            turn_id,
+            status: TurnStatus::Completed,
+            cost_usd: None,
+            duration_ms: 0,
+            error: None,
+            cursor: None,
+        },
+    ] {
+        wb.append("child", event).expect("child event");
+    }
+    let end = wb.last_end("child").expect("read end").expect("turn end");
+    let view = wb.view(child).expect("child view");
+    let result = wb.result_of(&view, &end, Some("t")).expect("result");
+    wb.links().slots.insert(
+        "t".into(),
+        Slot {
+            id: 1,
+            run: Arc::downgrade(&old_run),
+            receipt: "r_1".into(),
+            covered: vec!["child".into()],
+            open: false,
+            results: vec![result.result.clone()],
+            setup_authority: None,
+            used: 0,
+            notify: Arc::new(Notify::new()),
+        },
+    );
+    let read = || wb.read_session_result("t", "child", end.seq, 0);
+    assert_eq!(read().expect("current wait").text, answer);
+
+    // Model a wait inserted by a request that resumed after its run was unregistered.
+    let (new_run, _input) = test_live(Silent);
+    wb.inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), new_run.clone());
+    assert_eq!(read().expect_err("stale wait").code, OrchCode::BadInput);
+    wb.links().slots.get_mut("t").expect("slot").run = Arc::downgrade(&new_run);
+    assert_eq!(read().expect("replacement run's wait").text, answer);
+    wb.links().slots.get_mut("t").expect("slot").run = Arc::downgrade(&old_run);
+
+    let batch = wb
+        .append(
+            "t",
+            WbEvent::User {
+                text: batch_text(&[result.result]),
+                images: vec![],
+                from: Some(Sender::Session {
+                    thread_id: "child".into(),
+                    title: "Child".into(),
+                }),
+                inbox_ids: vec![],
+            },
+        )
+        .expect("log a delivered batch");
+    wb.append("t", WbEvent::Read { seq: batch.seq }).expect("log the read");
+    assert_eq!(read().expect("kept delivery").text, answer);
 }

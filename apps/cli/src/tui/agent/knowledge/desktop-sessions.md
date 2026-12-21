@@ -5,15 +5,20 @@ Read this before you start, stop, archive or hand off a Code session of Nexus fo
 
 ## Reach a session
 
-- To reach another session, run `nexus sessions list`, then `nexus sessions send <name> "<message>"`.
+- Your id is `$NEXUS_SESSION_ID`. `nexus sessions list --json` shows each session's id, branch, `parentId`,
+  pull requests and `reach`: `ok`, or why your message would be refused.
+  It owns its `createdPullRequests`.
+- `nexus sessions list --pr <url>` (or `owner/repo#N`) lists who holds a pull request, the owner first:
+  its creator, or the live session a handoff gave it to.
+- Address a session by its id: `nexus sessions send <id> "<message>"`.
   `nexus sessions` also starts, shows, names, waits for and stops them.
-  A session is its id (`t_…`), name (any case) or title. A name wins over a title,
-  which must be unique in the newest 200.
+  A session is also its name (any case), exact title, or a pull request it owns.
+  A name wins over a title, which must be unique in the newest 200.
   `nexus sessions name` or the app's `/name` sets a unique name for Claude Code's SendMessage.
 - Run inside a session, `nexus sessions send` sends as that session, not as the person.
   The message waits in the target's inbox, framed as your request.
   Only commands the agent writes get the session's send token (`NEXUS_SESSION_SEND_TOKEN`).
-  A command without it sends nothing. To send as the person, unset `NEXUS_SESSION_ID`.
+  A command without it sends nothing. The person sends as themself from their own terminal, outside Nexus.
 - A busy session's messages wait in its inbox. `inbox_read` reads yours mid-turn.
   `inbox_status` and `inbox_edit` check or change one you sent.
   `message_session`, `message_status` and `edit_message` are their old names, kept for one release.
@@ -36,7 +41,7 @@ Ask whether the person wants a result back through you, or owns the new session;
 - `start_session` with `project` takes the project's folder, GitHub owner/repo, id or name.
   Call `list_projects` to see which projects `start_session` can use.
   The project must be open and trusted in Nexus, and cross-project subsessions on in Settings.
-  A subsession in another project can start subsessions of its own, up to the depth limit, but can't hand off.
+  A subsession in another project can start subsessions of its own, but can't hand off.
 - If `start_session` answers `project_not_open`, `project_untrusted` or `cross_project_off`, tell the person why.
   For `project_not_open`, ask the person to open or unarchive the project.
   For `project_untrusted`, tell the person what the refusal message says.

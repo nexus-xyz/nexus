@@ -3,7 +3,8 @@
 //! `thread/resume` with Codex's thread id) and one `turn/start` per message; `turn/interrupt` stops the turn under way.
 //! Codex reports its work as notifications (`turn/started`, `item/started`, `item/agentMessage/delta`,
 //! `item/completed`, `thread/tokenUsage/updated`, `turn/completed`) and asks for approvals with requests of its own
-//! (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`), answered with a decision. [`Driver`]
+//! (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, and MCP elicitations such as computer
+//! use's app access, [`crate::codex_computer_use`]), answered with a decision. [`Driver`]
 //! reads them as the same [`Out`]s as Claude Code's, its tools named as Claude Code names them (a command is `Bash`, a
 //! new file `Write`, a changed one `Edit`), so the screens need nothing of their own. Checked against `codex-cli`
 //! 0.163.0.
@@ -23,11 +24,26 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use nexus_local_agents::codex_models::FAST_TIER;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-use crate::driver::{Background, Out, Protocol, Say, Start, cap};
+use crate::codex_computer_use;
+use crate::driver::{Background, InputOrigin, Out, Protocol, QueuedTurn, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, TaskDetail, TaskStatus, Usage, WbEvent};
 use crate::harness::Harness;
 use crate::harness::codex::{collaboration_mode, policy, reviewer, sandbox_policy};
+use crate::provider_retry::Busy;
+
+mod approvals;
+mod child_turns;
+mod lead_replies;
+mod steer_echoes;
+mod tool_items;
+
+use approvals::{ApprovalKind, ApprovalRequest};
+use child_turns::{ChildTurns, Item as ChildItem, Start as ChildStart};
+use lead_replies::LeadReplies;
+use steer_echoes::{SteerBoundary, SteerEchoes};
+use tool_items::ToolKind;
 
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
 /// Claude Code's `--model`), then the app server.
@@ -88,7 +104,11 @@ enum Asked {
     /// `thread/revert`, after a revert in the app: the first turn waits for it.
     Revert,
     Turn,
-    Steer(Steer),
+    Steer {
+        input: Steer,
+        client_id: Uuid,
+        turn: String,
+    },
     /// A request about one task (`Say::TaskStop`), by our request id: its answer is an `Out::Answered`.
     Task(String),
     Compact(String),
@@ -98,14 +118,33 @@ enum Asked {
 }
 
 enum Steer {
-    FollowUp { input: Value, person: bool },
-    Linked { input: Value, seq: i64 },
+    FollowUp {
+        input: Value,
+        retry: QueuedTurn,
+        seq: Option<i64>,
+    },
+    Linked {
+        input: Value,
+        seq: i64,
+    },
+    DenialReason(Value),
 }
 
 impl Steer {
     fn input(&self) -> &Value {
         match self {
-            Self::FollowUp { input, .. } | Self::Linked { input, .. } => input,
+            Self::FollowUp { input, .. } | Self::Linked { input, .. } | Self::DenialReason(input) => input,
+        }
+    }
+
+    fn origin(&self) -> Option<InputOrigin> {
+        match self {
+            Self::FollowUp { seq: Some(seq), .. } | Self::Linked { seq, .. } => Some(InputOrigin::Message(*seq)),
+            Self::FollowUp {
+                retry: QueuedTurn::Notice(text),
+                ..
+            } => Some(InputOrigin::Notice(text.clone())),
+            Self::FollowUp { .. } | Self::DenialReason(_) => None,
         }
     }
 }
@@ -146,16 +185,14 @@ pub struct Driver {
     turn: Turn,
     /// Messages for the turn under way, waiting for Codex to name it, each with whether it is the person's.
     steers: Vec<Steer>,
+    steer_echoes: SteerEchoes,
     /// The `turn/completed`s that came while the turn was starting: one ends the turn only if Codex then names that
     /// turn. All are held, so a late end of an earlier turn cannot push out the new turn's own.
     early_ends: Vec<Value>,
-    /// Open approvals: Codex's request id, by ours.
-    approvals: HashMap<String, Value>,
-    /// Question requests use an answers payload instead of an approval decision.
-    questions: HashSet<String>,
-    /// The open approvals a sub-agent asked for, by our request id: a decline of one says no reason to the session.
-    asked_by_children: HashSet<String>,
-    /// Streamed text so far, by item.
+    /// Pending server requests, keyed by the approval card's ID.
+    approvals: HashMap<String, ApprovalRequest>,
+    lead_replies: LeadReplies,
+    /// Streamed sub-agent text so far, by item.
     texts: HashMap<String, String>,
     /// The first tool of each item seen starting, for the approval that follows it.
     tools: HashMap<String, (String, Value)>,
@@ -173,9 +210,9 @@ pub struct Driver {
     /// When the plan's used-up limit resets (epoch milliseconds), as Codex last reported its limits
     /// (`account/rateLimits/updated`).
     limit_resets: Option<i64>,
-    /// The error Codex last said it retries after, in the turn under way: each one is said once (`error` with
-    /// `willRetry`).
-    retrying: Option<String>,
+    /// The `codexErrorInfo` of the error that Codex said ends the turn under way (`error` with `willRetry: false`): a
+    /// `turn/completed` that carries none reads it (`provider_retry`).
+    failure: Option<Value>,
 }
 
 /// A turn's `codexErrorInfo` says the plan's usage limit stopped it: `usageLimitExceeded`, as a name or as the one key
@@ -204,9 +241,14 @@ struct Child {
     open: HashSet<String>,
     /// Its latest message: on its end, how it went.
     last: String,
-    ended: bool,
-    /// Its turn under way, which a stop interrupts. None between its turns.
-    turn: Option<String>,
+    turns: ChildTurns,
+}
+
+#[derive(Clone, Copy)]
+enum ChildItemEvent {
+    Started,
+    Completed,
+    Delta,
 }
 
 /// A message as `turn/start` and `turn/steer` take it: images first, then the text.
@@ -223,6 +265,13 @@ fn input(text: &str, images: &[Image]) -> Value {
 
 fn text(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+impl Child {
+    /// Whether this was the last open command of a child whose turn ended.
+    fn finish_command(&mut self, item: &str) -> bool {
+        self.open.remove(item) && self.turns.ended() && self.open.is_empty()
+    }
 }
 
 impl Driver {
@@ -251,10 +300,10 @@ impl Driver {
             queue: VecDeque::new(),
             turn: Turn::Idle,
             steers: Vec::new(),
+            steer_echoes: SteerEchoes::default(),
             early_ends: Vec::new(),
             approvals: HashMap::new(),
-            questions: HashSet::new(),
-            asked_by_children: HashSet::new(),
+            lead_replies: LeadReplies::default(),
             texts: HashMap::new(),
             tools: HashMap::new(),
             started: HashSet::new(),
@@ -270,7 +319,7 @@ impl Driver {
             version: None,
             account_revision: 0,
             limit_resets: None,
-            retrying: None,
+            failure: None,
         }
     }
 
@@ -304,8 +353,7 @@ impl Driver {
                 tools: 0,
                 open: HashSet::new(),
                 last: String::new(),
-                ended: false,
-                turn: None,
+                turns: ChildTurns::default(),
             },
         );
         let detail = TaskDetail {
@@ -345,10 +393,6 @@ impl Driver {
             return vec![];
         };
         let running = status == TaskStatus::Running;
-        if child.ended != running {
-            return vec![];
-        }
-        child.ended = !running;
         let report = |description: String| {
             Out::Event(WbEvent::Task {
                 task_id: thread.into(),
@@ -374,15 +418,12 @@ impl Driver {
             ];
         }
         // A command still waiting for its approval never ran, and it will not: it does not hold the ended child.
-        let waiting: Vec<String> = child
-            .open
-            .iter()
-            .filter(|item| self.approvals.keys().any(|ours| ours.starts_with(&format!("{item}#"))))
-            .cloned()
-            .collect();
-        for item in waiting {
-            child.open.remove(&item);
-        }
+        child.open.retain(|item| {
+            !self
+                .approvals
+                .values()
+                .any(|request| request.child_command() == Some((thread, item.as_str())))
+        });
         let drained = child.open.is_empty();
         let (output, truncated) = cap(child.last.clone());
         let mut out = vec![
@@ -402,31 +443,48 @@ impl Driver {
         out
     }
 
-    /// A sub-agent's own thread: its work goes under its `Agent` call, and its turn is its own, not the session's.
+    fn child_status_from_parent(&mut self, thread: &str, status: TaskStatus, message: Option<&str>) -> Vec<Out> {
+        let Some(child) = self.children.get_mut(thread) else {
+            return vec![];
+        };
+        if !child.turns.finish_from_parent() {
+            return vec![];
+        }
+        if let Some(message) = message.filter(|message| child.last.is_empty() && !message.trim().is_empty()) {
+            child.last = message.into();
+        }
+        self.child_status(thread, status, None, None)
+    }
+
+    /// A sub-agent's own thread: its work goes under its Agent call.
     fn child_notification(&mut self, thread: &str, method: &str, params: &Value) -> Vec<Out> {
-        let call = self.children.get(thread).map(|child| child.call.clone());
+        let Some(child) = self.children.get_mut(thread) else {
+            return vec![];
+        };
         match method {
             "turn/started" => {
-                let run = params.pointer("/turn/id").and_then(Value::as_str).map(String::from);
-                if let Some(child) = self.children.get_mut(thread) {
-                    if child.turn == run {
-                        return vec![];
+                let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) else {
+                    return vec![];
+                };
+                let mut out = match child.turns.start(id) {
+                    ChildStart::Ignore => return vec![],
+                    ChildStart::First => vec![],
+                    ChildStart::Replaced => {
+                        child.last.clear();
+                        vec![]
                     }
-                    child.turn = run.clone();
-                }
-                let ready = run.is_some();
-                let mut out = self.child_status(thread, TaskStatus::Running, None, run);
-                if ready {
-                    out.push(Out::TaskReady(thread.into()));
-                }
+                    ChildStart::Reopened => {
+                        child.last.clear();
+                        self.child_status(thread, TaskStatus::Running, None, Some(id.into()))
+                    }
+                };
+                out.push(Out::TaskReady(thread.into()));
                 out
             }
             "turn/completed" => {
                 let turn = params.get("turn").unwrap_or(&Value::Null);
-                if let Some(child) = self.children.get_mut(thread)
-                    && child.turn.as_deref() == turn.get("id").and_then(Value::as_str)
-                {
-                    child.turn = None;
+                if !child.turns.finish(turn.get("id").and_then(Value::as_str)) {
+                    return vec![];
                 }
                 let status = match text(turn.get("status")).as_str() {
                     "failed" => TaskStatus::Failed,
@@ -435,43 +493,17 @@ impl Driver {
                 };
                 self.child_status(thread, status, turn.get("durationMs").and_then(Value::as_u64), None)
             }
-            "item/agentMessage/delta" => {
-                let id = text(params.get("itemId"));
-                let so_far = self.texts.entry(id.clone()).or_default();
-                so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
-                vec![Out::Delta {
-                    id,
-                    text: so_far.clone(),
-                    parent: call,
-                }]
+            "item/started" => self.child_item(thread, ChildItemEvent::Started, params),
+            "item/completed" => self.child_item(thread, ChildItemEvent::Completed, params),
+            "item/agentMessage/delta" => self.child_item(thread, ChildItemEvent::Delta, params),
+            "turn/plan/updated" => {
+                let call = Some(child.call.clone());
+                self.plan(params, call)
             }
-            "item/started" | "item/completed" => {
-                let item = params.get("item").unwrap_or(&Value::Null);
-                let mut out = self.item(item, method == "item/completed", call);
-                if let Some(child) = self.children.get_mut(thread) {
-                    if text(item.get("type")) == "commandExecution" {
-                        let id = text(item.get("id"));
-                        if method == "item/started" {
-                            child.open.insert(id);
-                        } else if child.open.remove(&id) && child.ended && child.open.is_empty() {
-                            // The last command of a child that already ended has finished: it no longer runs.
-                            out.push(Out::Background(Background::Ended(thread.to_string())));
-                        }
-                    }
-                    for out in &out {
-                        match out {
-                            Out::Event(WbEvent::Tool { .. }) => child.tools += 1,
-                            Out::Event(WbEvent::Text { text, .. }) => child.last = text.clone(),
-                            _ => {}
-                        }
-                    }
-                }
-                out
-            }
-            "turn/plan/updated" => self.plan(params, call),
             "thread/tokenUsage/updated" => {
                 let last = params.pointer("/tokenUsage/last").unwrap_or(&Value::Null);
-                let model = self.children.get(thread).and_then(|child| child.model.clone());
+                let call = Some(child.call.clone());
+                let model = child.model.clone();
                 let mut out = self.call(last, model);
                 if let Some(Out::Call { parent, .. }) = out.first_mut() {
                     *parent = call;
@@ -480,6 +512,59 @@ impl Driver {
             }
             _ => vec![],
         }
+    }
+
+    fn child_item(&mut self, thread: &str, event: ChildItemEvent, params: &Value) -> Vec<Out> {
+        let child = self.children.get_mut(thread).expect("known child");
+        let turn = params.get("turnId").and_then(Value::as_str);
+        let item = params.get("item").unwrap_or(&Value::Null);
+        let done = matches!(event, ChildItemEvent::Completed);
+        let kind = item.get("type").and_then(Value::as_str);
+        let is_command = matches!(ToolKind::of(item), Some(ToolKind::Command));
+        let id = text(item.get("id"));
+        let mut out = match child.turns.item(turn) {
+            ChildItem::Current => vec![],
+            ChildItem::Discovered => vec![Out::TaskReady(thread.into())],
+            ChildItem::Ignore => {
+                // A known command can finish after its turn or while a successor runs.
+                let draining = is_command && child.open.contains(&id);
+                if !done || !(draining || (kind == Some("agentMessage") && child.turns.admits_late_turn(turn))) {
+                    return vec![];
+                }
+                vec![]
+            }
+        };
+        let call = Some(child.call.clone());
+        if matches!(event, ChildItemEvent::Delta) {
+            let id = text(params.get("itemId"));
+            let so_far = self.texts.entry(id.clone()).or_default();
+            so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
+            out.push(Out::Delta {
+                id,
+                text: so_far.clone(),
+                parent: call,
+            });
+            return out;
+        }
+
+        let events = self.item(item, done, call);
+        let child = self.children.get_mut(thread).expect("known child");
+        for event in &events {
+            match event {
+                Out::Event(WbEvent::Tool { .. }) => child.tools += 1,
+                Out::Event(WbEvent::Text { text, .. }) if !child.turns.ended() => child.last = text.clone(),
+                _ => {}
+            }
+        }
+        out.extend(events);
+        if is_command {
+            if !done {
+                child.open.insert(id);
+            } else if child.finish_command(&id) {
+                out.push(Out::Background(Background::Ended(thread.into())));
+            }
+        }
+        out
     }
 
     /// Codex's whole plan as it stands, as a `TodoWrite` call and its result. Codex gives a step no `activeForm`.
@@ -607,82 +692,118 @@ impl Driver {
         )
     }
 
-    fn steer(&mut self, turn: &str, steer: Steer) -> Out {
-        let params = json!({"threadId": self.thread, "expectedTurnId": turn, "input": steer.input()});
-        self.request(Asked::Steer(steer), "turn/steer", params)
+    fn steer(&mut self, turn: &str, steer: Steer) -> Vec<Out> {
+        let origin = steer.origin();
+        if origin.is_some() && !self.steer_echoes.reserve() {
+            return self.defer_steer(steer).into_iter().collect();
+        }
+        let client_id = Uuid::new_v4();
+        let params = json!({
+            "threadId": self.thread, "expectedTurnId": turn, "input": steer.input(),
+            "clientUserMessageId": client_id.to_string(),
+        });
+        let request = self.request(
+            Asked::Steer {
+                input: steer,
+                client_id,
+                turn: turn.into(),
+            },
+            "turn/steer",
+            params,
+        );
+        if let Some(origin) = origin {
+            self.steer_echoes.sent(client_id, self.next_id, origin);
+        }
+        vec![request]
+    }
+
+    fn defer_steer(&mut self, steer: Steer) -> Option<Out> {
+        match steer {
+            Steer::FollowUp { input, retry, .. } => {
+                self.queue.push_back(input);
+                Some(Out::TurnQueued(retry))
+            }
+            Steer::Linked { seq, .. } => Some(Out::LinkedSteer { seq, taken: false }),
+            Steer::DenialReason(_) => None,
+        }
     }
 
     fn defer_steers(&mut self) -> Vec<Out> {
-        let mut out = Vec::new();
-        for steer in self.steers.drain(..) {
-            match steer {
-                Steer::FollowUp { input, .. } => self.queue.push_back(input),
-                Steer::Linked { seq, .. } => out.push(Out::LinkedSteer { seq, taken: false }),
+        std::mem::take(&mut self.steers)
+            .into_iter()
+            .filter_map(|steer| self.defer_steer(steer))
+            .collect()
+    }
+
+    fn steer_answer(&mut self, steer: Steer, client_id: Uuid, turn: &str, reply: Option<&Value>) -> Vec<Out> {
+        let answered_turn = reply.and_then(|result| result.get("turnId")).and_then(Value::as_str);
+        if answered_turn != Some(turn) {
+            self.steer_echoes.rejected(client_id);
+            let mut out: Vec<_> = self.defer_steer(steer).into_iter().collect();
+            if matches!(out.as_slice(), [Out::TurnQueued(_)]) {
+                out.extend(self.next_turn());
             }
+            return out;
         }
+
+        let current = self.is_current_turn(Some(turn));
+        if current {
+            self.steer_echoes.accepted(client_id);
+        }
+        // The original turn accepted the input. A linked steer can settle only while that turn is live.
+        Self::linked_steer_answer(steer, current).into_iter().collect()
+    }
+
+    fn linked_steer_answer(steer: Steer, taken: bool) -> Option<Out> {
+        match steer {
+            Steer::Linked { seq, .. } => Some(Out::LinkedSteer { seq, taken }),
+            Steer::FollowUp { .. } | Steer::DenialReason(_) => None,
+        }
+    }
+
+    fn tagged_steer(&mut self, client_id: Uuid) -> Vec<Out> {
+        let Some(echo) = self.steer_echoes.tagged(client_id) else {
+            return vec![];
+        };
+        // A recorded message proves delivery even if the request reply has yet to arrive.
+        // Retire the request so a late reply cannot settle the linked steer or queue a retry.
+        let linked = echo.pending_request.and_then(|id| {
+            let Asked::Steer { input, .. } = self.asked.remove(&id)? else {
+                return None;
+            };
+            Self::linked_steer_answer(input, true)
+        });
+        let mut out: Vec<_> = linked.into_iter().collect();
+        if let SteerBoundary::WithdrawDrafts = echo.boundary {
+            self.lead_replies.withdraw_at_steer(&mut out);
+        }
+        out.push(Out::InputConfirmed {
+            origins: vec![echo.origin],
+        });
         out
     }
 
-    /// [`Driver::named`], then the turn's end if that came first ([`Driver::completed`]).
+    /// Codex named its turn in the start reply or notification, whichever came first.
     fn name(&mut self, id: &str) -> Vec<Out> {
-        let mut out = self.named(id);
-        if let Some(at) = self.early_ends.iter().position(|end| text(end.get("id")) == id) {
-            let end = self.early_ends.swap_remove(at);
-            out.extend(self.completed(&end));
-        }
-        out
-    }
-
-    /// Codex named the turn it started (in `turn/start`'s answer or `turn/started`, whichever comes first).
-    fn named(&mut self, id: &str) -> Vec<Out> {
         let Turn::Starting { interrupt } = self.turn else {
             return vec![];
         };
         self.turn = Turn::Running { id: id.into() };
-        self.retrying = None;
+        self.lead_replies.started();
+        self.failure = None;
         let mut out = vec![Out::Cursor(id.into())];
-        if interrupt {
+        if let Some(at) = self.early_ends.iter().position(|end| text(end.get("id")) == id) {
+            let end = self.early_ends.swap_remove(at);
+            out.extend(self.completed(&end));
+        } else if interrupt {
             // Interrupted before it was named: what was meant for it runs as the next turn.
             out.extend(self.defer_steers());
             out.push(self.interrupt(id.into()));
         } else {
             let steers = std::mem::take(&mut self.steers);
-            out.extend(steers.into_iter().map(|steer| self.steer(id, steer)));
+            out.extend(steers.into_iter().flat_map(|steer| self.steer(id, steer)));
         }
         out
-    }
-
-    fn answer(&mut self, request_id: &str, decision: Value) -> Vec<Out> {
-        self.asked_by_children.remove(request_id);
-        match self.approvals.remove(request_id) {
-            Some(id) => vec![Out::Reply(
-                json!({"id": id, "result": {"decision": decision}}).to_string(),
-            )],
-            None => vec![],
-        }
-    }
-
-    fn answer_question(&mut self, request_id: &str, answers: Option<serde_json::Map<String, Value>>) -> Vec<Out> {
-        self.questions.remove(request_id);
-        self.asked_by_children.remove(request_id);
-        let Some(id) = self.approvals.remove(request_id) else {
-            return vec![];
-        };
-        let answers: serde_json::Map<String, Value> = answers
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(key, value)| {
-                let values = match value {
-                    Value::Array(values) => values.into_iter().filter(Value::is_string).collect(),
-                    Value::String(value) => vec![Value::String(value)],
-                    _ => vec![],
-                };
-                (key, json!({"answers": values}))
-            })
-            .collect();
-        vec![Out::Reply(
-            json!({"id": id, "result": {"answers": answers}}).to_string(),
-        )]
     }
 
     fn response(&mut self, id: &Value, message: &Value) -> Vec<Out> {
@@ -818,6 +939,7 @@ impl Driver {
                 let mut out: Vec<Out> = error
                     .map(|error| {
                         Out::Event(WbEvent::Notice {
+                            kind: None,
                             text: format!(
                                 "Codex could not forget the reverted turns ({error}), so it may still refer to them."
                             ),
@@ -830,6 +952,8 @@ impl Driver {
             }
             (Asked::Turn, Some(error)) => {
                 self.turn = Turn::Idle;
+                self.lead_replies.clear_streaming();
+                self.steer_echoes.turn_ended();
                 let mut out = self.defer_steers();
                 out.push(Out::Result {
                     total_cost_usd: None,
@@ -845,26 +969,9 @@ impl Driver {
                 Some(turn) => self.name(turn),
                 None => vec![],
             },
-            // The turn ended first, or can't be steered: the message is not lost, it runs next.
-            (Asked::Steer(Steer::FollowUp { input, person }), Some(_)) => {
-                let queued = crate::driver::QueuedTurn::steer(
-                    person,
-                    input
-                        .as_array()
-                        .and_then(|parts| parts.last())
-                        .and_then(|part| part.get("text"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                );
-                self.queue.push_back(input);
-                let mut out = vec![Out::TurnQueued(queued)];
-                out.extend(self.next_turn());
-                out
+            (Asked::Steer { input, client_id, turn }, error) => {
+                self.steer_answer(input, client_id, &turn, error.is_none().then_some(result))
             }
-            (Asked::Steer(Steer::Linked { seq, .. }), error) => vec![Out::LinkedSteer {
-                seq,
-                taken: error.is_none(),
-            }],
             // An interrupt that finds no turn ("no active turn to interrupt") has nothing left to do.
             _ => vec![],
         }
@@ -883,16 +990,26 @@ impl Driver {
             _ => return vec![],
         }
         self.turn = Turn::Idle;
+        self.lead_replies.ended(id);
+        self.steer_echoes.turn_ended();
         // Ended before Codex named it: what was meant for it runs next.
         let mut out = self.defer_steers();
         let status = text(turn.get("status"));
-        let error = (status == "failed").then(|| {
-            turn.pointer("/error/message")
+        let failure = self.failure.take();
+        let info = turn.pointer("/error/codexErrorInfo").or(failure.as_ref());
+        let busy = (status == "failed").then(|| Busy::of_codex(info)).flatten();
+        let error = (status == "failed").then(|| match busy {
+            Some(busy) => busy.sentence("Codex"),
+            None => turn
+                .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("Codex could not finish the turn.")
-                .to_string()
+                .to_string(),
         });
-        if error.is_some() && usage_limit(turn.pointer("/error/codexErrorInfo")) {
+        if let Some(busy) = busy {
+            out.push(Out::Busy(busy));
+        }
+        if error.is_some() && usage_limit(info) {
             out.push(Out::RateLimit {
                 session: None,
                 weekly: None,
@@ -953,8 +1070,42 @@ impl Driver {
     /// One item, made under `parent` (a sub-agent's `Agent` call) when a sub-agent's thread made it.
     fn item(&mut self, item: &Value, done: bool, parent: Option<String>) -> Vec<Out> {
         let id = text(item.get("id"));
-        let kind = text(item.get("type"));
-        match kind.as_str() {
+        if let Some(kind) = ToolKind::of(item) {
+            let calls = kind.calls(item);
+            let mut out = Vec::new();
+            if self.started.insert(id.clone()) {
+                if let Some((_, name, input)) = calls.first() {
+                    self.tools.insert(id.clone(), (name.clone(), input.clone()));
+                }
+                out.extend(calls.iter().map(|(id, name, input)| {
+                    Out::Event(WbEvent::Tool {
+                        id: id.clone(),
+                        name: name.clone(),
+                        input: input.clone(),
+                        parent: parent.clone(),
+                    })
+                }));
+            }
+            if done {
+                self.started.remove(&id);
+                self.tools.remove(&id);
+                let (output, is_error) = kind.outcome(item);
+                let (output, truncated) = cap(output);
+                let images = crate::tool_images::extract(kind.image_content(item));
+                out.extend(calls.into_iter().map(|(id, ..)| {
+                    Out::Event(WbEvent::ToolResult {
+                        images: images.clone(),
+                        id,
+                        output: output.clone(),
+                        is_error,
+                        truncated,
+                        parent: parent.clone(),
+                    })
+                }));
+            }
+            return out;
+        }
+        match item.get("type").and_then(Value::as_str).unwrap_or_default() {
             "agentMessage" if done => {
                 self.texts.remove(&id);
                 let text = text(item.get("text"));
@@ -980,49 +1131,9 @@ impl Driver {
                 vec![Out::Event(WbEvent::Thinking { id, text, parent })]
             }
             // A sub-agent compacting its own conversation is not the session's.
-            "contextCompaction" if done && parent.is_none() => vec![Out::Event(WbEvent::Notice {
-                text: crate::context_breakdown::CODEX_COMPACTION_NOTICE.into(),
-            })],
-            "commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch" => {
-                let calls = calls(item);
-                let mut out = Vec::new();
-                if self.started.insert(id.clone()) {
-                    if let Some((_, name, input)) = calls.first() {
-                        self.tools.insert(id.clone(), (name.clone(), input.clone()));
-                    }
-                    out.extend(calls.iter().map(|(id, name, input)| {
-                        Out::Event(WbEvent::Tool {
-                            id: id.clone(),
-                            name: name.clone(),
-                            input: input.clone(),
-                            parent: parent.clone(),
-                        })
-                    }));
-                }
-                if done {
-                    self.started.remove(&id);
-                    self.tools.remove(&id);
-                    let (output, is_error) = outcome(item);
-                    let (output, truncated) = cap(output);
-                    let content = match text(item.get("type")).as_str() {
-                        "mcpToolCall" => item.pointer("/result/content"),
-                        "dynamicToolCall" => item.get("contentItems"),
-                        _ => None,
-                    };
-                    let images = crate::tool_images::extract(content);
-                    out.extend(calls.into_iter().map(|(id, ..)| {
-                        Out::Event(WbEvent::ToolResult {
-                            images: images.clone(),
-                            id,
-                            output: output.clone(),
-                            is_error,
-                            truncated,
-                            parent: parent.clone(),
-                        })
-                    }));
-                }
-                out
-            }
+            "contextCompaction" if done && parent.is_none() => vec![Out::Event(
+                crate::event::NoticeKind::Compacted.notice(crate::context_breakdown::CODEX_COMPACTION_NOTICE),
+            )],
             // A newer model's sub-agent: it started (on the item's start and again on its completion), or ended.
             "subAgentActivity" => {
                 let thread = text(item.get("agentThreadId"));
@@ -1035,8 +1146,8 @@ impl Driver {
                         out.extend(self.spawned(&thread, &id, &name, parent, model));
                         out
                     }
-                    "completed" => self.child_status(&thread, TaskStatus::Completed, None, None),
-                    "interrupted" => self.child_status(&thread, TaskStatus::Stopped, None, None),
+                    "completed" => self.child_status_from_parent(&thread, TaskStatus::Completed, None),
+                    "interrupted" => self.child_status_from_parent(&thread, TaskStatus::Stopped, None),
                     _ => vec![],
                 }
             }
@@ -1090,45 +1201,15 @@ impl Driver {
                         "interrupted" | "shutdown" => TaskStatus::Stopped,
                         _ => continue,
                     };
-                    if let Some(child) = self.children.get_mut(thread) {
-                        let message = text(state.get("message"));
-                        if child.last.is_empty() && !message.trim().is_empty() {
-                            child.last = message;
-                        }
-                    }
-                    out.extend(self.child_status(thread, status, None, None));
+                    out.extend(self.child_status_from_parent(
+                        thread,
+                        status,
+                        state.get("message").and_then(Value::as_str),
+                    ));
                 }
                 out
             }
             _ => vec![],
-        }
-    }
-
-    /// Codex no longer waits for an approval we had not answered (its turn ended). The request id is unique across
-    /// threads, so a sub-agent's approval resolves here too.
-    fn resolved(&mut self, params: &Value) -> Vec<Out> {
-        let id = params.get("requestId");
-        let found = self
-            .approvals
-            .iter()
-            .find(|(_, raw)| Some(*raw) == id)
-            .map(|(ours, _)| ours.clone());
-        match found {
-            Some(request_id) => {
-                self.approvals.remove(&request_id);
-                self.questions.remove(&request_id);
-                self.asked_by_children.remove(&request_id);
-                // Its command will not run now: an ended child it held is done.
-                let item = request_id.split('#').next().unwrap_or_default().to_string();
-                let mut out = vec![Out::Cancelled { request_id }];
-                for (thread, child) in self.children.iter_mut() {
-                    if child.open.remove(&item) && child.ended && child.open.is_empty() {
-                        out.push(Out::Background(Background::Ended(thread.clone())));
-                    }
-                }
-                out
-            }
-            None => vec![],
         }
     }
 
@@ -1177,6 +1258,37 @@ impl Driver {
         }
     }
 
+    fn is_current_turn(&self, turn: Option<&str>) -> bool {
+        matches!(&self.turn, Turn::Running { id } if turn == Some(id.as_str()))
+    }
+
+    fn user_message_completed(&mut self, params: &Value) -> Vec<Out> {
+        match params.pointer("/item/clientId") {
+            // Older Codex versions report the content alone.
+            None | Some(Value::Null) => {
+                let texts = params
+                    .pointer("/item/content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                    .map(|part| text(part.get("text")))
+                    .collect();
+                vec![Out::Taken { texts }]
+            }
+            Some(tag) => {
+                let thread = params.get("threadId").and_then(Value::as_str);
+                let turn = params.get("turnId").and_then(Value::as_str);
+                if thread.is_none() || thread != self.thread.as_deref() || !self.is_current_turn(turn) {
+                    return vec![];
+                }
+                tag.as_str()
+                    .and_then(|tag| Uuid::parse_str(tag).ok())
+                    .map_or_else(Vec::new, |client_id| self.tagged_steer(client_id))
+            }
+        }
+    }
+
     /// A notification about the session's own thread.
     fn main_notification(&mut self, method: &str, params: &Value) -> Vec<Out> {
         match method {
@@ -1205,58 +1317,34 @@ impl Driver {
                     // Codex goes on by itself (a background command ended, a goal is not met yet): the turn says so,
                     // or it reads as the turn before still working. After `name`, whose cursor opens the turn.
                     if own {
-                        out.push(Out::Event(WbEvent::Notice {
-                            text: "Codex started this turn on its own, without a new message.".into(),
-                        }));
+                        out.push(Out::Event(WbEvent::notice(
+                            "Codex started this turn on its own, without a new message.",
+                        )));
                     }
                     out
                 }
                 None => vec![],
             },
-            // Codex retries a failed request by itself (the model at capacity, the stream cut) and says so only here:
-            // without it the turn shows nothing while it waits. Only the turn under way's: a notice outside a turn
-            // would open one that Codex never ends. One that will not retry ends the turn, which says it.
+            // Codex retries a failed request by itself (the model at capacity, the stream cut): those errors say
+            // nothing, as Codex handles them. One it will not retry ends the turn; its kind decides whether Nexus runs
+            // the turn again.
             "error"
-                if params.get("willRetry").and_then(Value::as_bool) == Some(true)
+                if params.get("willRetry").and_then(Value::as_bool) == Some(false)
                     && matches!(&self.turn, Turn::Running { id }
                         if params.get("turnId").and_then(Value::as_str).is_none_or(|turn| turn == id)) =>
             {
-                let error = params
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("an error")
-                    .to_string();
-                if self.retrying.as_ref() == Some(&error) {
-                    return vec![];
-                }
-                self.retrying = Some(error.clone());
-                vec![Out::Event(WbEvent::Notice {
-                    text: format!("Codex is retrying after an error: {error}"),
-                })]
+                self.failure = params.pointer("/error/codexErrorInfo").cloned();
+                vec![]
             }
             "turn/completed" => self.completed(params.get("turn").unwrap_or(&Value::Null)),
-            "item/agentMessage/delta" => {
-                let id = text(params.get("itemId"));
-                let so_far = self.texts.entry(id.clone()).or_default();
-                so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
-                vec![Out::Delta {
-                    id,
-                    text: so_far.clone(),
-                    parent: None,
-                }]
-            }
+            "item/agentMessage/delta" => self.lead_reply_delta(params),
             "item/started" => self.item(params.get("item").unwrap_or(&Value::Null), false, None),
             // One of the person's messages, recorded in the conversation: a steer only once Codex takes it in.
             "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage") => {
-                let texts = params
-                    .pointer("/item/content")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-                    .map(|part| text(part.get("text")))
-                    .collect();
-                vec![Out::Taken { texts }]
+                self.user_message_completed(params)
+            }
+            "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") => {
+                self.complete_lead_reply(params)
             }
             "item/completed" => self.item(params.get("item").unwrap_or(&Value::Null), true, None),
             // Only the turn under way's: a plan outside it would open a turn of the session's that Codex never ends.
@@ -1282,9 +1370,13 @@ impl Driver {
         if method == "item/tool/requestUserInput" {
             return self.ask_question(id, params);
         }
-        let command = match method {
-            "item/commandExecution/requestApproval" => true,
-            "item/fileChange/requestApproval" => false,
+        if method == "mcpServer/elicitation/request" {
+            return self.ask_elicitation(id, params);
+        }
+        let item = text(params.get("itemId"));
+        let kind = match method {
+            "item/commandExecution/requestApproval" => ApprovalKind::Command(item.clone()),
+            "item/fileChange/requestApproval" => ApprovalKind::Edit,
             _ => {
                 return vec![Out::Reply(
                     json!({"id": id, "error": {"code": -32601, "message": "Nexus does not handle this request"}})
@@ -1292,7 +1384,7 @@ impl Driver {
                 )];
             }
         };
-        let item = text(params.get("itemId"));
+        let command = matches!(&kind, ApprovalKind::Command(_));
         let (tool, input) = self.tools.get(&item).cloned().unwrap_or_else(|| {
             if command {
                 ("Bash".into(), json!({"command": text(params.get("command"))}))
@@ -1303,7 +1395,7 @@ impl Driver {
         // An edit whose files Codex never named (no `item/started` seen for it, as for a sub-agent whose start was
         // missed): the card can show no path or diff, so it is allowed once at most, never for the whole session.
         let blind = !command && input.get("file_path").and_then(Value::as_str).is_none_or(str::is_empty);
-        let (request_id, parent) = self.register_approval(id, params, &item);
+        let (request_id, parent) = self.register_approval(id, params, &item, kind);
         let reason = params
             .get("reason")
             .and_then(Value::as_str)
@@ -1328,24 +1420,25 @@ impl Driver {
         })]
     }
 
-    /// Registers an agent request with one ID and sub-agent attribution scheme for every approval path.
-    fn register_approval(&mut self, id: Value, params: &Value, item: &str) -> (String, Option<String>) {
-        // Codex numbers its requests from 0 in each run; the item id keeps ours apart across runs.
-        let request_id = format!(
-            "{item}#{}",
-            id.as_u64().map_or_else(|| text(Some(&id)), |n| n.to_string())
-        );
-        self.approvals.insert(request_id.clone(), id);
-        // A sub-agent's request names its thread: the approval names the sub-agent's call.
-        let parent = params
-            .get("threadId")
-            .and_then(Value::as_str)
-            .and_then(|thread| self.children.get(thread))
-            .map(|child| child.call.clone());
-        if parent.is_some() {
-            self.asked_by_children.insert(request_id.clone());
-        }
-        (request_id, parent)
+    /// An MCP server's request, such as computer use's "Allow ChatGPT to use Safari?", on the approval card. One the
+    /// card cannot answer (a URL to open, a field to fill) is cancelled at once, so nothing waits and nothing is saved.
+    fn ask_elicitation(&mut self, id: Value, params: &Value) -> Vec<Out> {
+        let Some(ask) = codex_computer_use::ask(params) else {
+            return vec![Out::Reply(
+                json!({"id": id, "result": codex_computer_use::refuse(true)}).to_string(),
+            )];
+        };
+        let (request_id, parent) =
+            self.register_approval(id, params, "elicitation", ApprovalKind::Elicitation(params.clone()));
+        vec![Out::Event(WbEvent::Approval {
+            request_id,
+            tool_use_id: None,
+            tool: ask.tool,
+            input: json!({}),
+            description: Some(ask.message).filter(|message| !message.is_empty()),
+            suggestions: ask.suggestions,
+            parent,
+        })]
     }
 
     fn ask_question(&mut self, id: Value, params: &Value) -> Vec<Out> {
@@ -1366,8 +1459,7 @@ impl Driver {
                 json!({"id": id, "error": {"code": -32602, "message": "Invalid question request"}}).to_string(),
             )];
         }
-        let (request_id, parent) = self.register_approval(id, params, &item);
-        self.questions.insert(request_id.clone());
+        let (request_id, parent) = self.register_approval(id, params, &item, ApprovalKind::Question);
         vec![Out::Event(WbEvent::Approval {
             request_id,
             tool_use_id: Some(item),
@@ -1381,6 +1473,10 @@ impl Driver {
 }
 
 impl Protocol for Driver {
+    fn text_receipt(&mut self, seqs: &[i64]) {
+        self.steer_echoes.text_receipt(seqs);
+    }
+
     fn launch_model(&mut self, model: &str) {
         if !model.is_empty() && !nexus_client::agents::is_auto_name(Some(model)) {
             self.model = model.to_string();
@@ -1411,7 +1507,7 @@ impl Protocol for Driver {
         ]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out> {
         let ack = |request_id: String| {
             vec![Out::Ack {
                 request_id,
@@ -1436,7 +1532,7 @@ impl Protocol for Driver {
                         "mcpServerStatus/list",
                         json!({"threadId":self.thread,"cursor":cursor,"limit":100,"detail":"toolsAndAuthOnly"}),
                     ),
-                    "skills" => ("skills/list", json!({"cwds":[self.cwd],"forceReload":false})),
+                    "skills" => ("skills/list", crate::code_skills::codex_params(&self.cwd)),
                     _ => {
                         return vec![Out::Answered {
                             request_id: request,
@@ -1475,7 +1571,12 @@ impl Protocol for Driver {
             }],
             // A child stops by its own turn; its command under way runs on to its end (0.164.0, `late-child`).
             Say::TaskStop { request, task_id } => {
-                match self.children.get(&task_id).and_then(|child| child.turn.clone()) {
+                match self
+                    .children
+                    .get(&task_id)
+                    .and_then(|child| child.turns.current())
+                    .map(str::to_owned)
+                {
                     Some(turn) => vec![self.request(
                         Asked::Task(request),
                         "turn/interrupt",
@@ -1487,7 +1588,7 @@ impl Protocol for Driver {
                     }],
                 }
             }
-            Say::LinkedSteer { seq, text } => {
+            Say::LinkedSteer { seq, text, .. } => {
                 let steer = Steer::Linked {
                     input: input(&text, &[]),
                     seq,
@@ -1495,7 +1596,7 @@ impl Protocol for Driver {
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
-                        vec![self.steer(&id, steer)]
+                        self.steer(&id, steer)
                     }
                     Turn::Starting { .. } => {
                         self.steers.push(steer);
@@ -1504,15 +1605,25 @@ impl Protocol for Driver {
                     Turn::Idle => vec![Out::LinkedSteer { seq, taken: false }],
                 }
             }
-            Say::Steer { text, images, person } => {
+            Say::Steer {
+                text,
+                images,
+                person,
+                setup_authority,
+            } => {
                 let steer = input(&text, &images);
+                let follow_up = |input| Steer::FollowUp {
+                    input,
+                    retry: QueuedTurn::steer(person, &text, setup_authority),
+                    seq,
+                };
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
-                        vec![self.steer(&id, Steer::FollowUp { input: steer, person })]
+                        self.steer(&id, follow_up(steer))
                     }
                     Turn::Starting { .. } => {
-                        self.steers.push(Steer::FollowUp { input: steer, person });
+                        self.steers.push(follow_up(steer));
                         vec![]
                     }
                     // No turn: one waiting for the thread takes it in; otherwise it starts one.
@@ -1574,31 +1685,8 @@ impl Protocol for Driver {
                 answers,
                 remember,
                 ..
-            } => {
-                if self.questions.contains(&request_id) {
-                    self.answer_question(&request_id, answers)
-                } else {
-                    self.answer(&request_id, remember.unwrap_or_else(|| json!("accept")))
-                }
-            }
-            Say::Deny { request_id, message } => {
-                if self.questions.contains(&request_id) {
-                    return self.answer_question(&request_id, None);
-                }
-                // A sub-agent refuses messages of its own, and its reason is not for the session's agent: a child's
-                // decline goes without one (the log keeps it, in `approvalResolved`).
-                let child = self.asked_by_children.contains(&request_id);
-                let mut out = self.answer(&request_id, json!("decline"));
-                // A decline carries no reason: the reason reaches the turn under way as the person's own words.
-                if let (false, Some(reason), Turn::Running { id }) =
-                    (child, message.filter(|m| !m.trim().is_empty()), &self.turn)
-                {
-                    let params = json!({"threadId": self.thread, "expectedTurnId": id,
-                        "input": [{"type": "text", "text": reason, "text_elements": []}]});
-                    out.push(self.request(Asked::Other, "turn/steer", params));
-                }
-                out
-            }
+            } => self.allow_approval(&request_id, answers, remember),
+            Say::Deny { request_id, message } => self.deny_approval(&request_id, message),
         }
     }
 
@@ -1633,132 +1721,6 @@ fn title(prompt: &str) -> String {
         Some((at, _)) => format!("{}…", &line[..at]),
         None => line.to_string(),
     }
-}
-
-/// An item's tool calls as Claude Code's tools: (id, name, input). A file change is one call per file, the first under
-/// the item's id.
-fn calls(item: &Value) -> Vec<(String, String, Value)> {
-    let id = text(item.get("id"));
-    match text(item.get("type")).as_str() {
-        "commandExecution" => vec![(id, "Bash".into(), json!({"command": command(item)}))],
-        "fileChange" => item
-            .get("changes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(n, change)| {
-                let id = if n == 0 { id.clone() } else { format!("{id}:{n}") };
-                let (name, input) = file_change(change);
-                (id, name, input)
-            })
-            .collect(),
-        "mcpToolCall" => vec![(
-            id,
-            format!("mcp__{}__{}", text(item.get("server")), text(item.get("tool"))),
-            item.get("arguments").cloned().unwrap_or(Value::Null),
-        )],
-        "dynamicToolCall" => vec![(
-            id,
-            text(item.get("tool")),
-            item.get("arguments").cloned().unwrap_or(Value::Null),
-        )],
-        "webSearch" => vec![(id, "WebSearch".into(), json!({"query": text(item.get("query"))}))],
-        _ => vec![],
-    }
-}
-
-/// The command as typed: Codex's own reading of it when it is one command, else the line it runs.
-fn command(item: &Value) -> String {
-    match item.get("commandActions").and_then(Value::as_array).map(Vec::as_slice) {
-        Some([action]) if action.get("command").and_then(Value::as_str).is_some() => text(action.get("command")),
-        _ => text(item.get("command")),
-    }
-}
-
-/// One file of a change: a new file is `Write` with its content; a changed or deleted one is `Edit`, with the lines
-/// its diff takes out and puts in.
-fn file_change(change: &Value) -> (String, Value) {
-    let path = text(change.get("path"));
-    let diff = text(change.get("diff"));
-    match change.pointer("/kind/type").and_then(Value::as_str) {
-        Some("add") => ("Write".into(), json!({"file_path": path, "content": diff})),
-        Some("delete") => (
-            "Edit".into(),
-            json!({"file_path": path, "old_string": diff, "new_string": ""}),
-        ),
-        _ => {
-            let path = change
-                .pointer("/kind/move_path")
-                .and_then(Value::as_str)
-                .map_or(path, String::from);
-            let (mut before, mut after) = (Vec::new(), Vec::new());
-            // Later: hunks are joined, so lines between two hunks don't show; parse @@ ranges if that misleads.
-            for line in diff.lines() {
-                if line.starts_with("@@") || line.starts_with('\\') {
-                    continue;
-                }
-                // By prefix, never by byte: a line may start with a multi-byte character, and slicing it would panic.
-                if let Some(rest) = line.strip_prefix('-') {
-                    before.push(rest);
-                } else if let Some(rest) = line.strip_prefix('+') {
-                    after.push(rest);
-                } else {
-                    let rest = line.strip_prefix(' ').unwrap_or(line);
-                    before.push(rest);
-                    after.push(rest);
-                }
-            }
-            (
-                "Edit".into(),
-                json!({"file_path": path, "old_string": before.join("\n"), "new_string": after.join("\n")}),
-            )
-        }
-    }
-}
-
-/// What a finished item gave back, and whether it failed.
-fn outcome(item: &Value) -> (String, bool) {
-    let status = text(item.get("status"));
-    let declined = status == "declined";
-    let failed = declined || status == "failed";
-    let output = match text(item.get("type")).as_str() {
-        "commandExecution" => {
-            let exit = item.get("exitCode").and_then(Value::as_i64);
-            let output = text(item.get("aggregatedOutput"));
-            return (
-                if declined { "Declined.".into() } else { output },
-                failed || exit.is_some_and(|code| code != 0),
-            );
-        }
-        "mcpToolCall" => match item.pointer("/error/message").and_then(Value::as_str) {
-            Some(error) => return (error.to_string(), true),
-            None => blocks(item.pointer("/result/content")),
-        },
-        "dynamicToolCall" => {
-            let output = blocks(item.get("contentItems"));
-            return (output, failed || item.get("success") == Some(&Value::Bool(false)));
-        }
-        _ => String::new(),
-    };
-    if declined {
-        ("Declined.".into(), true)
-    } else if failed {
-        ("The change was not applied.".into(), true)
-    } else {
-        (output, false)
-    }
-}
-
-/// The text of a list of content blocks.
-fn blocks(content: Option<&Value>) -> String {
-    content
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Whether `program` (a path or a name) is a POSIX shell, whose `-c` line is the command itself.
@@ -1842,7 +1804,141 @@ fn suggestions(command: bool, params: &Value) -> Vec<PermissionSuggestion> {
 
 #[cfg(test)]
 mod tests {
+    mod approval_cancellation;
+    mod child_turns;
+    mod tagged_steers;
+
     use super::*;
+
+    #[test]
+    fn only_a_scoped_empty_lead_completion_withdraws_its_draft() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        lines(
+            &mut codex,
+            &[json!({"method":"turn/started","params":{
+                "threadId":"thr_1","turn":{"id":"current"}
+            }})],
+        );
+        let delta = |tail| {
+            json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thr_1","turnId":"current","itemId":"reply","delta":tail
+            }})
+        };
+        let completed = |thread: Option<&str>, turn: Option<&str>, text| {
+            json!({"method":"item/completed","params":{
+                "threadId":thread,"turnId":turn,"item":{"type":"agentMessage","id":"reply","text":text}
+            }})
+        };
+        assert!(matches!(&lines(&mut codex, &[delta("A draft")])[..],
+            [Out::Delta { text, .. }] if text == "A draft"));
+        for invalid in [
+            completed(None, Some("current"), " "),
+            completed(Some("thr_1"), None, " "),
+            completed(Some("foreign"), Some("current"), " "),
+            completed(Some("thr_1"), Some("old"), " "),
+        ] {
+            assert!(lines(&mut codex, &[invalid]).is_empty());
+        }
+        assert!(matches!(&lines(&mut codex, &[delta(" survives")])[..],
+            [Out::Delta { text, .. }] if text == "A draft survives"));
+
+        let blank = completed(Some("thr_1"), Some("current"), " \n");
+        assert_eq!(
+            lines(&mut codex, std::slice::from_ref(&blank)),
+            [Out::WithdrawDraft {
+                id: "reply".into(),
+                parent: None
+            }]
+        );
+        assert!(lines(&mut codex, &[blank, delta("late")]).is_empty());
+        assert!(
+            matches!(&lines(&mut codex, &[completed(Some("thr_1"), Some("current"), "Final")])[..],
+            [Out::Event(WbEvent::Text { text, .. })] if text == "Final")
+        );
+        assert!(lines(&mut codex, &[delta("later")]).is_empty());
+    }
+
+    #[test]
+    fn legacy_turns_expire_lead_buffers_without_a_usable_item_completion() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        let notification = |method: &str, id: &str| {
+            json!({"method":method,"params":{
+                "threadId":"thr_1","turn":{"id":id,"status":"completed"}
+            }})
+        };
+        for (turn, draft, item) in [
+            ("first", "First", json!({"id":"shared","text":" "})),
+            ("second", "Second", json!({"id":"shared"})),
+            ("third", "Third", json!({"id":"","text":""})),
+        ] {
+            lines(&mut codex, &[notification("turn/started", turn)]);
+            let out = lines(
+                &mut codex,
+                &[json!({"method":"item/agentMessage/delta","params":{
+                    "threadId":"thr_1","itemId":"shared","delta":draft
+                }})],
+            );
+            assert!(matches!(&out[..], [Out::Delta { text, .. }] if text == draft));
+            let mut item = item;
+            item["type"] = json!("agentMessage");
+            assert!(lines(&mut codex, &[json!({"method":"item/completed","params":{"item":item}})]).is_empty());
+            lines(&mut codex, &[notification("turn/completed", turn)]);
+        }
+    }
+
+    #[test]
+    fn a_new_turn_keeps_its_early_text_when_the_previous_item_id_is_reused() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        let turn = |method: &str, id: &str| {
+            json!({"method":method,"params":{
+                "threadId":"thr_1","turn":{"id":id,"status":"completed"}
+            }})
+        };
+        let delta = |turn: Option<&str>, tail: &str| {
+            json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thr_1","turnId":turn,"itemId":"shared","delta":tail
+            }})
+        };
+        let completion = |turn: &str, text: &str| {
+            json!({"method":"item/completed","params":{
+                "threadId":"thr_1","turnId":turn,"item":{"type":"agentMessage","id":"shared","text":text}
+            }})
+        };
+        lines(
+            &mut codex,
+            &[turn("turn/started", "first"), delta(Some("first"), "Old")],
+        );
+        assert!(matches!(
+            &lines(&mut codex, &[completion("first", " ")])[..],
+            [Out::WithdrawDraft { .. }]
+        ));
+        lines(&mut codex, &[turn("turn/completed", "first")]);
+
+        assert!(
+            lines(
+                &mut codex,
+                &[delta(None, "late legacy"), delta(Some("first"), "late scoped")]
+            )
+            .is_empty()
+        );
+        let early = lines(&mut codex, &[delta(Some("second"), "New")]);
+        assert!(matches!(&early[..], [Out::Delta { text, .. }] if text == "New"));
+        assert!(lines(&mut codex, &[completion("first", "Old final")]).is_empty());
+        lines(&mut codex, &[turn("turn/started", "second")]);
+
+        assert!(
+            lines(
+                &mut codex,
+                &[completion("first", " "), completion("first", "Old final")]
+            )
+            .is_empty()
+        );
+        let current = lines(&mut codex, &[delta(Some("second"), " draft")]);
+        assert!(matches!(&current[..], [Out::Delta { text, .. }] if text == "New draft"));
+    }
 
     #[test]
     fn preserves_mcp_and_dynamic_tool_images() {
@@ -1864,6 +1960,122 @@ mod tests {
         }
     }
 
+    /// Computer use's app access request, as T3 Code's `CodexMcpElicitation.test.ts` records it.
+    fn app_access(id: u64) -> Value {
+        json!({"method":"mcpServer/elicitation/request", "id": id, "params": {
+            "mode":"form", "message":"Allow ChatGPT to use Safari?", "serverName":"computer-use",
+            "threadId":"thr_old", "turnId":"turn_1", "_meta":{"app_name":"Safari", "persist":["session","always"]},
+            "requestedSchema":{"type":"object", "required":["approval"], "properties":{"approval":{"type":"string",
+                "oneOf":[{"const":"once","title":"Allow once"},{"const":"session","title":"Allow for this session"},
+                    {"const":"always","title":"Always allow Safari"}]}}}}})
+    }
+
+    #[test]
+    fn computer_use_app_access_goes_through_the_approval_card() {
+        let mut c = codex(false);
+        let out = lines(&mut c, &[app_access(3)]);
+        let [
+            Out::Event(WbEvent::Approval {
+                request_id,
+                tool,
+                description,
+                suggestions,
+                ..
+            }),
+        ] = out.as_slice()
+        else {
+            panic!("expected one approval, got {out:?}");
+        };
+        assert_eq!(tool, "mcp__computer-use__Safari");
+        assert_eq!(description.as_deref(), Some("Allow ChatGPT to use Safari?"));
+        let labels: Vec<&str> = suggestions.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["Allow for this session", "Always allow Safari"]);
+        let request_id = request_id.clone();
+        let sent = written(&c.say(Say::Allow {
+            request_id,
+            input: json!({}),
+            answers: None,
+            remember: Some(json!("acceptAlways")),
+        }));
+        assert_eq!(
+            sent,
+            [
+                json!({"id":3, "result":{"action":"accept", "content":{"approval":"always"}, "_meta":{"persist":"always"}}})
+            ]
+        );
+
+        let out = lines(&mut c, &[app_access(4)]);
+        let [Out::Event(WbEvent::Approval { request_id, .. })] = out.as_slice() else {
+            panic!()
+        };
+        let request_id = request_id.clone();
+        let once = written(&c.say(Say::Allow {
+            request_id,
+            input: json!({}),
+            answers: None,
+            remember: None,
+        }));
+        assert_eq!(
+            once,
+            [json!({"id":4, "result":{"action":"accept", "content":{"approval":"once"}}})]
+        );
+
+        let out = lines(&mut c, &[app_access(5)]);
+        let [Out::Event(WbEvent::Approval { request_id, .. })] = out.as_slice() else {
+            panic!()
+        };
+        let request_id = request_id.clone();
+        let declined = written(&c.say(Say::Deny {
+            request_id,
+            message: Some("not Safari".into()),
+        }));
+        assert_eq!(declined, [json!({"id":5, "result":{"action":"decline"}})]);
+    }
+
+    #[test]
+    fn elicitations_the_card_cannot_answer_are_cancelled() {
+        let url = json!({"method":"mcpServer/elicitation/request", "id": 9, "params": {"mode":"url",
+            "message":"Finish signing in", "serverName":"computer-use", "threadId":"thr_old",
+            "elicitationId":"sign-in-1", "url":"https://example.com/authorize"}});
+        let mut email = app_access(10);
+        email["params"]["requestedSchema"] = json!({"type":"object", "required":["email"],
+            "properties":{"email":{"type":"string", "format":"email"}}});
+        let out = lines(&mut codex(false), &[url, email]);
+        assert_eq!(
+            written(&out),
+            [
+                json!({"id":9, "result":{"action":"cancel"}}),
+                json!({"id":10, "result":{"action":"cancel"}})
+            ]
+        );
+        assert!(events(&out).is_empty());
+    }
+
+    /// A step from openai/codex's `computer_use_preserves_only_native_app_identity_and_chrome_usage` fixture, with a
+    /// screenshot in its result.
+    #[test]
+    fn computer_use_steps_show_as_computer_use_with_their_screenshot() {
+        let started = json!({"id":"cu-1", "type":"mcpToolCall", "server":"cua_repl", "tool":"js",
+            "status":"inProgress", "arguments":{"title":"Open the Downloads folder", "code":"await sky.click(1)"}});
+        let mut done = started.clone();
+        done["status"] = json!("completed");
+        done["result"] = json!({"content":[{"type":"text","text":"Clicked"},
+            {"type":"image","mimeType":"image/png","data":"aGk="}],
+            "_meta":{"codex/toolSurface":{"kind":"computerUse","app":{"kind":"appId","appId":"com.apple.finder"}}}});
+        let out = lines(
+            &mut codex(false),
+            &[
+                json!({"method":"item/started", "params":{"threadId":"thr_old", "item":started}}),
+                json!({"method":"item/completed", "params":{"threadId":"thr_old", "item":done}}),
+            ],
+        );
+        let events = events(&out);
+        assert!(events.iter().any(|event| matches!(event,
+            WbEvent::Tool { id, name, .. } if id == "cu-1" && name == "mcp__computer_use__Open_the_Downloads_folder")));
+        assert!(events.iter().any(|event| matches!(event,
+            WbEvent::ToolResult { id, images, .. } if id == "cu-1" && images.len() == 1)));
+    }
+
     fn codex(resume: bool) -> Driver {
         Driver::new(&Start {
             mode: PermissionMode::Default,
@@ -1876,6 +2088,7 @@ mod tests {
             cwd: "/r",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,
@@ -2014,6 +2227,7 @@ mod tests {
             cwd: "/r",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,
@@ -2061,6 +2275,7 @@ mod tests {
             cwd: "/r",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,
@@ -2090,6 +2305,7 @@ mod tests {
             cwd: "/r",
             rewind: Some("turn_2"),
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,
@@ -2104,11 +2320,21 @@ mod tests {
         );
         // The message goes once Codex answered, and a failure is said but stops nothing.
         let out = lines(&mut c, &[json!({"id":3,"error":{"message":"unknown turn"}})]);
-        assert!(matches!(&out[0], Out::Event(WbEvent::Notice { text }) if text.contains("unknown turn")));
+        assert!(matches!(&out[0], Out::Event(WbEvent::Notice { text, .. }) if text.contains("unknown turn")));
         assert_eq!(written(&out)[0]["method"], "turn/start");
         // Each turn Codex names is where a later revert would cut.
         let out = lines(&mut c, &[json!({"id":4,"result":{"turn":{"id":"turn_2b"}}})]);
         assert_eq!(out, [Out::Cursor("turn_2b".into())]);
+    }
+
+    #[test]
+    fn the_selected_skill_marker_reaches_the_app_server() {
+        let mut c = codex(false);
+        c.open();
+        lines(&mut c, &[json!({"id":2,"result":{"thread":{"id":"thr_1"}}})]);
+        let wire = written(&c.say(user("$fixture hello")));
+        assert_eq!(wire[0]["method"], "turn/start");
+        assert_eq!(wire[0]["params"]["input"][0]["text"], "$fixture hello");
     }
 
     /// Lines as `codex-cli` 0.163.0 wrote them (trimmed), from a recorded session: a command that asks first, then the
@@ -2356,6 +2582,7 @@ mod tests {
                 cwd: "/r",
                 rewind: None,
                 rewind_required: false,
+                on_subscription: false,
                 instructions: None,
                 prompt: None,
                 name: None,
@@ -2441,6 +2668,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: true,
+            setup_authority: None,
         }
     }
 
@@ -2455,6 +2683,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: false,
+            setup_authority: None,
         };
         assert!(c.say(notice("before the name")).is_empty());
         lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
@@ -2475,12 +2704,52 @@ mod tests {
                 "before the name".into()
             ))]
         );
-        assert_eq!(refused(&mut c, 5), [Out::TurnQueued(crate::driver::QueuedTurn::Person)]);
+        assert_eq!(
+            refused(&mut c, 5),
+            [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
+        );
         assert_eq!(
             refused(&mut c, 6),
             [Out::TurnQueued(crate::driver::QueuedTurn::Notice(
                 "after the name".into()
             ))]
+        );
+    }
+
+    #[test]
+    fn refused_steers_report_their_own_desktop_origin() {
+        let mut c = codex(false);
+        running(&mut c);
+        c.say(user("one"));
+        lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
+        let mut verified = steer("local Desktop follow-up");
+        let Say::Steer {
+            ref mut setup_authority,
+            ..
+        } = verified
+        else {
+            panic!("steer input")
+        };
+        *setup_authority = Some("desktop-authority".into());
+        c.say(verified);
+        c.say(steer("wire follow-up"));
+        // Replies need not arrive in the order the inputs were sent.
+        let queued = lines(
+            &mut c,
+            &[
+                json!({"id":5,"error":{"code":-32600,"message":"no active turn to steer"}}),
+                json!({"id":4,"error":{"code":-32600,"message":"no active turn to steer"}}),
+            ],
+        )
+        .into_iter()
+        .filter(|out| matches!(out, Out::TurnQueued(_)))
+        .collect::<Vec<_>>();
+        assert_eq!(
+            queued,
+            [
+                Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None)),
+                Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(Some("desktop-authority".into()))),
+            ]
         );
     }
 
@@ -2492,11 +2761,14 @@ mod tests {
         // Codex has not named the turn yet: the steer waits for its id.
         assert!(c.say(steer("also this")).is_empty());
         let out = lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
+        let requests = written(&out);
+        let client_id = &requests[0]["params"]["clientUserMessageId"];
+        assert!(client_id.is_string());
         assert_eq!(
-            written(&out),
+            requests,
             [
                 json!({"id": 4, "method": "turn/steer", "params": {"threadId": "thr_1", "expectedTurnId": "turn_1",
-                "input": [{"type": "text", "text": "also this", "text_elements": []}]}})
+                "clientUserMessageId": client_id, "input": [{"type": "text", "text": "also this", "text_elements": []}]}})
             ]
         );
         // Named: it goes at once.
@@ -2536,7 +2808,7 @@ mod tests {
             &[json!({"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_9"}}})],
         );
         assert!(
-            matches!(out.as_slice(), [Out::Cursor(id), Out::Event(WbEvent::Notice { text })]
+            matches!(out.as_slice(), [Out::Cursor(id), Out::Event(WbEvent::Notice { text, .. })]
                 if id == "turn_9" && text.contains("on its own")),
             "{out:?}"
         );
@@ -2554,31 +2826,51 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_says_its_error_once_per_turn_and_only_inside_one() {
+    fn codex_retries_say_nothing_and_an_overloaded_end_runs_the_turn_again() {
         let mut c = codex(false);
         running(&mut c);
-        let retry = |message: &str, will: bool| {
+        let error = |will: bool| {
             json!({"method":"error","params":{"threadId":"thr_1","turnId":"turn_1","willRetry":will,
-                "error":{"message":message,"codexErrorInfo":"serverOverloaded"}}})
+                "error":{"message":"Selected model is at capacity. Please try a different model.",
+                "codexErrorInfo":"serverOverloaded"}}})
         };
-        let capacity = "Selected model is at capacity. Please try a different model.";
-        // Outside a turn: nothing, as a notice would open a turn Codex never ends.
-        assert_eq!(lines(&mut c, &[retry(capacity, true)]), []);
         c.say(user("work"));
         lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
+        // Codex retries these by itself: no raw notice.
+        assert_eq!(lines(&mut c, &[error(true), error(true)]), []);
+        // The last one ends the turn. The end carries no kind; the error before it says the servers were busy.
         let out = lines(
             &mut c,
-            &[retry(capacity, true), retry(capacity, true), retry(capacity, false)],
+            &[
+                error(false),
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"failed",
+                    "error":{"message":"Selected model is at capacity. Please try a different model."}}}}),
+            ],
         );
         assert!(
-            matches!(out.as_slice(), [Out::Event(WbEvent::Notice { text })] if text.ends_with(capacity)),
+            matches!(
+                out.as_slice(),
+                [Out::Busy(Busy::Overloaded), Out::Result { error: Some(e), .. }, ..]
+                    if e == "Codex's servers are overloaded."
+            ),
             "{out:?}"
         );
-        // Another error in the same turn is said too; another turn's retry is not this one's.
-        assert_eq!(lines(&mut c, &[retry("stream disconnected", true)]).len(), 1);
-        let other = json!({"method":"error","params":{"threadId":"thr_1","turnId":"turn_0","willRetry":true,
-            "error":{"message":"late"}}});
-        assert_eq!(lines(&mut c, &[other]), []);
+        // The next turn's failure of another kind keeps Codex's words and does not run again.
+        c.say(user("again"));
+        let out = lines(
+            &mut c,
+            &[
+                json!({"id":4,"result":{"turn":{"id":"turn_2"}}}),
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_2","status":"failed",
+                    "error":{"message":"bad request","codexErrorInfo":"badRequest"}}}}),
+            ],
+        );
+        assert!(!out.iter().any(|out| matches!(out, Out::Busy(_))), "{out:?}");
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Result { error: Some(e), .. } if e == "bad request")),
+            "{out:?}"
+        );
     }
 
     #[test]
@@ -2826,16 +3118,6 @@ mod tests {
         assert_eq!(label(json!(["cargo", "test"])), "Always allow cargo test from now on");
     }
 
-    #[test]
-    fn a_diff_line_starting_with_a_multi_byte_character_does_not_panic() {
-        let change =
-            json!({"path": "a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-old\n+new\né context\n ü kept"});
-        let (tool, input) = file_change(&change);
-        assert_eq!(tool, "Edit");
-        assert_eq!(input["old_string"], "old\né context\nü kept");
-        assert_eq!(input["new_string"], "new\né context\nü kept");
-    }
-
     fn question_request(blocking: bool) -> Value {
         json!({"method":"item/tool/requestUserInput","id":7,"params":{
             "threadId":"thr_1","turnId":"turn_1","itemId":"question-1","isBlocking":blocking,
@@ -2862,7 +3144,6 @@ mod tests {
             sent,
             [json!({"id":7,"result":{"answers":{"usage":{"answers":["Every turn"]}}}})]
         );
-        assert!(c.questions.is_empty());
         assert!(c.approvals.is_empty());
     }
 
@@ -2894,7 +3175,7 @@ mod tests {
                 request_id: "question-1#7".into()
             }]
         );
-        assert!(c.questions.is_empty());
+        assert!(c.approvals.is_empty());
     }
 
     #[test]
@@ -2968,41 +3249,6 @@ mod tests {
         assert_eq!(start["model"], "gpt-next-test");
         assert_eq!(start["effort"], "max");
         assert!(start.get("collaborationMode").is_none());
-    }
-
-    /// File changes as `codex-cli` 0.163.0 reported them: a new file, then an edit.
-    #[test]
-    fn shows_file_changes_as_writes_and_edits() {
-        let added = json!({"type":"fileChange","id":"exec-a","changes":[{"path":"/r/notes.txt","kind":{"type":"add"},"diff":"one\ntwo\n"}],"status":"completed"});
-        assert_eq!(
-            calls(&added),
-            [(
-                "exec-a".into(),
-                "Write".into(),
-                json!({"file_path": "/r/notes.txt", "content": "one\ntwo\n"})
-            )]
-        );
-        let edited = json!({"type":"fileChange","id":"exec-b","changes":[
-            {"path":"/r/notes.txt","kind":{"type":"update","move_path":null},"diff":"@@ -1,2 +1,2 @@\n one\n-two\n+three\n"},
-            {"path":"/r/old.txt","kind":{"type":"delete"},"diff":"gone\n"}],"status":"declined"});
-        assert_eq!(
-            calls(&edited),
-            [
-                (
-                    "exec-b".into(),
-                    "Edit".into(),
-                    json!({"file_path": "/r/notes.txt", "old_string": "one\ntwo", "new_string": "one\nthree"})
-                ),
-                (
-                    "exec-b:1".into(),
-                    "Edit".into(),
-                    json!({"file_path": "/r/old.txt", "old_string": "gone\n", "new_string": ""})
-                ),
-            ]
-        );
-        assert_eq!(outcome(&edited), ("Declined.".into(), true));
-        let failed = json!({"type":"commandExecution","status":"failed","aggregatedOutput":"boom","exitCode":2});
-        assert_eq!(outcome(&failed), ("boom".into(), true));
     }
 
     /// A Codex on `thread`, in the turn `turn`, then every line of a recorded app-server run.
@@ -3919,6 +4165,7 @@ mod tests {
             cwd: "/p",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,
@@ -3953,6 +4200,7 @@ mod tests {
             cwd: "/p",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,

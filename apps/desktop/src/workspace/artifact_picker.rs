@@ -14,7 +14,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -380,6 +379,7 @@ impl Workspace {
                     },
                     cx,
                 );
+                this.held_send_attached(problem.is_some(), cx);
                 let unread = (!unread.is_empty()).then(|| {
                     format!(
                         "Nexus could not attach the source of {}, so the agent gets its reference only.",
@@ -755,7 +755,7 @@ impl Workspace {
             )
             .child(
                 super::share_ui::icon_button("artifact-picker-close", Lucide::X, palette)
-                    .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
+                    .aria_label("Close")
                     .on_click(cx.listener(|this, _, window, cx| this.close_artifact_picker(window, cx))),
             )
     }

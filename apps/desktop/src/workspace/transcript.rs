@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -24,7 +23,8 @@ use crate::model::{Message, Meta, PageBlock, Role, Stored};
 use crate::motion;
 use crate::palette::Palette;
 /// Answers draw through the ui crate's `prose`; these paths keep it where it was.
-pub(crate) use crate::ui::prose::{prose, prose_running};
+pub(crate) use crate::ui::prose::prose;
+use crate::ui::tooltip::Tip as _;
 
 /// How close to the bottom still counts as reading the latest.
 const NEAR_BOTTOM: f32 = 48.;
@@ -529,36 +529,6 @@ impl Workspace {
         div().w_full().child(item).into_any_element()
     }
 
-    /// The round arrow over the transcript's foot when the reader scrolled up: back to the latest.
-    pub(super) fn render_jump(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = div()
-            .id("jump-to-latest")
-            .size(px(32.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(palette.pop)
-            .border_1()
-            .border_color(palette.border)
-            .shadow_md()
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .active(|style| style.opacity(0.8))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.scroll.scroll_to_bottom();
-                cx.notify();
-            }))
-            .child(glyph(IconName::ArrowDown, palette.foreground));
-        h_flex()
-            .absolute()
-            .bottom(px(12.))
-            .left_0()
-            .right_0()
-            .justify_center()
-            .child(motion::fade_in(button, "jump-to-latest-in"))
-    }
-
     /// What a link in an answer does: a Nexus page opens in the Workbench's Artifacts tab, as in a Code session; any
     /// other link opens in the browser.
     fn link_opener(
@@ -763,7 +733,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .active(|style| style.opacity(0.7))
-                .tooltip(|window, cx| Tooltip::new("Copy").build(window, cx))
+                .tip_icon("Copy")
                 // The text is read on click, not copied on every frame for every message.
                 .on_click(cx.listener(move |this, _, _, cx| this.copy_entry(id, cx)))
                 .child(glyph(
@@ -782,7 +752,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .active(|style| style.opacity(0.7))
-            .tooltip(|window, cx| Tooltip::new("Ask again").build(window, cx))
+            .tip_icon("Ask again")
             .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
             .child(glyph(gpui_kit::assets::IconName::RotateCcw, palette.faint));
         // The row of actions under a message shows on hover; under the latest answer it stays.
@@ -899,12 +869,11 @@ impl Workspace {
                     })
                     .when(done || entry.stopped, |column| {
                         // The quiet line (Nexus UI's `.msg-foot`): the web sources chip, then model, cost and tokens,
-                        // the exact time on hover, and the actions right after it. Nexus UI pushes them to the
+                        // and the actions right after it. Nexus UI pushes them to the
                         // column's right edge, which in this wider column left them ~550px from the line they belong
                         // to; they keep its reveal rule (on hover, always under the latest answer). The chip is
                         // content, so it always shows; it opens the sources list in place, under the line.
                         let line = entry.meta.line().filter(|_| done);
-                        let time = entry.meta.exact_time();
                         let has_sources = !entry.web_sources.is_empty();
                         let sources = has_sources.then(|| {
                             super::web_sources::chip(entry.id, &entry.web_sources, entry.sources_open, palette, cx)
@@ -945,12 +914,7 @@ impl Workspace {
                                                             ))
                                                         })
                                                     })
-                                                    .child(div().min_w(px(0.)).truncate().child(line))
-                                                    .when_some(time, |meta, time| {
-                                                        meta.tooltip(move |window, cx| {
-                                                            Tooltip::new(time.clone()).build(window, cx)
-                                                        })
-                                                    }),
+                                                    .child(div().min_w(px(0.)).truncate().child(line)),
                                             )
                                         })
                                         .child(

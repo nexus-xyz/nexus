@@ -20,6 +20,7 @@ import {
   frameObject,
   FrameReader,
   fromBase64,
+  type LinkClient,
   type LinkControl,
   type LinkHello,
   linkAuthMessage,
@@ -103,10 +104,15 @@ const LINK_MESSAGES: Record<LinkError["kind"], string> = {
   protocol: "The computer sent something this phone does not understand.",
 };
 
-/** What the phone checks of the computer at `auth`: its runner device and that device's Ed25519 key. */
+/**
+ * What the phone checks of the computer at `auth`: its runner device and that device's Ed25519 key. `sameMachine`
+ * answers for any other device: its key when the runner vouches that it runs on the same machine and this phone
+ * verified that vouch (`machine-devices.ts`), else `undefined`. Without it, only the runner device is accepted.
+ */
 export interface LinkPeer {
   runnerDeviceId: string;
   signingKey: Uint8Array;
+  sameMachine?: (deviceId: string) => Promise<Uint8Array | undefined>;
 }
 
 /** A session to resume: its id and the highest message number this phone processed from the computer. */
@@ -118,8 +124,12 @@ export interface ResumeTicket {
 export interface TransportOptions {
   socket: LinkSocket;
   scope: LinkScope;
-  /** This phone: its device id, and a signer with its Ed25519 key. */
-  phone: { deviceId: string; sign: (message: Uint8Array) => Promise<Uint8Array> };
+  /**
+   * This controller: its device id, and a signer with its Ed25519 key. The signer gets the bytes to sign, so a
+   * browser signs with its non-extractable `CryptoKey` and no key bytes reach script. `client`, when
+   * set, goes in `auth`: a browser sends `browser`.
+   */
+  phone: { deviceId: string; sign: (message: Uint8Array) => Promise<Uint8Array>; client?: LinkClient };
   /** The computer as this phone verified it (its signed record, a trusted device). */
   computer: LinkPeer;
   /** Ed25519 verification (`e2e.ts`'s on WebCrypto, or noble's). */
@@ -154,7 +164,7 @@ export interface LinkTransport {
 }
 
 /** An HTTP status in a platform's upgrade error text (iOS: "bad response code 409"; Android: "was '409 Conflict'"). */
-function statusIn(text: unknown): number | undefined {
+export function statusIn(text: unknown): number | undefined {
   if (typeof text !== "string") return undefined;
   const match = /\b([45]\d\d)\b/.exec(text);
   return match ? Number(match[1]) : undefined;
@@ -272,6 +282,7 @@ export function openLinkTransport(options: TransportOptions): Promise<LinkTransp
       if (ended()) return;
       sendObject({
         type: "auth", device: phone.deviceId, sig: base64(signature),
+        ...(phone.client ? { client: phone.client } : {}),
         ...(offerResume ? { features: [RESUME] } : {}),
         ...(offerResume && options.resume ? { resume: { session: options.resume.session, n: options.resume.n } } : {}),
       });
@@ -291,8 +302,11 @@ export function openLinkTransport(options: TransportOptions): Promise<LinkTransp
       if (type === "error") return end(new LinkError("auth", typeof message.message === "string" ? message.message : undefined, typeof message.code === "string" ? message.code : undefined));
       if (type !== "auth") return failAuth();
       const signature = typeof message.sig === "string" ? fromBase64(message.sig) : undefined;
-      if (message.device !== computer.runnerDeviceId || message.computer !== scope.computerId || signature?.length !== 64
-        || !await options.verify(computer.signingKey, linkAuthMessage("computer", noise.handshakeHash), signature)) return failAuth();
+      if (typeof message.device !== "string" || message.computer !== scope.computerId || signature?.length !== 64) return failAuth();
+      // The runner device, or a device the runner vouches for as on the same machine.
+      const key = message.device === computer.runnerDeviceId ? computer.signingKey : await computer.sameMachine?.(message.device).catch(() => undefined);
+      if (ended()) return;
+      if (!key || !await options.verify(key, linkAuthMessage("computer", noise.handshakeHash), signature)) return failAuth();
       if (ended()) return;
       verified = true;
       phase = "hello";
@@ -419,7 +433,7 @@ type Waiter = { resolve: (value: unknown) => void; reject: (error: Error) => voi
 type Watch = { listeners: Set<WatchListener>; control?: LinkControl; after: number; delivered: number };
 type Sent = { n: number; message: Record<string, unknown>; bytes: number };
 
-function uuid(): string {
+export function uuid(): string {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6]! & 15) | 64;
   bytes[8] = (bytes[8]! & 63) | 128;

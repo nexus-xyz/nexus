@@ -33,6 +33,8 @@ enum Heard {
 struct Channel(mpsc::UnboundedSender<Heard>);
 
 impl Sink for Channel {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, push: &Pushed) {
         let _ = self.0.send(Heard::Push(push.clone()));
     }
@@ -396,7 +398,10 @@ async fn a_saved_video_reaches_the_app_in_pieces() {
     )
     .await
     .expect_err("a file outside the session's folder stays on the server");
-    assert!(outside.contains("outside the project"), "{outside}");
+    assert!(
+        matches!(&outside, nexus_remote::CallError::Refused(error) if error.contains("outside the project")),
+        "{outside}"
+    );
 
     let _ = call("wb_stop", json!({ "threadId": thread })).await;
     remote.close();
@@ -815,7 +820,7 @@ async fn a_host_of_another_protocol_needs_an_update() {
     let socket = root.join("old.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
     let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    tokio::spawn({
+    nexus_task::spawn({
         let accepted = accepted.clone();
         async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -852,7 +857,9 @@ async fn a_host_of_another_protocol_needs_an_update() {
     let refused = remote.call("wb_overview", json!({})).await;
     assert_eq!(
         refused,
-        Err("This machine runs an older Nexus host: update it first.".into())
+        Err(nexus_remote::CallError::NotSent(
+            "This machine runs an older Nexus host: update it first.".into()
+        ))
     );
     // It waits for "Update now" instead of knocking again and again.
     tokio::time::sleep(Duration::from_millis(400)).await;

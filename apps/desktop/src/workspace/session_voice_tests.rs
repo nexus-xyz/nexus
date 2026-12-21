@@ -6,7 +6,6 @@ use super::*;
 use crate::code::{Block, Transcript};
 use crate::voice::VoiceSummary;
 use crate::voice::call::{VoiceTurn, Who};
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
 use nexus_workbench::event::{VoiceCall, WbEvent};
@@ -88,7 +87,7 @@ fn a_session_draws_its_voice_calls_card(cx: &mut TestAppContext) {
         workspace._code_poll = Task::ready(());
         workspace.runner = None;
         workspace.code = None;
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);
@@ -197,8 +196,8 @@ fn a_spoken_turn_is_followed_unless_the_composer_refused_it() {
         "held for a limit: it goes once lifted"
     );
     assert_eq!(
-        sent(&session, 7, false, true, Some("The session is still starting.")),
-        Sent::Refused("The session is still starting.".into())
+        sent(&session, 7, false, true, Some("Sign out to continue on this provider")),
+        Sent::Refused("Sign out to continue on this provider".into())
     );
     assert_eq!(sent(&Place::New, i64::MIN, true, false, None), Sent::Moved);
     assert_eq!(
@@ -310,7 +309,7 @@ fn a_spoken_turn_reaches_a_session_at_rest_as_typed(cx: &mut TestAppContext) {
             empty_workspace: false,
         }];
         workspace.code_state.run_fixtures.insert(SESSION.into(), runs);
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         view.last_seq = 4;
         workspace.view = View::Code(view);
@@ -324,7 +323,7 @@ fn a_spoken_turn_reaches_a_session_at_rest_as_typed(cx: &mut TestAppContext) {
     let pane = open_call(&workspace, cx);
     pane.update(cx, |pane, cx| pane.type_words("Run the tests again", cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let sent = loop {
+    let mut sent = loop {
         cx.run_until_parked();
         if let Some((_, args)) = calls.lock().unwrap().iter().find(|(name, _)| *name == "wb_send") {
             break args.clone();
@@ -336,6 +335,14 @@ fn a_spoken_turn_reaches_a_session_at_rest_as_typed(cx: &mut TestAppContext) {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
+    // Like a typed send, it carries an id of its own, so a send made again reaches the agent once.
+    let id = sent.as_object_mut().and_then(|sent| sent.remove("messageId"));
+    assert!(
+        id.as_ref()
+            .and_then(|id| id.as_str())
+            .is_some_and(|id| id.starts_with("m_")),
+        "the send has an id: {id:?}"
+    );
     assert_eq!(
         sent,
         serde_json::json!({ "threadId": SESSION, "text": "Run the tests again", "images": [], "files": [], "queued": true }),
@@ -397,7 +404,7 @@ fn a_new_sessions_call_moves_into_the_session_its_first_turn_starts(cx: &mut Tes
             text: "Fix the flaky test".into(),
             attachments: Default::default(),
         };
-        let view = CodeView::pending(new, window, cx);
+        let view = crate::workspace::code_view::pending_code_view(new, window, cx);
         let draft = view.id.clone();
         workspace.set_view(View::Code(view), cx);
         workspace.code_state.voice.bring_back(aside, &draft, cx);

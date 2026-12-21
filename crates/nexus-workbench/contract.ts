@@ -264,6 +264,28 @@ export interface CloudSetup {
    * branch). Empty when idle. An older host leaves it out.
    */
   repos?: CloudSetupRepo[];
+  /** The start's steps with their times. Null when the machine recorded none; an older host leaves it out. */
+  start?: CloudStartSteps | null;
+}
+
+/**
+ * What a cloud machine does between its boot and its session's first turn, in order. `version` is 1; an app that does not
+ * know the version shows no steps. Times are Unix milliseconds on the machine's clock, and `now` is that clock.
+ */
+export interface CloudStartSteps {
+  version: number;
+  now: number;
+  steps: CloudStartStep[];
+}
+
+/** One step. `finishedAt` is null while it runs: only the last step can. */
+export interface CloudStartStep {
+  /** `code`, `setup` or `agent`. */
+  id: string;
+  /** `getting_code`, `running_setup` or `starting_agent`. */
+  label: string;
+  startedAt: number;
+  finishedAt: number | null;
 }
 
 /** One repository a cloud machine's setup checks out: `owner/name`, its folder's name and its base branch. */
@@ -291,6 +313,8 @@ export interface Worktree {
   pullRequest: string | null;
   /** Every pull request the session opened, oldest first; absent when it has none, or from an older core. */
   pullRequests?: string[];
+  /** Those of `pullRequests` its agent's `gh pr create` opened: the session owns them. Absent when none. */
+  createdPullRequests?: string[];
   /** Someone else's pull request, checked out to review: never pushed, no pull request opened from it. */
   review?: { number: number; url: string } | null;
   /** A subsession's: what its branch changed against `base` when its last turn ended. Absent until measured. */
@@ -358,6 +382,17 @@ export interface PullError {
 export type SourceHost = "github" | "gitlab";
 
 /** An open pull request of a project's repository, as the GitHub CLI lists it (or a GitLab merge request, as `glab` does). */
+/**
+ * Why a live session stays loaded (`idle_hold::Hold`): a turn runs, a wake-up may come, work it left keeps it for the
+ * longer time, or nothing does. `stopsInMs`: until the idle stop ends it. A `keeps` hold with a watched command says
+ * null: it lasts while the command runs.
+ */
+export type IdleHold =
+  | { kind: "working" }
+  | { kind: "waking" }
+  | { kind: "keeps"; commands: number; crew: boolean; watched: boolean; stopsInMs: number | null }
+  | { kind: "idle"; stopsInMs: number };
+
 /** A worktree as Settings › Worktrees lists it (`cleanup::Listed`): a session's, or one no session names. */
 export interface ListedWorktree {
   path: string;
@@ -782,6 +817,8 @@ export interface AppActionRequest {
   detail: string;
 }
 export type SessionStartPreference = "ask" | "new" | "here";
+/** Where a subsession runs: this computer, the cloud, or where the agent asks. */
+export type SessionStartPlace = "local" | "cloud" | "agent";
 export interface SessionStartChoice {
   id: string;
   title: string;
@@ -793,6 +830,10 @@ export interface SessionStartChoice {
   permissionMode: PermissionMode;
   workspace: string;
   canRemember: boolean;
+  /** Where it runs unless the person picks the other place. Absent: no Runs on choice (an older host, a review). */
+  location?: "local" | "cloud";
+  /** Whether this host can start it in the cloud. */
+  cloud?: boolean;
 }
 
 /** Who wrote a `user` row other than the person: a linked session (its parent starting or messaging it). */
@@ -971,6 +1012,8 @@ export interface PlanUsage {
   limits: PlanLimit[];
   /** Why the limits could not be read. */
   error: string | null;
+  /** Why this read has no limits, when the reader can tell. */
+  noReading?: "signedOut" | "apiKey" | "unsupported" | "failed";
 }
 
 /** One suggestion Claude Code makes with an approval ("always allow `npm test`", "allow edits for this session"). */
@@ -1026,7 +1069,7 @@ export type WbEvent =
    * Another session's message entered this session's inbox. It is not a `user` row: the agent gets it later, inside
    * a framed `user` row whose `inboxIds` name it. Show it once, as this block, with its latest `inboxState`.
    */
-  | { kind: "inboxSent"; inboxId: number; from: Sender; relation: InboxRelation; text: string; at: number }
+  | { kind: "inboxSent"; inboxId: number; from: Sender; relation: InboxRelation; text: string; at: number; agent?: Agent }
   /** The sender rewrote a waiting inbox message: the agent gets `text`. */
   | { kind: "inboxEdited"; inboxId: number; text: string }
   /** An inbox message changed state. `reason`: why it was cancelled or expired. `deliveredSeq`: the `user` row that carried it. */
@@ -1131,6 +1174,10 @@ export type WbEvent =
    * Codex `userMessage` item). A message without one was not confirmed: an older log, or one the agent never got.
    */
   | { kind: "read"; seq: number }
+  /** The agent was given the person's message `seq` (its `user` event), which waited behind another turn. */
+  | { kind: "queueDelivered"; seq: number }
+  /** The person's message `seq` (its `user` event) will not reach the agent: its run ended before it was given. */
+  | { kind: "queueDropped"; seq: number }
   /**
    * The files were put back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`); `files`
    * changed. The turns between it and this event are reverted: the agent no longer has them, and they can't be reverted to.
@@ -1138,8 +1185,12 @@ export type WbEvent =
   | { kind: "revert"; turn: number; files: number }
   /** Start again before this user message, preserving the files and the dimmed history. */
   | { kind: "rewind"; before: number }
-  /** Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes"). */
-  | { kind: "notice"; text: string }
+  /**
+   * Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes").
+   * `noticeKind` says what it means: decide by it, never by `text`, which may change. Absent: it only says something,
+   * or an older core logged it.
+   */
+  | { kind: "notice"; text: string; noticeKind?: NoticeKind }
   | { kind: "agentSwitched"; from: Agent; to: Agent; text: string }
   /** A voice call held in the session ended: its end-of-call card. Nexus writes it; no agent reads it. */
   | ({ kind: "voiceCall" } & VoiceCall)
@@ -1148,6 +1199,26 @@ export type WbEvent =
   /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
   | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
   | { kind: "error"; text: string; detail: string | null };
+
+/**
+ * What a `notice` means. A reader skips a `type` it does not know, and shows the notice's `text`.
+ * - `cut`: a stop of the host cut the turn: it died (`closed`), the app quit (`quit`), or the machine shut down.
+ * - `resumed`: Nexus resumed the turn by itself, after a restart of Nexus or of the machine, or after a crash.
+ * - `agentRestarted`, `backgroundEnded`: the agent's process ended, and its background work with it.
+ * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
+ * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
+ * - `watch`: a watched command ended. `delivered`: false when the agent was not told.
+ */
+export type NoticeKind =
+  | { type: "cut"; by: "closed" | "quit" | "machineStop" }
+  | { type: "resumed"; after: "restart" | "machineRestart" | "crash" }
+  | { type: "agentRestarted" }
+  | { type: "backgroundEnded" }
+  | { type: "moved" }
+  | { type: "spendStop" }
+  | { type: "compacted" }
+  | { type: "omitted" }
+  | { type: "watch"; id: string; name: string; end: "stopped" | "noCode" | { exited: number }; delivered: boolean };
 
 /** A session's voice call as its end-of-call card shows it. Times are ms since 1970. */
 export interface VoiceCall {
@@ -1238,7 +1309,11 @@ export interface SearchHit {
   snippet: string;
 }
 
-/** Streamed text of the assistant message `id` so far (`wb:delta`). Never stored: the `text` event with that id replaces it. */
+/**
+ * Streamed text of the assistant message `id` so far (`wb:delta`). The durable `text` event with that ID replaces it.
+ * A draft may end without a `text` event. An empty whole completion or a confirmed Send Now can withdraw it.
+ * A turn or task boundary can also retire it. A later durable `text` event with the same ID is authoritative.
+ */
 export interface Delta {
   threadId: string;
   id: string;
@@ -1247,7 +1322,10 @@ export interface Delta {
   parent?: string | null;
   /**
    * Absent: `text` is the whole text so far. A number: `text` follows that many UTF-16 units (a string's length) of
-   * the text before. The core sends the whole text first, and again after the log is read (`wb_thread_events`).
+   * the text before. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
+   * The core sends whole text first and after a log read (`wb_thread_events` or the latest `wb_thread_page`).
+   * After Desktop applies a log page, queued draft boundaries and retirements apply in producer order.
+   * On machine reconnect, Desktop restores drafts from active sessions after durable catch-up.
    */
   offset?: number;
 }
@@ -1319,7 +1397,8 @@ export interface Commands {
   wb_computer_request_get: { args: { computerId: string; requestId: string }; result: import("./remote-computers").ComputerReceipt };
   wb_local_history: { args: { cursor?: string; limit?: number }; result: import("./remote-computers").LocalHistoryPage };
   wb_synced_thread_page: { args: { threadId: string; before?: number; after?: number; limit?: number }; result: import("./remote-computers").SyncedPage };
-  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction }; result: import("@nexus/kit").CodeCommand };
+  /** `computerId`: the computer the session runs on. With it, the command goes over the device link when that computer is on it. */
+  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction; computerId?: string }; result: import("@nexus/kit").CodeCommand };
   wb_synced_command_get: { args: { threadId: string; requestId: string }; result: import("@nexus/kit").CodeCommand };
   wb_phone_invitation_begin: { args: Record<string, never>; result: import("@nexus/kit").PhoneInvitation };
   wb_phone_invitation_poll: { args: { inviteId: string }; result: { state: "waiting" | "approving" | "connected" | "expired" | "cancelled"; deviceId: string | null; name: string | null; code: string | null } };
@@ -1328,6 +1407,14 @@ export interface Commands {
   /** `reason`: why Remote control is unavailable, or can't take commands now. Absent when nothing stands in its way. */
   wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean; reason?: string } };
   wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
+  /** Whether phones on this computer's network reach it straight, without the relay. Off by default: the direct listener opens a port only while this and Remote control are on. */
+  wb_same_network_set: { args: { on: boolean }; result: Commands["wb_code_control"]["result"] };
+  /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes needs `signedInAt` (Unix ms) within 18 hours and turns Remote control on. */
+  wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
+  /** The person's answer, on this computer, about one of their devices: `allow` lets it control this computer, `decline` stops its request for a day, `remove` takes its control away. Gateway never sets this. */
+  wb_controller_answer: { args: { deviceId: string; answer: "allow" | "decline" | "remove" }; result: Commands["wb_code_control"]["result"] };
+  /** Before sign-out, while the token works: Gateway forgets this device's yes, and the answer here goes, so the next sign-in asks again. */
+  wb_remote_control_sign_out: { args: Record<string, never>; result: null };
   /** The device whose command this computer last ran in the session, in the last 10 minutes; null otherwise. `at`: Unix ms. */
   wb_control_recent: { args: { threadId: string }; result: { deviceId: string; name?: string; at: number } | null };
   /** The session's pull request: the watch's last read, or a read now (which starts a watch when it finds one open). */
@@ -1360,7 +1447,11 @@ export interface Commands {
   wb_nexus_install: { args: Record<string, never>; result: Overview["agents"][number] };
   /** The OS folder picker. Null when cancelled. */
   wb_pick_folder: { args: Record<string, never>; result: string | null };
-  wb_project_add: { args: { path: string }; result: Project };
+  /**
+   * Adds the folder at `path` as a project. `own` is set by the app's Add a project only, never by an agent's tool: a
+   * project never answered then starts trusted for its own Claude and OpenCode settings.
+   */
+  wb_project_add: { args: { path: string; own?: boolean }; result: Project };
   /**
    * Clones `source` (a repository URL, or GitHub's `owner/repo`, found with the machine's `gh` sign-in) into
    * `<parent>/<its name>` (`~` is the machine's home), then opens it as a project. Over SSH first when that is the
@@ -1466,6 +1557,8 @@ export interface Commands {
   wb_worktrees: { args: Record<string, never>; result: ListedWorktree[] };
   /** Removes a worktree no session names (one `wb_worktrees` lists without a `threadId`), unless that would lose work. */
   wb_worktree_remove_orphan: { args: { path: string }; result: null };
+  /** Removes a listed worktree's build and dependency folders (`target/`, `dist/`, `node_modules/`), unless its agent runs. The bytes freed. */
+  wb_worktree_clear_output: { args: { path: string }; result: number };
   /** A host's sweep of its own sessions by the rules (the app sends its own on each connected server). */
   wb_worktree_cleanup: { args: { rules: CleanupRules }; result: CleanupReport };
   /**
@@ -1484,6 +1577,14 @@ export interface Commands {
   wb_attach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
   /** The session's agent detached pull requests (`detach_pull_requests`): each is taken off the session. */
   wb_detach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
+  /**
+   * The branches the session's agent pushed, oldest first, with when each was first pushed (ms since the epoch): the
+   * pull request watch on another computer looks up their pull requests. Never wakes a sleeping cloud machine.
+   */
+  wb_pushed_branches: {
+    args: { threadId: string };
+    result: { host: string; repository: string; branch: string; at: number }[];
+  };
   /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
   wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
   /** An approved purchase in the session's browser reached its confirmation: its receipt goes in the log. */
@@ -1614,6 +1715,8 @@ export interface Commands {
    * starting where no turn ran, so the turn in progress, its approvals and queued messages are all in it.
    */
   wb_thread_page: { args: { threadId: string; beforeSeq: number | null; limit: number | null }; result: EventsPage };
+  /** A result body's text is base64 UTF-8. Pass its 32-byte digest as expected to confirm a copy. */
+  wb_session_result_snapshot: { args: { threadId: string; childId: string; turnEndSeq: number; expected?: number[] }; result: { Ok: { body: { text: string; digest: number[] } } | "confirmed" } | { Err: "unavailable" | "denied" | "retryable" | "update_required" | "asleep" | "too_large" } };
   /**
    * The files of a session's folder, or a project's (a new session's), relative with "/", for the composer's @-mentions:
    * the tracked and untracked files less the ignored ones (outside a repository, a walk that skips hidden and build
@@ -1627,10 +1730,20 @@ export interface Commands {
    */
   /**
    * A selected output on the session's machine. With `offset` (hosts with `file-preview-pieces`), an image or PDF
-   * comes as the piece of at most 4 MiB from there, so a large file fits a remote connection's messages.
+   * comes as the piece of at most 4 MiB from there, so a large file fits a remote connection's messages. With `copy`,
+   * the app copies the file to open it in an app: an Office file then comes as its bytes too, and a format the app may
+   * not open is refused. An older host ignores `copy` and answers `unsupported` for an Office file.
    */
-  wb_file_preview: { args: { threadId: string; path: string; offset?: number }; result: FilePreview };
+  wb_file_preview: {
+    args: { threadId: string; path: string; offset?: number; copy?: boolean };
+    result: FilePreview;
+  };
   wb_file_media: { args: { threadId: string; path: string; offset: number }; result: MediaChunk };
+  /**
+   * Save a file the Files tool edited: inside the session folder only, at most 1 MB, and only while the file still
+   * holds `expected` (the text read). A host names `file-write` in its hello when it takes this.
+   */
+  wb_file_write: { args: { threadId: string; path: string; expected: string; text: string }; result: null };
   wb_file_read: { args: { threadId: string; path: string }; result: FileText };
   /**
    * The lines of the session's files (those `wb_files` lists) that hold `query`, in any case unless `caseSensitive`.
@@ -1680,7 +1793,24 @@ export interface Commands {
   wb_session_start_overrides: { args: { clear: boolean }; result: number };
   wb_session_start_preference: { args: { projectId: string }; result: SessionStartPreference };
   wb_session_start_preference_set: { args: { projectId: string; preference: SessionStartPreference }; result: SessionStartPreference };
-  wb_session_start_answer: { args: { threadId: string; requestId: string; choice: "new" | "here"; remember: boolean }; result: null };
+  /** Where a project's subsessions run: its own saved place, else Settings' choice. */
+  wb_session_start_place: { args: { projectId: string }; result: SessionStartPlace };
+  wb_session_start_place_set: { args: { projectId: string; place: SessionStartPlace }; result: SessionStartPlace };
+  /**
+   * The person's answer on a start card. `location` is the place picked there (left out: the card's own); `place` is
+   * saved for the project with `remember`. A card with no `location` takes neither.
+   */
+  wb_session_start_answer: {
+    args: {
+      threadId: string;
+      requestId: string;
+      choice: "new" | "here";
+      remember: boolean;
+      location?: "local" | "cloud";
+      place?: SessionStartPlace;
+    };
+    result: null;
+  };
   /**
    * The person's Undo on an agent's app action (`wb:app_action`): replays the change's undo steps once. Refused when
    * the undo is gone (used, expired after 30 minutes, or Nexus restarted).
@@ -1733,6 +1863,13 @@ export interface Commands {
    */
   wb_task_stop: { args: { threadId: string; taskId: string }; result: null };
   /**
+   * Stops one process of a session's tree, and every process below it (SIGTERM). The process and its parent must carry
+   * the session's `NEXUS_SESSION_ID`, so the session's agent itself is refused: `wb_stop` ends it.
+   */
+  wb_process_stop: { args: { threadId: string; pid: number }; result: null };
+  /** Why each live session stays loaded, and when the idle stop ends it, by session id. */
+  wb_idle_holds: { args: Record<string, never>; result: Record<string, IdleHold> };
+  /**
    * Moves a running foreground command (its tool call) to the background, when `capabilities.background` lists
    * "shell". `backgrounded: false`: the agent did not move it. Rejects with the reason when the command is not running
    * in the foreground (a quick one the agent never reported) or the agent refuses (then the log gets a notice too).
@@ -1740,6 +1877,20 @@ export interface Commands {
   wb_task_background: { args: { threadId: string; toolUseId: string }; result: { backgrounded: boolean } };
   /** A background command's latest output (at most its last 8 KiB), read now and never stored, when `capabilities.output` lists its kind. */
   wb_connection: { args: { threadId: string }; result: SessionConnection };
+  /**
+   * The Code composer's slash menu: the commands and skills the harness offers, read on the computer that runs it. A
+   * live session reports its own; a draft or stopped one is read by a probe that starts no turn. `commands: null`: the
+   * harness reported none. Offered when the core's features have "code-skills". `source: "mcp"` reads only the MCP
+   * prompts a live session reported, or the project's last saved list (`mcpSaved: true`), never a probe; offered when
+   * the features have "code-skills-mcp".
+   */
+  wb_code_skills: {
+    args: (
+      | { target: "project"; projectId: string; agent: Agent; via: Via }
+      | { target: "session"; threadId: string }
+    ) & { source?: "harness" | "mcp" };
+    result: { commands: string[] | null; skills: string[]; mcp?: string[]; mcpSaved?: boolean };
+  };
   wb_compact: { args: { threadId: string; instructions?: string }; result: null };
   wb_task_output: { args: { threadId: string; taskId: string }; result: TaskOutput };
   /**
@@ -1855,6 +2006,18 @@ export interface Events {
   "wb:browser-requests": BrowserRequest[];
   /** An agent changed the app through an app action: one window shows `text`, with Undo when `undo` is given. */
   "wb:app_action": AppActionNotice;
+  /** A message to session `threadId` waits on `step` before it is logged. Told only when the wait happens. */
+  "wb:send_step": SendStep;
+}
+
+/** What a message on its way to a session waits on (`send_step.rs`). */
+export interface SendStep {
+  threadId: string;
+  step:
+    | { kind: "starting" }
+    | { kind: "plan_usage" }
+    | { kind: "stopping" }
+    | { kind: "subsessions"; count: number };
 }
 
 /** What an agent's app action did, naming its session: "“Clean up” archived 2 sessions." */

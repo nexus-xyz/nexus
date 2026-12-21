@@ -33,7 +33,7 @@ impl Protocol for RecordingProtocol {
         vec![]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         vec![Out::Reply(match say {
             Say::User { text, .. } | Say::Steer { text, .. } => text,
             Say::Compact { .. } => "compact".into(),
@@ -56,11 +56,14 @@ fn turn(phase: TurnPhase) -> Turn {
         held: None,
         editing: false,
         seq: None,
+        person_input: false,
         person: false,
+        setup_authority: None,
         notice: false,
         watch_turn: false,
         spontaneous: false,
         parked_for_notice: false,
+        waited: false,
     }
 }
 
@@ -95,6 +98,46 @@ fn line_up_prompt(live: &Live) {
             images: vec![],
         },
     );
+}
+
+#[test]
+fn lined_up_input_keeps_its_sequence_through_title_decoration() {
+    struct RecordInput(mpsc::UnboundedSender<(Say, Option<i64>)>);
+
+    impl Protocol for RecordInput {
+        fn open(&mut self) -> Vec<Out> {
+            vec![]
+        }
+
+        fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out> {
+            self.0.send((say, seq)).expect("record adapter input");
+            vec![]
+        }
+
+        fn read(&mut self, _: &str) -> Vec<Out> {
+            vec![]
+        }
+    }
+
+    for (prompt, asks_for_title) in [("prompt", true), ("/help", false)] {
+        let (wb, live, _input) = fixture(TurnPhase::Waiting);
+        let (tx, mut received) = mpsc::unbounded_channel();
+        *live.protocol() = crate::title::wrap(Box::new(RecordInput(tx)), "test");
+        live.state().line_up(
+            Some(2),
+            Say::User {
+                text: prompt.into(),
+                images: vec![],
+            },
+        );
+        wb.send_lined_up("child", &live).expect("send lined-up prompt");
+        let (Say::User { text, .. }, seq) = received.try_recv().expect("adapter received the prompt") else {
+            panic!("expected the user prompt");
+        };
+        assert_eq!(seq, Some(2), "{prompt}");
+        assert_eq!(text.contains("[nexus-title:test]"), asks_for_title);
+        assert_eq!(text.lines().next(), Some(prompt));
+    }
 }
 
 #[test]
@@ -277,6 +320,7 @@ async fn a_deferred_interrupt_waits_for_its_prompt_after_an_older_steer() {
                     text: "older steer".into(),
                     images: vec![],
                     person: false,
+                    setup_authority: None,
                 },
             );
             let prompt = if seq.is_none() {
@@ -322,4 +366,75 @@ fn a_run_that_stops_before_release_gets_neither_prompt_nor_child_interrupt() {
     let state = live.state();
     assert_eq!(state.unsent.len(), 1, "the unread prompt remains for finish");
     assert!(state.interrupt_after_release.is_none());
+}
+
+#[test]
+fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
+    let (wb, live, mut input) = fixture(TurnPhase::Active);
+    {
+        let mut state = live.state();
+        state.spend_notice_pending = true;
+        state.line_up(
+            Some(3),
+            Say::Steer {
+                text: "first prompt".into(),
+                images: vec![],
+                person: true,
+                setup_authority: Some("desktop".into()),
+            },
+        );
+        state.turns.front_mut().expect("current turn").phase = TurnPhase::ResultReady;
+    }
+    wb.send_lined_up("child", &live).expect("defer the late steer");
+    assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    {
+        let mut state = live.state();
+        assert!(state.spend_notice_pending, "a deferred steer has not used the notice");
+        state.turns.pop_front();
+        let next = state.turns.front_mut().expect("deferred turn");
+        assert_eq!(
+            next.setup_authority.as_ref().map(|authority| authority.as_str()),
+            Some("desktop")
+        );
+        let seq = next.seq;
+        let prompt = next.held.take().expect("deferred prompt");
+        state.line_up(seq, prompt);
+    }
+    wb.send_lined_up("child", &live).expect("release the deferred prompt");
+    assert!(matches!(input.try_recv(), Ok(Input::Line(line))
+        if line == format!("{}\n\nfirst prompt", crate::linked::spend::STOP_NOTICE)));
+
+    {
+        let mut state = live.state();
+        state.turns.pop_front();
+        let mut next = turn(TurnPhase::Waiting);
+        next.seq = Some(4);
+        state.turns.push_back(next);
+        state.line_up(
+            Some(4),
+            Say::User {
+                text: "second prompt".into(),
+                images: vec![],
+            },
+        );
+    }
+    wb.send_lined_up("child", &live).expect("send the next ordinary prompt");
+    assert!(matches!(input.try_recv(), Ok(Input::Line(line)) if line == "second prompt"));
+    assert!(!live.state().spend_notice_pending);
+}
+
+#[test]
+fn a_late_steer_receipt_cannot_restore_a_known_turn_order() {
+    let mut steers = crate::UnreservedSteers::default();
+    steers.sent(Some(3), "first");
+    steers.taken(&[], &[(3, false)]);
+    steers.ended_turn();
+    assert!(!steers.crossed_result);
+
+    steers.sent(Some(4), "second");
+    steers.ended_turn();
+    assert!(steers.crossed_result);
+    steers.taken(&[], &[(4, false)]);
+    steers.ended_turn();
+    assert!(steers.crossed_result);
 }

@@ -108,6 +108,28 @@ fn knowledge_json_is_fresh() {
     );
 }
 
+/// The agent knows the phone app and what Nexus charges for: "phone" and "pricing" reach the topics that say it.
+#[test]
+fn the_topics_cover_the_phone_app_and_pricing() {
+    let (shown, overview) = read("phone", &offline);
+    assert_eq!(shown, "overview");
+    for phrase in ["| Nexus for iPhone and Android |", "## The phone app", "TestFlight"] {
+        assert!(overview.contains(phrase), "overview.md lacks: {phrase}");
+    }
+    assert!(!overview.contains("is not released yet"), "{overview}");
+    let (shown, about) = read("pricing", &offline);
+    assert_eq!(shown, "about-nexus");
+    for phrase in [
+        "## Pricing",
+        "no fee for Claude Code or Codex on the person's own Claude or ChatGPT plan",
+        "own provider keys are free",
+        "`nexus billing show`",
+        "<https://nexus.inc/pricing>",
+    ] {
+        assert!(about.contains(phrase), "about-nexus.md lacks: {phrase}");
+    }
+}
+
 fn topic_text(name: &str) -> String {
     topics()
         .into_iter()
@@ -172,8 +194,7 @@ fn the_desktop_sessions_topic_says_which_tool_and_when_to_archive() {
         "\"independent\", \"I own it\", \"I'll take it from here\", \"don't wait for it\", \"no need to report back\"",
         "When the words are unclear, use `start_session`, and say which tool you chose and why.",
         "`start_session` with `project` takes the project's folder, GitHub owner/repo, id or name.",
-        "A subsession in another project can start subsessions of its own, up to the depth limit, but can't hand \
-         off.",
+        "A subsession in another project can start subsessions of its own, but can't hand off.",
         "`nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`",
         "`--project` takes a project's id, a folder inside it, its GitHub owner/repo or its name.",
         "To hand work over without replacing this session, first commit your work on its branch.",
@@ -290,10 +311,10 @@ fn the_agent_lists_come_from_the_catalog() {
     );
     let overview = if grok {
         "| Claude Code, Codex, Antigravity, OpenCode and Grok | Coding agents. For CLI sessions, use `nexus claude`, \
-         `nexus codex`, `nexus agy` and `nexus grok`. |"
+         `nexus codex`, `nexus agy`, `nexus opencode` and `nexus grok`. |"
     } else {
         "| Claude Code, Codex, Antigravity and OpenCode | Coding agents. For CLI sessions, use `nexus claude`, \
-         `nexus codex` and `nexus agy`. |"
+         `nexus codex`, `nexus agy` and `nexus opencode`. |"
     };
     assert!(read("overview", &offline).1.contains(overview));
     assert!(

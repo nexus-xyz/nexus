@@ -3,7 +3,7 @@
 //! and starts nothing without its schedule's token; the daily cap holds across every trigger; and an agent schedules
 //! only within its own session's limits.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -71,7 +71,7 @@ fn notices(s: &Setup, id: &str) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|e| match e.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect()

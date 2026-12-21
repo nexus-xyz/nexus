@@ -29,6 +29,26 @@ pub fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn spawn_protected<T: Send + 'static>(
+    spec: &Spawn,
+    command: std::process::Command,
+    start: impl FnOnce(&Spawn, std::process::Command) -> T + Send + 'static,
+) -> Option<T> {
+    linux::fork_tied(spec, command, start)
+}
+
+/// Start the prepared command directly. macOS has no parent-death signal.
+/// The run mark lets the startup sweep end orphaned peers.
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_protected<T>(
+    spec: &Spawn,
+    command: std::process::Command,
+    start: impl FnOnce(&Spawn, std::process::Command) -> T,
+) -> Option<T> {
+    Some(start(spec, command))
+}
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::sync::mpsc::{Sender, channel};
     use std::sync::{Mutex, OnceLock};
@@ -41,7 +61,14 @@ mod linux {
 
     /// Forks `spec` on the spawner thread, inside the caller's tokio runtime, which reaps the child.
     pub(super) fn on_spawner(spec: &Spawn) -> std::io::Result<Child> {
-        let mut command = prepare(spec)?;
+        fork_tied(spec, prepare(spec)?, start).unwrap_or_else(|| crate::process::spawn(spec))
+    }
+
+    pub(super) fn fork_tied<T: Send + 'static>(
+        spec: &Spawn,
+        mut command: std::process::Command,
+        start: impl FnOnce(&Spawn, std::process::Command) -> T + Send + 'static,
+    ) -> Option<T> {
         nexus_process_tree::term_on_parent_death(&mut command);
         let runtime = tokio::runtime::Handle::try_current().ok();
         let owned = spec.clone();
@@ -51,11 +78,7 @@ mod linux {
             let _ = answer.send(start(&owned, command));
         });
         let sent = spawner().lock().ok().is_some_and(|jobs| jobs.send(job).is_ok());
-        match answered.recv() {
-            Ok(started) if sent => started,
-            // No spawner thread: the agent starts untied, as before, and the launch sweep still ends what it leaves.
-            _ => crate::process::spawn(spec),
-        }
+        sent.then(|| answered.recv().ok()).flatten()
     }
 
     /// The thread every tied agent is forked on. It never ends, so no agent gets SIGTERM while this process runs.

@@ -326,6 +326,7 @@ fn move_to_section_lists_the_project_first_and_scrolls_a_long_list(cx: &mut Test
 fn the_section_chip_lists_the_project_first_and_scrolls_a_long_list(cx: &mut TestAppContext) {
     use crate::workspace::new_code::LaunchMenu;
     let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_new_session_section_in_memory(true);
     let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
     let ids = many_sections(&workspace, cx, 20);
     let deep = ids[ids.len() - 2].clone();
@@ -886,10 +887,66 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn new_session_shows_no_section_chip_while_the_setting_is_off(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    assert!(!crate::paths::new_session_section(), "the setting starts off");
+    let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("three", Some(&week));
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    // The section comes from where the person started; the form has nothing to pick it with.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&week, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("launch-project").is_some(), "New session is drawn");
+    assert!(cx.debug_bounds("launch-section").is_none(), "no section chip");
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.groups.section_pending.as_deref(), Some(week.as_str()));
+    });
+    // Turned on, the same form shows the chip at once.
+    // The switch redraws every window, as `render_new_session_section` does.
+    crate::paths::set_new_session_section_in_memory(true);
+    cx.update(|_, cx| cx.refresh_windows());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("launch-section").is_some(), "the chip shows");
+}
+
+#[gpui_kit::test]
+fn a_picked_section_deleted_meanwhile_reads_no_section(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_new_session_section_in_memory(true);
+    let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.pick_new_session_section(Some(week.clone()), cx);
+        let _ = workspace.groups.groups.remove_section(&week);
+        let sections = workspace.groups.groups.sections();
+        let pending = workspace.groups.section_pending.as_deref();
+        assert_eq!(
+            super::super::section_pick::chip_label(sections, pending),
+            super::super::section_pick::NO_SECTION
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn the_composers_section_chip_picks_where_a_new_session_goes(cx: &mut TestAppContext) {
     use crate::code_run::CodeEvent;
     use crate::workspace::new_code::LaunchMenu;
     let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_new_session_section_in_memory(true);
     let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
     let week = workspace.update_in(cx, |workspace, _, cx| {
         let week = workspace.groups.groups.add_section("Release week", 1);

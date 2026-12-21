@@ -10,14 +10,18 @@
 //! The cloud machines run only while this build owns the store ([`start`]): they write
 //! settings.json. While the Nexus app runs, it runs them, and they are listed here as it saved them.
 
+pub mod codex_sign_in;
+mod first_message;
 pub mod project_start;
 pub mod setup_line;
 pub mod waiting;
 pub mod words;
 
 mod start_signal;
+mod start_steps;
 
 pub use start_signal::StartClock;
+pub use start_steps::{Shown as StartShown, waiting_words};
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,8 +36,8 @@ use nexus_remote::machine::{Sink, Status};
 use serde_json::{Value, json};
 
 pub use nexus_cloud::desktop::{
-    Cloud, CloudAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState, CloudStep,
-    GITHUB_NOT_CONNECTED, Options,
+    Cloud, CloudAccount, CloudClaudeAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState,
+    CloudStep, GITHUB_NOT_CONNECTED, Options, RECONNECTING, WAKING,
 };
 
 use crate::code_run::NewSession;
@@ -186,6 +190,8 @@ pub struct CloudStart {
     /// (`workspace/cloud_memory.rs`). None: no note goes, as while shared memory or the project's Memory is off, and an
     /// empty copy clears what an earlier attempt left on the machine.
     pub memory: Option<nexus_agent_memory::CloudNotes>,
+    /// The saved Claude account its machine runs on; None: the one every machine gets.
+    pub account: Option<String>,
 }
 
 impl CloudStart {
@@ -247,57 +253,70 @@ pub fn run_of(repo: &str) -> project_start::ProjectRun {
 /// Sends the messages that waited for session `id`, in order, each answered before the next: the host puts each into
 /// the running turn at the agent's next step. A failed one goes back first, and the start fails with why; Try again
 /// sends it then.
-/// Only an error that proves the message did not arrive puts it back. A lost answer does not: the host may have the
-/// message, and sending it again would send it twice, so the error says to look in the session.
+/// A failed message goes back unless it may have reached a host that does not keep message ids
+/// ([`crate::send_once`]): sending it again there could tell the agent twice, so the error says to check the session.
 async fn send_waiting(machines: &Machines, machine: &str, id: &str, waiting: &Waiting) -> Result<(), String> {
-    send_each(waiting, |message| async move {
-        send(machines, machine, id, &message.text, &message.attachments).await
-    })
+    send_each(
+        waiting,
+        |message| async move { send(machines, machine, id, &message).await },
+    )
     .await
 }
 
-/// `send_waiting`'s rule, with the one send given: each message once, in order; a failure that proves the message did
-/// not arrive puts it back, a lost answer does not.
+/// How often a send waiting on a message being rewritten in the composer looks again (`waiting::Hold`).
+const HELD_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `send_waiting`'s rule, with the one send given: each message in order, each answered before the next. A failed
+/// one goes back first, unless sending it again could tell the agent twice ([`crate::send_once::Failed::may_send_again`]).
+/// A message being rewritten waits, with those after it, until the rewrite ends.
 async fn send_each<F, Fut>(waiting: &Waiting, mut send: F) -> Result<(), String>
 where
     F: FnMut(Message) -> Fut,
-    Fut: Future<Output = Result<(), String>>,
+    Fut: Future<Output = Result<(), crate::send_once::Failed>>,
 {
-    while let Some(message) = waiting.next() {
-        if let Err(error) = send(message.clone()).await {
-            if error == LOST {
-                return Err(format!(
-                    "{error} Your last message may have reached the session, so it is not sent again: check the session."
-                ));
+    loop {
+        let Some(message) = waiting.next() else {
+            if waiting.holds() {
+                tokio::time::sleep(HELD_LOOK).await;
+                continue;
             }
-            waiting.put_back(message);
-            return Err(error);
+            return Ok(());
+        };
+        if let Err(failed) = send(message.clone()).await {
+            if failed.may_send_again() {
+                waiting.put_back(message);
+            } else {
+                waiting.answered();
+            }
+            return Err(failed.say());
         }
+        waiting.answered();
     }
-    Ok(())
 }
 
-/// One message to session `id`, with its files (`wb_send`, or `wb_send_files` when it has some).
-async fn send(
-    machines: &Machines,
-    machine: &str,
-    id: &str,
-    text: &str,
-    attachments: &crate::attachments::Draft,
-) -> Result<(), String> {
-    let files = machines.upload(machine, id, attachments).await?;
-    let images = crate::attachments::session_images(attachments);
+/// One message to session `id`, with its files (`wb_send`, or `wb_send_files` when it has some), named by its
+/// `send_id`. A lost answer goes again to a host that keeps ids ([`crate::send_once::send`]).
+async fn send(machines: &Machines, machine: &str, id: &str, message: &Message) -> Result<(), crate::send_once::Failed> {
+    let files = machines
+        .upload(machine, id, &message.attachments)
+        .await
+        .map_err(crate::send_once::Failed::not_sent)?;
+    let images = crate::attachments::session_images(&message.attachments);
     let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
-    let args = json!({ "threadId": id, "text": text, "images": images, "files": files });
-    answer(machines, machine, call, args).await.map(drop)
-}
-
-/// What a call says when the machine's answer never came: the call may or may not have been done.
-const LOST: &str = "The machine's answer was lost.";
-
-/// A call on machine `machine`, awaited.
-async fn answer(machines: &Machines, machine: &str, call: &str, args: Value) -> Result<Value, String> {
-    machines.call(machine, call, args).await.map_err(|_| LOST.to_string())?
+    let mut args = json!({ "threadId": id, "text": message.text, "images": images, "files": files });
+    if !message.send_id.is_empty() {
+        args["messageId"] = Value::from(message.send_id.as_str());
+    }
+    // Only when set, as `Runs::send`: an older host ignores it, and the message joins the turn.
+    if message.queued {
+        args["queued"] = Value::Bool(true);
+    }
+    let keeps_ids = machines.offers(machine, nexus_workbench::send_once::FEATURE);
+    crate::send_once::send(keeps_ids, &crate::send_once::RETRY_AFTER, || {
+        crate::machines::answer(machines.call_typed(machine, call, args.clone()))
+    })
+    .await
+    .map(drop)
 }
 
 /// Sends `start`'s machine the read-only copy of this computer's notes (`host_memory`), once it is connected and before
@@ -411,8 +430,19 @@ pub enum Ended {
 }
 
 /// Ends a cloud session (archive or delete) by deleting its machine: unless `force`,
-/// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once.
-pub async fn end_session(machines: &Machines, cloud: &Cloud, machine: &str, force: bool) -> Result<Ended, String> {
+/// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once. Its
+/// machine is gone before it could say that the session was archived, so an archive runs the person's hooks here.
+pub async fn end_session(
+    machines: &Machines,
+    cloud: &Cloud,
+    machine: &str,
+    end: words::End,
+    force: bool,
+) -> Result<Ended, String> {
+    let archived = match end {
+        words::End::Archive => machines.archive_told(machine),
+        words::End::Delete => None,
+    };
     // A session Gateway started from a project (`cs_…`) ends there too, so it is not left starting.
     let project_session = machines
         .cloud()
@@ -430,6 +460,7 @@ pub async fn end_session(machines: &Machines, cloud: &Cloud, machine: &str, forc
         eprintln!("nexus-desktop-gpui: cloud: stop {session}: {error}");
     }
     machines.forget(machine);
+    machines.run_hooks(archived);
     Ok(Ended::Gone)
 }
 

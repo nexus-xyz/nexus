@@ -20,7 +20,7 @@
 //!
 //! - `sleeper`: spawns a sub-agent that works on after the turn with no approval: it writes once the turn ended, and
 //!   its turn completes `FAKE_CODEX_CHILD_MS` later (default 600). A `turn/interrupt` on its thread before then ends its
-//!   turn `interrupted`. With `FAKE_CODEX_CHILD_NO_TURN`, the child's turn is never named (no `turn/started`).
+//!   turn `interrupted`. With `FAKE_CODEX_CHILD_NO_TURN`, the child's turn ID is absent until completion.
 //!
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CODEX_DIR`, it is taken, and its text comes back as a `nexus_app` `wait_sessions` call's
@@ -33,6 +33,7 @@
 //! - `handoff` or `hand off`: as `orchestrate`, but calls `handoff_session` to the other agent the message names
 //!   (`claude` by default).
 //!
+//! `FAKE_CODEX_CARRY_STEER`: accept a queue-probe steer and echo its tag in the next turn.
 //! `FAKE_CODEX_REJECT_STEER`: a `turn/steer` ends the `queue-probe` turn and is refused ("no active turn to steer").
 //! With `crash`, it then exits with code 3; with `late`, the refusal waits for `reject-steer` in `$FAKE_CODEX_DIR`.
 //!
@@ -77,7 +78,27 @@ fn record_steer(message: &Value, thread: &str, turn: &str) {
     );
 }
 
-fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
+fn record_carried_steer(message: Value, thread: &str, turn: &str) {
+    out(
+        json!({"method":"item/started","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"agentMessage","id":"successor-draft","text":""}}}),
+    );
+    out(
+        json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":turn,
+        "itemId":"successor-draft","delta":"The successor keeps writing."}}),
+    );
+    let receipt = json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"userMessage","id":"carried-input","content":message["params"]["input"],
+        "clientId":message["params"]["clientUserMessageId"]}}});
+    out(receipt.clone());
+    out(receipt);
+    out(
+        json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"agentMessage","id":"successor-draft","text":"The successor keeps writing."}}}),
+    );
+}
+
+fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str, carried: &mut Option<Value>) -> bool {
     let mut waiting = Vec::new();
     let mut step = 0;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -135,6 +156,11 @@ fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
                 }
                 assert_eq!(message["params"]["expectedTurnId"], turn);
                 out(json!({"id":id,"result":{"turnId":turn}}));
+                if std::env::var_os("FAKE_CODEX_CARRY_STEER").is_some() {
+                    assert!(message["params"]["clientUserMessageId"].is_string());
+                    *carried = Some(message);
+                    return false;
+                }
                 waiting.push((id, message["params"]["input"].clone()));
             }
             Ok(message) if method(&message) == "turn/interrupt" => {
@@ -204,6 +230,7 @@ fn main() {
 
     let mut thread = String::new();
     let mut count: u64 = 0;
+    let mut carried_steer = None;
     let mut account_reads = 0_u64;
     let mut mcp_reads = 0_u64;
     let mut skills_reads = 0_u64;
@@ -244,6 +271,12 @@ fn main() {
         match method(&message) {
             "initialize" => out(json!({"id": id, "result": {"userAgent": "fake-codex/0.164.0 (fake)"}})),
             "account/read" => {
+                if let Ok(reply) = std::env::var("FAKE_CODEX_ACCOUNT_REPLY") {
+                    let mut reply: Value = serde_json::from_str(&reply).expect("Codex account reply fixture");
+                    reply["id"] = id.clone();
+                    out(reply);
+                    continue;
+                }
                 account_reads += 1;
                 let mode = std::env::var("FAKE_CODEX_CONNECTION").unwrap_or_default();
                 if account_reads > 1 && ["expires", "timeout"].contains(&mode.as_str()) {
@@ -268,6 +301,9 @@ fn main() {
                     );
                 }
             }
+            "account/rateLimits/read" => out(json!({"id":id,"result":{"rateLimits":{
+                "primary":{"usedPercent":9,"windowDurationMins":300},"planType":"free"
+            }}})),
             "mcpServerStatus/list" => {
                 mcp_reads += 1;
                 let mode = std::env::var("FAKE_CODEX_CONNECTION").unwrap_or_default();
@@ -493,8 +529,11 @@ fn main() {
                     reply.push_str(&format!(" Running {model}."));
                 }
                 let mut interrupted = false;
+                if let Some(steer) = carried_steer.take() {
+                    record_carried_steer(steer, &thread, &turn);
+                }
                 if text.contains("queue-probe") {
-                    interrupted = queue_probe(&rx, &thread, &turn);
+                    interrupted = queue_probe(&rx, &thread, &turn, &mut carried_steer);
                 }
                 if text.contains("question") {
                     requests += 1;
@@ -703,13 +742,14 @@ fn main() {
                 }
                 let sleeper = text.contains("sleeper") && !interrupted;
                 let sleeper_child = format!("{thread}-sleeper-{count}");
+                let sleeper_named = std::env::var_os("FAKE_CODEX_CHILD_NO_TURN").is_none();
                 if sleeper {
                     let spawn = json!({"type": "subAgentActivity", "id": format!("call-{count}-sleeper"), "kind": "started",
                         "model": "gpt-child", "reasoningEffort": "low", "agentThreadId": sleeper_child, "agentPath": "/root/sleeper"});
                     for event in ["item/started", "item/completed"] {
                         out(json!({"method": event, "params": {"item": spawn, "threadId": thread, "turnId": turn}}));
                     }
-                    if std::env::var_os("FAKE_CODEX_CHILD_NO_TURN").is_none() {
+                    if sleeper_named {
                         out(
                             json!({"method": "turn/started", "params": {"threadId": sleeper_child, "turn": {"id": "sleeper-turn", "rootTurnId": turn, "status": "inProgress"}}}),
                         );
@@ -840,10 +880,12 @@ fn main() {
                 }
                 // `sleeper`: the child writes after the turn, then ends on its own.
                 if sleeper {
-                    out(
-                        json!({"method": "item/completed", "params": {"threadId": sleeper_child, "turnId": "sleeper-turn", "item": {
-                        "type": "agentMessage", "id": format!("msg_{count}_sleeper"), "text": "Sleeping", "phase": "commentary"}}}),
-                    );
+                    let mut params = json!({"threadId": sleeper_child, "item": {
+                        "type": "agentMessage", "id": format!("msg_{count}_sleeper"), "text": "Sleeping", "phase": "commentary"}});
+                    if sleeper_named {
+                        params["turnId"] = json!("sleeper-turn");
+                    }
+                    out(json!({"method": "item/completed", "params": params}));
                     let ms = std::env::var("FAKE_CODEX_CHILD_MS")
                         .ok()
                         .and_then(|ms| ms.parse().ok())
@@ -858,6 +900,7 @@ fn main() {
                                 if method(&stop) == "turn/interrupt"
                                     && stop.pointer("/params/threadId") == Some(&json!(sleeper_child)) =>
                             {
+                                assert_eq!(stop["params"]["turnId"], "sleeper-turn");
                                 out(json!({"id": stop.get("id"), "result": {}}));
                                 status = "interrupted";
                                 break;

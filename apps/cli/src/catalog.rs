@@ -201,11 +201,11 @@ pub const MEMBER_COMMANDS: Rows = &[
         "People in teams by email who have not joined yet (owners and admins)",
     ),
     (
-        "invite <email…> [--role admin] [--dry-run] [--yes]",
-        "Invite people by email; the sign-in provider sends each one (owners and admins)",
+        "invite <email…> [--role admin] [--dry-run] [--yes] [--add-seats]",
+        "Invite people by email; the sign-in provider sends each one (owners and admins); --add-seats buys missing seats",
     ),
     (
-        "invite --pending [--dry-run] [--yes]",
+        "invite --pending [--dry-run] [--yes] [--add-seats]",
         "Invite everyone in a team by email who has not joined yet",
     ),
     (
@@ -960,6 +960,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your skills: SKILL.md files in versions that never change (export, delete), and promoting them to your organization or a team (library)",
             ),
             (
+                "publish <path> [--public]",
+                "Publish skills and a CLAUDE.md or AGENTS.md from any folder as a setup on your profile, with the lines that install it in Claude Code, Codex and Cursor",
+            ),
+            (
                 "policy show|set|test|controls|pause|limit|override|clear|connectors|connector|grants|review-events|agent-writes",
                 "Model access: allow and deny lists per organization, team and agent; which connectors members may use",
             ),
@@ -1092,6 +1096,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "agents setup <agent>",
                 "How to run an agent through Gateway, from its recipe: the limits first, then each step",
             ),
+            ("usage [agent] [--model M]", "Show quota for local agent subscriptions"),
             ("memory <command>", "Manage local shared memory for coding agents"),
             (
                 "recordings [list|show|path|frames]",
@@ -1187,6 +1192,10 @@ const ENVIRONMENT: &[(&str, &str)] = &[
     (
         "NEXUS_ANTIGRAVITY_AUTH",
         "subscription, its only route: the route nexus agy takes in this shell (Antigravity runs on your Google AI plan)",
+    ),
+    (
+        "NEXUS_OPENCODE_AUTH",
+        "subscription, its only route: run nexus opencode on the provider you configured in OpenCode",
     ),
     #[cfg(feature = "grok")]
     ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
@@ -1322,6 +1331,19 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("devices revoke --yes", "Revoke without asking"),
     (
+        "devices reset --code",
+        "The one-time code your admin gave you, for `nexus devices reset claim`",
+    ),
+    (
+        "devices reset --name",
+        "This computer's name when it claims the reset (default: nexus CLI on <hostname>)",
+    ),
+    ("devices recover --code", "The one-time device reset code"),
+    (
+        "devices recover --name",
+        "This computer's name (default: nexus CLI on <hostname>)",
+    ),
+    (
         "devices serve --install",
         "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows",
     ),
@@ -1336,6 +1358,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("--description", "A description"),
     ("--yes", "Confirm a change that deletes or sends more than one thing"),
+    (
+        "--add-seats",
+        "Buy the seats the invitations need without asking (owners and billing managers)",
+    ),
     ("--cascade", "Also delete every team under it"),
     ("--lead", "Add the person as a lead"),
     ("--home", "Make it the person's default team"),
@@ -1536,6 +1562,7 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "spend --person",
         "With calls, --csv or --jsonl: only this person's calls (a user id)",
     ),
+    ("usage --model", "Show quota for this model"),
     (
         "spend --model",
         "With calls, --csv or --jsonl: only this model; - for calls with none",
@@ -1792,6 +1819,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("design-system --default", "Make it the default for new designs too"),
     (
+        "publish --public",
+        "List it on your profile and in the catalog (default: unlisted, so only the link opens it)",
+    ),
+    (
+        "publish --slug",
+        "The setup's name in its link (default: the skill's name, or the folder's)",
+    ),
+    ("publish --title", "The title its page shows (default: the slug)"),
+    (
         "skills --update",
         "Write a new version if you already have a skill of that name, unless the file is already its latest version",
     ),
@@ -1874,6 +1910,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("sessions --archived", "Archived sessions too"),
     ("sessions --limit", "At most this many sessions (1 to 200, default 50)"),
+    (
+        "sessions --pr",
+        "Only the sessions that hold this pull request (its link or owner/repo#N), its owner first",
+    ),
     ("sessions --turns", "How many of the latest turns (1 to 20, default 3)"),
     ("sessions --timeout", "Wait up to this many seconds (default 1800)"),
     ("sessions --model", "The model; default: the project's"),
@@ -1963,6 +2003,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     (
         "agy --model",
         "agy's own flag: the model it runs, by its id (auto is not available)",
+    ),
+    ("opencode --json", "A JSON summary on stdout when OpenCode exits"),
+    (
+        "opencode --subscription",
+        "Run on the provider you configured in OpenCode, the default (also NEXUS_OPENCODE_AUTH=subscription)",
+    ),
+    (
+        "opencode --team",
+        "The team this session is attributed to (also NEXUS_TEAM)",
     ),
     #[cfg(feature = "grok")]
     ("grok --json", "A JSON summary on stdout when Grok exits"),
@@ -2918,6 +2967,16 @@ pub fn command_catalog(version: &str) -> Value {
                 ],
             )
         }),
+        command(lit(
+            "publish",
+            "nexus publish <path> [--public] [--slug <slug>] [--title <title>]",
+            "Publish skills and rules to the Nexus catalog from any folder, as one setup: a SKILL.md, a skill folder, or a folder of skill folders (also skills/, .claude/skills/, .agents/skills/ and .cursor/skills/), with its CLAUDE.md or AGENTS.md as rules. Each skill is saved to your skills first. Unlisted unless --public; publishing again updates it. Anything that looks like a secret is refused. Prints the link and the lines that install it in Claude Code, Codex and Cursor",
+            &[
+                "nexus publish ./release-notes",
+                "nexus publish ~/.claude/skills/release-notes --public",
+                "nexus publish . --slug my-setup --title \"My setup\"",
+            ],
+        )),
         command(Literal {
             flags: Some(vec![]),
             after: vec![("subcommands", subcommands(merge_rows("routines", ROUTINE_COMMANDS)))],
@@ -2968,11 +3027,11 @@ pub fn command_catalog(version: &str) -> Value {
             )
         }),
     ];
-    for entry in Agent::ALL
+    for launcher in Agent::ALL
         .into_iter()
         .filter(|&agent| crate::agents::launch_available(agent))
-        .map(Agent::entry)
     {
+        let entry = launcher.entry();
         // Named by its command (`agy`), not its id.
         let (agent, label, plan) = (entry.identity.executable, entry.identity.name, entry.identity.plan);
         let example = format!("nexus {agent} {}", entry.session.example);
@@ -2981,11 +3040,19 @@ pub fn command_catalog(version: &str) -> Value {
             commands.push(command(Literal {
                 name: agent,
                 usage: format!("nexus {agent} [--json] [--subscription] [--team <slug>] [--] [{agent} args…]"),
-                description: format!(
-                    "{label} on your own {plan} plan: its calls go straight to {}, and Nexus records the session",
-                    entry.identity.vendor
-                ),
-                flags: Some(flags_of("--json --subscription --team <slug> --model <id>", agent)),
+                description: {
+                    let (own, _, to) = crate::agents::plan_route(launcher);
+                    format!("{label} on {own}: its calls go straight to {to}, and Nexus records the session")
+                },
+                // OpenCode's TUI takes no model flag.
+                flags: Some(flags_of(
+                    if entry.billing.configured_provider.is_some() {
+                        "--json --subscription --team <slug>"
+                    } else {
+                        "--json --subscription --team <slug> --model <id>"
+                    },
+                    agent,
+                )),
                 examples: vec![
                     example,
                     format!("nexus {agent} --team web"),
@@ -3106,6 +3173,12 @@ pub fn command_catalog(version: &str) -> Value {
             "NEXUS_RUNNER_TOKEN=nxr_… nexus runner ./dispatch.sh --name aws-production --concurrency 4",
             "nexus runner help",
         ],
+    )));
+    commands.push(command(lit(
+        crate::usage::COMMAND,
+        crate::usage::SYNOPSIS,
+        "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
+        &["nexus usage", "nexus usage agy --model 'Gemini 4 Neon' --json"],
     )));
     commands.push(command(Literal {
         after: vec![(

@@ -28,6 +28,7 @@ use crate::frost::Transparency;
 use crate::motion;
 use crate::onboarding::{State, Step};
 use crate::palette::Palette;
+use crate::side::terminal::Terminal;
 
 /// The welcome mark, as the sign-in's.
 pub(super) const MARK: f32 = 56.;
@@ -51,6 +52,9 @@ struct Flow {
     run: usize,
     /// Plan's embedded Agents and plans page, built when the step opens.
     plans: Option<AnyView>,
+    /// Plan's install: its name and its terminal. Onboarding has no Workbench, so the install shows here, where the
+    /// person sees its output and answers a prompt (a password).
+    install: Option<(SharedString, Entity<Terminal>)>,
     /// Project's pick: a project id.
     pick: Option<String>,
 }
@@ -77,6 +81,26 @@ impl Onboarding {
         if let Some(flow) = &mut self.flow {
             flow.plans = None;
         }
+    }
+
+    /// An install started on Plan: show its terminal under the plans.
+    pub(super) fn show_install(&mut self, name: SharedString, shell: Entity<Terminal>) {
+        if let Some(flow) = &mut self.flow {
+            flow.install = Some((name, shell));
+        }
+    }
+
+    /// The install ended well: its terminal goes. A failed one stays, with its output.
+    pub(super) fn hide_install(&mut self) {
+        if let Some(flow) = &mut self.flow {
+            flow.install = None;
+        }
+    }
+
+    /// The terminal of the install on screen, if any.
+    #[cfg(test)]
+    pub(super) fn install_terminal(&self) -> Option<&Entity<Terminal>> {
+        self.flow.as_ref()?.install.as_ref().map(|(_, shell)| shell)
     }
 
     pub(super) fn new(cx: &mut Context<Workspace>) -> Onboarding {
@@ -165,6 +189,7 @@ impl Workspace {
             revisit,
             run: self.onboarding.runs,
             plans: None,
+            install: None,
             pick: None,
         });
     }
@@ -701,22 +726,42 @@ impl Workspace {
             .child(rise(
                 v_flex()
                     .gap(px(8.))
-                    .child(heading("Use the plan you already pay for", palette))
-                    .child(lede(
-                        "Link Claude, ChatGPT or Google AI. Auto uses your plan first, at no extra cost. Nexus never \
-                         sees your password.",
-                        palette,
-                    ))
+                    .child(heading(PLAN_HEADING, palette))
+                    .child(lede(PLAN_LEDE, palette))
                     .into_any_element(),
                 "head",
                 0,
             ))
             .child(rise(panel, "plans", 1))
+            .children(
+                self.onboarding
+                    .flow
+                    .as_ref()
+                    .and_then(|flow| flow.install.clone())
+                    .map(|(name, shell)| {
+                        v_flex()
+                            .id("onboarding-install")
+                            .debug_selector(|| "onboarding-install".into())
+                            .w_full()
+                            .gap(px(6.))
+                            .child(div().text_size(px(12.5)).text_color(palette.muted).child(name))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(180.))
+                                    .overflow_hidden()
+                                    .rounded(px(crate::tokens::radius::CARD))
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .child(shell),
+                            )
+                    }),
+            )
             .child(rise(
                 div()
                     .text_size(px(12.5))
                     .text_color(palette.faint)
-                    .child("No plan? Nexus credits pay per call. You can link one later from the composer.")
+                    .child(PLAN_FOOT)
                     .into_any_element(),
                 "foot",
                 2,
@@ -1119,6 +1164,15 @@ impl Render for Preview {
     }
 }
 
+/// The Plan step's words. The coding agent is named here because the step is also where it is installed.
+const PLAN_HEADING: &str = "Set up your coding agent and plan";
+const PLAN_LEDE: &str = "Nexus runs a coding agent on this computer: Claude Code for Claude, Codex for ChatGPT, \
+    Antigravity for Google AI. Link your plan and install its agent here, and your plan pays for the answers. \
+    Nexus never sees your password.";
+/// Beside the two ways on: what each does for the first answer's cost.
+const PLAN_FOOT: &str = "No plan? Your first answer uses Nexus credits, paid per call. \u{201c}Use credits for now\u{201d} also adds \
+    this step to your Finish setup list. You can link a plan later from the composer.";
+
 fn heading(text: &'static str, palette: Palette) -> AnyElement {
     div()
         .text_size(px(24.))
@@ -1275,6 +1329,10 @@ const PROJECT_LIST_RADIUS: f32 = 14.;
 fn outer_corners(ix: usize, count: usize) -> (bool, bool) {
     (ix == 0, ix + 1 == count)
 }
+
+#[cfg(test)]
+#[path = "onboarding_wording_tests.rs"]
+mod wording_tests;
 
 #[cfg(test)]
 #[path = "onboarding_layout_tests.rs"]

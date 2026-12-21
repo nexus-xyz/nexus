@@ -67,20 +67,100 @@ pub struct CardSession {
     pub role: CardRole,
     #[serde(default)]
     pub attempt: Option<u32>,
+    /// Who pays for this session. None from a Gateway that does not say.
+    #[serde(default)]
+    pub payer: Option<CardPayer>,
 }
 
-/// A run as a chat shows it.
+/// Who pays for a session a card links to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardPayer {
+    /// The owner's own agent plan.
+    Plan,
+    /// The organization's Nexus budget.
+    Nexus,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a run waits or stopped, as Gateway puts it on the card.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunReason {
+    pub code: RunReasonCode,
+    /// With `PlanUsedUp`: when the allowance is back, in milliseconds since the epoch.
+    #[serde(default)]
+    pub until_ms: Option<i64>,
+    /// With `BudgetLimit`: whose limit it is (`person`, `team`, `organization` or `product`).
+    #[serde(default)]
+    pub level: Option<String>,
+    /// With `BudgetLimit`: the person's own limit, in micro-dollars.
+    #[serde(default)]
+    pub limit_micros: Option<i64>,
+    /// With `StartFailed`: Gateway's code for why the session did not start, such as `cloud_capacity`.
+    #[serde(default)]
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunReasonCode {
+    /// The computer with the plan's sign-in is off.
+    WaitingForComputer,
+    /// No computer of the owner has the plan's sign-in.
+    NoPlan,
+    PlanUsedUp,
+    /// A budget refused the run.
+    BudgetLimit,
+    /// Nexus's cloud account refused the machine, so the run failed without a retry.
+    CloudUnavailable,
+    /// The last attempt's session did not start; the run expired after its attempts.
+    StartFailed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What woke a run: its trigger's kind, a message in a chat, another bot, or a person by hand. A value this client
+/// does not know reads as `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunSource {
+    /// A schedule.
+    Time,
+    Github,
+    Slack,
+    Linear,
+    Webhook,
+    /// An @-mention, or a message in the bot's chat.
+    Mention,
+    Chat,
+    /// A message from another bot.
+    Bot,
+    /// Run now.
+    Manual,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A run as a chat shows it, and as the bot's runs list it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunCard {
     #[serde(flatten)]
     pub run: BotRun,
+    /// What woke it. None from a Gateway that does not say, or a value that does not read.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub source: Option<RunSource>,
     #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]
     pub bot_session_id: Option<String>,
     #[serde(default, deserialize_with = "objects")]
     pub sessions: Vec<CardSession>,
+    /// Why the run waits or stopped. A reason that does not read is dropped.
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    pub reason: Option<RunReason>,
 }
 
 /// `GET /v1/bots/{id}/sessions/{sessionId}`.

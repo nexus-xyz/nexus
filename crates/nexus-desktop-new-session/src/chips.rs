@@ -2,17 +2,17 @@
 //! one-row note under the where line, and the Cloud row's closed note.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_models::effort::EFFORTS;
 use nexus_desktop_ui::buttons::glyph;
-use nexus_desktop_ui::motion::{self, TweenExt as _};
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::{self, Tip as _};
 use nexus_workbench::event::Effort;
 
-/// A chip of the where line: an icon, a value and, when it opens a menu, a chevron. The label truncates, its tooltip has it whole.
+/// A chip of the where line: an icon and a value. One that opens a menu is a plain button, with no chevron. The label
+/// truncates, and its tooltip has it whole only then.
 pub fn context_chip(
     id: &'static str,
     icon: Lucide,
@@ -24,12 +24,28 @@ pub fn context_chip(
     where_chip(id, icon, label, open, frosted, false, palette)
 }
 
-/// A where-line chip that, `icon_only`, keeps just its icon in a 28px square: a narrow strip's section and machine
+/// A where-line chip that, `icon_only`, keeps just its icon in a 28px square: a narrow strip's machine
 /// (`composer_strip::StripTier`). Its tooltip still names it.
 pub fn where_chip(
     id: &'static str,
     icon: Lucide,
     label: SharedString,
+    open: Option<bool>,
+    frosted: bool,
+    icon_only: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    let hint = label.clone();
+    hinted_chip(id, icon, label, hint, open, frosted, icon_only, palette)
+}
+
+/// [`where_chip`] whose hover and accessible name are `hint`, when the label alone does not say it all (`place.rs`).
+#[allow(clippy::too_many_arguments)]
+pub fn hinted_chip(
+    id: &'static str,
+    icon: Lucide,
+    label: SharedString,
+    hint: SharedString,
     open: Option<bool>,
     frosted: bool,
     icon_only: bool,
@@ -66,65 +82,28 @@ pub fn where_chip(
         } else {
             Role::Label
         })
-        .aria_label(label.clone())
-        .tooltip({
-            let label = label.clone();
-            move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+        .aria_label(hint.clone())
+        .map(|chip| {
+            if icon_only {
+                chip.tip_icon(hint)
+            } else if hint != label {
+                // The label alone does not say it all: the hint does, on hover.
+                chip.tip_status(hint).child(div().min_w_0().truncate().child(label))
+            } else {
+                chip.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(tooltip::truncated(SharedString::from(format!("{id}-label")), label)),
+                )
+            }
         })
-        .when(!icon_only, |chip| chip.child(div().min_w_0().truncate().child(label)))
         .when(open.is_some(), |chip| {
             chip.cursor_pointer().hover(|style| style.bg(palette.hover))
         })
-        .when_some(open.filter(|_| !icon_only), |chip, open| {
-            chip.child(
-                // The chevron turns over while the menu is open, as the chat composer's model chip's.
-                Icon::new(Lucide::ChevronDown)
-                    .size(px(14.))
-                    .text_color(palette.faint)
-                    .with_tween(
-                        SharedString::from(format!("{id}-chevron")),
-                        if open { 1. } else { 0. },
-                        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                        |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                    ),
-            )
-        })
 }
 
-/// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
-/// arc) when nothing was read or nothing is used. The Overview's Context fact uses it as its gauge.
-pub fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
-    let arc = if low { palette.warning } else { palette.muted };
-    gpui_kit::canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let center = bounds.center();
-            let radius = 5.5_f32;
-            for (fraction, color) in [(1., palette.border), (used.unwrap_or(0) as f32 / 100., arc)] {
-                if fraction <= 0. {
-                    continue;
-                }
-                let mut path = gpui_kit::PathBuilder::stroke(px(2.));
-                for step in 0..=100 {
-                    let angle = -std::f32::consts::FRAC_PI_2 + fraction * std::f32::consts::TAU * step as f32 / 100.;
-                    let point =
-                        gpui_kit::point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
-                    if step == 0 {
-                        path.move_to(point);
-                    } else {
-                        path.line_to(point);
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
-    )
-    .size(px(14.))
-    // A crowded toolbar row would shrink its width and clip the ring's sides.
-    .flex_none()
-}
+pub use nexus_desktop_ui::usage_donut::usage_donut;
 
 /// A one-row note under the where line (a link that found no project, or the Nexus app owning Code sessions), its
 /// text on the chips' icon column, with an optional action at the right.

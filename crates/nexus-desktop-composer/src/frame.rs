@@ -14,8 +14,6 @@ pub enum ComposerEvent {
     /// Enter, Send or a chat's Queue: send or queue as the open view does (`submit_now`). `now` is Ctrl+Enter or
     /// Cmd+Enter, which sends a chat's message at once.
     Send { now: bool },
-    /// A running Code session's Send now (its bolt pill, Ctrl+Shift+Enter): into the turn under way (`send_now.rs`).
-    SendNow,
     /// Stop the answer, the turn or the focused sub-agent.
     Stop,
     /// A row of the model panel: an agent and its model, for the open session or the new one.
@@ -35,9 +33,14 @@ pub struct ComposerState {
     pub empty: bool,
     /// Whether the text box has focus.
     pub focused: bool,
-    /// A line over the text: a failed send, a budget, a bad attachment, or what this build lacks.
+    /// A line over the box, outside its ring (`composer_note_line`): a failed send, a budget, a bad attachment, or what this build lacks.
     pub note: Option<SharedString>,
+    /// How many passing notes it showed (`passing_note.rs`): a passing note goes only while it is the last one.
+    pub passing: u64,
     pub layout: ComposerLayout,
+    /// The one-line composer has stacked: its text wrapped, so the text takes the whole box and the buttons a row
+    /// under it, until the text is empty again (`composer_parts::line_stacks`).
+    pub stacked: bool,
     /// Which conversation the composer serves, by the times it changed hands (`reset_chat`): the id of the rows over
     /// its text, so each conversation's rows draw at rest when it opens and animate only for its own changes.
     pub owner: u64,
@@ -75,6 +78,9 @@ impl ComposerState {
                     } => cx.emit(ComposerEvent::Send { now: *secondary }),
                     InputEvent::Change => {
                         this.empty = state.read(cx).value().trim().is_empty();
+                        if this.empty {
+                            this.stacked = false;
+                        }
                         cx.notify();
                         cx.emit(ComposerEvent::Edited);
                     }
@@ -86,7 +92,9 @@ impl ComposerState {
             empty: true,
             focused: false,
             note: None,
+            passing: 0,
             layout: ComposerLayout::default(),
+            stacked: false,
             owner: 0,
             placeholder: crate::PLACEHOLDER.into(),
             attaching: 0,
@@ -151,7 +159,7 @@ impl ComposerFrame {
         self.model.update(cx, change)
     }
 
-    /// Show `note` over the text, or no note.
+    /// Show `note` over the box, or no note.
     pub fn set_note(&self, note: Option<SharedString>, cx: &mut App) {
         self.edit(cx, |composer, _| composer.note = note);
     }

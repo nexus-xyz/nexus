@@ -1,6 +1,6 @@
 //! The agent inbox (agent inbox spec, §4): another session's message waits in the recipient's inbox, never in the
 //! person's queue, and reaches the agent exactly once, after the person's own queued messages.
-mod support;
+use crate::support;
 use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, StoredEvent, WbEvent};
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode};
@@ -100,6 +100,7 @@ fn no_interleaving_turns_an_agent_message_into_a_queued_row() {
                         relation: InboxRelation::Peer,
                         text: format!("a{inbox}"),
                         at: seq,
+                        agent: None,
                     }
                 }
                 3 => {
@@ -165,6 +166,11 @@ async fn person_queue_controls_never_reach_the_inbox() {
         .map(|e| e.seq)
         .collect();
     assert_eq!(logged.len(), 3);
+    for event in &events {
+        if let WbEvent::InboxSent { agent, .. } = &event.event {
+            assert_eq!(*agent, Some(a.agent), "the message keeps its sender's agent");
+        }
+    }
     for value in ids.iter().chain(&logged).copied() {
         assert!(s.workbench.queue_steer(&b.id, value).is_err());
         assert!(s.workbench.queue_cancel(&b.id, value).is_err());
@@ -446,6 +452,73 @@ async fn an_expired_message_bounces_and_gives_back_its_turn() {
             .any(|text| text.starts_with(&format!("Your message i_{timed} ")) && text.ends_with("within 24 hours."))
     );
     assert_eq!(turns_left(&s, &a.id), before);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// How many rows of `table` name session `id` in `column`, read from the store's file.
+fn rows_of(s: &Setup, table: &str, column: &str, id: &str) -> i64 {
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the store");
+    db.query_row(
+        &format!("select count(*) from {table} where {column} = ?1"),
+        [id],
+        |row| row.get(0),
+    )
+    .expect("count")
+}
+
+/// Deleting the recipient bounces its waiting messages, and leaves no inbox row or event of it. A keyed child started
+/// again under the same id starts with an empty inbox.
+#[tokio::test]
+async fn a_deleted_recipient_bounces_its_inbox_and_leaves_nothing() {
+    let s = setup("inbox-delete", Limits::default());
+    let lead = root(&s, new_root(&s.project, "Lead")).await;
+    let keyed = |prompt: &str| nexus_workbench::StartChild {
+        key: Some("builder".into()),
+        ..child(nexus_workbench::event::SessionAgent::Claude, prompt)
+    };
+    // A peer's message waits in the inbox; the parent's would steer the busy child's turn.
+    let peer = root(&s, new_root(&s.project, "Reviewer")).await;
+    let worker = finished_child(&s, &lead.id, keyed("Build it")).await;
+    busy(&s, &worker.id).await;
+    let sent = s
+        .workbench
+        .message_session(&peer.id, &worker.id, "Check this.")
+        .await
+        .expect("sent");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let id = sent.message_id.expect("id");
+
+    // Confirmed, as the person's Delete is: the fake agent's commits are not pushed.
+    s.workbench
+        .delete_thread_with_options(&worker.id, true)
+        .await
+        .expect("deleted");
+    let bounce = format!(
+        "Your message i_{id} to \"{}\" expired: that session was deleted.",
+        worker.title
+    );
+    wait_for(&s.workbench, &peer.id, |events| {
+        events.iter().any(
+            |e| matches!(&e.event, WbEvent::InboxSent { relation: InboxRelation::Notice, text, .. } if *text == bounce),
+        )
+    })
+    .await;
+    // Nothing writes under the deleted id afterwards.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(rows_of(&s, "inbox", "thread_id", &worker.id), 0);
+    assert_eq!(rows_of(&s, "events", "thread_id", &worker.id), 0);
+
+    let again = finished_child(&s, &lead.id, keyed("Build it again")).await;
+    assert_eq!(again.id, worker.id);
+    let events = s.workbench.events(&again.id, 0).expect("events");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, WbEvent::InboxSent { .. } | WbEvent::InboxState { .. })),
+        "{events:#?}"
+    );
+    assert_eq!(rows_of(&s, "inbox", "thread_id", &again.id), 0);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

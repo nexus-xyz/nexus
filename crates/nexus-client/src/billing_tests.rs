@@ -2,17 +2,63 @@ use serde_json::{Value, json};
 
 use super::*;
 
+/// The plan catalogue's answer before Gateway sells the new price list, and after.
+fn earlier_list() -> Value {
+    json!({ "version": "v3", "plans": [], "legacy_names": {} })
+}
+fn new_list() -> Value {
+    json!({
+        "version": "v4",
+        "plans": [],
+        "legacy_names": { "plus": "Lite", "pro": "Plus", "teams_plus": "Teams Lite", "teams_pro": "Teams Plus" },
+    })
+}
+const EARLIER_KEYS: [&str; 4] = ["plus", "pro", "teams_plus", "teams_pro"];
+
+#[test]
+fn plan_names_stay_until_gateway_sells_the_new_list() {
+    let names = legacy_names(&earlier_list());
+    assert!(names.is_empty());
+    assert_eq!(
+        EARLIER_KEYS.map(|key| plan_name(key, &names)),
+        ["Plus", "Pro", "Teams Plus", "Teams Pro"]
+    );
+}
+
+#[test]
+fn earlier_plans_take_the_new_names_once_gateway_sells_the_new_list() {
+    let names = legacy_names(&new_list());
+    assert_eq!(
+        EARLIER_KEYS.map(|key| plan_name(key, &names)),
+        ["Lite", "Plus", "Teams Lite", "Teams Plus"]
+    );
+    assert_eq!(
+        ["v4_lite", "v4_plus", "v4_pro", "v4_max", "v4_teams_max"].map(|key| plan_name(key, &names)),
+        ["Lite", "Plus", "Pro", "Max", "Teams Max"]
+    );
+}
+
+#[test]
+fn an_unreadable_or_missing_catalogue_renames_nothing() {
+    for answer in [
+        Value::Null,
+        json!({ "error": "not_found" }),
+        json!({ "legacy_names": ["plus"] }),
+        json!({ "legacy_names": { "plus": 1, "pro": "" } }),
+    ] {
+        let names = legacy_names(&answer);
+        assert!(names.is_empty(), "{answer}");
+        assert_eq!(plan_name("plus", &names), "Plus");
+    }
+    let none = BTreeMap::new();
+    assert_eq!(plan_name("teams_free", &none), "Teams Free");
+    assert_eq!(plan_name("max_200", &none), "Max 200");
+    assert_eq!(plan_name("", &none), "");
+    assert_eq!(PLANS_CATALOG, "/v1/plans/catalog");
+}
+
 #[test]
 fn paths_name_each_route_once_and_encode_the_receipt() {
-    assert_eq!(SUMMARY, "/v1/billing");
-    assert_eq!(PLANS, "/v1/billing/plans");
-    assert_eq!(RECEIPTS, "/v1/billing/receipts");
-    assert_eq!(PAYMENT_METHOD, "/v1/billing/payment-method");
-    assert_eq!(CONFIRM_PAYMENT, "/v1/billing/confirm-payment");
-    assert_eq!(PORTAL, "/v1/billing/portal");
-    assert_eq!(CREDITS, "/v1/billing/credits");
-    assert_eq!(AUTO_TOPUP, "/v1/billing/auto-topup");
-    assert_eq!(AFTER_THE_FACT, "/v1/billing/after-the-fact");
     assert_eq!(receipt("pi_3Abc-9.x~"), "/v1/billing/receipts/pi_3Abc-9.x~");
     assert_eq!(receipt("month:2026-10"), "/v1/billing/receipts/month%3A2026-10");
     // Stricter than `encodeURIComponent`: the page always encoded these too.
@@ -80,13 +126,6 @@ fn plans_drop_what_does_not_read() {
 
 #[test]
 fn plan_and_seat_paths_name_each_route_once() {
-    assert_eq!(PLAN, "/v1/billing/plan");
-    assert_eq!(PLAN_CHANGE, "/v1/billing/plan/change");
-    assert_eq!(SEATS, "/v1/billing/seats");
-    assert_eq!(TRIAL_CHOICE, "/v1/billing/trial/choice");
-    assert_eq!(ADDITIONAL_PAYMENT_METHOD, "/v1/billing/payment-method/additional");
-    assert_eq!(PROMOTE_ADDITIONAL, "/v1/billing/payment-method/additional/promote");
-    assert_eq!(ORG_SEATS, "/v1/orgs/seats");
     assert_eq!(org_seat("u_1"), "/v1/orgs/seats/u_1");
     assert_eq!(org_seat("a/b c"), "/v1/orgs/seats/a%2Fb%20c");
 }
@@ -135,6 +174,15 @@ fn a_change_seats_and_a_trial_choice_read_leniently() {
         ("", false)
     );
     assert_eq!(read::<Seats>(&json!({ "limit": null })).limit, None);
+    // An older Gateway sends no cap: the fields read as unknown.
+    assert_eq!((seats.pending, seats.max, seats.can_buy), (None, None, None));
+    let capped: Seats = read(&json!({ "limit": 10, "assigned": 8, "pending": 3, "max": 11, "canBuy": true }));
+    assert_eq!(
+        (capped.pending, capped.max, capped.can_buy),
+        (Some(3), Some(11), Some(true))
+    );
+    let grant: Seats = read(&json!({ "limit": 10, "source": "grant", "max": null, "canBuy": false }));
+    assert_eq!((grant.max, grant.can_buy), (None, Some(false)));
 
     let choice: TrialChoice = read(&json!({ "trial": {}, "checkout": { "url": "https://pay" } }));
     assert_eq!(

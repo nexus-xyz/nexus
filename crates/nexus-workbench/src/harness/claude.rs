@@ -1,7 +1,7 @@
 //! Claude Code's session: its stream-json control protocol ([`crate::claude`]).
 
-use nexus_agents::{Agent, AgentT, Claude};
-use nexus_local_agents::{LocalAgentT, Login, login_with};
+use nexus_agents::{AgentT, Claude};
+use nexus_local_agents::{ClaudeAuth, ClaudeLogin, LocalAgentT, Login, claude_login_with};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -12,7 +12,7 @@ use super::{
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{self, McpServer, Values};
-use crate::plans::{self, PlanUsage};
+use crate::plans::{self, NoReading, PlanUsage};
 
 /// Claude Code's `--mcp-config` for the enabled servers. A local server is itself, with its declared values as `${KEY}`
 /// from the environment; with `launcher`, it is `launcher --mcp-launch=<name>` with none. A remote server's headers
@@ -53,10 +53,30 @@ fn mcp_config(servers: &[McpServer], launcher: Option<&str>) -> Vec<String> {
     }
     // With "=" after the variadic option, it never consumes the next argument.
     if config.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!("--mcp-config={}", json!({ "mcpServers": config }))]
+        return Vec::new();
     }
+    let mut args = vec![format!("--mcp-config={}", json!({ "mcpServers": config }))];
+    args.extend(builtin_reads_allowed(servers));
+    args
+}
+
+/// Claude Code asks the person before each MCP tool call. The built-in server's reads, the docs tools among them, run
+/// without asking, as they do under OpenCode and Antigravity ([`mcp_servers::nexus_tools_safe_without_approval`]).
+/// Claude Code adds up its `--allowedTools` options, so this one joins any other.
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+fn builtin_reads_allowed(servers: &[McpServer]) -> Option<String> {
+    let builtin = mcp_servers::enabled(servers)
+        .any(|(_, server)| server.name == mcp_servers::BUILTIN && server.args == [mcp_servers::SERVE_ARG]);
+    let tools: Vec<String> = mcp_servers::nexus_tools_safe_without_approval()
+        .into_iter()
+        .map(|name| format!("mcp__{}__{name}", mcp_servers::BUILTIN))
+        .collect();
+    (builtin && !tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))
+}
+
+#[cfg(not(any(feature = "opencode", feature = "memory-mcp")))]
+fn builtin_reads_allowed(_servers: &[McpServer]) -> Option<String> {
+    None
 }
 
 async fn read_tier(probe: PlanProbe) -> PlanUsage {
@@ -71,19 +91,39 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     if let Some(dir) = dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
     }
-    let result = tokio::task::spawn_blocking(move || login_with(Agent::Claude, &program, &env, &cwd)).await;
+    let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd)).await;
     let mut usage = PlanUsage::signed_out(SessionAgent::Claude, account);
     match result {
-        Ok(Some((Login::Plan, plan, email))) => {
+        Ok(Some(ClaudeLogin {
+            login: Login::Plan,
+            plan,
+            email,
+            ..
+        })) => {
             usage.signed_in = true;
             usage.plan = plan;
             usage.email = email;
         }
-        Ok(Some((Login::ApiKey | Login::SignedOut, _, _))) => {}
-        Ok(Some((Login::Unknown, _, _)) | None) => {
-            usage.error = Some("Claude Code did not report its sign-in status.".into());
+        Ok(Some(ClaudeLogin {
+            login: Login::ApiKey,
+            auth,
+            ..
+        })) => {
+            usage.no_reading = auth.filter(|auth| *auth == ClaudeAuth::ApiKey).map(NoReading::from);
         }
-        Err(error) => usage.error = Some(error.to_string()),
+        Ok(Some(ClaudeLogin {
+            login: Login::SignedOut,
+            ..
+        })) => usage.no_reading = Some(NoReading::SignedOut),
+        Ok(
+            Some(ClaudeLogin {
+                login: Login::Unknown, ..
+            })
+            | None,
+        ) => {
+            usage = usage.with_read_error("Claude Code did not report its sign-in status.".into());
+        }
+        Err(error) => usage = usage.with_read_error(error.to_string()),
     }
     usage
 }
@@ -134,8 +174,8 @@ impl Harness for Claude {
         args
     }
 
-    fn protocol(&self, _start: &Start) -> Box<dyn Protocol> {
-        Box::new(crate::claude::Translator::default())
+    fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
+        Box::new(crate::claude::Translator::new(start.on_subscription))
     }
 
     /// A foreground nested agent's `background_tasks` is not recorded: only commands move.
@@ -167,8 +207,12 @@ impl Harness for Claude {
             compact_instructions_refusal: None,
             live_rename: true,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: Some(super::SkillProbe::Claude),
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
@@ -214,6 +258,14 @@ impl Harness for Claude {
 
     fn native_model(&self, id: &str) -> String {
         self.provider_model_id(id)
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -280,6 +332,13 @@ impl Harness for Claude {
                 probe.env,
                 probe.account,
                 probe.dir,
+            ))),
+            PlanDepth::Report => Some(Box::pin(plans::claude_with_tier(
+                probe.program,
+                probe.env,
+                probe.account,
+                probe.dir,
+                plans::TierUpdate::Skip,
             ))),
             PlanDepth::TierOnly => Some(Box::pin(read_tier(probe))),
         }
@@ -357,6 +416,10 @@ impl Harness for Claude {
             auto_rotate_by_default: true,
             moves_running_session: true,
         })
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

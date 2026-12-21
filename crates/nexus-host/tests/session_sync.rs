@@ -98,6 +98,7 @@ impl Host for SyncHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some("ns_1".into()),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model: None,
@@ -311,7 +312,7 @@ async fn a_paired_host_syncs_its_sessions_until_it_is_revoked() {
     .expect("workbench");
     let worker = {
         let wb = wb.clone();
-        tokio::spawn(async move { wb.run_session_sync_until_shutdown().await })
+        nexus_task::spawn(async move { wb.run_session_sync_until_shutdown().await })
     };
     let project = wb.add_project(&repo).expect("project");
     let thread = wb
@@ -329,6 +330,7 @@ async fn a_paired_host_syncs_its_sessions_until_it_is_revoked() {
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .expect("thread")

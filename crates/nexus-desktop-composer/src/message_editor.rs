@@ -11,7 +11,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -24,6 +23,7 @@ use nexus_desktop_sessions::runs::Runs;
 use nexus_desktop_ui::composer_parts as composer;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens;
+use nexus_desktop_ui::tooltip::Tip as _;
 use serde_json::{Value, json};
 
 /// How far the turns after an edited message fade while the editor is open: still readable, plainly set aside.
@@ -84,7 +84,7 @@ impl EditAttachments {
         let add = {
             let view = view.clone();
             composer::attach_ring("edit-attach", false, palette)
-                .tooltip(|window, cx| Tooltip::new("Attach images or files").build(window, cx))
+                .tip_icon("Attach images or files")
                 .on_click(move |_, _, cx| pick(view.clone(), slot, cx))
                 .into_any_element()
         };
@@ -234,18 +234,11 @@ pub async fn upload_files(
     .await
 }
 
-/// Rewrite queued message `seq` with `text` and what the edit attached: files uploaded as a sent message's are
-/// (`upload_files`), then one `wb_queue_edit` that also lets the queue go.
+/// Rewrite a queued message and let the queue go after uploading its new attachments.
 pub async fn save_with(runs: Runs, thread: String, seq: i64, text: String, draft: Draft) -> Result<(), String> {
     let images = attachments::session_images(&draft);
     let files = upload_files(&runs, &thread, &draft).await?;
-    runs.call(
-        "wb_queue_edit",
-        json!({"threadId": thread, "seq": seq, "text": text, "images": images, "files": files}),
-    )
-    .await
-    .unwrap_or_else(|_| Err("The rewrite's answer was lost. Read the queue before you try again.".into()))
-    .map(drop)
+    runs.queue_edit_attached(thread, seq, text, images, files).await
 }
 
 /// How far the composer fades while a message is edited.
@@ -510,7 +503,7 @@ pub fn quiet(composer: AnyElement) -> AnyElement {
         .w_full()
         .child(div().w_full().opacity(QUIET_OPACITY).child(composer))
         .child(div().absolute().inset_0().occlude())
-        .tooltip(|window, cx| Tooltip::new("Finish or cancel the edit to write here").build(window, cx))
+        .tip_disabled("Finish or cancel the edit to write here")
         .into_any_element()
 }
 

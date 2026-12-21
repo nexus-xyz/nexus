@@ -1,9 +1,11 @@
 //! The plain rules the bots screens draw with: the sidebar's order, a bot's status line, and the New bot form's checks.
 //! No state and no Gateway: the [`Bots`](super::bots::Bots) model and the views call these.
 
+use crate::bots_run_state::overdue;
 use nexus_client::bot_triggers::BotTriggerRequest;
 use nexus_client::bots::{
-    Bot, BotAudience, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn, CreateBotRequest,
+    Bot, BotAudience, BotEffort, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn,
+    CreateBotRequest,
 };
 
 /// Whether the window shows bots for a sign-in: the desktop's `NEXUS_UI_BOTS` is on (`flag`), and bots are on for the
@@ -52,7 +54,7 @@ impl Sidebar<'_> {
 pub enum Status {
     /// On, with no run under way.
     Idle,
-    /// Its newest run is queued or running.
+    /// A run is going, or its newest one is about to start.
     Running,
     /// Its newest run waits for the owner's decision.
     NeedsDecision,
@@ -63,12 +65,16 @@ pub enum Status {
 }
 
 /// The status of `bot`, from its newest run when its runs were read (`runs` is newest first, as Gateway sends it).
-/// A pause wins over any run.
-pub fn status(bot: &Bot, runs: Option<&[BotRun]>) -> Status {
+/// A pause wins over any run. A queued run that nothing has started for a while is not work under way ([`overdue`]).
+pub fn status(bot: &Bot, runs: Option<&[BotRun]>, now_ms: i64) -> Status {
     if bot.paused {
         return Status::Paused(bot.paused_reason.unwrap_or(BotPauseReason::Unknown));
     }
-    match runs.and_then(|runs| runs.first()).map(|run| run.status) {
+    let runs = runs.unwrap_or_default();
+    if runs.iter().any(|run| run.status == BotRunStatus::Running) {
+        return Status::Running;
+    }
+    match runs.first().filter(|run| !overdue(run, now_ms)).map(|run| run.status) {
         Some(BotRunStatus::Queued | BotRunStatus::Running) => Status::Running,
         Some(BotRunStatus::NeedsDecision) => Status::NeedsDecision,
         Some(BotRunStatus::Failed) => Status::Failed,
@@ -85,6 +91,10 @@ pub struct NewBot {
     /// The coding agent its sessions run.
     pub agent: String,
     pub model: Option<String>,
+    /// None is the agent's default level.
+    pub effort: Option<BotEffort>,
+    /// None leaves fast mode to Gateway: off.
+    pub fast: Option<bool>,
     pub runs_on: BotRunsOn,
     /// Only for [`BotRunsOn::Byoc`].
     pub runner_id: Option<String>,
@@ -97,6 +107,37 @@ pub struct NewBot {
     pub audience: Option<BotAudience>,
     /// When it runs, saved once the bot is made (`POST /v1/bots/{id}/triggers` each). Messaging it always works.
     pub triggers: Vec<BotTriggerRequest>,
+}
+
+/// Gateway's code for a model the bot's agent cannot run.
+const AGENT_MODEL_MISMATCH: &str = "agent_model_mismatch";
+
+/// The fields an older Gateway does not take on a bot yet, and what the person calls each. Such a Gateway refuses the
+/// whole save (400, "unknown field"), so nothing changes.
+const NEWER_FIELDS: [(&str, &str); 3] = [("agent", "coding agent"), ("effort", "reasoning"), ("fast", "speed")];
+
+/// The line for a bot save Gateway refused (a model pick, or Create bot). A model the bot's agent cannot run says so
+/// plainly, with the agent's name, and so does a field this Gateway does not take yet; any other refusal reads as
+/// Gateway said it.
+pub fn refusal_line(error: &nexus_client::Error, agent: &str, model: Option<&str>) -> String {
+    match error {
+        nexus_client::Error::Core(core) if core.code.as_deref() == Some(AGENT_MODEL_MISMATCH) => {
+            let agent = match agent.strip_suffix("-code").unwrap_or(agent) {
+                "claude" => "Claude Code",
+                "codex" => "Codex",
+                other => other,
+            };
+            format!("{agent} can't run {}.", model.unwrap_or("this model"))
+        }
+        nexus_client::Error::Core(core) if core.status == 400 => NEWER_FIELDS
+            .iter()
+            .find(|(field, _)| core.message.contains(&format!("unknown field `{field}`")))
+            .map_or_else(
+                || error.to_string(),
+                |(_, words)| format!("Nexus can't change a bot's {words} yet."),
+            ),
+        _ => error.to_string(),
+    }
 }
 
 /// Why the New bot form cannot be sent yet. Each names the one field to fix.
@@ -153,6 +194,8 @@ impl NewBot {
             agent: agent.into(),
             runs_on: self.runs_on,
             model: text(&self.model),
+            effort: self.effort,
+            fast: self.fast,
             runner_id: (self.runs_on == BotRunsOn::Byoc)
                 .then(|| text(&self.runner_id))
                 .flatten(),

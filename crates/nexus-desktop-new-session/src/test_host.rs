@@ -6,11 +6,12 @@ use nexus_desktop_sidebar::project_groups::Section;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 use crate::form::{CodeForm, LaunchRow};
-use crate::host::NewSessionHost;
+use crate::host::{ModelPanelHost, NewSessionHost};
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
 use crate::model_detail::DetailPick;
+use crate::panel_state::PanelEvent;
 use crate::workspace_menu::WorkspacePick;
 
 /// What a test's window shows: one piece of New session, drawn through the host.
@@ -33,7 +34,7 @@ pub struct FakeHost {
     pub cursor: usize,
     pub any_agent: usize,
     pub browsed: usize,
-    pub picked_models: Vec<LaunchRow>,
+    pub events: Vec<PanelEvent>,
     pub detail_picks: Vec<(LaunchRow, DetailPick)>,
 }
 
@@ -55,6 +56,24 @@ impl FakeHost {
 
     pub fn palette() -> Palette {
         Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)
+    }
+}
+
+impl ModelPanelHost for FakeHost {
+    fn dismiss_model_panel(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.dismissed += 1;
+    }
+
+    fn picker_cursor(&self, _: &App) -> usize {
+        self.cursor
+    }
+
+    fn panel_event(&mut self, event: PanelEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.events.push(event);
+    }
+
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, _: &mut Context<Self>) {
+        self.detail_picks.push((row, pick));
     }
 }
 
@@ -119,32 +138,12 @@ impl NewSessionHost for FakeHost {
         self.workspace_picks.push(pick);
     }
 
-    fn dismiss_model_panel(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.dismissed += 1;
-    }
-
-    fn picker_cursor(&self, _: &App) -> usize {
-        self.cursor
-    }
-
-    fn hover_panel_row(&mut self, ix: usize, _: &mut Context<Self>) {
-        self.cursor = ix;
-    }
-
     fn pick_any_agent(&mut self, _: &mut Window, _: &mut Context<Self>) {
         self.any_agent += 1;
     }
 
     fn browse_all_models(&mut self, _: &mut Context<Self>) {
         self.browsed += 1;
-    }
-
-    fn pick_panel_model(&mut self, row: LaunchRow, _: &mut Window, _: &mut Context<Self>) {
-        self.picked_models.push(row);
-    }
-
-    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, _: &mut Context<Self>) {
-        self.detail_picks.push((row, pick));
     }
 
     fn launch_menu_body(&self, menu: LaunchMenu, _: bool, _: Palette, _: &mut Context<Self>) -> AnyElement {

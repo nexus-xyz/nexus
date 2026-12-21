@@ -198,6 +198,32 @@ fn a_terminal_command_never_carries_a_runs_mark() {
     assert!(!env.contains_key(crate::run_mark::RUN_VAR), "{env:?}");
 }
 
+/// A pasted script far over the old 32000-byte cap stages. One over the system's argument limit is refused with a
+/// way to run it. Windows keeps 32000, under its command line.
+#[cfg(unix)]
+#[test]
+fn a_long_command_stages_and_one_over_the_argument_limit_says_how_to_run_it() {
+    let terminals = test_terminals("", &["thread"]);
+    let cwd = PathBuf::from("/unused");
+    let long = format!(
+        "cat > notes.txt <<'EOF'\n{}\nEOF",
+        "a line of the spec\n".repeat(MAX_COMMAND / 40)
+    );
+    assert!(long.len() > 32_000 && long.len() <= MAX_COMMAND);
+    let entry = terminals
+        .stage("", "thread", cwd.clone(), &json!({"command":long,"request_id":"long"}))
+        .expect("a long command stages");
+    assert_eq!(entry.info().command, long);
+    entry.stop();
+
+    let over = "a".repeat(MAX_COMMAND + 1);
+    let error = terminals
+        .stage("", "thread", cwd, &json!({"command":over,"request_id":"over"}))
+        .err()
+        .expect("over the argument limit");
+    assert!(error.contains("Write a longer script to a file"), "{error}");
+}
+
 #[test]
 fn an_evicted_execution_is_not_run_again_on_retry() {
     let terminals = test_terminals("", &["thread"]);
@@ -230,6 +256,52 @@ fn an_evicted_execution_is_not_run_again_on_retry() {
     assert_eq!(info.command, "echo once");
     assert_eq!(info.status, "completed");
     assert_eq!(info.exit_code, Some(0));
+}
+
+#[test]
+fn live_commands_across_sessions_are_never_refused_for_the_registry_size() {
+    let threads: Vec<String> = (0..5).map(|i| format!("thread-{i}")).collect();
+    let names: Vec<&str> = threads.iter().map(String::as_str).collect();
+    let terminals = test_terminals("", &names);
+    let cwd = PathBuf::from("/unused");
+    // 5 x 60 = 300 live commands: more than the 256 records the registry keeps in memory.
+    for thread in &names {
+        for i in 0..60 {
+            let args = json!({"command":"sleep 1","request_id":format!("{thread}-{i}")});
+            terminals
+                .stage("", thread, cwd.clone(), &args)
+                .unwrap_or_else(|e| panic!("stage {thread} #{i}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn one_session_runs_past_the_old_cap_and_only_a_runaway_is_refused() {
+    let terminals = test_terminals("", &["thread"]);
+    let cwd = PathBuf::from("/unused");
+    for i in 0..MAX_LIVE_PER_THREAD {
+        let args = json!({"command":"sleep 1","request_id":format!("live-{i}")});
+        terminals
+            .stage("", "thread", cwd.clone(), &args)
+            .unwrap_or_else(|e| panic!("stage #{i}: {e}"));
+    }
+    let args = json!({"command":"sleep 1","request_id":"one-too-many"});
+    let error = terminals
+        .stage("", "thread", cwd.clone(), &args)
+        .err()
+        .expect("a runaway session is refused");
+    assert!(error.starts_with("terminal_limit:"), "{error}");
+    assert!(error.contains("terminal_stop"), "{error}");
+
+    // Stopping one frees a place.
+    let first = json!({"command":"sleep 1","request_id":"live-0"});
+    terminals
+        .stage("", "thread", cwd.clone(), &first)
+        .expect("same receipt")
+        .stop();
+    terminals
+        .stage("", "thread", cwd, &args)
+        .expect("a stopped command frees a place");
 }
 
 #[test]

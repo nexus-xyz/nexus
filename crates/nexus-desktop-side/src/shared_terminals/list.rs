@@ -10,6 +10,8 @@ pub(super) enum Tone {
     Attention,
     /// Running now: the mark breathes.
     Running,
+    /// Running, and the agent does not wait on it: the same mark, still.
+    Kept,
     /// Starting, or waiting on the provider.
     Pending,
     /// The person asked it to stop, and it has not ended yet: the running dot becomes a filled square.
@@ -34,6 +36,7 @@ pub(super) fn tone(entry: &Entry) -> Tone {
         return Tone::Stopping;
     }
     match (entry.status.as_str(), entry.exit_code) {
+        ("running", _) if !entry.waits => Tone::Kept,
         ("running", _) => Tone::Running,
         ("starting" | "providerPending", _) => Tone::Pending,
         // Stopped by a person: the stopped mark, whatever exit code the stop left.
@@ -104,29 +107,6 @@ pub(crate) fn folder(path: &str, home: Option<&str>) -> String {
         Some(rest) if rest.starts_with('/') => format!("~{rest}"),
         _ => path.to_string(),
     }
-}
-
-/// A command as a hover tooltip shows it: at most 6 lines of at most 120 characters, each cut with "…", and a last
-/// "…" line when more follow. The whole command is in the row's details, where it scrolls.
-pub(super) fn tooltip(command: &str) -> String {
-    const LINES: usize = 6;
-    const WIDTH: usize = 120;
-    let mut lines = command.trim().lines();
-    let mut shown: Vec<String> = lines
-        .by_ref()
-        .take(LINES)
-        .map(|line| {
-            if line.chars().count() > WIDTH {
-                format!("{}…", line.chars().take(WIDTH).collect::<String>())
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    if lines.next().is_some() {
-        shown.push("…".into());
-    }
-    shown.join("\n")
 }
 
 /// The search's words, lower case. Every word must match somewhere in a command for it to show.
@@ -234,6 +214,13 @@ mod tests {
     fn each_state_reads_as_one_tone() {
         assert_eq!(tone(&entry("awaitingUser", None)), Tone::Attention);
         assert_eq!(tone(&entry("running", None)), Tone::Running);
+        let mut kept = entry("running", None);
+        kept.waits = false;
+        assert_eq!(
+            tone(&kept),
+            Tone::Kept,
+            "a server the agent does not wait on stays still"
+        );
         let mut stopping = entry("running", None);
         stopping.stop_requested = true;
         assert_eq!(tone(&stopping), Tone::Stopping, "a stop is not a start");
@@ -313,16 +300,6 @@ mod tests {
     fn a_shell_without_a_name_is_called_shell() {
         assert_eq!(shell_name("Rig\n stream"), "Rig stream");
         assert_eq!(shell_name("  "), "Shell");
-    }
-
-    #[test]
-    fn a_long_command_is_cut_down_for_its_tooltip() {
-        assert_eq!(tooltip("cargo test"), "cargo test");
-        let wide = "x".repeat(200);
-        assert_eq!(tooltip(&wide), format!("{}…", "x".repeat(120)));
-        let tall = (1..=10).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
-        assert_eq!(tooltip(&tall), "1\n2\n3\n4\n5\n6\n…");
-        assert_eq!(tooltip("1\n2\n3\n4\n5\n6"), "1\n2\n3\n4\n5\n6");
     }
 
     #[test]

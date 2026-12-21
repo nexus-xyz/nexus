@@ -5,7 +5,6 @@
 //! Commands list.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -50,6 +49,14 @@ pub(super) fn words(notice: &WatchNotice) -> Words {
 /// Under the row of a notice the agent could not take.
 const NOT_TOLD: &str = "The agent was not told. Send a message to tell it.";
 
+pub(super) fn not_told(palette: Palette) -> Div {
+    div()
+        .pl(px(22.))
+        .text_size(px(12.))
+        .text_color(palette.muted)
+        .child(NOT_TOLD)
+}
+
 impl Workspace {
     /// A watched command's row: as any step's, with its hover fill; a click opens the command when it can.
     pub(super) fn render_watched(
@@ -81,7 +88,6 @@ impl Workspace {
         let row = if opens {
             let id = notice.id.clone();
             row.cursor_pointer()
-                .tooltip(|window, cx| Tooltip::new("Show in Commands").build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_command(id.clone(), window, cx)))
                 .into_any_element()
         } else {
@@ -90,22 +96,14 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(row)
-            .when(!notice.delivered, |column| {
-                column.child(
-                    div()
-                        .pl(px(22.))
-                        .text_size(px(12.))
-                        .text_color(palette.muted)
-                        .child(NOT_TOLD),
-                )
-            })
+            .when(!notice.delivered, |column| column.child(not_told(palette)))
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use nexus_workbench::terminal::{WatchEnd, WatchNotice, watch_notice};
+    use nexus_workbench::terminal::{WatchEnd, WatchNotice};
 
     use super::{Words, words};
 
@@ -120,16 +118,11 @@ mod tests {
 
     #[test]
     fn the_row_says_what_happened_to_the_command() {
-        let read = watch_notice(
-            "The watched command \"cd /tmp/apps-merge && (bash restack.sh ruyvieira\" (0c3697d0-4e65-48d6-9de5-5c4cdf94100a) \
-             exited with code 0. Read its output with terminal_read.",
-        )
-        .expect("the notice in the report");
         assert_eq!(
-            words(&read),
+            words(&notice("cd /tmp/apps-merge && (bash restack.sh", WatchEnd::Exited(0))),
             Words {
                 verb: "Command finished",
-                command: "cd /tmp/apps-merge && (bash restack.sh ruyvieira".into(),
+                command: "cd /tmp/apps-merge && (bash restack.sh".into(),
                 code: Some("exit 0".into()),
                 failed: false,
             }

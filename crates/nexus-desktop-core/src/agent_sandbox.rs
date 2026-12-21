@@ -1,12 +1,16 @@
-//! Keep the desktop sign-in out of local coding agents' processes. With [`FLAG`] on, a coding agent and everything it
-//! starts (its shells, its MCP servers) run in a read sandbox that closes the folders holding a Nexus sign-in:
+//! Keep the desktop sign-in out of local coding agents and custom ACP agents. With [`FLAG`] on, an agent and its
+//! subprocesses run in a read sandbox that closes the folders holding a Nexus sign-in:
 //!
 //! - `~/.nexus`, where `nexus auth login` saves its key and a Nexus host keeps its machine key. `~/.nexus/pages`
 //!   stays open, since the built-in `nexus` MCP server keeps the pages an agent edits there, and so do `bin` and
 //!   `lib`, where the installer puts the `nexus` CLI.
-//! - Linux: the app's config folder (`~/.config/xyz.nexus.desktop`), where `vault.json` keeps the sign-in. With the
-//!   sign-in in the Secret Service (`NEXUS_DESKTOP_LINUX_KEYRING`), also the session bus socket and the keyring's
-//!   own folder, so the agent cannot ask the Secret Service for it.
+//! - Linux: the app's config folder (`~/.config/xyz.nexus.desktop`), where `vault.json` keeps the sign-in. The
+//!   sandbox closes the bus socket and systemd folder in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` if present at launch.
+//!   It also masks known session bus paths and `~/.dbus/session-bus`. `NEXUS_DESKTOP_LINUX_KEYRING` also closes the
+//!   keyring folders.
+//!   Sockets created after launch stay open. Abstract and temporary bus addresses without a known path remain reachable
+//!   over the shared network namespace and trigger a warning. Closing the bus stops bus notifications and keyring
+//!   credential helpers. Use `GH_TOKEN` for `gh` or a file credential store for your tool.
 //! - Windows: the folder of the sealed vault, where the app keeps the sign-in in place of Credential Manager while the
 //!   switch is on. Any process of the person's can read Credential Manager, a restricted one too.
 //!
@@ -20,7 +24,13 @@
 //! - macOS: `sandbox-exec` with a Seatbelt profile ([`seatbelt_profile`]): everything allowed, then the closed folders
 //!   denied, then the open ones allowed again.
 //! - Linux: bubblewrap ([`bwrap_args`]): the whole file system bound as it is, an empty tmpfs over each closed folder,
-//!   the open ones bound back. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
+//!   `/dev/null` over each closed file, and the open folders bound back. Bubblewrap isolates SysV IPC and POSIX
+//!   message queues. It leaves `/dev/shm` and memfd shared for Chromium, PipeWire, and Wayland. X11 MIT-SHM can
+//!   fall back to the X11 socket. Rootless Docker and Podman, display input, and localhost SSH sit outside this protection.
+//!   The agent gets its own process namespace, so it cannot reach other processes' files
+//!   through `/proc`. Where bwrap cannot make its own process namespace and `/proc`, the agent shares the host's
+//!   ([`Processes::Shared`]): it can then still reach closed folders through other processes, and the app logs it
+//!   once. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
 //!   unsandboxed, and the app logs it once. Landlock is not used: it only grants access below chosen folders, so
 //!   closing `~/.nexus` would mean listing every other entry of the home folder, and closing everything the agent
 //!   creates there later.
@@ -28,15 +38,29 @@
 //!   on each closed folder ([`icacls_args`]). The person's own processes never carry that SID, so the entry changes
 //!   nothing for them.
 //!
-//! Nexus's own agent is left as it is for now, as with the empty CLI config ([`crate::agent_cli_config`]). So is Codex
-//! on macOS ([`left_out`]): its own Seatbelt sandbox cannot start inside this one.
+//! On Linux and macOS, the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`) is closed too, and only
+//! the launching session's folder in it is open. It is a folder of its own in the home folder: a closed folder is a
+//! mount point that the agent cannot rename, and its parent is the home folder, which the agent cannot rename either.
+//! On Windows, requested-secret folders stay open because all sandboxed agents share the RESTRICTED SID.
+//!
+//! The custom ACP profile registry lives in the closed path `~/.nexus/local-acp`.
+//! The registry is closed to processes inside the sandbox.
+//! The app's terminal tools and Nexus's own agent run outside that sandbox.
+//! On Linux, bubblewrap covers the `.nexus` entry with a mount the agent cannot rename.
+//! On macOS, the Seatbelt deny rule covers the entry itself.
+//! Moving a data folder gives it a new installation ID, so its approvals need review again.
+//!
+//! The sandbox is off by default. Without working bubblewrap, Linux agents run unsandboxed.
+//! Bubblewrap can fall back to the host's `/proc` and shares the abstract D-Bus socket namespace.
+//! On macOS, Codex keeps its own sandbox ([`left_out`]).
 //!
 //! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]): permission rules for its
 //! file tools, and the same folders in its own sandbox's `sandbox.filesystem.denyRead`, with the open ones in
-//! `allowRead`. The permission rules are advisory: a shell command does not go through them. Claude Code's own sandbox
-//! does hold them for its shell commands, when the person has it on. On macOS that sandbox is Seatbelt too, so a
-//! Claude Code with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these
-//! folders denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
+//! `allowRead`. The secrets folder gets only the sandbox rule: a `Read` deny rule also covers the file commands
+//! Claude Code recognises in Bash, and no allow rule beats a deny, so it would block the agent's own secret.
+//! Claude Code's own sandbox holds only its shell commands. On macOS that sandbox is Seatbelt too, so a Claude Code
+//! with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these folders
+//! denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -84,8 +108,10 @@ pub struct Plan {
     pub closed: Vec<PathBuf>,
     /// Folders inside a closed one that stay open, for reading and writing.
     pub open: Vec<PathBuf>,
-    /// Single files closed (Linux: the session bus socket).
+    /// Single files and sockets closed.
     pub files: Vec<PathBuf>,
+    /// Linux runtime folders closed after the open binds.
+    pub runtime_dirs: Vec<PathBuf>,
 }
 
 /// Whether `agent` starts outside the sandbox on `os`. macOS does not start a Seatbelt sandbox inside another, and
@@ -95,9 +121,24 @@ pub fn left_out(os: Os, agent: nexus_workbench::event::SessionAgent) -> bool {
     os == Os::Mac && agent == nexus_workbench::event::SessionAgent::Codex
 }
 
-/// The plan for `os`. `env` reads this process's environment, `sealed` is the Windows sealed vault's folder, and
-/// `keyring` says whether the Linux sign-in is in the Secret Service.
-pub fn plan(os: Os, home: &Path, env: &dyn Fn(&str) -> Option<String>, sealed: Option<&Path>, keyring: bool) -> Plan {
+/// The folder where the desktop app keeps the secrets a person types into a `request_secret` card, one folder per
+/// session. It sits directly in `home`, so a closed sandbox covers it as a mount point that the agent cannot rename.
+pub fn secrets_base(home: &Path) -> PathBuf {
+    home.join(".nexus-secrets")
+}
+
+/// The plan for `os`. `env` reads this process's environment. `sealed` names the Windows sealed vault folder.
+/// `keyring` says whether Linux uses the Secret Service. `linux_uid` gives the effective UID for the default runtime path.
+/// On macOS and Linux, `session` is the only folder left open in [`secrets_base`].
+pub fn plan(
+    os: Os,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    sealed: Option<&Path>,
+    keyring: bool,
+    session: Option<&Path>,
+    linux_uid: Option<u32>,
+) -> Plan {
     // `/`-rooted counts too, so a plan for another system reads the same on this one (its tests).
     let absolute = |name: &str| {
         env(name)
@@ -108,21 +149,70 @@ pub fn plan(os: Os, home: &Path, env: &dyn Fn(&str) -> Option<String>, sealed: O
     let mut plan = Plan {
         open: ["pages", "bin", "lib"].map(|name| nexus.join(name)).to_vec(),
         closed: vec![nexus],
-        files: Vec::new(),
+        ..Plan::default()
     };
     match os {
         Os::Linux => {
             let config = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
             plan.closed.push(config.join(APP_FOLDER));
-            if keyring && let Some(runtime) = absolute("XDG_RUNTIME_DIR") {
-                plan.files.push(runtime.join("bus"));
-                plan.closed.push(runtime.join("keyring"));
+            let default_runtime = linux_uid.map(|uid| PathBuf::from(format!("/run/user/{uid}")));
+            let runtime = absolute("XDG_RUNTIME_DIR").filter(|dir| default_runtime.as_ref() != Some(dir));
+            for dir in default_runtime.into_iter().chain(runtime) {
+                plan.files.push(dir.join("bus"));
+                plan.runtime_dirs.push(dir.join("systemd"));
+                if keyring {
+                    plan.runtime_dirs.push(dir.join("keyring"));
+                }
             }
+            plan.runtime_dirs.push(home.join(".dbus/session-bus"));
         }
         Os::Windows => plan.closed.extend(sealed.map(Path::to_path_buf)),
         Os::Mac => {}
     }
+    if matches!(os, Os::Mac | Os::Linux) {
+        plan.closed.push(secrets_base(home));
+        plan.open.extend(session.map(Path::to_path_buf));
+    }
     plan
+}
+
+/// Drop an open folder when it resolves to a different location under its closed owner.
+/// An open folder keeps its relative path under the resolved owner. It cannot overlap another closed folder.
+/// An open folder can contain a runtime mask because bubblewrap applies the mask after the open bind.
+pub fn without_escaping_open(plan: &Plan, resolve: &dyn Fn(&Path) -> Option<PathBuf>) -> (Plan, Vec<PathBuf>) {
+    let real = |path: &Path| resolve(path).unwrap_or_else(|| path.to_path_buf());
+    let closed: Vec<(&PathBuf, PathBuf)> = plan.closed.iter().map(|dir| (dir, real(dir))).collect();
+    let runtime: Vec<PathBuf> = plan.runtime_dirs.iter().map(|dir| real(dir)).collect();
+    let open: Vec<(&PathBuf, PathBuf)> = plan.open.iter().map(|dir| (dir, real(dir))).collect();
+    let stays = |dir: &PathBuf, at: &PathBuf| {
+        let Some((original, owner)) = closed.iter().find(|(closed, _)| dir.starts_with(closed)) else {
+            return false;
+        };
+        dir.strip_prefix(original)
+            .is_ok_and(|relative| !relative.as_os_str().is_empty() && owner.join(relative) == *at)
+            && runtime.iter().all(|dir| !at.starts_with(dir))
+            && closed.iter().all(|(other, other_at)| {
+                !other_at.starts_with(at) && (!at.starts_with(other_at) || dir.starts_with(other))
+            })
+            && open
+                .iter()
+                .all(|(other, other_at)| other == &dir || !other_at.starts_with(at))
+    };
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for (dir, at) in &open {
+        if stays(dir, at) {
+            kept.push((*dir).clone());
+        } else {
+            dropped.push((*dir).clone());
+        }
+    }
+    (
+        Plan {
+            open: kept,
+            ..plan.clone()
+        },
+        dropped,
+    )
 }
 
 /// A Seatbelt string: the path between quotes, with `\` and `"` escaped.
@@ -148,6 +238,16 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
     if !filters.is_empty() {
         profile.push_str(&format!("(deny file-read* file-write*\n  {})\n", filters.join("\n  ")));
     }
+    // Seatbelt checks connections to Unix sockets separately from file access.
+    if !plan.files.is_empty() {
+        let sockets = plan
+            .files
+            .iter()
+            .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
+            .collect::<Vec<_>>()
+            .join("\n  ");
+        profile.push_str(&format!("(deny network-outbound\n  {sockets})\n"));
+    }
     if !plan.open.is_empty() {
         let open: Vec<String> = plan
             .open
@@ -159,20 +259,51 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
     profile
 }
 
-/// bubblewrap's arguments for `plan`, before `--` and the command: the whole file system as it is, an empty tmpfs
-/// over each closed folder, `/dev/null` over each closed file, and each open folder bound back. Only paths that exist
-/// are listed: bubblewrap would make a missing one on the real file system.
-pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
+/// Which processes a bubblewrap sandbox sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Processes {
+    /// Its own process namespace and `/proc`: other processes and their files under `/proc` are out of reach.
+    Own,
+    /// The host's processes and `/proc`, where bwrap could not make its own (some containers). The folder sandbox
+    /// applies, but `/proc` is shared, so the agent can still reach closed folders through other processes.
+    Shared,
+}
+
+/// Which processes a sandbox gets, from the probes: [`Processes::Own`] when `own_works`, else [`Processes::Shared`]
+/// when `shared_works()`, else `None` (no sandbox). `shared_works` runs only when `own_works` is false.
+pub fn choose(own_works: bool, shared_works: impl FnOnce() -> bool) -> Option<Processes> {
+    if own_works {
+        Some(Processes::Own)
+    } else if shared_works() {
+        Some(Processes::Shared)
+    } else {
+        None
+    }
+}
+
+/// bubblewrap's arguments before `--` and the command. The sandbox gets its own IPC namespace and, with
+/// [`Processes::Own`], its own process namespace. Bubblewrap binds the file system as it is, covers each closed
+/// folder with an empty tmpfs and binds each open folder back. Mask runtime folders and files after the open binds.
+/// List only paths that exist so bubblewrap does not create them on the host.
+pub fn bwrap_args(plan: &Plan, processes: Processes, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let mut args: Vec<String> = ["--dev-bind", "/", "/", "--die-with-parent"].map(String::from).to_vec();
+    let mut args: Vec<String> = ["--dev-bind", "/", "/", "--unshare-ipc"].map(String::from).to_vec();
+    if processes == Processes::Own {
+        // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
+        args.extend(["--unshare-pid", "--proc", "/proc"].map(String::from));
+    }
+    args.push("--die-with-parent".into());
     for dir in plan.closed.iter().filter(|dir| exists(dir)) {
+        args.extend(["--tmpfs".into(), text(dir)]);
+    }
+    for dir in plan.open.iter().filter(|dir| exists(dir)) {
+        args.extend(["--bind".into(), text(dir), text(dir)]);
+    }
+    for dir in plan.runtime_dirs.iter().filter(|dir| exists(dir)) {
         args.extend(["--tmpfs".into(), text(dir)]);
     }
     for file in plan.files.iter().filter(|file| exists(file)) {
         args.extend(["--ro-bind".into(), "/dev/null".into(), text(file)]);
-    }
-    for dir in plan.open.iter().filter(|dir| exists(dir)) {
-        args.extend(["--bind".into(), text(dir), text(dir)]);
     }
     args
 }
@@ -260,15 +391,20 @@ fn claude_rule(dir: &Path, home: &Path) -> String {
 /// `--settings`, or as a `--settings` of their own. Permission rules for its file tools, and its own sandbox's
 /// `denyRead` (the closed folders and files) and `allowRead` (the open folders). With `own_sandbox`, Claude Code's
 /// sandbox is the one that holds them, so no command may leave it (`allowUnsandboxedCommands: false`).
-pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool) {
+/// [`secrets_base`], and each other spelling of it in `shell_only`, gets only the sandbox deny: a permission rule would
+/// also refuse the agent's own secret, in its open session folder, to its shell.
+pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool, shell_only: &[PathBuf]) {
+    if plan.closed.is_empty() && plan.runtime_dirs.is_empty() && plan.files.is_empty() {
+        return;
+    }
+    let secrets = secrets_base(home);
     let rules: Vec<serde_json::Value> = plan
         .closed
         .iter()
+        .chain(&plan.runtime_dirs)
+        .filter(|dir| **dir != secrets && !shell_only.contains(dir))
         .map(|dir| serde_json::Value::String(claude_rule(dir, home)))
         .collect();
-    if rules.is_empty() {
-        return;
-    }
     let existing = args.iter().position(|arg| arg == "--settings").filter(|at| {
         args.get(at + 1)
             .is_some_and(|value| value.trim_start().starts_with('{'))
@@ -278,11 +414,18 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
     let sandbox_path = |path: &PathBuf| serde_json::Value::String(claude_sandbox_path(path, home));
-    add_to(&mut settings, &["permissions", "deny"], rules);
+    if !rules.is_empty() {
+        add_to(&mut settings, &["permissions", "deny"], rules);
+    }
     add_to(
         &mut settings,
         &["sandbox", "filesystem", "denyRead"],
-        plan.closed.iter().chain(&plan.files).map(sandbox_path).collect(),
+        plan.closed
+            .iter()
+            .chain(&plan.runtime_dirs)
+            .chain(&plan.files)
+            .map(sandbox_path)
+            .collect(),
     );
     add_to(
         &mut settings,

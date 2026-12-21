@@ -9,6 +9,14 @@ use crate::session_sync::{
 
 type Checked<T> = std::result::Result<T, FailureKind>;
 
+impl Store {
+    /// Session sync's tests set a thread's times directly.
+    #[cfg(test)]
+    pub(crate) fn sync_test_write(&self, statement: &str, values: impl rusqlite::Params) {
+        self.db.execute(statement, values).expect("test write");
+    }
+}
+
 pub(super) const SCHEMA: &str = "
 create table if not exists session_sync_threads (
   thread_id text primary key,
@@ -62,6 +70,7 @@ const COLUMNS: &str = "s.thread_id, s.scope, s.owner, s.sync_id, s.confirmed, s.
 /// every upload of an agent that does not sync ([`crate::session_sync::syncs`]), so such a binding retries forever
 /// and confirms nothing. Each one with nothing confirmed becomes a deletion, as in [`Store::delete_thread`], which also
 /// removes any content key Gateway holds for it. The session itself stays, on this computer only.
+/// A Gateway that rejects an agent this client supports does not trigger this cleanup.
 pub(super) fn unbind_unsynced_agents(db: &rusqlite::Connection) -> Result<()> {
     let bound: Vec<(String, String)> = {
         let mut statement = db
@@ -181,7 +190,8 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Only previously encrypted, fully confirmed history needs idle key distribution. Dirty work has its own queue.
+    /// Only previously encrypted, fully confirmed history needs idle key distribution. Dirty work has its own queue. A
+    /// session the session server holds needs none (`Workbench::held_sessions`).
     pub(crate) fn sync_idle_targets(&self, identity: &Identity) -> Result<Vec<Target>> {
         let mut statement = self
             .db
@@ -191,6 +201,8 @@ impl Store {
                and s.last_attempt <= ?3
                and not exists (select 1 from events e where e.thread_id = s.thread_id and e.seq > s.confirmed)
                and not exists (select 1 from session_sync_outbox o where o.thread_id = s.thread_id)
+               and not exists (select 1 from session_server_sessions k
+                 where k.scope = s.scope and k.owner = s.owner and k.sync_id = s.sync_id)
              order by s.last_attempt, s.sync_id limit ?4"
             ))
             .map_err(sql)?;
@@ -317,10 +329,7 @@ impl Store {
             return Err(FailureKind::TooLarge);
         }
         let agent = crate::event::SessionAgent::parse(&agent).ok_or(FailureKind::InvalidMetadata)?;
-        let mut statement = db(self.db.prepare(
-            "select seq, at, case when length(cast(body as blob)) <= ?3 then body else null end
-             from events where thread_id = ?1 and seq > ?2 order by seq limit ?4",
-        ))?;
+        let mut statement = db(self.db.prepare(crate::session_sync::too_large::EVENTS_SQL))?;
         let mut rows = db(statement.query(params![
             target.local,
             target.confirmed,
@@ -334,13 +343,8 @@ impl Store {
             if seq != target.confirmed + events.len() as i64 + 1 {
                 return Err(FailureKind::LocalStore);
             }
-            let body = db(row.get::<_, Option<String>>(2))?;
-            let Some(body) = body else {
-                if events.is_empty() {
-                    return Err(FailureKind::TooLarge);
-                }
-                break;
-            };
+            // An event too large to send goes as a small placeholder at its number: the thread never stops at it.
+            let body = db(crate::session_sync::too_large::row_body(row))?;
             if size + body.len() > MAX_PLAINTEXT {
                 break;
             }

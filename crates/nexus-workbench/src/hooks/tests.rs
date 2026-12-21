@@ -101,7 +101,7 @@ fn log_events_map_to_turn_finished_and_needs_you() {
         fire_for("t", &stored(approval)).map(|f| f.event),
         Some(HookEvent::NeedsYou)
     );
-    assert_eq!(fire_for("t", &stored(WbEvent::Notice { text: "x".into() })), None);
+    assert_eq!(fire_for("t", &stored(WbEvent::notice("x"))), None);
 }
 
 #[test]
@@ -114,6 +114,7 @@ fn env_names_the_session_its_worktree_and_the_check() {
         removed: false,
         pull_request: Some("https://github.com/a/b/pull/3".into()),
         pull_requests: Vec::new(),
+        created_pull_requests: Vec::new(),
         review: None,
         changes: None,
     });
@@ -254,7 +255,7 @@ impl Source for Fixed {
     fn hooks(&self) -> Hooks {
         self.hooks.clone()
     }
-    fn failed(&self, _: &str, _: &str, body: &str) {
+    fn failed(&self, _: Option<&str>, _: &str, _: &str, body: &str) {
         self.failed.lock().expect("failed").push(body.into());
     }
 }

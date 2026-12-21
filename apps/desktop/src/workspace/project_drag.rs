@@ -8,8 +8,10 @@ use gpui_kit::*;
 use super::Workspace;
 use super::sidebar::{ROW, Sidebar, SidebarEvent};
 use crate::palette::Palette;
+pub(super) use nexus_desktop_sidebar::project_drag::ProjectSlot;
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::project_drag::Spot;
 use nexus_desktop_sidebar::project_drag::{LIFTED, ProjectDrag, drop_line};
-pub(super) use nexus_desktop_sidebar::project_drag::{ProjectSlot, Spot};
 
 impl Workspace {
     /// `head`, a project's head, made draggable: pressed and moved, it lifts the project named `name`.
@@ -85,7 +87,10 @@ impl Workspace {
                 if let Some(order) = sb.project_drag.dropped(&dropped) {
                     // Keeping the order is the window's (`on_sidebar_event`). Gateway projects keep an order of their
                     // own, so Local mode's stays as it was.
-                    cx.emit(if dropped.key.starts_with("section:") {
+                    // The new design's one list keeps one order for its sections and projects together.
+                    cx.emit(if dropped.mixed {
+                        SidebarEvent::ReorderMixed(order)
+                    } else if dropped.key.starts_with("section:") {
                         SidebarEvent::ReorderSections(
                             order
                                 .into_iter()

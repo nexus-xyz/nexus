@@ -3,7 +3,6 @@
 //! right pane, and Install runs its command in the side pane's Terminal, where the person sees it.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -15,9 +14,11 @@ use super::model_menu::maker_mark;
 use super::new_code::agent_maker;
 use super::{Workspace, menu_item_hover};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 pub(super) use nexus_desktop_new_session::missing_agents::{
     MissingRow, MissingView, Runs, fold_label, install_label, matched_model, missing_rows, runs_label, terminal_command,
 };
+use nexus_desktop_new_session::panel_state::PanelEvent;
 
 /// How dim an agent that can't run is, beside the models that can.
 const DIM: f32 = 0.55;
@@ -97,12 +98,14 @@ impl Workspace {
         self.close_launch_menu(cx);
         // The side pane follows the new session's project first, so its Terminal is on the right machine.
         self.sync_side(window, cx);
-        let command = terminal_command(
+        let Some(command) = terminal_command(
             agent,
             self.gateway.url(),
             server.as_ref().map(|(id, ssh)| (id.as_str(), ssh.as_str())),
             self.side_server(),
-        );
+        ) else {
+            return;
+        };
         let name = format!("Install {}", label(agent));
         self.run_in_side_terminal(&command, Some(&name), window, cx);
     }
@@ -140,13 +143,16 @@ impl Workspace {
             .when(ix == self.composer.state(cx).picker.cursor, |item| {
                 item.bg(palette.menu_hover)
             })
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.composer.state(cx).picker.cursor != ix {
-                    this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-                    cx.notify();
+            // The pointer only lightens the row; a click shows it in the pane (`panel_state.rs`), and the fold opens.
+            .when(ix != self.composer.state(cx).picker.cursor, |item| {
+                item.hover(|style| style.bg(palette.hover))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_panel_event(PanelEvent::Click(ix), window, cx);
+                if matches!(row, MissingRow::Fold(_)) {
+                    this.pick_missing_row(row, window, cx);
                 }
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick_missing_row(row, window, cx)));
+            }));
         let element = match row {
             MissingRow::Fold(count) => {
                 let marks = (!open).then(|| {
@@ -213,7 +219,7 @@ impl Workspace {
         element.into_any_element()
     }
 
-    /// The way to Settings › Coding agents, after the rows under the models.
+    /// The way to Settings › Agents and plans, after the rows under the models.
     pub(super) fn render_missing_settings(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("missing-agents-settings")
@@ -224,7 +230,7 @@ impl Workspace {
             .text_color(palette.muted)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.foreground))
-            .child("Coding agents settings")
+            .child(crate::setup::agent::SETTINGS_PAGE)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
             }))
@@ -285,7 +291,9 @@ impl Workspace {
         let server = self
             .missing_server()
             .map(|server| (server.id.as_str(), server.ssh.as_str()));
-        let shown = terminal_command(agent, self.gateway.url(), server, None);
+        let Some(shown) = terminal_command(agent, self.gateway.url(), server, None) else {
+            return div();
+        };
         let copy = shown.clone();
         let button = |id: &'static str, text: String, primary: bool| {
             div()
@@ -355,7 +363,7 @@ impl Workspace {
                         .rounded(px(5.))
                         .cursor_pointer()
                         .hover(|style| menu_item_hover(style, palette))
-                        .tooltip(|window, cx| Tooltip::new("Copy the command").build(window, cx))
+                        .tip_icon("Copy the command")
                         .child(Icon::new(Lucide::Copy).size(px(13.)).text_color(palette.icon))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));

@@ -3,6 +3,7 @@ use super::*;
 use crate::workspace::{Auth, machine_source::MachineSource};
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
+use serde_json::json;
 use std::sync::Arc;
 
 struct QueueView {
@@ -44,7 +45,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<QueueView>, &mut VisualTestContex
             workspace._code_poll = Task::ready(());
             workspace.runner = None;
             workspace.auth = Auth::SignedIn;
-            let mut view = CodeView::new("tray-test".into(), window, cx);
+            let mut view = crate::workspace::code_view::new_code_view("tray-test".into(), window, cx);
             view.blocks = (0..100)
                 .map(|index| Block::Approval {
                     request_id: format!("request-{index}"),

@@ -2,7 +2,7 @@
 //! runs on the person's own sign-in. The per-agent switch gates starts and handoffs. A signed-out agent's failure
 //! reaches the parent as its result. The cross-agent switch applies on both routes, and unsupported modes are refused.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -191,7 +191,7 @@ async fn grok_bind_failure_reaches_the_parent_with_the_notice() {
     let notice = events
         .iter()
         .find_map(|row| match &row.event {
-            nexus_workbench::event::WbEvent::Notice { text }
+            nexus_workbench::event::WbEvent::Notice { text, .. }
                 if text.starts_with("Grok could not set up its session") =>
             {
                 Some(text)

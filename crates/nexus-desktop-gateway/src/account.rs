@@ -39,6 +39,20 @@ impl nexus_desktop_models::gateway_projects::ProjectsGateway for AccountGateway 
     fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
         AccountGateway::write_keyed(self, verb, path, body, key)
     }
+
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> DetailedRequest {
+        self.dispatch(|gate| gate.write_matched(verb, path, body, key, if_match))
+            .unwrap_or_else(|| {
+                Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
+            })
+    }
 }
 
 /// The bots model's calls (`models/bots.rs`) go through the account's guards. Its paths come from
@@ -81,6 +95,16 @@ impl AccountGateway {
             AccountCredential::SignedIn(epoch) => epoch.current(),
             AccountCredential::Fixture => true,
         }
+    }
+
+    /// Whether both handles belong to the same accepted sign-in.
+    pub fn same_sign_in(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.backend, &other.backend)
+            && match (&self.credential, &other.credential) {
+                (AccountCredential::SignedIn(a), AccountCredential::SignedIn(b)) => a.same_read(b),
+                (AccountCredential::Fixture, AccountCredential::Fixture) => true,
+                _ => false,
+            }
     }
 
     pub fn url(&self) -> &str {
@@ -285,6 +309,8 @@ account_events! {
     fn set_notification_setting(group: String, channel: String, on: bool);
     fn load_month_report();
     fn set_month_report(on: bool);
+    fn load_colour_theme();
+    fn set_colour_theme(choice: serde_json::Value);
     fn list_tokens();
     fn create_token(label: String);
     fn revoke_tokens(ids: Vec<String>);

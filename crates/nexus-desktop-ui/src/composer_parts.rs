@@ -1,6 +1,7 @@
 //! The composer's drawing pieces: its box, ring, shadow and tray, the one-line and classic layouts, and the attach, send,
 //! queue and stop buttons. The app's composer (`workspace/composer.rs`) builds the box from them. They hold no state.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -10,6 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::palette::Palette;
+use crate::tooltip::Tip as _;
 
 /// The composer's corners (`--radius-composer`).
 pub const RADIUS: f32 = crate::tokens::radius::COMPOSER;
@@ -141,6 +143,10 @@ pub fn composer_surface() -> Div {
 /// shares that line's middle.
 pub const LINE_TOOL_LIFT: f32 = 5.;
 
+/// The height of every round button on the composer's line and toolbar (attach, mic, voice, stop, send): one height,
+/// so their middles share the text's last line.
+pub const TOOL_SIZE: f32 = 28.;
+
 /// The composer's one line: attach, the text, then the buttons that act on it. The text grows upward; the buttons
 /// stay on its last line.
 pub fn composer_line() -> Div {
@@ -174,6 +180,50 @@ pub fn composer_line_tools() -> Div {
     h_flex().flex_none().gap(px(4.)).pb(px(LINE_TOOL_LIFT))
 }
 
+/// The tallest the line's text is while it holds one line: the text area's 8px above and under a 21.75px line, with
+/// room for rounding. Taller, the text has wrapped.
+pub const ONE_LINE_TEXT: f32 = 44.;
+
+/// Whether the one-line composer stacks: the text across the whole box, its buttons on a row under it. It stacks once
+/// the text wraps past one line (`text_height` over [`ONE_LINE_TEXT`]), and stays stacked until the text is empty: the
+/// stacked text is wider, so it may fit one line again, and the box must not flip back and forth as the person types.
+pub fn line_stacks(stacked: bool, empty: bool, text_height: f32) -> bool {
+    !empty && (stacked || text_height > ONE_LINE_TEXT)
+}
+
+/// The stacked composer (`line_stacks`): the text across the whole box, then [`composer_stack_row`].
+pub fn composer_stack() -> Div {
+    v_flex()
+        .debug_selector(|| "composer-stacked".into())
+        .w_full()
+        .pt(px(3.))
+        .pb(px(8.))
+        .px(px(8.))
+}
+
+/// The stacked composer's text, the whole box wide, as tall as its lines.
+pub fn composer_stack_input(textarea: Textarea) -> Div {
+    div()
+        .debug_selector(|| "composer-input".into())
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .text_size(px(14.5))
+        .line_height(relative(1.5))
+        // The entire visible writing area must receive the textarea's mouse events.
+        .child(textarea.flex_grow_1())
+}
+
+/// The stacked composer's row under its text: attach on the left, the line's buttons on the right.
+pub fn composer_stack_row() -> Div {
+    h_flex()
+        .debug_selector(|| "composer-stacked-row".into())
+        .w_full()
+        .items_center()
+        .gap(px(4.))
+}
+
 /// The classic composer's text (Settings › Appearance › Minimal composer off): 16px in and 14px down, as the Nexus
 /// app's, and 62px tall at least, so the toolbar under it sits where the Nexus app's does.
 pub fn classic_input(textarea: Textarea) -> Div {
@@ -202,11 +252,79 @@ pub fn classic_toolbar() -> Div {
         .gap(px(8.))
 }
 
+/// What a composer lays out around its text, outside the session page.
+pub struct ComposerBody {
+    pub textarea: Textarea,
+    /// The text is empty: a stacked box goes back to one line.
+    pub empty: bool,
+    /// Whether the one-line box has stacked ([`line_stacks`]). The composer keeps it from frame to frame.
+    pub stacked: Rc<Cell<bool>>,
+    pub attach: Option<AnyElement>,
+    /// The classic toolbar's chips, after attach. A minimal composer has them in the strip under its box.
+    pub chips: Option<AnyElement>,
+    /// The buttons that act on the text, left to right, each with its own gap or slot.
+    pub tools: Vec<AnyElement>,
+}
+
+/// The rows of a composer's box that hold its text: one line with attach, the text and the tools (`minimal`), or the
+/// text over a toolbar (Settings › Appearance › Minimal composer off). The one line stacks once its text wraps, as the
+/// session's ([`line_stacks`]).
+pub fn composer_body(minimal: bool, body: ComposerBody) -> Vec<AnyElement> {
+    if minimal {
+        let stacked = line_stacks(body.stacked.get(), body.empty, 0.);
+        body.stacked.set(stacked);
+        let attach = body.attach.map(|attach| {
+            div()
+                .flex_none()
+                .when(!stacked, |slot| slot.pb(px(LINE_TOOL_LIFT)))
+                .child(attach)
+        });
+        let tools = composer_line_tools().children(body.tools);
+        if stacked {
+            let row = composer_stack_row()
+                .children(attach)
+                .child(div().flex_1())
+                .child(tools.pb_0());
+            let stack = composer_stack().child(composer_stack_input(body.textarea)).child(row);
+            return vec![stack.into_any_element()];
+        }
+        // The text's height says when it wraps: the box stacks from the next frame.
+        let (empty, stacks) = (body.empty, body.stacked);
+        let measure = canvas(
+            move |bounds, window, cx| {
+                if line_stacks(false, empty, f32::from(bounds.size.height)) {
+                    stacks.set(true);
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let line = composer_line()
+            .children(attach)
+            .child(composer_line_input(body.textarea).relative().child(measure))
+            .child(tools);
+        return vec![line.into_any_element()];
+    }
+    vec![
+        classic_input(body.textarea).into_any_element(),
+        classic_toolbar()
+            .w_full()
+            .gap(px(3.))
+            .children(body.attach)
+            .children(body.chips)
+            .child(div().flex_1())
+            .children(body.tools)
+            .into_any_element(),
+    ]
+}
+
 /// Attach (`.composer-attach`): a 28px ring with a plus; filled while its menu is open.
 pub fn attach_ring(id: impl Into<ElementId>, open: bool, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(28.))
+        .size(px(TOOL_SIZE))
         .flex_none()
         .rounded_full()
         .flex()
@@ -235,7 +353,7 @@ pub fn attach_ring(id: impl Into<ElementId>, open: bool, palette: Palette) -> St
 pub fn send_circle(id: impl Into<ElementId>, enabled: bool, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(28.))
+        .size(px(TOOL_SIZE))
         .ml(px(4.))
         .flex_none()
         .rounded_full()
@@ -261,7 +379,7 @@ pub fn send_circle(id: impl Into<ElementId>, enabled: bool, palette: Palette) ->
 pub fn queue_pill(id: impl Into<ElementId>, icon: Lucide, label: SharedString, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .h(px(28.))
+        .h(px(TOOL_SIZE))
         .ml(px(4.))
         .pl(px(10.))
         .pr(px(12.))
@@ -344,17 +462,28 @@ pub fn stop_ring(
         )
 }
 
-/// The note under the composer's field (a failed send, a budget, a bad attachment), with the link that may end it
-/// (dictation's). A person can select and copy the note, to paste into a report or a search.
+/// The note over the composer's box (a failed send, a budget, a bad attachment), with the link that may end it
+/// (dictation's). It sits outside the box's ring, at the transcript's foot, as a chat app shows a send error: the box
+/// holds only what the person writes. It is as wide as the box, and its text starts where the box's text starts.
+/// A person can select and copy the note, to paste into a report or a search.
 pub fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, palette: Palette) -> Div {
     h_flex()
+        .w_full()
+        .min_w_0()
         .flex_wrap()
         .gap(px(6.))
-        .pt(px(10.))
+        .pb(px(8.))
         .px(px(16.))
         .text_size(px(13.5))
         .text_color(palette.muted)
-        .child(crate::message_text::MessageText::new("composer-note", note))
+        // It wraps at the composer's edge: text alone in a row keeps its whole length.
+        .child(
+            div()
+                .min_w(px(0.))
+                .max_w_full()
+                .debug_selector(|| "composer-note-text".into())
+                .child(crate::message_text::MessageText::new("composer-note", note)),
+        )
         .children(link)
 }
 
@@ -396,11 +525,87 @@ pub fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoElement) -> 
     crate::motion::reveal_width(id, shown, Some(button))
 }
 
+/// The activity pill's dot in `tone`. It breathes as the brand's calm working mark (`motion::BREATHE`), not a blink,
+/// and holds still when `still` (less motion, or a wait, where nothing works).
+pub fn activity_dot(tone: Hsla, still: bool) -> AnyElement {
+    let dot = div().size(px(6.)).flex_none().rounded_full().bg(tone);
+    if still {
+        return dot.into_any_element();
+    }
+    dot.with_animation(
+        "composer-activity-dot",
+        Animation::new(crate::motion::BREATHE)
+            .repeat()
+            .with_max_fps(crate::motion::LOOP_FPS)
+            .with_easing(pulsating_between(0.62, 1.0)),
+        |dot, delta| dot.opacity(delta),
+    )
+    .into_any_element()
+}
+
+/// The activity pill at the strip's left end: quiet text as the toolbar's chips, no fill. The dot, the words, and the
+/// clock since `since` in tabular figures, so it does not jitter as it counts. A `narrow` composer keeps the dot and
+/// the clock; the words move to the tooltip.
+pub fn activity_pill(
+    id: impl Into<ElementId>,
+    dot: AnyElement,
+    label: SharedString,
+    since: Option<std::time::Instant>,
+    narrow: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .when(narrow, |pill| pill.tip_status(label.clone()))
+        .h(px(28.))
+        .px(px(6.))
+        .gap(px(7.))
+        .flex_none()
+        .text_size(px(13.))
+        .text_color(palette.muted)
+        .child(dot)
+        .when(!narrow, |pill| pill.child(label))
+        .when_some(since, |pill, since| {
+            pill.child(
+                div()
+                    .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+                    .text_color(palette.faint)
+                    .child(crate::format::elapsed_clock(since.elapsed())),
+            )
+        })
+}
+
 /// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
 pub fn queue_keys() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘↩"
     } else {
         "Ctrl+Enter"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ONE_LINE_TEXT, line_stacks};
+
+    #[test]
+    fn one_line_of_text_keeps_the_line() {
+        assert!(!line_stacks(false, false, 38.));
+    }
+
+    #[test]
+    fn wrapped_text_stacks() {
+        assert!(line_stacks(false, false, 60.));
+    }
+
+    #[test]
+    fn stacked_text_stays_stacked_when_it_fits_one_line_again() {
+        assert!(line_stacks(true, false, ONE_LINE_TEXT - 6.));
+    }
+
+    #[test]
+    fn empty_text_goes_back_to_one_line() {
+        assert!(!line_stacks(true, true, 38.));
+        assert!(!line_stacks(true, true, 60.));
     }
 }

@@ -136,6 +136,7 @@ impl Workbench {
                 // The session's folder: `worktree_of` reads it from the session, so the side chat never owns it.
                 worktree: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -179,6 +180,7 @@ impl Workbench {
             .filter(|stored| matches!(stored.event, WbEvent::TurnEnd { .. }))
             .count();
         let notice = WbEvent::Notice {
+            kind: None,
             text: format!(
                 "Side chat on \"{}\" after {turn_count} {}. It reads the session's folder and changes nothing.",
                 s.title,

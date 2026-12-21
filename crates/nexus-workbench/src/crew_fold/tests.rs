@@ -462,9 +462,7 @@ fn a_foreground_commands_report_makes_no_node_and_a_listing_promotes_it() {
 fn a_restart_notice_stops_every_running_node() {
     let mut log = Log::new();
     let mut events = log.launched();
-    events.push(log.at(9, WbEvent::Notice {
-        text: "Agent restarted. Your next message resumes the conversation in a new process, which reads MCP servers, skills and settings again.".into(),
-    }));
+    events.push(log.at(9, WbEvent::notice("Agent restarted. Your next message resumes the conversation in a new process, which reads MCP servers, skills and settings again.")));
     let crew = fold_crew(&events, SessionAgent::Claude);
     let agent = node(&crew, "toolu_A");
     assert_eq!(
@@ -1453,6 +1451,7 @@ fn counts_every_node_but_the_lead_by_how_it_stands() {
         CrewCounts {
             agents_running: 1,
             shells_running: 1,
+            kept_running: 0,
             needs: 0,
             done: 0,
             failed: 1,
@@ -1492,7 +1491,8 @@ fn a_kept_terminal_command_is_a_running_shell_and_a_plain_one_is_not() {
             "python3 -m http.server 8130 --bind 127.0.0.1"
         )
     );
-    assert_eq!(crew.counts.shells_running, 1);
+    // It runs, and nobody waits on it.
+    assert_eq!((crew.counts.kept_running, crew.counts.shells_running), (1, 0));
     // The same call without `keep_running` is a command of the turn: no node.
     let mut log = Log::new();
     let plain = fold_crew(&serving(&mut log, "k", false, running, false), SessionAgent::Claude);
@@ -1504,7 +1504,7 @@ fn a_kept_terminal_command_that_never_started_or_already_ended_is_not_running() 
     let end = |answer: &str, is_error: bool| {
         let mut log = Log::new();
         let crew = fold_crew(&serving(&mut log, "k", true, answer, is_error), SessionAgent::Claude);
-        (node(&crew, "k").status, crew.counts.shells_running)
+        (node(&crew, "k").status, crew.counts.kept_running)
     };
     assert_eq!(end(r#"{"id":"t","exitCode":0}"#, false), (Done, 0));
     assert_eq!(end(r#"{"id":"t","exitCode":2}"#, false), (Failed, 0));
@@ -1551,8 +1551,10 @@ fn a_watched_terminal_command_is_a_running_shell_until_its_notice_comes() {
     assert_eq!(crew.counts.shells_running, 1);
 
     // Another command's notice leaves it running; its own ends it, as the notice says.
-    let notice = |id: &str, how: &str| WbEvent::Notice {
-        text: format!("The watched command \"cargo nextest run\" ({id}) {how}. Read its output with terminal_read."),
+    let notice = |id: &str, how: &str| {
+        WbEvent::notice(format!(
+            "The watched command \"cargo nextest run\" ({id}) {how}. Read its output with terminal_read."
+        ))
     };
     events.push(log.at(3, notice("term-5", "exited with code 0")));
     assert_eq!(node(&fold_crew(&events, SessionAgent::Claude), "w").status, Running);
@@ -1791,6 +1793,11 @@ fn labels_the_pill_and_the_time() {
     assert_eq!(pill_label(&counts(2, 0, 2)), "2 agents running");
     assert_eq!(pill_label(&counts(1, 1, 2)), "1 agent and 1 command running");
     assert_eq!(pill_label(&counts(0, 1, 1)), "1 command running");
+    let server_and_test = CrewCounts {
+        kept_running: 1,
+        ..counts(0, 1, 2)
+    };
+    assert_eq!(pill_label(&server_and_test), "1 command running");
     assert_eq!(pill_label(&counts(0, 0, 3)), "3 tasks");
     assert_eq!(pill_label(&counts(0, 0, 1)), "1 task");
     assert_eq!(elapsed(12_400), "12s");

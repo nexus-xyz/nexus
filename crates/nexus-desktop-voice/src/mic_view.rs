@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -15,15 +14,22 @@ use gpui_kit::*;
 use crate::mic::{BARS, Field, Mic, MicState};
 use nexus_desktop_services::microphones::{Choice, Kind, Microphones};
 use nexus_desktop_ui::buttons::glyph;
+use nexus_desktop_ui::composer_parts::TOOL_SIZE;
 use nexus_desktop_ui::menu::{menu_box, menu_item_hover, menu_layer};
 use nexus_desktop_ui::motion::{self, TweenExt as _};
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 /// The pill's width while listening, and how long it takes to grow from the button.
 const PILL: f32 = 188.;
 const GROW: Duration = Duration::from_millis(600);
 /// The menu's width: the longest names (PipeWire's descriptions) truncate, not the menu.
 const MENU_WIDTH: f32 = 264.;
+/// The microphone chevron's width, and how far it tucks over the mic's right padding: about 5px between the glyphs.
+const CHEVRON_WIDTH: f32 = 16.;
+const CHEVRON_TUCK: f32 = 4.;
+// The mic's 16px glyph and the chevron's 12px glyph stay 6px apart at most.
+const _: () = assert!((TOOL_SIZE - 16.) / 2. - CHEVRON_TUCK + (CHEVRON_WIDTH - 12.) / 2. <= 6.);
 
 /// A press the control hands back to the workspace.
 pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -91,12 +97,14 @@ fn motion_key(field: Field, name: &'static str) -> SharedString {
 pub fn disabled_mic(reason: &'static str, palette: Palette) -> AnyElement {
     div()
         .id("mic")
-        .size(px(30.))
+        .debug_selector(|| "mic-button".into())
+        .size(px(TOOL_SIZE))
         .flex()
         .items_center()
         .justify_center()
         .text_color(palette.faint)
-        .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+        .aria_label("Dictate")
+        .tip_disabled(reason)
         .child(Icon::new(Lucide::MicOff).size(px(16.)))
         .into_any_element()
 }
@@ -121,7 +129,8 @@ pub fn render_mic<V: 'static>(
     let toggle = actions.toggle.clone();
     let button = div()
         .id("mic")
-        .size(px(30.))
+        .debug_selector(|| "mic-button".into())
+        .size(px(TOOL_SIZE))
         .flex_none()
         .flex()
         .items_center()
@@ -135,7 +144,7 @@ pub fn render_mic<V: 'static>(
         .cursor_pointer()
         .hover(|style| style.bg(palette.control_fill(false)).text_color(palette.strong))
         .active(|style| style.bg(palette.control_fill(true)))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tip_icon(tip)
         .on_click(move |_, window, cx| toggle(window, cx))
         .child(Icon::new(if look.refused { Lucide::MicOff } else { Lucide::Mic }).size(px(16.)));
     let button = render_split(button, look, actions, palette, cx);
@@ -161,8 +170,11 @@ fn render_split<V: 'static>(
     let close_menu = actions.close_menu.clone();
     let chevron = div()
         .id("mic-choose")
-        .w(px(24.))
-        .h(px(30.))
+        .debug_selector(|| "mic-chevron".into())
+        // Narrow, and over the mic's right padding, so the chevron sits right by the mic's glyph.
+        .w(px(CHEVRON_WIDTH))
+        .ml(px(-CHEVRON_TUCK))
+        .h(px(TOOL_SIZE))
         .flex_none()
         .flex()
         .items_center()
@@ -171,9 +183,8 @@ fn render_split<V: 'static>(
         .text_color(if open { palette.foreground } else { palette.faint })
         .cursor_pointer()
         .hover(|style| style.text_color(palette.strong))
-        .when(!open, |chevron| {
-            chevron.tooltip(|window, cx| Tooltip::new("Choose a microphone").build(window, cx))
-        })
+        .aria_label("Choose a microphone")
+        .when(!open, |chevron| chevron.tip_icon("Choose a microphone"))
         // In the session composer the window's backdrop covers this while the menu is open, so a press only opens it.
         // Elsewhere a second press closes it.
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -343,7 +354,7 @@ fn render_menu(look: &MicLook, actions: &MicActions, palette: Palette) -> impl I
         )
 }
 
-/// The listening pill: it grows out of the 30px button, and when `leaving`, folds back into it and fades out. A
+/// The listening pill: it grows out of the mic button, and when `leaving`, folds back into it and fades out. A
 /// leaving pill takes no clicks.
 fn render_pill(look: &MicLook, actions: &MicActions, leaving: bool, palette: Palette) -> AnyElement {
     let seconds = look.started.map_or(0, |at| at.elapsed().as_secs());
@@ -408,7 +419,7 @@ fn render_pill(look: &MicLook, actions: &MicActions, leaving: bool, palette: Pal
                 .border(px(1.5))
                 .border_color(palette.background),
         );
-    // Grows out of the 30px button over `GROW`; leaving, folds back over `MENU_OUT`, from wherever it is.
+    // Grows out of the mic button over `GROW`; leaving, folds back over `MENU_OUT`, from wherever it is.
     let (target, tween) = if leaving {
         (0., motion::Tween::new(motion::MENU_OUT, motion::ease_out))
     } else {
@@ -417,7 +428,7 @@ fn render_pill(look: &MicLook, actions: &MicActions, leaving: bool, palette: Pal
     h_flex()
         .id("mic-pill")
         .relative()
-        .h(px(32.))
+        .h(px(TOOL_SIZE))
         .flex_none()
         .overflow_hidden()
         .pl(px(12.))
@@ -441,10 +452,10 @@ fn render_pill(look: &MicLook, actions: &MicActions, leaving: bool, palette: Pal
         })
         .when_some(look.choice.as_ref().filter(|_| !leaving), |pill, choice| {
             let tip: SharedString = format!("Listening on {}", choice.name).into();
-            pill.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            pill.tip_status(tip)
         })
         .with_tween(("mic-width", look.id as usize), target, tween, move |pill, grown| {
-            let pill = pill.w(px(30. + (PILL - 30.) * grown));
+            let pill = pill.w(px(TOOL_SIZE + (PILL - TOOL_SIZE) * grown));
             if leaving { pill.opacity(grown) } else { pill }
         })
         .into_any_element()

@@ -378,6 +378,7 @@ impl Changes {
             command: "git init".into(),
             cwd: Some(folder.path.clone()),
             name: Some("git init".into()),
+            installs: None,
         };
         let changes = cx.entity().downgrade();
         let fixer = crate::setup::Fixer::new(None, move |key, fix, _, cx| {
@@ -524,6 +525,11 @@ impl Changes {
         self.read_files = files;
         self.read_lines = lines;
         self.show_filtered(cx);
+    }
+
+    /// Whether the last read failed, so there is no diff to show.
+    pub fn failed(&self) -> bool {
+        self.error.is_some()
     }
 
     /// Read the diff again, off the UI thread, with the turns and the picker's base branch and commits.

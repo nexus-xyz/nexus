@@ -98,6 +98,7 @@ impl Workbench {
         };
         let now = crate::now_ms();
         let info = Info {
+            user_handoff: false,
             id: uuid::Uuid::new_v4().to_string(),
             name: command.chars().take(48).collect(),
             interactive: false,
@@ -122,6 +123,9 @@ impl Workbench {
             stop_requested: false,
             agent_written: false,
             deleted: false,
+            watched: false,
+            nexus_closed: false,
+            waits: true,
             route: "externalObserved".into(),
             provider_call_id: Some(call.clone()),
             parent_agent_id: parent.clone(),
@@ -142,6 +146,7 @@ impl Workbench {
         self.append(
             thread,
             WbEvent::Notice {
+                kind: None,
                 text: format!(
                     "{}{code}): {reason} The provider requested command {call} outside the workbench; Nexus did not rerun it.",
                     super::BYPASS_NOTICE

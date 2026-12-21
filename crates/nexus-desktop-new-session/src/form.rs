@@ -66,12 +66,16 @@ pub fn listed_pick_in(catalog: &[nexus_workbench::agent_models::Model], model: O
 /// The model panel's list as it draws: its rows, the items that carry them, and what a row's name and check read.
 pub struct LaunchList {
     pub panel: nexus_desktop_models::code_picker::Panel<SessionAgent>,
+    pub profiles: Vec<crate::profile_picker::ProfileRow>,
+    pub selected_profile: Option<nexus_workbench::acp_profile::ProfileId>,
     pub items: nexus_desktop_models::code_picker::PanelList,
     /// The group each row lists under: the last group above it, or a pinned row's own agent.
     pub sources: Vec<nexus_desktop_models::code_picker::Source>,
     pub missing: Vec<crate::missing_agents::MissingRow>,
     pub missing_view: crate::missing_agents::MissingView,
-    pub blocked: Vec<nexus_desktop_services::model::ModelChoice>,
+    /// The rows that can't be picked, each with its reason, under the models.
+    pub blocked: Vec<crate::unavailable::Unavailable>,
+    /// The agent whose mark Gateway's models that can't be picked take; None: each model's maker.
     pub blocked_harness: Option<SessionAgent>,
     /// The organization the blocked models' locks name.
     pub org: String,
@@ -177,6 +181,12 @@ pub struct CodeForm {
     /// `None` is the model's default.
     pub effort: Option<Effort>,
     pub mode: PermissionMode,
+    /// Speed Fast for the next session, when its model has fast mode (`effort::has_fast`). Never remembered: fast
+    /// mode costs more, so each session asks for it again.
+    pub fast: bool,
+    /// The draft view whose session starts in fast mode: once it is made, the session takes fast mode
+    /// (`CodeEvent::Created`).
+    pub fast_start: Option<String>,
     /// Who pays, as picked or remembered for this agent; `None` follows Gateway's route ([`AgentAccess::default_via`]).
     pub via: Option<Via>,
     pub local_subscription: bool,
@@ -186,6 +196,7 @@ pub struct CodeForm {
     pub auto_any: bool,
     pub provider: Option<nexus_workbench::provider::InstanceId>,
     pub providers: Vec<LocalProviderChoice>,
+    pub profile_picker: crate::profile_picker::ProfilePicker,
     pub provider_load: Option<Task<()>>,
     pub provider_validation: Option<Task<()>>,
     pub first_provider: Option<FirstProvider>,
@@ -268,12 +279,15 @@ impl Default for CodeForm {
             model: None,
             effort: None,
             mode: nexus_workbench::harness::harness(SessionAgent::Claude).default_mode(),
+            fast: false,
+            fast_start: None,
             via: None,
             local_subscription: false,
             api_once: false,
             auto_any: false,
             provider: None,
             providers: Vec::new(),
+            profile_picker: Default::default(),
             provider_load: None,
             provider_validation: None,
             first_provider: None,
@@ -298,7 +312,32 @@ impl Default for CodeForm {
 }
 
 impl CodeForm {
+    pub fn selected_profile(&self) -> Option<&crate::profile_picker::ProfileRow> {
+        let overrides_profile = self.defaults.agent.is_some() || self.defaults.model.is_some();
+        (!overrides_profile || self.profile_picker.explicit)
+            .then(|| crate::profile_picker::remembered_row(&self.profile_picker.rows, &self.remembered))
+            .flatten()
+    }
+
+    pub fn remember_profile(&mut self, id: Option<nexus_workbench::acp_profile::ProfileId>) {
+        self.profile_picker.explicit = id.is_some();
+        self.profile_picker.validating = None;
+        if crate::profile_picker::remember(&mut self.remembered, id) {
+            self.save_picks();
+        }
+    }
+
+    pub fn pick_builtin_agent(&mut self, agent: SessionAgent) {
+        if agent != SessionAgent::Acp {
+            self.remember_profile(None);
+            self.take_agent(agent);
+        }
+    }
+
     pub fn begin_first_provider(&mut self, id: Option<nexus_providers::InstanceId>) {
+        if id.is_some() {
+            self.remember_profile(None);
+        }
         self.first_provider = id.map(FirstProvider::Loading);
     }
 
@@ -396,6 +435,7 @@ impl CodeForm {
     }
 
     pub fn pick_catalog_model(&mut self, model: Option<String>) {
+        self.remember_profile(None);
         if self.server_models().is_some() {
             self.provider = None;
         }
@@ -404,6 +444,7 @@ impl CodeForm {
     }
 
     pub fn pick_local_provider(&mut self, id: nexus_workbench::provider::InstanceId) {
+        self.remember_profile(None);
         self.provider = Some(id);
         if self.server_models().is_some() {
             self.model = None;
@@ -434,6 +475,9 @@ impl CodeForm {
         let remembered = nexus_desktop_services::paths::new_session_defaults(org);
         self.project = remembered["project"].as_str().map(String::from);
         self.plain = remembered["plain"] == true;
+        if self.org.as_deref() != Some(org) {
+            self.profile_picker = Default::default();
+        }
         self.org = Some(org.to_string());
         self.remembered = remembered;
         self.preserved_model_pick = None;
@@ -481,6 +525,7 @@ impl CodeForm {
     }
 
     pub fn apply_defaults(&mut self, defaults: ProjectDefaults) {
+        self.profile_picker.explicit = false;
         let first = CodeForm::default();
         let remembered = &self.remembered;
         let agent = defaults
@@ -513,6 +558,9 @@ impl CodeForm {
     /// Switch to `agent`, with the model, effort and payer last picked for it, or the project's model when its default
     /// is this agent (`modelFor`).
     pub fn take_agent(&mut self, agent: SessionAgent) {
+        if agent == SessionAgent::Acp {
+            return;
+        }
         if mode_preference_agent(self.agent) != mode_preference_agent(agent) {
             self.mode = self.saved_mode(agent);
         }
@@ -523,6 +571,30 @@ impl CodeForm {
         (self.model, self.effort) = self.saved_pair(agent);
         self.via = self.saved_via(agent);
         self.api_once = false;
+    }
+
+    /// A first run starts on Claude Code. When Claude Code is known to be missing and another coding agent is
+    /// installed, move to that agent so the form does not ask for an install the person may not need. Nothing
+    /// moves when the person, a project or a saved pick chose an agent. `installed` answers `None` until the
+    /// agents are read.
+    pub fn take_installed_default(&mut self, installed: impl Fn(SessionAgent) -> Option<bool>) -> bool {
+        let first = CodeForm::default().agent;
+        let chosen = self.defaults.agent.is_some()
+            || self.remembered["agent"]
+                .as_str()
+                .and_then(SessionAgent::parse)
+                .is_some();
+        if chosen || self.agent != first || self.provider.is_some() || installed(first) != Some(false) {
+            return false;
+        }
+        let ready = SessionAgent::ALL
+            .into_iter()
+            .filter(|agent| !matches!(agent, SessionAgent::Claude | SessionAgent::Nexus))
+            .filter(|agent| agent.supported_on_current_platform())
+            .find(|agent| installed(*agent) == Some(true));
+        let Some(agent) = ready else { return false };
+        self.take_agent(agent);
+        true
     }
 
     pub fn saved_mode(&self, agent: SessionAgent) -> PermissionMode {
@@ -572,7 +644,7 @@ impl CodeForm {
             // Antigravity has no Gateway route: its plan, or nothing.
             _ if plan_only(agent) => Via::Subscription,
             // Nexus's own agent is no coding agent: it runs on Gateway only.
-            _ if agent.coding().is_none() || !self.plans_allowed() => Via::Nexus,
+            _ if agent == SessionAgent::Nexus || !self.plans_allowed() => Via::Nexus,
             Some(access) => pick.unwrap_or_else(|| access.default_via(agent)),
             None => Via::Nexus,
         };
@@ -753,6 +825,7 @@ impl CodeForm {
     /// "Auto · any agent": Gateway picks the agent too, on Auto. Remembered. Auto runs on Gateway, so the pick drops a
     /// saved local provider.
     pub fn pick_auto_any(&mut self) {
+        self.remember_profile(None);
         self.provider = None;
         self.auto_any = true;
         self.model = Some(nexus_desktop_models::code_picker::AUTO.into());
@@ -764,6 +837,9 @@ impl CodeForm {
     /// The agent Gateway named for "Auto · any agent": the form runs it on Auto, paid as [`CodeForm::across_via`]. Not a
     /// pick of the person's, so nothing of that agent's saved choices, its payer included, replaces Auto.
     pub fn take_auto_agent(&mut self, agent: SessionAgent) {
+        if agent == SessionAgent::Acp {
+            return;
+        }
         if mode_preference_agent(self.agent) != mode_preference_agent(agent) {
             self.mode = self.saved_mode(agent);
         }
@@ -794,8 +870,24 @@ impl CodeForm {
         self.remember();
     }
 
+    /// Saves who pays for `agent` without picking the agent: its rows restore it. The form's own agent takes it now.
+    pub fn save_via(&mut self, agent: SessionAgent, via: Option<Via>) {
+        if agent == self.agent {
+            return self.set_via(via);
+        }
+        if !self.remembered["via"].is_object() {
+            self.remembered["via"] = json!({});
+        }
+        self.remembered["via"][agent.as_str()] = json!(via.map(Via::as_str));
+        self.save_picks();
+    }
+
     /// A plan runs its own agent, with that agent's saved model and effort.
     pub fn pick_plan(&mut self, agent: SessionAgent) {
+        if agent == SessionAgent::Acp {
+            return;
+        }
+        self.remember_profile(None);
         self.provider = None;
         if self.provider_selection_error().is_some() {
             self.first_provider = Some(FirstProvider::Selected);
@@ -818,7 +910,7 @@ impl CodeForm {
             };
         }
         // Nexus's own agent is no coding agent: it runs on Gateway only.
-        if self.agent.coding().is_none() {
+        if self.agent == SessionAgent::Nexus {
             return Via::Nexus;
         }
         // Antigravity has no Gateway route; with plans off, the launch says so.
@@ -871,22 +963,24 @@ impl RowPay {
     }
 }
 
-/// The project New session shows: `pick` while it is one of `projects`, else the first of them (None when there is
-/// none). A pick from another organization is never one of them.
-pub fn project_pick(pick: Option<&str>, projects: &[nexus_desktop_sessions::code::CodeProject]) -> Option<String> {
-    match pick {
-        Some(id)
-            if projects
-                .iter()
-                .any(|project| project.id == id && !project.empty_workspace) =>
-        {
-            Some(id.to_string())
-        }
-        _ => projects
+/// The project New session opens on: `pick` while it is one of `projects`, else the first on this computer, else the
+/// first on a server. A checkout on a cloud machine (`cloud`) is never one: that machine is another session's, and
+/// only the person puts a new session there. A pick from another organization is not in `projects`.
+pub fn project_pick(
+    pick: Option<&str>,
+    projects: &[nexus_desktop_sessions::code::CodeProject],
+    cloud: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let offered = || {
+        projects
             .iter()
-            .find(|project| !project.empty_workspace)
-            .map(|project| project.id.clone()),
-    }
+            .filter(|project| !project.empty_workspace && !project.machine.as_deref().is_some_and(&cloud))
+    };
+    offered()
+        .find(|project| Some(project.id.as_str()) == pick)
+        .or_else(|| offered().find(|project| project.machine.is_none()))
+        .or_else(|| offered().next())
+        .map(|project| project.id.clone())
 }
 
 /// The models a picker lists beside its "Default" row: the agent's own, without its default entry and without the
@@ -913,4 +1007,57 @@ pub fn listed_models(models: &[nexus_workbench::agent_models::Model]) -> Vec<nex
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod local_acp_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn custom_acp_cannot_replace_the_builtin_form_selection() {
+        let mut form = CodeForm::default();
+        form.take_agent(SessionAgent::Codex);
+        form.take_agent(SessionAgent::Acp);
+        form.take_auto_agent(SessionAgent::Acp);
+        form.pick_plan(SessionAgent::Acp);
+        assert_eq!(form.agent, SessionAgent::Codex);
+        assert_eq!(form.model, None);
+        assert_eq!(form.via, None);
+    }
+
+    fn only(ready: &'static [SessionAgent]) -> impl Fn(SessionAgent) -> Option<bool> {
+        move |agent| Some(ready.contains(&agent))
+    }
+
+    #[test]
+    fn a_first_run_without_claude_starts_on_the_agent_that_is_installed() {
+        let mut form = CodeForm::default();
+        assert!(form.take_installed_default(only(&[SessionAgent::Codex])));
+        assert_eq!(form.agent, SessionAgent::Codex);
+    }
+
+    #[test]
+    fn the_default_stays_while_claude_is_installed_or_unknown_or_chosen() {
+        let mut form = CodeForm::default();
+        assert!(!form.take_installed_default(only(&[SessionAgent::Claude, SessionAgent::Codex])));
+        assert!(!form.take_installed_default(|_| None));
+        assert!(!form.take_installed_default(only(&[])));
+        form.remembered = json!({ "agent": "claude" });
+        assert!(!form.take_installed_default(only(&[SessionAgent::Codex])));
+        assert_eq!(form.agent, SessionAgent::Claude);
+    }
+
+    /// Settings › Cloud's "Use Team API instead" saves Codex's payer whichever agent the form has.
+    #[test]
+    fn a_saved_payer_reaches_the_agent_it_names() {
+        let mut form = CodeForm::default();
+        form.take_agent(SessionAgent::Claude);
+        form.save_via(SessionAgent::Codex, Some(Via::Nexus));
+        assert_eq!(form.via_for(SessionAgent::Codex), Some(Via::Nexus));
+        assert_eq!(form.via_for(SessionAgent::Claude), None);
+        form.take_agent(SessionAgent::Codex);
+        form.save_via(SessionAgent::Codex, Some(Via::Subscription));
+        assert_eq!(form.via, Some(Via::Subscription));
+    }
 }

@@ -6,7 +6,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +16,7 @@ use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::{menu_box, menu_divider, menu_item_hover};
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 use crate::rows::{ROW, ROW_TEXT, menu_row, menu_row_still, small_button};
 
@@ -198,7 +198,7 @@ fn delete_row(offline: bool, can_delete: bool, delete: OnClick, palette: Palette
                 .debug_selector(|| "project-delete-gateway-off".into())
                 .opacity(0.4)
                 .cursor_default()
-                .tooltip(move |window, cx| Tooltip::new(tr(why)).build(window, cx))
+                .tip_disabled(tr(why))
                 .on_click(|_, _, cx| cx.stop_propagation())
         }
         None => {
@@ -229,11 +229,13 @@ pub struct MenuActions {
     pub close: OnMouseDown,
 }
 
-/// A Gateway project's menu: Pin, Hide on this computer and Rename, then its cloud parts (`cloud`). Rename and the
-/// parts go to the Gateway, so they are off while `offline`, with the reason.
+/// A Gateway project's menu: Pin, Hide on this computer and Rename, then its folders' trust row (`trust`, the app's
+/// `project_trust_menu.rs`) over a line, then its cloud parts (`cloud`). Rename and the parts go to the Gateway, so
+/// they are off while `offline`, with the reason. Trust is this computer's, so it works offline too.
 pub fn project_actions(
     lead: &CodeProject,
     offline: bool,
+    trust: Option<AnyElement>,
     cloud: Option<AnyElement>,
     actions: MenuActions,
     palette: Palette,
@@ -297,6 +299,8 @@ pub fn project_actions(
                         .child(pin)
                         .child(hide)
                         .child(rename)
+                        .when(trust.is_some(), |menu| menu.child(menu_divider(palette)))
+                        .children(trust)
                         .children(cloud)
                         .child(menu_divider(palette))
                         .child(delete),
@@ -325,7 +329,7 @@ pub fn hidden_row(id: &str, name: String, on_show: OnClick, palette: Palette) ->
                 Lucide::Eye,
                 palette,
             )
-            .tooltip(|window, cx| Tooltip::new(tr("Show in the sidebar")).build(window, cx))
+            .tip_icon(tr("Show in the sidebar"))
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
                 on_show(event, window, cx);

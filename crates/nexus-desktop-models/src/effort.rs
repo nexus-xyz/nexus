@@ -63,7 +63,8 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
 }
 
 pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) -> Vec<(Effort, &'static str)> {
-    if selected.is_some_and(is_auto) || !harness(agent).session_features().effort_selection {
+    let features = harness(agent).session_features();
+    if selected.is_some_and(is_auto) || !features.effort_selection {
         return Vec::new();
     }
     let model = entry(models, selected);
@@ -71,7 +72,7 @@ pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) ->
         .iter()
         .copied()
         .filter(|(effort, _)| match model {
-            Some(_) if *effort == Effort::Persistent && agent != SessionAgent::Codex => false,
+            Some(_) if *effort == Effort::Persistent && !features.persistent_effort => false,
             Some(model) => model.efforts.contains(effort),
             None => harness(agent).usual_efforts().contains(effort),
         })

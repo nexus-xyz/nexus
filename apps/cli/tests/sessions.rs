@@ -536,7 +536,8 @@ fn an_agent_sends_as_its_session_and_the_person_as_themself() {
             "{}",
             refused.err
         );
-        assert!(refused.err.contains("env -u NEXUS_SESSION_ID"), "{}", refused.err);
+        assert!(refused.err.contains("your own terminal"), "{}", refused.err);
+        assert!(!refused.err.contains("env -u"), "{}", refused.err);
     }
     assert_eq!(
         seen.lock().expect("seen").calls.len(),
@@ -551,6 +552,53 @@ fn an_agent_sends_as_its_session_and_the_person_as_themself() {
                "as_session": {"session_id": "t_lead", "token": "send-token"}})
     );
     assert_eq!(sends[1]["args"], json!({"session_id": "t_1", "text": "hi"}));
+}
+
+/// In a Nexus session the CLI never reuses the person's saved grant: it asks for access as a client of its own. A start
+/// and a stop act as the person, so they stop before the app is reached.
+#[test]
+fn a_session_never_reuses_the_persons_grant_and_cannot_start_or_stop() {
+    let dir = temp("in-session");
+    let (socket, seen) = fake_app(&dir, false, None);
+    let person = run(&dir, &socket, &["sessions", "send", "t_1", "hi"], "");
+    assert_eq!(person.out, "Sent to t_1.");
+    let agent = [
+        ("NEXUS_SESSION_ID", "t_lead"),
+        ("NEXUS_SESSION_SEND_TOKEN", "send-token"),
+    ];
+    let sent = run_with(
+        &dir,
+        &socket,
+        &["sessions", "send", "t_1", "Check the build"],
+        "",
+        &agent,
+    );
+    assert_eq!(sent.code, 0, "{}", sent.err);
+    let asked: Vec<Value> = seen
+        .lock()
+        .expect("seen")
+        .asked
+        .iter()
+        .map(|asked| asked["client"].clone())
+        .collect();
+    assert_eq!(asked, [json!("nexus CLI"), json!("nexus CLI in a session")]);
+
+    let before = seen.lock().expect("seen").calls.len();
+    for env in [&agent[..], &agent[..1], &agent[1..]] {
+        for argv in [&["sessions", "start", "Build it"][..], &["sessions", "stop", "t_1"][..]] {
+            let refused = run_with(&dir, &socket, argv, "", env);
+            assert_eq!(refused.code, 1, "{argv:?} {env:?}");
+            assert!(refused.err.contains("Nothing was done"), "{}", refused.err);
+            assert!(refused.err.contains("your own terminal"), "{}", refused.err);
+        }
+    }
+    let seen = seen.lock().expect("seen");
+    assert_eq!(
+        seen.calls.len(),
+        before,
+        "a refused start or stop never reaches the app"
+    );
+    assert_eq!(seen.asked.len(), 2, "and asks for no access");
 }
 
 /// Sets the sessions the app lists, each `(id, name, title)`.
@@ -713,6 +761,54 @@ fn list_shows_a_name_column_only_when_a_session_has_a_name() {
         listed.out,
         "t_1  idle        orchestrator  Plan\nt_2  idle                      Ship it"
     );
+}
+
+/// The list shows each session's branch and pull requests (a `*` on those it created) when any has one. `--pr` asks
+/// the app for the sessions that hold a pull request, and a pull request names its owner, the app's first, for `send`.
+/// In a session the list asks for each session's reach, as that session.
+#[test]
+fn list_shows_branches_and_pull_requests_and_a_pull_request_names_its_owner() {
+    let dir = temp("pulls");
+    let (socket, seen) = fake_app(&dir, false, None);
+    const PR: &str = "https://github.com/acme/app/pull/7";
+    seen.lock().expect("seen").sessions = vec![
+        json!({"id": "t_1", "title": "Ship it", "status": "idle", "worktree": {"branch": "nexus/ship"},
+               "pullRequests": [PR, "https://github.com/acme/app/pull/8"], "createdPullRequests": [PR]}),
+        json!({"id": "t_2", "title": "Review", "status": "idle", "pullRequests": [PR]}),
+    ];
+    let listed = run(&dir, &socket, &["sessions", "list", "--pr", "acme/app#7"], "");
+    assert_eq!(listed.code, 0, "{}", listed.err);
+    assert_eq!(
+        listed.out,
+        "t_1  idle        nexus/ship  #7* #8  Ship it\nt_2  idle                    #7      Review"
+    );
+    let sent = run(&dir, &socket, &["sessions", "send", PR, "Rebase it"], "");
+    assert_eq!(sent.out, "Sent to t_1.", "{}", sent.err);
+    let agent = [
+        ("NEXUS_SESSION_ID", "t_lead"),
+        ("NEXUS_SESSION_SEND_TOKEN", "send-token"),
+    ];
+    assert_eq!(run_with(&dir, &socket, &["sessions", "list"], "", &agent).code, 0);
+    let lists: Vec<Value> = seen
+        .lock()
+        .expect("seen")
+        .calls
+        .iter()
+        .filter(|call| call["name"] == "list_sessions")
+        .map(|call| call["args"].clone())
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            json!({"pull_request": "acme/app#7"}),
+            json!({"pull_request": PR, "limit": 1}),
+            json!({"as_session": {"session_id": "t_lead", "token": "send-token"}}),
+        ]
+    );
+    seen.lock().expect("seen").sessions.clear();
+    let none = run(&dir, &socket, &["sessions", "stop", "acme/app#9"], "");
+    assert_eq!(none.code, 1);
+    assert!(none.err.contains("No session holds acme/app#9."), "{}", none.err);
 }
 
 #[test]

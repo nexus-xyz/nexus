@@ -1,6 +1,5 @@
 //! The Grok 1.0.92 ACP handshake, exercised through the same Workbench used by Desktop.
-#![cfg(feature = "grok")]
-mod support;
+use crate::support;
 
 #[path = "grok_session/app_tools.rs"]
 mod app_tools;
@@ -152,7 +151,7 @@ async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_cei
     assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed));
     assert!(events.iter().any(|row| matches!(
         &row.event,
-        WbEvent::Notice { text }
+        WbEvent::Notice { text, .. }
             if text == "A session above this one lowered its permissions, so Grok stopped. \
                         It runs in Ask first when it resumes."
     )));
@@ -336,7 +335,7 @@ async fn grok_takes_a_picked_model_and_can_return_to_default_with_or_without_opt
         assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
         assert!(!events.iter().any(|row| matches!(
             &row.event,
-            WbEvent::Notice { text } if text.contains("did not take this session's model")
+            WbEvent::Notice { text, .. } if text.contains("did not take this session's model")
         )));
         let models = s.host.memory.join("models");
         assert_eq!(
@@ -374,7 +373,7 @@ async fn grok_shows_a_notice_when_it_rejects_the_picked_model() {
     let events = wait_for(&s.workbench, &thread.id, |events| !turn_ends(events).is_empty()).await;
     assert!(events.iter().any(|row| matches!(
         &row.event,
-        WbEvent::Notice { text }
+        WbEvent::Notice { text, .. }
             if text == "Grok did not take this session's model: Model refused by stand-in"
     )));
     assert_eq!(prompts(&s), ["hello"]);
@@ -420,7 +419,7 @@ fn billing_fixture(s: &Setup) -> nexus_workbench::harness::PlanProbe {
     }
 }
 
-fn billing_log(probe: &nexus_workbench::harness::PlanProbe, saved_login: bool, recent: bool) {
+fn billing_log(probe: &nexus_workbench::harness::PlanProbe, saved_login: bool, recent: bool, tier: &str) {
     let path = std::path::Path::new(&probe.env["GROK_HOME"]);
     if saved_login {
         std::fs::write(
@@ -431,7 +430,7 @@ fn billing_log(probe: &nexus_workbench::harness::PlanProbe, saved_login: bool, r
     }
     let mut file = std::fs::File::create(path.join("logs/unified.jsonl")).expect("create the fixture billing log");
     use std::io::Write;
-    writeln!(file, r#"{{"msg":"billing: fetched credits config","ts":"2026-12-01T15:43:21.818Z","ctx":{{"config":{{"creditUsagePercent":3.0,"currentPeriod":{{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2099-12-03T20:05:30.101+00:00"}}}},"subscriptionTier":"Free"}}}}"#).expect("write the fixture billing record");
+    writeln!(file, r#"{{"msg":"billing: fetched credits config","ts":"2026-12-01T15:43:21.818Z","ctx":{{"config":{{"creditUsagePercent":3.0,"currentPeriod":{{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2099-12-03T20:05:30.101+00:00"}}}},"subscriptionTier":"{tier}"}}}}"#).expect("write the fixture billing record");
     if !recent {
         file.set_times(
             std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)),
@@ -468,6 +467,75 @@ async fn advance_billing_time(seconds: u64) {
     tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
     tokio::time::resume();
+}
+
+#[tokio::test]
+async fn prepared_grok_usage_reads_the_cached_log_when_live_probes_are_off() {
+    use futures::StreamExt;
+    use nexus_workbench::plans::PlanSource;
+
+    let s = setup("grok-cached-usage", Default::default());
+    let probe = billing_fixture(&s);
+    billing_log(&probe, true, false, "Free");
+    let reads = nexus_workbench::usage::prepare(
+        [SessionAgent::Grok],
+        |_| Some(probe.program.clone()),
+        |_, _| {},
+        |_| probe.env.clone(),
+        None,
+        false,
+    );
+
+    let (_, mut results) = reads.into_parts();
+    let (index, plan) = results.next().await.expect("cached Grok result");
+    assert_eq!((index, plan.agent), (0, SessionAgent::Grok));
+    let fetched_at = plan.fetched_at.expect("timestamp from the billing log");
+    assert_eq!(plan.source, PlanSource::Cached { checked_at: fetched_at });
+    assert_eq!(plan.limits[0].used_percent, 3.);
+    let profile = std::path::Path::new(&probe.env["GROK_HOME"]);
+    assert_eq!(
+        nexus_workbench::plan_tier::known(SessionAgent::Grok, Some(profile)),
+        Some("free")
+    );
+    assert!(!s.host.memory.join("args").exists(), "the fake agent did not run");
+}
+
+#[tokio::test]
+async fn usage_report_preserves_the_remembered_grok_tier() {
+    use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
+    use nexus_workbench::plan_tier;
+
+    let s = setup("grok-read-only-usage", Default::default());
+    let probe = billing_fixture(&s);
+    let profile = std::path::Path::new(&probe.env["GROK_HOME"]);
+    let report = || {
+        harness(SessionAgent::Grok)
+            .read_plan(
+                PlanProbe {
+                    program: probe.program.clone(),
+                    env: probe.env.clone(),
+                    account: None,
+                    dir: None,
+                    cwd: probe.cwd.clone(),
+                },
+                PlanDepth::Report,
+            )
+            .expect("Grok report reader")
+    };
+    plan_tier::remember(SessionAgent::Grok, Some(profile), Some("SuperGrok"));
+
+    billing_log(&probe, true, true, "Free");
+    let log = report().await;
+    assert!(!log.source.is_live());
+    assert_eq!(log.limits[0].used_percent, 3.);
+    assert_eq!(plan_tier::known(SessionAgent::Grok, Some(profile)), Some("supergrok"));
+
+    billing_log(&probe, true, false, "Free");
+    let live = report().await;
+    assert!(live.source.is_live());
+    assert_eq!(live.limits[0].used_percent, 9.);
+    assert_eq!(plan_tier::known(SessionAgent::Grok, Some(profile)), Some("supergrok"));
+    plan_tier::forget(SessionAgent::Grok, Some(profile));
 }
 
 #[tokio::test]
@@ -594,7 +662,7 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
         .await
         .expect("create the second Grok thread");
     answered(&s.workbench, &second.id, "second Grok").await;
-    billing_log(&probe, true, false);
+    billing_log(&probe, true, false, "Free");
     trigger_with(&s, "billing-mode", "missing");
     let before = billing_requests(&s);
     advance_billing_time(10).await;
@@ -644,13 +712,27 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     let other = setup("grok-background-billing", Default::default());
     let mut probe = billing_fixture(&other);
     let program = other.host.memory.join(if cfg!(windows) { "grok.exe" } else { "grok" });
-    std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new executable path");
+    // The cache keys on the executable path. On Unix, link it so a concurrent fork cannot
+    // inherit a writable descriptor and keep the executable busy when the probe starts.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&probe.program, &program).expect("link the fake Grok at a new path");
+    #[cfg(not(unix))]
+    std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new path");
     probe.program = program;
     let live = read_billing(&probe).await;
-    assert_eq!(live.limits[0].used_percent, 9.);
+    assert_eq!(
+        live.limits.first().map(|limit| limit.used_percent),
+        Some(9.),
+        "expected live usage from the alternate executable: {live:?}"
+    );
     assert!(live.source.is_live());
     assert!(!other.host.memory.join("prompts").exists());
-    billing_log(&probe, true, false);
+    let profile = std::path::Path::new(&probe.env["GROK_HOME"]);
+    assert_eq!(
+        nexus_workbench::plan_tier::known(SessionAgent::Grok, Some(profile)),
+        Some("free")
+    );
+    billing_log(&probe, true, false, "SuperGrok");
     trigger_with(&other, "billing-mode", "hang");
     assert_eq!(read_billing(&probe).await, live);
     assert_eq!(billing_requests(&other), 1);
@@ -667,6 +749,10 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
         .await
         .expect("the Grok probe has a ten-second deadline");
     assert_eq!(fallback, live, "a timeout keeps live usage over an older log");
+    assert_eq!(
+        nexus_workbench::plan_tier::known(SessionAgent::Grok, Some(profile)),
+        Some("free")
+    );
 
     trigger_with(&other, "billing-mode", "auth");
     advance_billing_time(300).await;
@@ -682,7 +768,7 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     std::fs::remove_file(other.host.memory.join("billing-auth-required"))
         .expect("clear the fixture initialize auth requirement");
 
-    billing_log(&probe, true, true);
+    billing_log(&probe, true, true, "Free");
     advance_billing_time(300).await;
     assert_eq!(read_billing(&probe).await.limits[0].used_percent, 3.);
     assert_eq!(
@@ -690,7 +776,7 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
         count,
         "a recently written log suppresses a spawn"
     );
-    billing_log(&probe, true, false);
+    billing_log(&probe, true, false, "Free");
     trigger_with(&other, "billing-mode", "missing");
     advance_billing_time(300).await;
     assert_eq!(read_billing(&probe).await.limits[0].used_percent, 3.);

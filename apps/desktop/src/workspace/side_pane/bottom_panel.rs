@@ -271,6 +271,9 @@ impl Workspace {
             return Err("The session is still opening. Try the terminal again in a moment.".into());
         }
         let remote = self.side.server.is_some();
+        if remote && self.open_session_asleep() {
+            return Err(crate::i18n::tr(super::super::cloud_asleep::NO_SHELL).to_string());
+        }
         let key = match scope {
             _ if remote => self.side.terminal_key(),
             Scope::Home | Scope::Chat(_) => self.side.terminal_key(),
@@ -306,17 +309,14 @@ impl Workspace {
             return None;
         }
         let shown = self.bottom_terminal().is_some();
+        let name = if shown { "Hide terminal" } else { "Show terminal" };
         Some(
             bar_button("toggle-bottom-panel", Lucide::SquareTerminal, palette)
                 .debug_selector(|| "toggle-bottom-panel".into())
                 .mr(px(4.))
                 .when(shown, |button| button.bg(palette.selected))
-                .tooltip(move |window, cx| {
-                    crate::key_bindings::tooltip(
-                        if shown { "Hide terminal" } else { "Show terminal" },
-                        "toggle-terminal",
-                    )
-                    .build(window, cx)
+                .tip_icon_with(name, move |window, cx| {
+                    crate::key_bindings::tooltip(name, "toggle-terminal").build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_bottom_panel(window, cx)))
                 .into_any_element(),
@@ -330,6 +330,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let set = self.bottom_terminal()?.clone();
+        // Its shells went when the machine slept.
+        let asleep = super::super::cloud_asleep::tab(self, Tool::Terminal, palette, cx);
+        let set = asleep.unwrap_or_else(|| set.into_any_element());
         let layout = self.bottom_layout();
         let maximized = layout.maximized();
         let grip = resize_handle("bottom-panel-resize", Axis::Vertical)
@@ -366,7 +369,7 @@ impl Workspace {
             .child(
                 bar_button("new-bottom-terminal", Lucide::Plus, palette)
                     .debug_selector(|| "new-bottom-terminal".into())
-                    .tooltip(|window, cx| Tooltip::new("New terminal").build(window, cx))
+                    .tip_icon("New terminal")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_bottom_panel(true, window, cx);
                     })),
@@ -374,17 +377,14 @@ impl Workspace {
             .child(
                 bar_button("maximize-bottom-panel", size_icon, palette)
                     .debug_selector(|| "maximize-bottom-panel".into())
-                    .tooltip(move |window, cx| {
-                        crate::shortcut_label::tooltip(size_tip, crate::shortcut_label::MAXIMIZE_TERMINAL)
-                            .build(window, cx)
-                    })
+                    .tip_icon_keys(size_tip, crate::shortcut_label::MAXIMIZE_TERMINAL)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.on_maximize_terminal(&MaximizeTerminal, window, cx)),
                     ),
             )
             .child(
                 bar_button("hide-bottom-panel", Lucide::X, palette)
-                    .tooltip(|window, cx| Tooltip::new("Hide terminal").build(window, cx))
+                    .aria_label("Hide terminal")
                     .on_click(cx.listener(|this, _, window, cx| this.hide_bottom_panel(window, cx))),
             );
         Some(

@@ -1,10 +1,10 @@
 //! A session's watch notice budget and what changes it.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::Sender;
 use nexus_workbench::{Config, Limits, Subsessions, WatchNoticeLimit};
+use serde_json::json;
 use support::watch::*;
 use support::*;
 
@@ -19,12 +19,48 @@ fn rows(wb: &nexus_workbench::Workbench, thread_id: &str) -> usize {
     budget_rows(&wb.events(thread_id, 0).expect("events"))
 }
 
-/// By default, a session receives at most 10 watch notices. `queue` (PR watcher) and linked `send_from` do not reset the budget;
-/// a person-typed message (`send_message`, `send_message_as`, `send_from(..., None)`) resets it. The first drop in each
-/// budget period writes one row, later drops write none, and a private command's drop writes the same row.
+fn ten() -> WatchNoticeLimit {
+    WatchNoticeLimit::try_from(Some(10)).expect("valid limit")
+}
+
+/// With no limit set, every watched command's exit wakes the session: past the 10 the old default allowed, no watch is
+/// refused and no limit row is written. An agent that ends its turn to wait for a command always hears back.
+#[tokio::test]
+async fn with_no_limit_set_every_watched_exit_wakes_the_session() {
+    let s = setup_terminal("watch-default-unlimited");
+    let thread = idle_session(&s).await;
+    let wb = &s.workbench;
+
+    for n in 1..=12 {
+        let id = format!("u-{n}");
+        let started = wb
+            .terminal(
+                &thread.id,
+                "run",
+                serde_json::json!({"command": format!("printf '{id}'"), "request_id": id, "watch": true}),
+                false,
+            )
+            .await
+            .expect("terminal_run");
+        assert!(started.get("watch").is_none(), "the watch is not refused: {started}");
+        wait_for(wb, &thread.id, |e| {
+            watch_notices(e).len() == n && turn_ends(e).len() == n + 1
+        })
+        .await;
+    }
+    assert_eq!(rows(wb, &thread.id), 0, "no limit row");
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// With a limit of 10, a session receives at most 10 watch notices. `queue` (PR watcher) and linked `send_from` do not
+/// reset the budget; a person-typed message (`send_message`, `send_message_as`, `send_from(..., None)`) resets it. The
+/// first drop in each budget period writes one row, later drops write none, and a private command's drop writes the
+/// same row.
 #[tokio::test]
 async fn budget_caps_at_ten_queue_does_not_reset_and_person_message_resets() {
-    let s = setup_terminal("watch-budget");
+    let s = setup_terminal_with("watch-budget", ten());
     let thread = idle_session(&s).await;
     let other = idle_session(&s).await;
     let wb = &s.workbench;
@@ -141,18 +177,31 @@ async fn budget_caps_at_ten_queue_does_not_reset_and_person_message_resets() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A notice the agent could not take gives its slot back: ten more notices still arrive with no reset between.
+/// With a limit of 10, a notice the agent could not take gives its slot back: ten more notices still arrive with no reset between.
 #[tokio::test]
 async fn a_refused_notice_gives_its_budget_slot_back() {
-    let s = setup_terminal("watch-refund");
+    let s = setup_terminal_with("watch-refund", ten());
     let thread = idle_session(&s).await;
     let wb = &s.workbench;
 
+    // A stopped agent is woken by its notice, but an archived session's is not: the notice reaches no one.
     wb.restart(&thread.id).expect("restart");
     until_stopped(wb, &thread.id).await;
+    let archive = |archived| {
+        wb.update(
+            &thread.id,
+            nexus_workbench::ThreadPatch {
+                archived: Some(archived),
+                ..Default::default()
+            },
+        )
+        .expect("archive")
+    };
+    archive(true);
     let refused = run_watched(wb, &thread.id, "rf-0", "printf 'nobody-listens'").await;
     let events = wait_for(wb, &thread.id, |e| !undelivered(e).is_empty()).await;
     assert!(undelivered(&events)[0].contains(&refused));
+    archive(false);
 
     // `queue` starts the agent again and leaves the budget as it is.
     wb.queue(&thread.id, "wake up").await.expect("queue");
@@ -230,6 +279,39 @@ async fn terminal_run_over_the_limit_refuses_the_watch_and_runs() {
     let events = wb.events(&thread.id, 0).expect("events");
     assert_eq!(watch_notices(&events).len(), 1, "no notice for the refused watch");
     assert_eq!(budget_rows(&events), 1);
+
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn retrying_a_refused_handoff_keeps_it_unwatched_after_a_budget_reset() {
+    let limit = WatchNoticeLimit::try_from(Some(1)).expect("valid limit");
+    let s = setup_terminal_with("watch-handoff-refused", limit);
+    let thread = idle_session(&s).await;
+    let wb = &s.workbench;
+    marker(wb, &thread.id, "spend-budget").await;
+    wait_for(wb, &thread.id, |events| turn_ends(events).len() == 2).await;
+
+    let args = json!({"command": "exit 0", "request_id": "handoff", "reason": "Run the check"});
+    let refused = wb
+        .terminal(&thread.id, "request_user", args.clone(), false)
+        .await
+        .expect("stage the handoff");
+    assert_eq!(refused["status"], "awaitingUser", "{refused}");
+    assert_eq!(refused["watch"], "refused", "{refused}");
+    assert!(refused["watchNote"].as_str().is_some(), "{refused}");
+
+    wb.send_message(&thread.id, "continue", vec![])
+        .await
+        .expect("reset the budget");
+    wait_for(wb, &thread.id, |events| turn_ends(events).len() == 3).await;
+    let retry = wb
+        .terminal(&thread.id, "request_user", args, false)
+        .await
+        .expect("retry the handoff");
+    assert_eq!(retry["id"], refused["id"]);
+    assert_eq!(retry["watch"], "refused", "{retry}");
 
     wb.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

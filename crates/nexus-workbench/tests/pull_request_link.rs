@@ -3,9 +3,7 @@
 //! than one branch: each is saved once, the latest last. The watch's guess from the branch saves none for a session in
 //! its project's folder; the one its agent's `gh pr create` printed is saved there too.
 
-#![cfg(unix)]
-
-mod support;
+use crate::support;
 
 use nexus_workbench::NewWorktree;
 use support::*;
@@ -130,6 +128,53 @@ async fn a_pull_request_the_agent_opened_is_saved_in_a_worktree_and_in_the_folde
         pulls(&thread(&s.workbench, &own.id)),
         (vec![FIRST.to_string()], Some(FIRST.to_string()))
     );
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Only the agent's `gh pr create` marks a pull request as one the session created: the watch's find on the branch,
+/// an attach and a pull request the agent merged or reviewed do not. A create the watch saw first still marks it.
+#[tokio::test]
+async fn only_a_create_marks_a_pull_request_as_the_sessions_own() {
+    const THIRD: &str = "https://github.com/example/repo/pull/44";
+    let s = setup("pull-request-created-mark", bounded());
+    let own = root(
+        &s,
+        nexus_workbench::NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "In a worktree")
+        },
+    )
+    .await;
+    let wb = &s.workbench;
+    wb.link_pull_request(&own.id, FIRST).unwrap_or_else(|e| panic!("{e}"));
+    wb.attach_pull_requests(&own.id, &[SECOND.to_string()])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let worked = nexus_workbench::created_pulls::WorkedPull::Url(THIRD.to_string());
+    wb.link_worked_pull_request(&own.id, &worked)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let held = thread(wb, &own.id);
+    assert_eq!(held.pulls(), [FIRST, SECOND, THIRD]);
+    assert!(held.created_pulls().is_empty(), "{:?}", held.created_pulls());
+
+    let marked = wb
+        .link_created_pull_request(&own.id, FIRST)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("the create marks the one the watch found first"));
+    assert_eq!(marked.created_pulls(), [FIRST]);
+    assert_eq!(marked.pulls(), [FIRST, SECOND, THIRD], "its place in the list stays");
+    assert_eq!(thread(wb, &own.id).created_pulls(), [FIRST], "saved in the store");
+    assert!(
+        wb.link_created_pull_request(&own.id, FIRST)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .is_none(),
+        "marked once"
+    );
+    // Taking it off takes the mark too.
+    wb.detach_pull_requests(&own.id, &[FIRST.to_string()])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(thread(wb, &own.id).created_pulls().is_empty());
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -303,6 +348,43 @@ async fn a_merge_does_not_settle_a_session_whose_subsession_works() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The agent's plan still has a step to do: a merge does not settle the session (snooze.rs `plan_open`). Once the
+/// agent marks every step done, the same merge settles it.
+#[tokio::test]
+async fn a_merge_does_not_settle_a_session_whose_plan_has_a_step_left() {
+    let s = setup("pull-request-open-plan", bounded());
+    let lead = root(&s, new_root(&s.project, "Ship the series")).await;
+    // A second connection to the same store, as another process writes the log.
+    let store =
+        nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let write = |second: &str| {
+        let todos = serde_json::json!({"todos": [
+            {"content": "Open the first pull request", "status": "completed", "activeForm": "Opening it"},
+            {"content": "Open the second pull request", "status": second, "activeForm": "Opening it"},
+        ]});
+        let event = nexus_workbench::event::WbEvent::Tool {
+            id: format!("todo-{second}"),
+            name: "TodoWrite".into(),
+            input: todos,
+            parent: None,
+        };
+        store
+            .append(&lead.id, nexus_workbench::now_ms(), &event)
+            .unwrap_or_else(|e| panic!("{e}"));
+    };
+    let settle = || s.workbench.settle_merged(&lead.id, 7).unwrap_or_else(|e| panic!("{e}"));
+
+    write("pending");
+    assert!(settle().is_none(), "a step is left to do");
+    assert_eq!(thread(&s.workbench, &lead.id).aside.settled_at, None);
+
+    write("completed");
+    assert!(settle().is_some(), "every step is done");
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[test]
 fn removing_a_pull_request_leaves_the_last_one_as_the_latest() {
     let mut worktree = nexus_workbench::event::Worktree {
@@ -312,6 +394,7 @@ fn removing_a_pull_request_leaves_the_last_one_as_the_latest() {
         removed: false,
         pull_request: Some(FIRST.into()),
         pull_requests: Vec::new(),
+        created_pull_requests: Vec::new(),
         review: None,
         changes: None,
     };
@@ -336,6 +419,7 @@ fn an_older_sessions_one_link_joins_the_list_first() {
         removed: false,
         pull_request: Some(FIRST.into()),
         pull_requests: Vec::new(),
+        created_pull_requests: Vec::new(),
         review: None,
         changes: None,
     };

@@ -17,6 +17,7 @@ pub mod host;
 mod keys;
 mod menus;
 mod message_composer;
+mod model_menu;
 pub mod operations;
 mod partials;
 mod permission;
@@ -54,7 +55,6 @@ use nexus_desktop_pages as pages;
 use nexus_desktop_services as services;
 #[allow(unused_imports)]
 use nexus_desktop_services::{attachments, model, paths, stream};
-use nexus_desktop_side as side;
 use nexus_desktop_ui as ui;
 
 pub enum SideEvent {
@@ -100,8 +100,11 @@ pub struct SideChat {
     history: history::History,
     dock_height: crate::ui::floating_dock::DockHeight,
     models: Vec<Model>,
-    model_input: Entity<InputState>,
+    /// Gateway's models the Nexus agent can't run now: the model menu lists them dim, with the reason.
+    unusable: Vec<crate::model::ModelChoice>,
     models_loading: bool,
+    /// The model menu's cursor: the row it shows as chosen (`model_menu.rs`). Hovering never moves it.
+    model_cursor: usize,
     catalog_problem: Option<String>,
     rewrite: Option<composer::Rewrite>,
     /// The queued message a rewrite just saved: its new words fade in (`motion::fade_in`).
@@ -117,6 +120,8 @@ pub struct SideChat {
     files: Option<nexus_desktop_side::file_chips::FileChips>,
     streamed: Option<(String, Entity<TextViewState>)>,
     input: Entity<TextareaState>,
+    /// The one-line composer has stacked (`composer_parts::ComposerBody`).
+    stacked: std::rc::Rc<std::cell::Cell<bool>>,
     /// The composer's "/" and "@"/"#" menus (`menus.rs`).
     menus: nexus_desktop_composer::slash_menu::SlashState,
     /// The window that shows it (`host.rs`): its mic, the "@" menu's sessions and folder, mention pills, voice's
@@ -129,7 +134,7 @@ pub struct SideChat {
     uploading: Option<crate::attachments::Draft>,
     /// Sent messages the history shows before a read brings them (`echo.rs`).
     echo: Vec<echo::Echo>,
-    /// Wakes the read loop at once, as a send lands.
+    /// Wakes the read loop at once: a send landed, or the store moved (`store_changed`).
     wake: Option<futures::channel::mpsc::UnboundedSender<()>>,
     /// Up and Down's walk through what was sent (`keys.rs`).
     recall: Option<crate::models::prompt_history::Walk>,
@@ -157,6 +162,8 @@ pub struct SideChat {
     note: Option<String>,
     brought_back: bool,
     scroll: history::HistoryList,
+    /// The row of the message being edited: the rows after it are what Send replaces, and dim (`edit.rs`).
+    edited_row: Option<usize>,
     poll: Option<Task<()>>,
     partial_poll: Option<Task<()>>,
     partial_epoch: u64,
@@ -207,7 +214,6 @@ impl SideChat {
                 _ => {}
             }
         });
-        let model_input = cx.new(|cx| InputState::new(window, cx).placeholder("Model identifier"));
         let (replies, mut subscriptions) = replies::Replies::new(window, cx);
         subscriptions.push(subscription);
         let mut chat = Self {
@@ -225,8 +231,9 @@ impl SideChat {
             history: Default::default(),
             dock_height: Default::default(),
             models: vec![],
-            model_input,
+            unusable: vec![],
             models_loading: false,
+            model_cursor: 0,
             catalog_problem: None,
             rewrite: None,
             fresh: None,
@@ -244,6 +251,7 @@ impl SideChat {
             files: None,
             streamed: None,
             input,
+            stacked: Default::default(),
             menus: Default::default(),
             host: None,
             draft: Default::default(),
@@ -270,7 +278,8 @@ impl SideChat {
             problem: None,
             note: None,
             brought_back: false,
-            scroll: history::HistoryList::new(),
+            scroll: Default::default(),
+            edited_row: None,
             poll: None,
             partial_poll: None,
             partial_epoch: 0,
@@ -303,23 +312,24 @@ impl SideChat {
                     }
                     let id = &this.summary.id;
                     let after = this.events.last().map_or(0, |e| e.seq);
+                    // The sessions straight from the store (`wb_threads`), not `wb_overview`: the overview waits for
+                    // every agent's model discovery, which can outlast the call's time limit on every read.
                     Some((
                         this.runs
                             .call("wb_thread_events", json!({"threadId":id,"afterSeq":after})),
-                        this.runs.call("wb_overview", json!({})),
+                        this.runs.call("wb_threads", json!({})),
                     ))
                 });
-                let Ok(Some((events, overview))) = reads else {
+                let Ok(Some((events, threads))) = reads else {
                     break;
                 };
                 let result = async {
                     let events = events.await.map_err(|_| "The side chat read was lost.".to_string())??;
                     let events: Vec<StoredEvent> = serde_json::from_value(events).map_err(|e| e.to_string())?;
-                    let overview = overview
+                    let threads = threads
                         .await
                         .map_err(|_| "The side chat state was lost.".to_string())??;
-                    let summaries: Vec<ThreadSummary> =
-                        serde_json::from_value(overview["threads"].clone()).map_err(|e| e.to_string())?;
+                    let summaries: Vec<ThreadSummary> = serde_json::from_value(threads).map_err(|e| e.to_string())?;
                     Ok::<_, String>((events, summaries))
                 }
                 .await;
@@ -345,13 +355,15 @@ impl SideChat {
                 {
                     break;
                 }
-                // The next read in two seconds, or at once when a send lands (`wake`).
+                // The next read in two seconds, or at once when a send lands or the store moves (`wake`).
                 let mut timer = std::pin::pin!(cx.background_executor().timer(Duration::from_secs(2)));
                 if let futures::future::Either::Right((None, _)) =
                     futures::future::select(timer.as_mut(), futures::StreamExt::next(&mut woken)).await
                 {
                     timer.await;
                 }
+                // A burst of wakes is one read: the read about to go sees everything they announced.
+                while woken.try_recv().is_ok() {}
             }
         }));
     }
@@ -388,7 +400,11 @@ impl SideChat {
         }
         if !events.is_empty() {
             if self.allow_partial_stream {
-                crate::stream::settle(&self.summary.id, events.iter().map(|stored| &stored.event));
+                crate::stream::settle(
+                    &self.runs.source().draft_store(),
+                    &self.summary.id,
+                    events.iter().map(|stored| &stored.event),
+                );
             }
             if !self.allow_partial_stream
                 && events.iter().any(|event| {
@@ -521,11 +537,22 @@ impl SideChat {
         .detach();
     }
 
+    /// The store moved: a pushed event landed, as the session's view reads it at once. Read now rather than at the
+    /// next two-second read, so tool rows, approvals and the final answer show as soon as the session's do.
+    pub fn store_changed(&self) {
+        if let Some(wake) = &self.wake
+            && let Err(error) = wake.unbounded_send(())
+        {
+            log::debug!("the side chat's read loop has ended: {error}");
+        }
+    }
+
     pub fn sync_stream(&mut self, cx: &mut Context<Self>) {
         if self.retired || !self.pending.valid() || !self.ready || !self.allow_partial_stream {
             return;
         }
-        if self.set_stream(crate::stream::text(&self.summary.id), cx) {
+        let store = self.runs.source().draft_store();
+        if self.set_stream(crate::stream::text(&store, &self.summary.id), cx) {
             cx.notify();
         }
     }
