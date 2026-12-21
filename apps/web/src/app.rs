@@ -8,6 +8,7 @@
 //! preview), the app has no sign-in and offers a preview with sample chats instead.
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -654,7 +655,9 @@ impl Render for NexusWeb {
             }
         }
         // Desktop's own palette, solid: the browser has no Transparency setting and no colour theme yet.
-        let palette = Palette::nexus(Palette::is_dark(ThemeChoice::System, window.appearance()));
+        let dark = Palette::is_dark(ThemeChoice::System, window.appearance());
+        apply_kit_theme(dark, window, cx);
+        let palette = Palette::nexus(dark);
         let root = div()
             .size_full()
             .flex()
@@ -1054,6 +1057,25 @@ fn message_row(index: usize, mine: bool, text: String, palette: Palette) -> gpui
         let answer = chat_message::answer(view, palette);
         if right { answer.text_right() } else { answer }.into_any_element()
     }
+}
+
+/// Set the kit's global theme (which every Markdown view, input and scrollbar reads) to the page's light or dark, with
+/// Desktop's fonts, as Desktop's workspace does. Without it, answers drew in the light theme's ink on the dark page.
+/// It asks the kit what it holds now, so a system switch between light and dark follows on the next frame.
+fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
+    if !kit_theme_is(Theme::global(cx), dark) {
+        Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
+        Theme::update(cx, |theme| {
+            theme.font_family = tokens::UI_FONT.into();
+            theme.mono_font_family = tokens::CODE_FONT.into();
+        });
+    }
+}
+
+fn kit_theme_is(theme: &Theme, dark: bool) -> bool {
+    theme.mode.is_dark() == dark
+        && theme.font_family.as_ref() == tokens::UI_FONT
+        && theme.mono_font_family.as_ref() == tokens::CODE_FONT
 }
 
 /// Desktop's text buttons (`nexus_desktop_ui::buttons`).
