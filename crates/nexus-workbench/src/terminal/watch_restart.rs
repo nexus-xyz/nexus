@@ -7,6 +7,7 @@
 use super::super::{Execution, Info, Terminals};
 use super::notice_name;
 use crate::Workbench;
+use nexus_task::SpawnBoxed;
 
 /// A watched command Nexus closed on, found at startup.
 pub(crate) struct Restarted {
@@ -52,7 +53,7 @@ impl Terminals {
         std::mem::take(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()).restarted)
     }
 
-    fn owe_notice(&self, thread: &str, text: String) {
+    pub(crate) fn owe_notice(&self, thread: &str, text: String) {
         let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         registry.owed_notices.entry(thread.into()).or_default().push(text);
     }
@@ -82,7 +83,7 @@ impl Workbench {
             let Ok(Some(record)) = self.reader().thread(&thread) else {
                 continue;
             };
-            if record.summary.archived || !self.in_scope(&record.scope) {
+            if record.summary.dormant() || !self.in_scope(&record.scope) {
                 continue;
             }
             let text = texts.join("\n");
@@ -90,7 +91,7 @@ impl Workbench {
             match tokio::runtime::Handle::try_current() {
                 Ok(runtime) if wakes => {
                     let this = self.clone();
-                    runtime.spawn(async move { this.wake_restarted(&thread, text).await });
+                    runtime.spawn_boxed(async move { this.wake_restarted(&thread, text).await });
                 }
                 _ => self.owe_restart_notice(&thread, text),
             }

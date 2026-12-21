@@ -703,6 +703,38 @@ pub(crate) struct LineLayoutIndex {
     wrapped_lines_index: usize,
 }
 
+impl LineLayoutIndex {
+    /// Nexus: where `self`, between `start` and `end` of the previous frame's layouts, lands when a reuse copies them
+    /// to start at `to` (`Window::reuse_prepaint`). `None` when it is outside them or the fonts changed.
+    pub(crate) fn moved(&self, start: &Self, end: &Self, to: &Self) -> Option<Self> {
+        let generation = self.font_generation;
+        if [start, end, to]
+            .iter()
+            .any(|index| index.font_generation != generation)
+        {
+            return None;
+        }
+        let moved = |index: usize, start: usize, end: usize, to: usize| {
+            (start..=end).contains(&index).then(|| to + (index - start))
+        };
+        Some(Self {
+            font_generation: generation,
+            lines_index: moved(
+                self.lines_index,
+                start.lines_index,
+                end.lines_index,
+                to.lines_index,
+            )?,
+            wrapped_lines_index: moved(
+                self.wrapped_lines_index,
+                start.wrapped_lines_index,
+                end.wrapped_lines_index,
+                to.wrapped_lines_index,
+            )?,
+        })
+    }
+}
+
 impl LineLayoutCache {
     pub fn new(
         platform_text_system: Arc<dyn PlatformTextSystem>,

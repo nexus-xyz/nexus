@@ -53,11 +53,17 @@ pub const FILE_LINK_GUIDANCE: &str = "Nexus opens each file your reply links or 
 /// Commands use the desktop's execution broker even when they need no approval.
 pub const TERMINAL_GUIDANCE: &str = include_str!("terminal/instructions.txt").trim_ascii_end();
 
-/// How an agent reaches another of the app's sessions by its name, and starts an independent one: the `nexus` CLI's
-/// `sessions` commands, through the app's Outside access. No tool of its own. Said to every agent whose prompt the
+/// How an agent finds another of the app's sessions (by its branch, its pull requests, or a pull request's owner) and
+/// reaches it by id, and starts an independent one: the `nexus` CLI's `sessions` commands, through the app's Outside
+/// access. No tool of its own, and no live list of sessions in the prompt. Said to every agent whose prompt the
 /// workbench builds, with or without the subsession tools; an agent with its own prompt (`Instructions::OwnPrompt`:
 /// Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
-pub const SESSIONS_GUIDANCE: &str = "To reach another session: `nexus sessions list`, then `nexus sessions send <name> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
+pub const SESSIONS_GUIDANCE: &str = "Your session's id is `$NEXUS_SESSION_ID`. `nexus sessions list --json` shows each session's id, branch, pull requests and whether you can reach it. `nexus sessions list --pr <url>` names a pull request's owner. Address a session by its id: `nexus sessions send <id> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
+
+/// Nexus changes every week, so an agent answers questions about Nexus itself from its docs, read with the built-in
+/// server's docs tools (`nexus_client::mcp_docs`), not from what its model remembers. An agent with its own prompt
+/// (`Instructions::OwnPrompt`: Nexus) does not get it.
+pub const SELF_KNOWLEDGE_GUIDANCE: &str = "You are running inside Nexus, the open-source coding agent for ambitious teams (https://nexus.inc). When the person asks about Nexus itself, such as its apps, sessions, cloud machines, Artifacts, connectors, plans or pricing, answer from the Nexus docs, not from memory, because Nexus changes every week. Call `search_nexus_docs` to find the page, then `read_nexus_docs` to read it. If the docs do not answer the question, say so and link https://nexus.inc/docs.";
 
 /// What the workbench adds to every agent's system prompt: Claude Code's `--append-system-prompt`, Codex's
 /// `developerInstructions`. The commit trailer's note holds with or without the hook (only some accounts get it), so every session gets it.
@@ -65,7 +71,7 @@ pub fn instructions() -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     let browser = crate::browser_routing::GUIDANCE;
     format!(
-        "{QUESTION_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{QUESTION_GUIDANCE}\n\n{SELF_KNOWLEDGE_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
     )
 }
 
@@ -122,12 +128,13 @@ fn qualify_app_tool_names(text: &str) -> String {
 
 fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
     use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME};
-    use nexus_client::mcp_catalog::{ASK_TOOL_NAME, tool_names};
+    use nexus_client::mcp_catalog::{ASK_TOOL_NAME, DOCS_TOOL_NAMES, tool_names};
 
     tool_names()
         .iter()
         .map(String::as_str)
         .chain([ASK_TOOL_NAME, SECRET_TOOL_NAME, crate::app_tools::RELEASE_TOOL_NAME])
+        .chain(DOCS_TOOL_NAMES)
         .chain(PULL_WATCH_TOOL_NAMES)
         .chain(nexus_agent_memory::tools::NAMES)
 }
@@ -175,7 +182,7 @@ fn qualify_tool_names<'a>(spans: impl Iterator<Item = (&'a str, bool)>, server: 
 fn render_session_tool_instructions(browser: &str, pages: &str) -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     format!(
-        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
+        "{SELF_KNOWLEDGE_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
     )
 }
 
@@ -628,11 +635,7 @@ pub(crate) fn auto_mode_refusal(
 }
 
 /// Refuse a mode the agent does not offer before it can start or change a session.
-pub(crate) fn check_mode(
-    agent: SessionAgent,
-    mode: PermissionMode,
-    ceiling: Option<PermissionMode>,
-) -> Result<(), String> {
+pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<PermissionMode>) -> Result<(), String> {
     let behavior = harness(agent);
     if behavior.offered_modes().contains(&mode) {
         return Ok(());
@@ -835,6 +838,8 @@ mod tests {
             "nexus__getDesignSystem",
             "nexus__getPage",
             "nexus__getPageSource",
+            "nexus__read_nexus_docs",
+            "nexus__search_nexus_docs",
             "nexus__writePageVersion",
             "nexus_browser__browser_bypass",
             "nexus_browser__browser_click",
@@ -917,11 +922,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Every agent is told how to reach another desktop session by its name, through the CLI.
+    /// Every agent is told how to find another desktop session and a pull request's owner, and to reach it by id,
+    /// through the CLI.
     #[test]
     fn every_agent_is_told_how_to_reach_another_session() {
         let text = instructions();
-        for command in ["nexus sessions list", "nexus sessions send"] {
+        for command in [
+            "`$NEXUS_SESSION_ID`",
+            "nexus sessions list --json",
+            "nexus sessions list --pr <url>",
+            "nexus sessions send <id>",
+        ] {
             assert!(text.contains(command), "the instructions lack `{command}`");
         }
     }
@@ -948,9 +959,24 @@ mod tests {
         for text in [instructions(), session_tool_instructions()] {
             assert!(text.contains(SESSIONS_GUIDANCE));
         }
-        // It is in many agents' prompts: keep it short.
+        // It is in many agents' prompts: keep it short. The finding sentences (id, list --json, --pr) cost about 30 words.
         let words = SESSIONS_GUIDANCE.split_whitespace().count();
-        assert!(words <= 100, "SESSIONS_GUIDANCE holds {words} words");
+        assert!(words <= 130, "SESSIONS_GUIDANCE holds {words} words");
+    }
+
+    /// Every prompt the workbench builds tells the agent to answer questions about Nexus from its docs, with the docs
+    /// tools the built-in server lists, qualified for an agent that needs the server's name.
+    #[test]
+    fn every_agent_is_told_to_answer_about_nexus_from_its_docs() {
+        for text in [instructions(), session_tool_instructions()] {
+            assert!(text.contains(SELF_KNOWLEDGE_GUIDANCE));
+        }
+        for name in nexus_client::mcp_catalog::DOCS_TOOL_NAMES {
+            assert!(SELF_KNOWLEDGE_GUIDANCE.contains(&format!("`{name}`")), "{name}");
+        }
+        let qualified = session_tool_instructions_with(ToolNames::ServerQualified);
+        assert!(qualified.contains("`nexus__search_nexus_docs`") && qualified.contains("`nexus__read_nexus_docs`"));
+        assert!(!SELF_KNOWLEDGE_GUIDANCE.contains('\u{2014}'), "no em dash");
     }
 
     #[test]

@@ -10,6 +10,8 @@ For where code goes and how to test it, read [docs/guides/contributing.md](docs/
 
 - The desktop app for macOS, Linux and Windows (`apps/desktop`, the crate `nexus-desktop-gpui`).
 - The `nexus` command line (`apps/cli`, the crate `nexus-cli`).
+- The desktop app's interface in a browser (`apps/web`, the crate `nexus-web-gpui`), GPUI built to WebAssembly. An early
+  version: chats only, signed in through nexus.inc. Its [README](apps/web/README.md) describes it.
 - The phone app for iPhone and Android (`apps/mobile`), an Expo app.
 - `nexus-host`, the headless host that runs Code sessions on a server (`crates/nexus-host`).
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
@@ -66,6 +68,7 @@ flowchart LR
 | --- | --- |
 | `apps/desktop` | The desktop app, drawn with GPUI. Read its [README](apps/desktop/README.md), [code guide](apps/desktop/docs/code-guide.md) and [ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md). |
 | `apps/cli` | The `nexus` command line, one Rust binary. |
+| `apps/web` | The desktop app's interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |
 | `packages/kit` | `@nexus/kit`: the typed Gateway client and shared types in TypeScript. |
@@ -77,7 +80,7 @@ flowchart LR
 
 ### Rust crates
 
-The root `Cargo.toml` is one workspace: `apps/desktop`, `apps/cli` and `crates/*`.
+The root `Cargo.toml` is one workspace: `apps/desktop`, `apps/cli`, `apps/web` and `crates/*`.
 Each line names the crate's job and the workspace crates it depends on.
 
 | Crate | Job | Depends on |
@@ -86,7 +89,8 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-providers` | How an agent's session is reached and paid: plain values, no I/O. | `nexus-agents` |
 | `nexus-agent-memory` | Local coding-agent memory, shared by the desktop app and the CLI. | none |
 | `nexus-local-agents` | Which agents this machine has installed, their versions and their sign-ins. | `nexus-agents`, `nexus-providers`, `nexus-agent-memory` |
-| `nexus-client` | The Gateway client: HTTP (async and blocking), device sign-in, the config file, streaming chat. | `nexus-agents`, `nexus-providers`, `nexus-local-agents` |
+| `nexus-client-core` | The portable Gateway client: paths, answer types, errors, the chat stream, the transport trait. Builds for WebAssembly. | none |
+| `nexus-client` | The Gateway client: HTTP (async and blocking), device sign-in, the config file, streaming chat. | `nexus-client-core`, `nexus-agents`, `nexus-providers`, `nexus-local-agents` |
 | `nexus-workbench` | Runs Claude Code and Codex sessions as child processes and keeps their event logs. | `nexus-client`, `nexus-agents`, `nexus-providers`, `nexus-local-agents`, `nexus-agent-memory` |
 | `nexus-desktop-updates` | The updater: reads a channel's feed and checks signatures. | none |
 | `nexus-remote` | The desktop side of a remote machine: installs and reaches `nexus-host` over SSH. | `nexus-workbench`, `nexus-desktop-updates` |
@@ -97,6 +101,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-desktop-mcp` | The MCP servers that each Code session's agent gets, and outside access. | `nexus-workbench`, `nexus-remote`, `nexus-desktop-core`, `nexus-pull-requests`, `nexus-agent-memory` |
 | `nexus-browser` | The session browser's rules: allowed addresses, dev-server checks, cookie import. | `nexus-client` |
 | `nexus-desktop-record` | Screen recordings for agents (macOS). | none |
+| `nexus-theme-rules` | The colour theme and layout rules every app shares, with fixtures for other languages. No UI, no I/O; builds for wasm. | none |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
 | `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory` |
 

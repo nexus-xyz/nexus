@@ -141,6 +141,11 @@ pub trait Backend: Send + Sync {
     fn control_lease(&self, _thread: &str, _enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// An ended run's last lease: disabled, and it lapses about a second later by Gateway's clock, so the phone reads
+    /// the session offline at once. A backend without its own publishes a disabled lease.
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.control_lease(thread, false)
+    }
     /// Decrypt only commands signed by the same person's freshly verified trusted devices.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         Box::pin(async { Ok(Vec::new()) })
@@ -249,6 +254,11 @@ pub trait Backend: Send + Sync {
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
     /// elsewhere is dropped within a minute.
     fn link_peers(&self, _linked: bool) {}
+    /// Whether the organization lets its people open sessions in a browser: `webSessionViewer` of `GET
+    /// /v1/orgs/settings`, on unless it says false. An error when the settings cannot be read: a browser is then refused.
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Forwarding's plan (README, Forwarding): the synced threads (ids) whose keys this device holds only as its copies
     /// in Gateway, and that a device it trusts lacks, the newest first. Empty while forwarding is off.
     fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {

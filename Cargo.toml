@@ -1,7 +1,7 @@
 # The Nexus Desktop workspace: the app and its crates.
 [workspace]
 resolver = "3"
-members = ["apps/desktop", "apps/cli", "crates/*"]
+members = ["apps/desktop", "apps/cli", "apps/web", "crates/*"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -22,10 +22,12 @@ curve25519-dalek = { version = "=5.1.0", default-features = false, features = ["
 futures = "=0.3.34"
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 hex = "=0.4.3"
+http = "=1.5.0"
 hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x25519", "aes"] }
 nexus-agent-memory = { path = "crates/nexus-agent-memory", version = "0.1.0" }
 nexus-agents = { path = "crates/nexus-agents", version = "0.1.0" }
 nexus-client = { path = "crates/nexus-client" }
+nexus-client-core = { path = "crates/nexus-client-core", version = "0.1.0" }
 nexus-credentials = { path = "crates/nexus-credentials", version = "0.1.0" }
 nexus-local-agents = { path = "crates/nexus-local-agents", version = "0.1.0" }
 nexus-providers = { path = "crates/nexus-providers", version = "0.1.0" }
@@ -84,6 +86,18 @@ gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 # (vendor/README.md).
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+# GPUI's browser platform (`apps/web`): takes the `unicode-properties` the theme rules need (vendor/README.md).
+gpui_platform_web = { path = "vendor/gpui_platform_web" }
+
+# The theme rules for JavaScript (`packages/kit/scripts/build-theme-rules.mjs`): as small as the WebAssembly can be.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+# No `strip`: wasm-bindgen reads the module's target features from a section strip removes; wasm-opt shrinks it after.
+debug = false
+panic = "abort"
 
 # The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
 # for a shipped build.
@@ -112,6 +126,16 @@ lto = "thin"
 codegen-units = 16
 debug = "line-tables-only"
 strip = "none"
+
+# The web app's build (`apps/web/scripts/build.sh`): optimized for size, since the browser downloads it. No debug info.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+debug = false
+strip = "debuginfo"
+panic = "abort"
 
 # nexus-host's release build (`cargo build --profile host -p nexus-host`, the release workflow): thin LTO, stripped, and a panic ends the process.
 [profile.host]

@@ -134,7 +134,7 @@ impl Workspace {
                 at: Instant::now(),
                 chat: matches!(self.view, View::Chat),
                 art: self.backdrop_art(cx),
-                setup_line: self.offer_setup_line(),
+                setup_line: self.offer_setup_line(cx),
             });
         }
     }

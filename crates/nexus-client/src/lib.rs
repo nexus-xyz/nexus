@@ -47,6 +47,8 @@
 //! - `mcp` and `mcp_ask` (feature `mcp`): the Nexus MCP server's tools and protocol, for `nexus mcp` and Nexus Desktop.
 
 pub mod account;
+// The portable core (`nexus-client-core`): the same modules at the same paths as before it moved.
+pub use nexus_client_core::{chat, sse, url};
 pub mod agent_entries;
 pub mod agent_instructions;
 pub mod agent_routes;
@@ -57,11 +59,11 @@ pub mod auto_route;
 pub mod base;
 pub mod billing;
 pub mod bot_admin;
+pub mod bot_memory;
 pub mod bot_sessions;
 pub mod bot_triggers;
 pub mod bot_work;
 pub mod bots;
-pub mod chat;
 pub mod client_notices;
 pub mod codes;
 pub mod commit_trailer;
@@ -93,6 +95,7 @@ pub mod org_teams;
 pub mod page_comments;
 pub mod policies;
 pub mod profile;
+pub mod project_memory;
 pub mod projects;
 pub mod providers;
 pub mod qr;
@@ -103,10 +106,8 @@ pub mod sessions;
 mod shared_read;
 pub mod skills;
 pub mod spend;
-pub mod sse;
 pub mod staff;
 pub mod team;
-pub mod url;
 
 mod client;
 pub use client::{Answer, Client, ClientOptions, Exchange, Method, Observer, StatusCode};
@@ -118,6 +119,8 @@ pub mod mcp;
 #[cfg(feature = "mcp")]
 pub mod mcp_ask;
 pub mod mcp_catalog;
+#[cfg(feature = "mcp")]
+pub mod mcp_docs;
 
 pub use error::{CoreError, Error, Result, Transport};
 pub use sse::ChatOutcome;

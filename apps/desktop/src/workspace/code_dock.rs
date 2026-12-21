@@ -923,6 +923,7 @@ impl Workspace {
             })
             .collect();
         let thread = view.id.clone();
+        let can_steer = self.code_can_steer();
         // While one is rewritten in the composer (`queued_edit.rs`), it says so in its place and the others rest: dimmed,
         // their actions off, until Save or Cancel.
         let classic = !crate::paths::minimal_composer();
@@ -951,7 +952,11 @@ impl Workspace {
                     )
                     .child(
                         queue_actions(ON_QUEUE_LINE)
-                            .child(text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default())
+                            .when(can_steer, |actions| {
+                                actions.child(
+                                    text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default(),
+                                )
+                            })
                             .child(icon_button(("queued-edit", ix), Lucide::Pencil, palette).cursor_default())
                             .child(icon_button(("queued-take-back", ix), Lucide::X, palette).cursor_default()),
                     );
@@ -996,19 +1001,21 @@ impl Workspace {
                         .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| this.drop_queued(drag, seq, cx)))
                         .child(
                             queue_actions(ON_QUEUE_LINE)
-                                .child(
-                                    text_button(("queued-steer", ix), tr("Send now"), false, palette).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if !this.begin_queue_action(seq) {
-                                                return;
-                                            }
-                                            if let Some(runs) = this.runs(&steer) {
-                                                runs.queue_steer(steer.clone(), seq);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ),
-                                )
+                                .when(can_steer, |actions| {
+                                    actions.child(
+                                        text_button(("queued-steer", ix), tr("Send now"), false, palette).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if !this.begin_queue_action(seq) {
+                                                    return;
+                                                }
+                                                if let Some(runs) = this.runs(&steer) {
+                                                    runs.queue_steer(steer.clone(), seq);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .child(
                                     icon_button(("queued-edit", ix), Lucide::Pencil, palette)
                                         .tip_icon(tr("Edit"))
