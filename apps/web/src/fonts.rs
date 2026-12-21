@@ -1,5 +1,5 @@
-//! Fallback fonts for the scripts and symbols the bundled fonts lack: Cyrillic, Greek, Arabic, Thai, arrows, ✓ and
-//! the like. A page that never shows one of these characters downloads none of them.
+//! Fallback fonts for the scripts and symbols the bundled fonts lack: Cyrillic, Greek, Arabic, Hebrew, Thai,
+//! Devanagari, Bengali, Tamil, arrows, ✓ and the like. A page that never shows one of these characters downloads none of them.
 //!
 //! `fonts/fonts.txt` names each font file and the code points it covers; `scripts/subset-fonts.sh` writes both, and
 //! `scripts/build.sh` copies the files to the bundle's `assets/fonts/`. The first time GPUI reports a character that
@@ -105,6 +105,10 @@ mod tests {
         assert_eq!(file("λ"), Some("greek"));
         assert_eq!(file("ب"), Some("arabic"));
         assert_eq!(file("ก"), Some("thai"));
+        assert_eq!(file("ש"), Some("hebrew"));
+        assert_eq!(file("न"), Some("devanagari"));
+        assert_eq!(file("ব"), Some("bengali"));
+        assert_eq!(file("த"), Some("tamil"));
         assert_eq!(file("✓"), Some("symbols"));
         assert_eq!(file("→"), Some("math"));
         assert_eq!(file("ő"), Some("latin"));
@@ -116,7 +120,7 @@ mod tests {
     #[test]
     fn every_listed_file_exists_under_its_content_hash() {
         use sha2::{Digest, Sha256};
-        assert_eq!(FALLBACKS.len(), 7, "a manifest line did not parse");
+        assert_eq!(FALLBACKS.len(), 11, "a manifest line did not parse");
         for font in FALLBACKS.iter() {
             let path = format!("{}/fonts/{}", env!("CARGO_MANIFEST_DIR"), font.file);
             let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
