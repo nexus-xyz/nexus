@@ -246,7 +246,7 @@ import type {
   VoiceToken,
   Whoami,
 } from "./api";
-import { Etags, needsIfMatch, readPathOf } from "./if-match";
+import { Etags, needsIfMatch, readPathOf, readsFirst } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
 import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
 
@@ -355,7 +355,7 @@ export function createCoreClient(options: CoreClientOptions) {
     if (body !== undefined && !raw) headers["content-type"] = "application/json";
     const write = method !== "GET" && method !== "HEAD";
     if (write && (requestId || options.idempotency)) headers["idempotency-key"] = requestId?.trim() || newIdempotencyKey();
-    if (etags && needsIfMatch(method, path) && !Object.keys(headers).some((name) => name.toLowerCase() === "if-match")) {
+    if (etags && needsIfMatch(method, path) && readsFirst(path) && !Object.keys(headers).some((name) => name.toLowerCase() === "if-match")) {
       // Never read by this client: read it now, so the edit names a version. A failed read leaves the edit without one.
       if (etags.get(path) === undefined) await (await send("GET", readPathOf(path), undefined, undefined, timeoutMs, signal)).text().catch(() => "");
       const version = etags.get(path);
@@ -679,6 +679,13 @@ export function createCoreClient(options: CoreClientOptions) {
      * operation this client has no method for.
      */
     request: call,
+    /**
+     * One exchange as `request` sends it (key, headers, retries, versions), answered whole and never thrown for its
+     * status: for a caller that reads every answer itself, such as project memory's sync (`project-memory-client.ts`).
+     * A dropped connection still throws.
+     */
+    exchange: (method: string, path: string, init: { body?: unknown; idempotencyKey?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) =>
+      send(method, path, init.body, init.idempotencyKey, undefined, init.signal, init.headers),
     apps: () => call<AppList>("GET", "/v1/apps"),
     app: (id: string) => call<App>("GET", `/v1/apps/${encodeURIComponent(id)}`),
     setAppCap: (id: string, body: SetAppCapRequest) => call<App>("PUT", `/v1/apps/${encodeURIComponent(id)}/cap`, body),

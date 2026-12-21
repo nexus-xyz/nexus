@@ -269,13 +269,14 @@ fn open() -> Opened {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     });
     let state = state(account.clone());
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
     let full = Arc::new(AtomicUsize::new(0));
     let told = full.clone();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         computer,
         state,
         Link { outbox, inbox },
@@ -350,6 +351,13 @@ fn a_phone_request_from_the_session_server_reads_as_a_request() {
         let body = super::request_body(&state, &id, request, &device, 0, expiry);
         assert!(crate::computer::link_request::readable(&body), "{body}");
     }
+}
+
+/// The person allowed `dev_phone` on this computer: a command from a device without that grant is `not_allowed`.
+fn allow_the_phone(wb: &Workbench, identity: &Identity) {
+    wb.store()
+        .control_grant(identity, crate::session_sync::DeviceTrust::Approvals, "dev_phone")
+        .expect("granted");
 }
 
 fn command(id: &str, session: &str, action: serde_json::Value, issued_at: i64) -> Down {
@@ -443,6 +451,7 @@ async fn a_queued_send_runs_when_the_computer_wakes_and_an_old_stop_does_not() {
         .store()
         .set_control_enabled(&identity, true)
         .expect("Remote control on");
+    allow_the_phone(&opened.wb, &identity);
     opened.hello().await;
     let sync_id = opened.sync_id.clone();
     assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
@@ -606,6 +615,7 @@ fn a_run(
     wb.store()
         .set_control_enabled(&identity(), true)
         .expect("Remote control on");
+    allow_the_phone(&wb, &identity());
     let sync_id = wb
         .store()
         .sync_target("local-r")
@@ -621,6 +631,7 @@ fn a_run(
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     });
     (wb, run, agent, account)
 }
@@ -648,11 +659,12 @@ async fn a_host(
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     });
     let hub = Arc::new(nexus_link::local::Hub::default());
     let (_stop, stop) = tokio::sync::watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let runs = tokio::spawn({
+    let runs = nexus_task::spawn({
         let (hub, dir) = (hub.clone(), dir.to_path_buf());
         async move {
             let _stop = _stop;
@@ -661,7 +673,7 @@ async fn a_host(
     });
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         computer,
         state(account),
         Link { outbox, inbox },
@@ -696,7 +708,7 @@ async fn attach(
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         wb.serve_attachment(
             attachment,
             account,
@@ -886,7 +898,7 @@ async fn the_runners_host_offers_its_computer_and_sends_a_runs_vouch_to_gateway(
     let hub = Arc::new(nexus_link::local::Hub::default());
     let (_stop, stop) = tokio::sync::watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let runs = tokio::spawn({
+    let runs = nexus_task::spawn({
         let (hub, dir) = (hub.clone(), dir.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
@@ -898,7 +910,7 @@ async fn the_runners_host_offers_its_computer_and_sends_a_runs_vouch_to_gateway(
     };
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         runner.clone(),
         state,
         Link { outbox, inbox },
@@ -1005,6 +1017,7 @@ async fn a_run_hosting_the_desktops_computer_leaves_the_desktops_copies() {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine,
         void: Default::default(),
+        leasing: Default::default(),
     };
     let desktop = nexus_link::local::Offer {
         computer_id: "c_desk".into(),

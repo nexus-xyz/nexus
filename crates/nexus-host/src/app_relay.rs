@@ -27,13 +27,14 @@
 //! The service's `do_app_action` hands an agent's window command to the app the same way ([`AppRelay::window`],
 //! [`WINDOW_EVENT`]): with no app connected, no window takes it, and the agent hears `ui_unavailable`.
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nexus_workbench::app_actions::{WindowCall, window};
 use nexus_workbench::app_socket::{
@@ -49,6 +50,7 @@ use nexus_workbench::mcp_servers::{
 use nexus_workbench::secret_files;
 use serde_json::{Value, json};
 
+use crate::project_memory::service::{Handled, ProjectMemory};
 use crate::server::Hub;
 
 pub(crate) async fn launch_saved_provider(
@@ -110,6 +112,8 @@ pub struct AppRelay {
     browser: std::sync::OnceLock<Arc<crate::cloud_browser::Browsers>>,
     /// On a cloud machine: the note changes made while no app is connected ([`AppRelay::keep_memory`]).
     memory: std::sync::OnceLock<Arc<crate::memory_queue::MemoryQueue>>,
+    /// On a cloud machine made for a project: its shared memory at Gateway ([`AppRelay::keep_project_memory`]).
+    project_memory: std::sync::OnceLock<(Arc<ProjectMemory>, tokio::runtime::Handle)>,
     /// The store owner creates and expires files, even while no window is connected.
     secret_files: std::sync::OnceLock<(FileLocation, tokio::runtime::Handle)>,
     written: Arc<secret_files::Grants>,
@@ -136,6 +140,7 @@ impl AppRelay {
             secret_files: std::sync::OnceLock::new(),
             browser: std::sync::OnceLock::new(),
             memory: std::sync::OnceLock::new(),
+            project_memory: std::sync::OnceLock::new(),
             written: Arc::default(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
@@ -215,6 +220,12 @@ impl AppRelay {
         let _ = self.memory.set(queue);
     }
 
+    /// On a cloud machine made for a project: its agents' memory calls go to the project's memory at Gateway first,
+    /// on `runtime`. Today's path answers only when Gateway says the project has none ([`ProjectMemory::call`]).
+    pub(crate) fn keep_project_memory(&self, memory: Arc<ProjectMemory>, runtime: tokio::runtime::Handle) {
+        let _ = self.project_memory.set((memory, runtime));
+    }
+
     /// The organization the host is signed in to now (`<gateway>|<org>`).
     pub(crate) fn scope(&self) -> String {
         (self.current)().0
@@ -283,6 +294,31 @@ impl AppRelay {
             });
         }
         let memory = input["tools"] == MEMORY_TOOLS;
+        // A project's shared memory answers first: this runs on the socket's own thread, never the runtime's.
+        if memory && let Some((project, runtime)) = self.project_memory.get() {
+            let (tool, arguments) = (
+                message["params"]["name"].as_str().unwrap_or_default(),
+                &message["params"]["arguments"],
+            );
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |now| now.as_secs());
+            // A first try's operationId was made for it by the session; any other is a retry (D94).
+            let fresh = message["params"][nexus_workbench::memory::OPERATION_NEW] == true;
+            if let Handled::Answer(answer) = runtime.block_on(project.call(&grant.thread, tool, arguments, now, fresh))
+            {
+                return json!({"jsonrpc": "2.0", "id": message["id"], "result": answer});
+            }
+        }
+        // `recall` is the host's alone: it never goes to the app, whose store holds the person's own notes too. With no
+        // copy here, an error with no result: the session reads what it has itself.
+        if memory && message["params"]["name"] == "recall" {
+            return match self.memory.get() {
+                Some(queue) => queue.recall(&grant.thread, message),
+                None => json!({"jsonrpc": "2.0", "id": message["id"],
+                               "error": {"code": nexus_workbench::memory::NO_COPY_CODE, "message": "this host keeps no copy of the notes"}}),
+            };
+        }
         if memory
             && let Some(queue) = self.memory.get()
             && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
@@ -443,7 +479,7 @@ impl AppRelay {
         let files = Arc::downgrade(&self.written);
         let expires = tokio::time::Instant::now() + SECRET_TTL;
         let expired = issued.path.clone();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep_until(expires).await;
             if let Some(files) = files.upgrade()
                 && files.discard(&expired)
@@ -677,15 +713,15 @@ mod tests {
         let token = relay.grant("thr", "gw|acme", "run", "me");
         let call = |token: &str, message: Value| relay_to_app(&relay.address(), token, &message);
         let probe = || call(&token, json!({"id":1, "method":secret_files::CAPABILITIES}));
-        let release = |token: &str| {
+        let release = |token: &str, arguments: Value| {
             call(
                 token,
                 json!({"id":2,"method":"tools/call",
-            "params":{"name":"release_secret","arguments":{"all":true}}}),
+            "params":{"name":"release_secret","arguments":arguments}}),
             )
         };
         assert_eq!(probe()["result"]["release"], false);
-        assert_eq!(release(&token)["result"]["isError"], true);
+        assert_eq!(release(&token, json!({"all":true}))["result"]["isError"], true);
         let dir = tempfile::tempdir().expect("store");
         relay.write_secrets_in(FileLocation::Server(dir.path().join("files")));
         assert_eq!(probe()["result"]["release"], true);
@@ -697,18 +733,33 @@ mod tests {
             )
         };
         let rows = || relay.written.snapshot("gw|acme", "me");
-        assert!(issue()["result"]["structuredContent"]["grant_id"].is_string());
+        let answer = issue();
+        assert_eq!(answer["result"]["isError"], false);
+        assert!(!answer.to_string().contains("fixture"));
+        let delivery = &answer["result"]["structuredContent"];
+        let id = delivery["grant_id"].as_str().expect("grant ID");
+        let path = std::path::Path::new(delivery["path"].as_str().expect("secret file path"));
+        assert!(path.starts_with(dir.path().join("files")));
+        assert_eq!(std::fs::read_to_string(path).expect("secret file"), "fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         assert_eq!(relay.hub.clients(), 0);
         for (thread, run) in [("other", "run"), ("thr", "other")] {
             let other = relay.grant(thread, "gw|acme", run, "me");
-            assert_eq!(release(&other)["result"]["isError"], false);
+            assert_eq!(release(&other, json!({"grant_id":id}))["result"]["isError"], false);
+            assert!(path.is_file());
             assert_eq!(rows().len(), 1);
         }
-        assert_eq!(release(&token)["result"]["isError"], false);
+        assert_eq!(release(&token, json!({"grant_id":id}))["result"]["isError"], false);
+        assert!(!path.exists());
         assert!(rows().is_empty());
         issue();
         let mut events = relay.hub.subscribe();
-        assert_eq!(release(&token)["result"]["isError"], false);
+        assert_eq!(release(&token, json!({"all":true}))["result"]["isError"], false);
         assert!(events.try_recv().expect("event").contains(secret_files::CHANGED));
     }
 
@@ -861,7 +912,7 @@ mod tests {
             let run = if ended { "ended" } else { "live" };
             let token = relay.grant("t1", "gw|acme", run, "me");
             let address = relay.address();
-            let caller = tokio::task::spawn_blocking(move || {
+            let caller = nexus_task::spawn_blocking(move || {
                 let input = json!({"token":token, "tools":SECRET_TOOLS, "message":{"jsonrpc":"2.0","id":1}});
                 let reply = app_socket::relay(&address, &input, REPLY_WAIT).expect("relay reply");
                 serde_json::from_str::<Value>(&reply).expect("JSON reply")
@@ -921,6 +972,68 @@ mod tests {
         assert_eq!(result["isError"], true);
         let text = result["content"][0]["text"].as_str().unwrap_or_default();
         assert!(text.contains(nexus_agent_memory::tools::NO_APP), "{text}");
+    }
+
+    /// On a machine made for a project, a session's memory call is answered from the project's memory at Gateway; a
+    /// project without it takes today's path, here the answer that no app is connected.
+    #[test]
+    fn a_project_machines_memory_call_goes_to_gateway_first_and_falls_back_to_todays_path() {
+        use crate::project_memory::fakes::{FakeCache, FakeGateway, error, note, ok};
+        use crate::project_memory::operations::Operations;
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for synced in [true, false] {
+            let gateway = Arc::new(FakeGateway::default());
+            if synced {
+                FakeGateway::script(
+                    &gateway.state,
+                    [ok(
+                        json!({"enabled": true, "generation": 1, "access": {"read": true, "write": true}}),
+                    )],
+                );
+                FakeGateway::script(
+                    &gateway.snapshot,
+                    [ok(
+                        json!({"notes": [note("note_aaaa", 1, "Deploys", "Deploys need the VPN")],
+                                "cursor": "c1", "nextPageToken": null, "generation": 1}),
+                    )],
+                );
+                FakeGateway::script(
+                    &gateway.changes,
+                    [ok(
+                        json!({"changes": [], "cursor": "c1", "hasMore": false, "generation": 1}),
+                    )],
+                );
+            } else {
+                FakeGateway::script(&gateway.state, [error(405, "method_not_allowed")]);
+            }
+            let memory = ProjectMemory::new(
+                "prj_1",
+                Box::new(gateway.clone()),
+                Box::new(FakeCache::default()),
+                Operations::in_memory().expect("records"),
+            );
+            let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
+            relay.keep_project_memory(Arc::new(memory), runtime.handle().clone());
+            let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+            let (tool, arguments) = if synced {
+                ("recall", json!({}))
+            } else {
+                ("remember", json!({"text": "x"}))
+            };
+            let reply = nexus_workbench::memory::relay_call(&relay.address(), &token, tool, &arguments).expect("reply");
+            let reply: Value = serde_json::from_str(reply.trim()).expect("json");
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            if synced {
+                let answer: Value = serde_json::from_str(text).expect("an answer");
+                assert_eq!(
+                    (answer["scope"].as_str(), answer["notes"][0]["id"].as_str()),
+                    (Some("project"), Some("note_aaaa"))
+                );
+            } else {
+                assert!(text.contains(nexus_agent_memory::tools::NO_APP), "{text}");
+                assert_eq!(gateway.called("write"), 0);
+            }
+        }
     }
 
     /// A cloud session's note write goes to the app as a `memory` call, and the app's result is the tool's.
@@ -1188,10 +1301,18 @@ mod tests {
         env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone())
     }
 
-    /// Claude's `--mcp-config=` argument as JSON.
+    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the built-in server's reads.
     fn claude_config(args: &[String]) -> Value {
-        assert_eq!(args.len(), 1, "{args:?}");
-        serde_json::from_str(args[0].strip_prefix("--mcp-config=").expect("flag")).expect("json")
+        let [config, rest @ ..] = args else {
+            panic!("no arguments")
+        };
+        assert!(
+            rest.iter().all(|arg| arg
+                .strip_prefix("--allowedTools=")
+                .is_some_and(|list| list.split(',').all(|tool| tool.starts_with("mcp__nexus__")))),
+            "{args:?}"
+        );
+        serde_json::from_str(config.strip_prefix("--mcp-config=").expect("flag")).expect("json")
     }
 
     /// The entry Claude gets for a stdio server `name`: the launcher, with no variables of its own.
