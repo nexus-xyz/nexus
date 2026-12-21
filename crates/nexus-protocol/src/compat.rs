@@ -119,6 +119,12 @@ impl Check<'_> {
         let old = deref(old, self.old_defs);
         let new = deref(new, self.new_defs);
         self.types(&old, &new, flow, at);
+        // A nullable `$ref` is `anyOf` [the `$ref`, null], and a plain nullable type is a list. `types` has compared
+        // the nulls, so the rest compares what is left on each side.
+        if let (old_value, new_value, true) = without_null(&old, &new) {
+            self.compare(&old_value, &new_value, flow, at);
+            return;
+        }
         self.values(&old, &new, flow, at);
         self.properties(&old, &new, flow, at);
         if let (Some(old_items), Some(new_items)) = (old.get("items"), new.get("items")) {
@@ -128,7 +134,7 @@ impl Check<'_> {
     }
 
     fn types(&mut self, old: &Value, new: &Value, flow: Flow, at: &str) {
-        let (old_types, new_types) = (types(old), types(new));
+        let (old_types, new_types) = (types(old, self.old_defs), types(new, self.new_defs));
         if old_types.is_empty() || new_types.is_empty() {
             return;
         }
@@ -270,12 +276,71 @@ fn strings(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-fn types(schema: &Value) -> Vec<String> {
+/// The JSON types a schema allows, through a `$ref` and the members of a union. Empty when it does not say.
+fn types(schema: &Value, defs: &Map<String, Value>) -> Vec<String> {
+    let schema = deref(schema, defs);
     match schema.get("type") {
-        Some(Value::String(one)) => vec![one.clone()],
-        Some(many) => strings(Some(many)),
-        None => Vec::new(),
+        Some(Value::String(one)) => return vec![one.clone()],
+        Some(many) => return strings(Some(many)),
+        None => {}
     }
+    let mut found = Vec::new();
+    for member in members(&schema) {
+        let kinds = types(member, defs);
+        if kinds.is_empty() {
+            return Vec::new();
+        }
+        found.extend(kinds);
+    }
+    found
+}
+
+fn members(schema: &Value) -> impl Iterator<Item = &Value> {
+    ["anyOf", "oneOf"]
+        .into_iter()
+        .filter_map(|key| schema.get(key)?.as_array())
+        .flatten()
+}
+
+/// Both schemas with their `null` taken out, and whether either one had it.
+fn without_null(old: &Value, new: &Value) -> (Value, Value, bool) {
+    let (old_value, new_value) = (not_null(old), not_null(new));
+    let changed = old_value.is_some() || new_value.is_some();
+    (
+        old_value.unwrap_or_else(|| old.clone()),
+        new_value.unwrap_or_else(|| new.clone()),
+        changed,
+    )
+}
+
+/// The schema with `null` taken out. `None` when it does not allow `null`.
+fn not_null(schema: &Value) -> Option<Value> {
+    if let Some(kinds) = schema.get("type").and_then(Value::as_array) {
+        let left: Vec<&Value> = kinds.iter().filter(|kind| *kind != "null").collect();
+        if left.len() == kinds.len() || left.is_empty() {
+            return None;
+        }
+        let mut value = schema.clone();
+        value["type"] = serde_json::json!(left);
+        return Some(value);
+    }
+    let is_null = |member: &Value| member.get("type").and_then(Value::as_str) == Some("null");
+    for key in ["anyOf", "oneOf"] {
+        let Some(all) = schema.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        let left: Vec<&Value> = all.iter().filter(|member| !is_null(member)).collect();
+        if left.len() == all.len() {
+            continue;
+        }
+        if let [one] = left.as_slice() {
+            return Some((*one).clone());
+        }
+        let mut value = schema.clone();
+        value[key] = serde_json::json!(left);
+        return Some(value);
+    }
+    None
 }
 
 fn ref_name(schema: &Value) -> Option<&str> {
