@@ -103,6 +103,7 @@ pub mod machine_awake;
 pub mod markdown_indent;
 pub mod markdown_newline;
 pub mod mcp_bridge;
+mod mcp_calls;
 pub mod mcp_launch;
 pub mod mcp_servers;
 #[cfg(feature = "memory-mcp")]
@@ -162,7 +163,7 @@ mod rewind;
 pub mod rotate;
 pub mod run_job;
 pub mod run_mark;
-mod running_work;
+pub mod running_work;
 pub mod runs_as;
 pub mod schedules;
 pub mod scope_rename;
@@ -265,6 +266,9 @@ pub(crate) struct SendContext<'a> {
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
+    /// The subscription note this message carries (`linked::messages`): it becomes delivered in the transaction that
+    /// logs the `User` row.
+    note_id: Option<i64>,
     setup_authority: Option<app_actions::setup_rights::Authority>,
     /// The sender's id for the person's message ([`send_once`]): its `User` row is logged once per id.
     message_id: Option<&'a str>,
@@ -501,8 +505,10 @@ pub trait Host: Send + Sync + 'static {
         Err(app_actions::window::unavailable())
     }
     /// The local Desktop review adapter for custom ACP setup.
-    fn acp_setup(&self) -> Option<Arc<dyn app_actions::acp_setup::Review>> {
-        None
+    fn acp_setup(
+        &self,
+    ) -> std::result::Result<Arc<dyn app_actions::acp_setup::Review>, app_actions::acp_setup::Unavailable> {
+        Err(app_actions::acp_setup::no_desktop_review())
     }
     fn local_acp_profiles(&self) -> Result<serde_json::Value> {
         Err(local_acp::LOCAL_ONLY.into())
@@ -1320,6 +1326,8 @@ struct LiveState {
     transcript: Option<claude_transcripts::Place>,
     /// The wake-up this run's agent set for itself ([`wake`]): it lives in this process, and ends with it.
     wake: Option<wake::Pending>,
+    /// The MCP tool calls this run has in flight ([`mcp_calls`]).
+    mcp_calls: mcp_calls::Calls,
 }
 
 impl LiveState {
@@ -1581,7 +1589,7 @@ struct Inner {
     /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
     reserved: Mutex<Option<lease::Reserved>>,
     /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
-    lease_sources: Mutex<Vec<lease::Source>>,
+    lease_sources: Mutex<Vec<lease::Claims>>,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
     reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
@@ -5350,6 +5358,7 @@ impl Workbench {
             typed_by_person,
             admitted_execution,
             inbox_ids,
+            note_id,
             setup_authority,
             message_id,
             by_nexus,
@@ -5507,7 +5516,10 @@ impl Workbench {
                     // A send with this id, made at the same time, logged it first.
                     None => return Ok(None),
                 },
-                None => self.append(thread_id, user)?.seq,
+                None => match note_id {
+                    Some(note) => self.log_note_delivery(thread_id, user, note)?.seq,
+                    None => self.append(thread_id, user)?.seq,
+                },
             },
         };
         if let Some(batch) = &batch {
@@ -6742,6 +6754,7 @@ impl Workbench {
                 transcript: None,
                 paused: false,
                 wake: None,
+                mcp_calls: mcp_calls::Calls::default(),
             }),
         });
         let required_payer = self.store().computer_required_payer(&thread_id, &record.scope)?;
@@ -7542,6 +7555,7 @@ impl Workbench {
                 self.observe_native_terminal(thread_id, live, &event)?;
                 self.observe_browser_routing(thread_id, live, &event)?;
                 self.observe_wake(thread_id, live, &event);
+                live.state().mcp_calls.observe(&event, now_ms());
                 if let WbEvent::Commands { commands } = &event {
                     if let Some(native) = harness::harness(live.agent).session_features().native_commands
                         && let Some(capabilities) = &mut live.state().capabilities

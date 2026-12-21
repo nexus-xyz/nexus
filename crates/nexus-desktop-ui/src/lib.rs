@@ -13,6 +13,7 @@ pub mod buttons;
 #[cfg(not(target_family = "wasm"))]
 pub mod card_buttons;
 pub mod card_edge;
+pub mod chat_message;
 pub mod chat_width;
 pub mod clipboard;
 pub mod code_block;

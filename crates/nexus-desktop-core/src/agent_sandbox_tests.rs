@@ -253,7 +253,7 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         "/dev/null",
         "/home/a/.nexus/pages/runtime/bus",
     ];
-    let own = [
+    let isolation = [
         "--dev-bind",
         "/",
         "/",
@@ -263,24 +263,7 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         "/proc",
         "--die-with-parent",
     ];
-    assert_eq!(
-        bwrap_args(&plan, Processes::Own, &exists),
-        [&own[..], &folders[..]].concat()
-    );
-    // Without a process namespace the closed folders still hold.
-    let shared = ["--dev-bind", "/", "/", "--unshare-ipc", "--die-with-parent"];
-    assert_eq!(
-        bwrap_args(&plan, Processes::Shared, &exists),
-        [&shared[..], &folders[..]].concat()
-    );
-}
-
-#[test]
-fn own_processes_win_and_shared_is_the_fallback() {
-    let never = || -> bool { panic!("Shared is probed only when Own fails") };
-    assert_eq!(choose(true, never), Some(Processes::Own));
-    assert_eq!(choose(false, || true), Some(Processes::Shared));
-    assert_eq!(choose(false, || false), None);
+    assert_eq!(bwrap_args(&plan, &exists), [&isolation[..], &folders[..]].concat());
 }
 
 #[test]

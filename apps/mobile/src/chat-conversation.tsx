@@ -1,5 +1,4 @@
 import { CHAT_FILE_LIMITS, CoreError, type ChatSessionMessage, type ChatSessionSharing } from "@nexus/kit";
-import { LAST_SESSION_PLACE, type SessionPlace } from "@/session-place";
 import * as Clipboard from "expo-clipboard";
 import { randomUUID } from "expo-crypto";
 import { haptic } from "@/haptics";
@@ -58,6 +57,7 @@ import { AUTO } from "@/meta";
 import { nameOf, useModelCatalog } from "@/models";
 import { splitCurrent } from "@/current-models";
 import { ProviderMark } from "@/provider-mark";
+import { chipModelName } from "@/model-label";
 import { DURATION, OPENING, timing } from "@/motion";
 import { swapIn, Thinking } from "@/thinking";
 import { explainRefusal, freeStartPays, payLineParts, payLineText, payNotice, storedDetails, usageLine, type FreeStartModels, type Plan } from "@/plan";
@@ -138,7 +138,6 @@ export default function Session() {
   const [quotes, setQuotes] = useState<DraftQuote[]>(() => keptQuotes.load() ?? []);
   const [openQuote, setOpenQuote] = useState<DraftQuote>();
   const place = useStored<number>("place", id ?? "new");
-  const lastSession = useStored<SessionPlace>("place", LAST_SESSION_PLACE);
   const [shown] = useState(() => (id ? cache.load() : undefined));
   const restored = useRef(false);
   const navigation = useNavigation();
@@ -312,7 +311,6 @@ export default function Session() {
         if (!current) return;
         setRefreshed({ core, id });
         setStale(null);
-        lastSession.save({ id: session.id, source: "chat" });
         setTitle(session.title);
         setModel(session.model);
         setTeam((t) => session.team ?? t);
@@ -323,8 +321,6 @@ export default function Session() {
       // Offline with the chat kept: it stays as it was, with a line saying so, rather than the error in its place.
       .catch((e: Error) => {
         if (!current) return;
-        const saved = lastSession.load();
-        if (e instanceof CoreError && (e.status === 404 || e.status === 403) && saved?.source === "chat" && saved.id === id) lastSession.remove();
         setStale(shownError(e));
         setMessages((m) => (m.length ? m : [{ id: "error", role: "assistant", content: shownError(e), status: "failed" }]));
       });
@@ -403,7 +399,6 @@ export default function Session() {
     try {
       const sessionId = id ?? (await core.createChatSession({ model: using, mode: "chat", team })).id;
       setId(sessionId);
-      if (!controller.signal.aborted) lastSession.save({ id: sessionId, source: "chat" });
       const done = await core.streamChatMessage(
         sessionId,
         { content, ...request, ...(sent.length ? { images: sent.map(toInput) } : {}), ...(files.length ? { files: files.map((f) => f.input) } : {}) },
@@ -910,7 +905,7 @@ export default function Session() {
     <>
       <ProviderMark model={model} size={14} />
       <Text style={[styles.chipText, { color: theme.muted }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
-        {nameOf(models, model)}
+        {chipModelName(nameOf(models, model))}
       </Text>
       <Icon name="chevron" size={12} color={theme.muted} />
     </>

@@ -41,6 +41,7 @@ mod clone_form;
 mod clones;
 mod cloud_accounts;
 mod cloud_asleep;
+mod cloud_check;
 mod cloud_codex;
 mod cloud_default;
 #[cfg(test)]
@@ -181,6 +182,7 @@ mod agent_switch;
 mod base_pick;
 use crate::models::attached_files;
 pub(crate) use crate::models::code_picker;
+mod channels;
 mod docs_view;
 mod feedback_dialog;
 #[cfg(test)]
@@ -199,6 +201,7 @@ mod fork_points;
 mod fork_tests;
 pub(crate) mod gateway_access;
 pub(crate) use crate::ui::glass;
+mod cold_start;
 mod harness;
 mod image_viewer;
 mod inbox_marks;
@@ -349,7 +352,6 @@ pub(crate) mod acp_review;
 mod action_card;
 mod card_input;
 mod chat_voice;
-mod device_notice;
 mod queued_edit;
 mod restart_prompt;
 mod revoked_notice;
@@ -370,6 +372,7 @@ mod session_accounts;
 use nexus_desktop_sidebar::session_order;
 mod session_peek;
 mod session_peek_background;
+mod session_peek_frame;
 mod session_peek_pull;
 mod session_peek_wake;
 use nexus_desktop_sidebar::session_sections;
@@ -696,9 +699,9 @@ pub struct Workspace {
     code_state: code_session::CodeSessionState,
     /// The Code session row under the pointer: its actions, and its card once the pointer rests.
     peek: session_peek::Peek,
-    /// New session opened before the projects were read: it picks Code or a chat again once they are
-    /// (`new_code.rs`, `settle_new_session`).
-    new_session_unsettled: bool,
+    /// New session while what it shows still loads: opened before the projects were read, and at a cold start before
+    /// the account (`cold_start.rs`).
+    home_load: cold_start::HomeLoad,
     /// This build's hold on the Code sessions (`code_run.rs`), shared by every window (`windows.rs`): `None` while the
     /// Nexus app owns them, and then the sessions are read-only here and `owner` says why.
     runner: Option<Rc<CodeRunner>>,
@@ -1080,7 +1083,6 @@ impl Workspace {
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
         let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
-        let device_notice = cx.new(|_| device_notice::DeviceNotice::default());
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1292,6 +1294,8 @@ impl Workspace {
                 this.on_code_view_event(event, cx)
             }),
         );
+        // Test windows are built signed in on the chat, as most fixtures expect: they are not a launch.
+        let home_first = cold_start::opens_home(panel, matches!(first_auth, Auth::SignedIn)) && !cfg!(test);
         let mut workspace = Workspace {
             returns: Default::default(),
 
@@ -1311,7 +1315,8 @@ impl Workspace {
             },
             #[cfg(test)]
             account_view_fixture: false,
-            view: View::Chat,
+            // Signed in at launch, the first frame is New session; the account's arrival opens it for real.
+            view: if home_first { View::NewCode } else { View::Chat },
             org_scope: org_scope::OrgWindow::new(org, projects_mode, bots),
             terminal_identity: None,
             title_bar,
@@ -1330,7 +1335,7 @@ impl Workspace {
             projects: Vec::new(),
             code_state: code_session::CodeSessionState::new(code_transcript, window),
             peek: session_peek::Peek::default(),
-            new_session_unsettled: false,
+            home_load: cold_start::HomeLoad::new(home_first, cx),
             runner: None,
             machine_source: machines.clone(),
             servers: machines.servers(),
@@ -1353,7 +1358,6 @@ impl Workspace {
             prompts: notice_host::Prompts::new(
                 update_toast,
                 revoked_notice,
-                device_notice,
                 offline_strip,
                 crash_prompt,
                 usage_prompt,
@@ -1663,14 +1667,6 @@ impl Workspace {
                     let key_changed = self.runner.as_ref().map(|runner| runner.device_key_changed());
                     crate::pages::register_this_computer(account, key_changed, cx);
                 }
-                // A device that signed in to this account lately shows a card until an older device answers it.
-                #[cfg(not(test))]
-                if !self.panel {
-                    let account = self.account_gateway();
-                    self.prompts
-                        .device_notice
-                        .update(cx, |notice, cx| notice.watch(account, cx));
-                }
                 // A recent chat goes now; the other rows wait for the account.
                 self.tray_ready(window, cx);
                 // Until the account says which organization, use the one the Nexus app was last in.
@@ -1747,6 +1743,11 @@ impl Workspace {
                     && self.open_chat.head(cx).id().is_some()
                 {
                     self.reset_chat(cx);
+                }
+                // A launch drew New session ahead of its account: it lands as an idle window does, so the home opens
+                // for real with this organization's form (`cold_start.rs`).
+                if self.home_load.take_early() && matches!(self.view, View::NewCode) {
+                    self.set_view(View::Chat, cx);
                 }
                 // The panel is Ask Nexus: it stays on its chat and never lands on New session.
                 let idle = !self.panel && matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
@@ -1895,7 +1896,6 @@ impl Workspace {
             Event::Docs(page) => self.docs_page_loaded(page, cx),
             Event::SignedOut => {
                 crate::updates::session(self.gateway.url(), None);
-                self.prompts.device_notice.update(cx, |notice, cx| notice.forget(cx));
                 if self.is_local() {
                     return;
                 }
@@ -2540,6 +2540,7 @@ impl Workspace {
     }
 
     fn on_new_chat(&mut self, _: &NewChat, window: &mut Window, cx: &mut Context<Self>) {
+        self.org_scope.board_active = false;
         self.start_new_session(window, cx);
     }
 
@@ -2548,6 +2549,12 @@ impl Workspace {
     fn on_open_assistant(&mut self, _: &OpenAssistant, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !self.agent || !matches!(self.auth, Auth::SignedIn) {
             cx.propagate();
+            return;
+        }
+        if let Some(board) = self.org_scope.active_board()
+            && board.has_private_pane(cx)
+        {
+            board.toggle_nexus(window, cx);
             return;
         }
         // Over typed text in the palette, Cmd+J hands the text off, as the palette's first row.
@@ -2608,6 +2615,25 @@ impl Workspace {
         }
     }
 
+    /// These controls belong to the window and sidebar, even when a Board covers the session.
+    fn dismiss_workspace_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if project_clone_here::CloneHere::escape(self, cx) || self.escape_overlay(window, cx) {
+            return true;
+        }
+        if self.pr_form.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if let Some(open) = self.rename.take() {
+            if open.target.is_row() {
+                self.restore_session_anchor(window, cx);
+            }
+            cx.notify();
+            return true;
+        }
+        self.finish_section_rename(true, cx)
+    }
+
     /// Esc and Tab, before the composer sees them: Esc closes the model menu or stops the answer, and Tab in an empty
     /// composer takes the suggestion. Otherwise the keys go on to the composer as usual.
     fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
@@ -2646,6 +2672,18 @@ impl Workspace {
             return;
         }
         if self.crew_map_focused(window, cx) {
+            return;
+        }
+        // Let dialogs, drags and sidebar edits take Esc first. All other unhandled keys belong
+        // to the focused Board control. Never pass them on to the session behind it.
+        if self.overlay.is_none()
+            && let Some(board) = self.org_scope.active_board().cloned()
+        {
+            if (keystroke.key == "escape" && !keystroke.modifiers.modified() && self.dismiss_workspace_edit(window, cx))
+                || board.key(keystroke, window, cx)
+            {
+                cx.stop_propagation();
+            }
             return;
         }
         if matches!(self.view, View::Settings(_)) && self.settings_keystroke(keystroke, window, cx) {
@@ -2926,33 +2964,7 @@ impl Workspace {
             }
         }
         if plain && key == "escape" {
-            // The set-up dialog minimizes while it clones, else closes (`project_clone_here.rs`).
-            if project_clone_here::CloneHere::escape(self, cx) {
-                cx.stop_propagation();
-                return;
-            }
-            // Esc shuts whatever overlay or title field is open, and then leaves Settings. It never reaches a running
-            // turn's Stop or an approval's Deny while one is open (`escape_tests.rs`).
-            if self.escape_overlay(window, cx) {
-                cx.stop_propagation();
-                return;
-            }
-            // Then the pull request form under the top bar, as before it became a separate slot.
-            if self.pr_form.take().is_some() {
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            if let Some(open) = self.rename.take() {
-                if open.target.is_row() {
-                    self.restore_session_anchor(window, cx);
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            // A section's name being edited keeps its old one; a new section still empty goes away.
-            if self.finish_section_rename(true, cx) {
+            if self.dismiss_workspace_edit(window, cx) {
                 cx.stop_propagation();
                 return;
             }
@@ -3156,6 +3168,9 @@ impl Workspace {
                 })
                 .child(head)
                 .when(show_navigation, |bar| {
+                    if let Some(board) = self.org_scope.active_board() {
+                        return bar.child(board.heading());
+                    }
                     // The session's head holds the Workbench's open button while it is closed. The Workbench's
                     // head holds the close button when it is open.
                     // The title is a cached view of its own (`title_bar.rs`): typing in the composer leaves it as
@@ -3271,7 +3286,9 @@ impl Render for Workspace {
         // The Workbench, and its head for the title bar when it is docked or maximized.
         let onboarding = matches!(self.auth, Auth::SignedIn) && self.onboarding.active();
         let show_navigation = self.workspace_open() && !onboarding;
-        let (side_pane, side_head) = if show_navigation {
+        let board = show_navigation && self.org_scope.active_board().is_some();
+        let board_workspace = show_navigation && channels::ChannelsOpen::available(self, cx);
+        let (side_pane, side_head) = if show_navigation && !board {
             self.render_side_pane(side_frame, palette, window, cx)
                 .map_or((None, None), |(pane, head)| (Some(pane), head))
         } else {
@@ -3280,7 +3297,7 @@ impl Render for Workspace {
         let side_maximized = side_frame.is_some_and(|frame| frame.expanded_at_rest());
         let ide = self.ide_active();
         // The bottom panel spans under the session and the Workbench; the IDE draws its own under its files.
-        let bottom = if ide || onboarding || !show_navigation {
+        let bottom = if ide || onboarding || !show_navigation || board {
             None
         } else {
             self.render_bottom_panel(palette, window, cx)
@@ -3290,6 +3307,11 @@ impl Render for Workspace {
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
+            Auth::SignedIn if board => h_flex()
+                .size_full()
+                .child(self.render_sidebar(cx))
+                .children(self.org_scope.active_board().map(channels::ChannelsOpen::element))
+                .into_any_element(),
             Auth::SignedIn | Auth::Local if ide => h_flex()
                 .size_full()
                 .child(self.render_ide(palette, window, side_pane, side_maximized, cx))
@@ -3432,7 +3454,20 @@ impl Render for Workspace {
             .when(!onboarding, |root| {
                 root.when(!ide, |root| root.children(self.render_pane_ground(look)))
                     .child(self.render_backdrop_layer(palette, cx))
-                    .when(!ide, |root| root.children(self.render_sidebar_card(look)))
+                    .when(board, |root| {
+                        let solid = palette.solid();
+                        root.child(div().absolute().inset_0().bg(if solid.dark {
+                            solid.background
+                        } else {
+                            solid.raised
+                        }))
+                    })
+                    .when(!ide && !board_workspace, |root| {
+                        root.children(self.render_sidebar_card(look))
+                    })
+                    .when(!ide && board_workspace, |root| {
+                        root.children(self.render_board_sidebar_ground(palette))
+                    })
             })
             .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())
@@ -3475,10 +3510,6 @@ impl Render for Workspace {
             )
             .children(self.render_update_toast(palette, cx))
             .children(self.render_revoked_notice(palette, cx))
-            .children(
-                (!self.panel && !self.prompts.revoked_notice.shown() && self.prompts.device_notice.read(cx).showing())
-                    .then(|| self.prompts.device_notice.clone()),
-            )
             .children(
                 self.account_gateway()
                     .is_some()
@@ -3703,8 +3734,17 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
 /// Whether the kit's theme already is the one `apply_kit_theme` would set: the mode, and the font it sets after.
 fn kit_theme_is(theme: &Theme, dark: bool) -> bool {
     theme.mode.is_dark() == dark
-        && theme.font_family.as_ref() == FONT
+        && holds_interface_font(theme.font_family.as_ref(), FONT)
         && theme.mono_font_family.as_ref() == crate::tokens::CODE_FONT
+}
+
+/// Whether `held`, the family on the kit's theme, is the interface font `ours`.
+///
+/// The kit names the installed family over the virtual `.SystemUIFont` when that font falls back. Setting the virtual
+/// name again on the next draw would have the kit replace it again, and refresh every window each time, without end.
+/// `.SystemUIFont` is also the kit's stock font, so nothing else needs to put it back.
+fn holds_interface_font(held: &str, ours: &str) -> bool {
+    held == ours || ours == ".SystemUIFont"
 }
 
 // Up to two initials of a name, for the avatars (the sidebar crate's `panel.rs`).
@@ -3713,7 +3753,7 @@ use nexus_desktop_sidebar::panel::initials;
 #[cfg(test)]
 mod tests {
     use super::navigation::history_step;
-    use super::{FONT, Theme, ThemeMode, kit_theme_is};
+    use super::{FONT, Theme, ThemeMode, holds_interface_font, kit_theme_is};
 
     /// A title bar (a button, then plain space that moves the window) over a line of conversation text, laid out at
     /// known places.
@@ -3874,9 +3914,31 @@ mod tests {
         theme.mode = ThemeMode::Dark;
         assert!(!kit_theme_is(&theme, false));
         assert!(kit_theme_is(&theme, true));
-        // `Theme::change` loads the stock font back: the interface font is set again.
-        theme.font_family = "Inter".into();
+        // `Theme::change` loads the stock fonts back: ours are set again.
+        theme.mono_font_family = "Menlo".into();
         assert!(!kit_theme_is(&theme, true));
+    }
+
+    #[test]
+    fn a_family_the_kit_named_for_the_system_font_is_kept() {
+        assert!(holds_interface_font(".SystemUIFont", ".SystemUIFont"));
+        assert!(holds_interface_font("Noto Sans", ".SystemUIFont"));
+        // A bundled font that the kit replaced is set again.
+        assert!(holds_interface_font("DM Sans", "DM Sans"));
+        assert!(!holds_interface_font(".SystemUIFont", "DM Sans"));
+    }
+
+    /// On macOS and Windows the kit swaps `.SystemUIFont` for an installed family after the update. Setting it back on
+    /// every draw refreshed the windows without end.
+    #[gpui_kit::test]
+    fn the_kit_theme_settles_after_one_apply(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let cx = cx.add_empty_window();
+        for dark in [true, false] {
+            cx.update(|window, cx| super::apply_kit_theme(dark, window, cx));
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(kit_theme_is(Theme::global(cx), dark)));
+        }
     }
 }
 

@@ -48,32 +48,34 @@ impl RailTab {
         }
     }
 
-    /// The page a tab opens in the main pane as it is picked, when it has one. Work, Chat and Board only change the list.
+    /// The page a tab opens in the main pane as it is picked, when it has one. Work and Chat only change the list.
     pub fn opens(self) -> Option<SidebarEvent> {
         match self {
             RailTab::Inbox => Some(SidebarEvent::OpenInbox),
             RailTab::Artifacts => Some(SidebarEvent::OpenLibrary),
-            RailTab::Work | RailTab::Chat | RailTab::Board => None,
+            RailTab::Board => Some(SidebarEvent::OpenChannels),
+            RailTab::Work | RailTab::Chat => None,
         }
     }
 
-    /// Whether the tab needs a signed-in account: the inbox and the artifacts are the account's.
+    /// The inbox, the board and the artifacts all belong to a signed-in account.
     fn needs_account(self) -> bool {
-        matches!(self, RailTab::Inbox | RailTab::Artifacts)
+        matches!(self, RailTab::Inbox | RailTab::Board | RailTab::Artifacts)
     }
 }
 
-/// The tabs the rail shows: all of them signed in, and without an account only those that work on this computer.
-pub fn shown(account: bool) -> Vec<RailTab> {
+/// Only a signed-in account with a matching Board can open its channel list.
+pub fn shown(account: bool, board: bool) -> Vec<RailTab> {
     RailTab::ALL
         .into_iter()
         .filter(|tab| account || !tab.needs_account())
+        .filter(|tab| *tab != RailTab::Board || board)
         .collect()
 }
 
-/// The tab whose list shows: the one picked, or Work when the picked tab is not in the rail (signed out).
-pub fn showing(picked: RailTab, account: bool) -> RailTab {
-    if shown(account).contains(&picked) {
+/// Use Work if the picked tab disappears on sign-out or an organization change.
+pub fn showing(picked: RailTab, account: bool, board: bool) -> RailTab {
+    if shown(account, board).contains(&picked) {
         picked
     } else {
         RailTab::Work
@@ -101,14 +103,24 @@ impl Sidebar {
 
 #[cfg(test)]
 mod tests {
-    use super::{RailTab, letter, showing, shown};
+    use super::{RailTab, SidebarEvent, letter, showing, shown};
 
     #[test]
     fn signed_out_the_rail_drops_the_accounts_tabs_and_shows_work_for_them() {
-        assert_eq!(shown(false), vec![RailTab::Work, RailTab::Chat, RailTab::Board]);
-        assert_eq!(shown(true).len(), RailTab::ALL.len());
-        assert_eq!(showing(RailTab::Inbox, false), RailTab::Work);
-        assert_eq!(showing(RailTab::Inbox, true), RailTab::Inbox);
+        assert_eq!(shown(false, false), vec![RailTab::Work, RailTab::Chat]);
+        assert_eq!(shown(true, true), RailTab::ALL);
+        assert_eq!(showing(RailTab::Inbox, false, false), RailTab::Work);
+        assert_eq!(showing(RailTab::Inbox, true, false), RailTab::Inbox);
+    }
+
+    #[test]
+    fn only_a_signed_in_board_can_open_the_channel_list() {
+        for (account, board) in [(false, true), (false, false), (true, false)] {
+            assert!(!shown(account, board).contains(&RailTab::Board));
+            assert_eq!(showing(RailTab::Board, account, board), RailTab::Work);
+        }
+        assert_eq!(showing(RailTab::Board, true, true), RailTab::Board);
+        assert!(matches!(RailTab::Board.opens(), Some(SidebarEvent::OpenChannels)));
     }
 
     #[test]

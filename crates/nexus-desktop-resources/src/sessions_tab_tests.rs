@@ -331,3 +331,106 @@ fn sort_lists_its_choices(cx: &mut TestAppContext) {
     click(&mut cx, "resources-sort-Name");
     assert!(cx.debug_bounds("resources-sort-Name").is_none(), "the menu closed");
 }
+
+/// What the page holds for a session's stop.
+fn stop_record(
+    page: &Entity<ResourcesPage>,
+    id: &str,
+    cx: &mut VisualTestContext,
+) -> Option<crate::stop_state::Stopping> {
+    page.read_with(cx, |page, _| page.sessions_ui.stopping.get(id).copied())
+}
+
+#[gpui_kit::test]
+fn stop_answers_at_once_then_shows_the_result(cx: &mut TestAppContext) {
+    let host = rows();
+    let (page, mut cx) = open(host.clone(), Tab::Sessions, cx);
+    click(&mut cx, "resources-stop-loaded");
+    // The row says it is stopping before the session list changes (board T2).
+    assert!(drawn(&mut cx, "resources-stopping-loaded"), "the ring");
+    assert!(!drawn(&mut cx, "resources-stop-loaded"), "Stop gave way to the ring");
+    assert!(matches!(
+        stop_record(&page, "loaded", &mut cx),
+        Some(crate::stop_state::Stopping::Asked(_))
+    ));
+    // A second press on the ring asks nothing more.
+    click(&mut cx, "resources-stopping-loaded");
+    assert_eq!(host.asked(), vec!["stop loaded".to_string()]);
+    // The list says it stopped: the check holds, then the record goes (board T3).
+    cx.update(|_, cx| {
+        host.set_sessions(
+            vec![
+                session("work", true, true, true),
+                session("loaded", false, false, true),
+                session("old", false, false, true),
+            ],
+            false,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(drawn(&mut cx, "resources-stopped-loaded"), "the check");
+    cx.executor()
+        .advance_clock(crate::stop_state::HOLD + crate::stop_state::FADE);
+    cx.run_until_parked();
+    assert!(!drawn(&mut cx, "resources-stopped-loaded"), "the check went");
+    assert_eq!(stop_record(&page, "loaded", &mut cx), None);
+}
+
+#[gpui_kit::test]
+fn a_stop_that_does_not_land_offers_try_again(cx: &mut TestAppContext) {
+    let host = rows();
+    let (page, mut cx) = open(host.clone(), Tab::Sessions, cx);
+    click(&mut cx, "resources-stop-work");
+    cx.executor().advance_clock(crate::stop_state::STUCK_AFTER);
+    cx.run_until_parked();
+    assert_eq!(
+        stop_record(&page, "work", &mut cx),
+        Some(crate::stop_state::Stopping::Stuck)
+    );
+    // "Try again" is the Stop control again, and asks once more (board T4).
+    click(&mut cx, "resources-stop-work");
+    assert_eq!(host.asked(), vec!["stop work".to_string(), "stop work".to_string()]);
+    assert!(drawn(&mut cx, "resources-stopping-work"));
+}
+
+#[gpui_kit::test]
+fn the_menu_stop_shows_on_the_row(cx: &mut TestAppContext) {
+    let host = rows();
+    let (page, mut cx) = open(host.clone(), Tab::Sessions, cx);
+    let more = cx.debug_bounds("resources-more-work").expect("the ⋯");
+    cx.simulate_mouse_down(more.center(), gpui_kit::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    click(&mut cx, "resources-menu-stop");
+    assert!(
+        drawn(&mut cx, "resources-stopping-work"),
+        "the menu's Stop shows on the row"
+    );
+    assert!(stop_record(&page, "work", &mut cx).is_some());
+    assert_eq!(host.asked(), vec!["stop work".to_string()]);
+}
+
+#[gpui_kit::test]
+fn under_less_motion_the_check_still_holds(cx: &mut TestAppContext) {
+    let host = rows();
+    let (_page, mut cx) = open(host.clone(), Tab::Sessions, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    click(&mut cx, "resources-stop-loaded");
+    assert!(drawn(&mut cx, "resources-stopping-loaded"));
+    cx.update(|_, cx| {
+        host.set_sessions(
+            vec![
+                session("work", true, true, true),
+                session("loaded", false, false, true),
+                session("old", false, false, true),
+            ],
+            false,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(
+        drawn(&mut cx, "resources-stopped-loaded"),
+        "the check shows, with no fade"
+    );
+}

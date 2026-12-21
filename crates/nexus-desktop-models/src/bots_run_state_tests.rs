@@ -148,7 +148,10 @@ fn a_run_gateway_gave_up_on_did_not_start() {
     ));
     assert_eq!(
         (tried.title.as_str(), tried.detail.as_deref()),
-        ("It did not start", Some("The cloud provider failed. It tried 3 times."))
+        (
+            "It did not start",
+            Some("Its cloud machine did not start. It tried 3 times.")
+        )
     );
     for status in ["failed", "expired"] {
         let fields = json!({ "status": status, "startedAt": "2026-12-15T16:00:00Z" });

@@ -163,11 +163,12 @@ impl NexusWeb {
                             style.size.width = Some(px(width).into());
                             style.size.height = Some(relative(1.).into());
                             row.child(
-                                panel::frame()
-                                    .w(px(width + frost::GUTTER))
-                                    .child(self.shell.sidebar.clone().cached(style))
-                                    .child(self.shell.marks.clone())
-                                    .child(self.shell.edge_cue.clone()),
+                                panel::frame().w(px(width + frost::GUTTER)).child(
+                                    panel::frame_content(width)
+                                        .child(self.shell.sidebar.clone().cached(style))
+                                        .child(self.shell.marks.clone())
+                                        .child(self.shell.edge_cue.clone()),
+                                ),
                             )
                         })
                         .child(window_head::under_head(palette).child(main)),
