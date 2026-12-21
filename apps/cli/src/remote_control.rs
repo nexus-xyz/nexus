@@ -5,7 +5,9 @@
 //! keeps end-to-end encrypted sessions is never asked.
 //!
 //! The answer stays in the CLI's session log, beside the Phone control switch: a `nexus claude` run that hosts the
-//! link reads it there, and `nexus devices serve` follows it into its own store.
+//! link reads it there, and `nexus devices serve` follows it into its own store. On a computer with no desktop app, a
+//! yes also installs and starts `nexus devices serve`, and a no, an off or a sign-out removes it
+//! (`devices_serve::opt_in`).
 
 use std::path::Path;
 
@@ -148,6 +150,16 @@ fn on_runtime<T>(work: impl std::future::Future<Output = T>) -> Option<T> {
     Some(runtime.block_on(work))
 }
 
+/// After an answer: a yes makes a computer with no desktop app answer the phone (`devices_serve::opt_in`), and a no
+/// removes what a yes installed.
+fn follow(ctx: &Context, answer: Option<bool>, say: &dyn Fn(&str)) {
+    match answer {
+        Some(true) => crate::devices_serve::opt_in::after_yes(ctx, say),
+        Some(false) => crate::devices_serve::opt_in::after_withdrawal(ctx, say),
+        None => {}
+    }
+}
+
 /// After a browser sign-in: asks the question on a terminal, once per account. A failure never fails the sign-in.
 pub fn after_sign_in(ctx: &Context, config: &Config, say: &dyn Fn(&str)) {
     let (Some(token), true) = (config.api_key.as_deref(), ctx.interactive) else {
@@ -156,39 +168,50 @@ pub fn after_sign_in(ctx: &Context, config: &Config, say: &dyn Fn(&str)) {
     let Ok(log) = Store::open(&crate::session_log::log_path(ctx)) else {
         return;
     };
-    on_runtime(async {
+    let answer = on_runtime(async {
         let backend = backend(ctx, &config.url, token).await?;
-        if let Err(error) = settle(ctx, config, &log, &backend, How::Ask, say).await {
-            say(&error);
-        }
-        Some(())
-    });
+        settle(ctx, config, &log, &backend, How::Ask, say)
+            .await
+            .inspect_err(|error| say(error))
+            .ok()
+            .flatten()
+    })
+    .flatten();
+    follow(ctx, answer, say);
 }
 
-/// `nexus devices control on|off`: settles the question for an `on` (`how`), and takes a yes back for an `off`.
+/// `nexus devices control on|off`: settles the question for an `on` (`how`), and takes a yes back for an `off`. An off
+/// removes what a yes installed even when Gateway cannot be reached.
 pub fn switched(ctx: &Context, config: &Config, on: bool, how: How, say: &dyn Fn(&str)) -> Result<(), String> {
+    if !on {
+        crate::devices_serve::opt_in::after_withdrawal(ctx, say);
+    }
     let Some(token) = config.api_key.as_deref() else {
         return Ok(());
     };
     let log = Store::open(&crate::session_log::log_path(ctx))?;
-    on_runtime(async {
+    let answer = on_runtime(async {
         let Some(backend) = backend(ctx, &config.url, token).await else {
-            return Ok(());
+            return Ok(None);
         };
         if on {
-            return settle(ctx, config, &log, &backend, how, say).await.map(|_| ());
+            return settle(ctx, config, &log, &backend, how, say).await;
         }
         if Answerer::new(&log, &backend).withdraw().await? {
             say("Nexus servers no longer hold this computer's sessions.");
         }
-        Ok(())
+        Ok(None)
     })
-    .unwrap_or(Ok(()))
+    .unwrap_or(Ok(None))?;
+    follow(ctx, answer, say);
+    Ok(())
 }
 
 /// Before `nexus auth logout` revokes the token: Gateway forgets a yes, and the answer here goes, so the next sign-in
-/// asks again. Best effort: a sign-out never waits on it for long, and never fails for it.
+/// asks again. What a yes installed goes too. Best effort: a sign-out never waits on it for long, and never fails for
+/// it.
 pub fn sign_out(ctx: &Context, config: &Config) {
+    crate::devices_serve::opt_in::after_withdrawal(ctx, &|line| ctx.io.err(line));
     let Some(token) = config.api_key.as_deref() else {
         return;
     };

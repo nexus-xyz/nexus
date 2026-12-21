@@ -36,6 +36,7 @@ Under Gateway's device trust, signing in trusts it and Phone control is on. Unde
 - If this cannot start, the agent runs as before; one line says the phone only reads it.
 - Unsent text in Claude Code refuses a phone's message. A closed terminal reads as offline.
 - Without the desktop app, `nexus devices serve` starts phone sessions in `nexus devices folders`; under approvals, only for `nexus devices phone` phones.
+- On macOS and Linux, a yes to Remote control installs it at login; `nexus devices control off` and `nexus auth logout` remove it.
 
 ## Roles
 

@@ -291,6 +291,9 @@ Under Gateway's trust any of the person's trusted devices may control the servic
 When the desktop app's own computer is awake with Remote control on, the service's host says `Host::serves_computer`
 false: it publishes one presence that says phone control is off, then none, and takes no request.
 `nexus devices serve --install` writes a per-user launchd agent on macOS or a systemd `--user` unit on Linux.
+On a computer with no desktop app store, the person's yes to Remote control writes and starts the same unit, with a
+marker in the service's folder (`devices_serve/opt_in.rs`). A no, `nexus devices control off` and `nexus auth logout`
+stop and remove a unit that has the marker. `--install` drops the marker, so the unit stays the person's.
 
 ## One archive on every device
 
