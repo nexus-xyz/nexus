@@ -246,11 +246,11 @@ impl Adapter {
 
     pub(in crate::code_run) fn with_profile_read<T>(
         &self,
-        read: impl FnOnce(LocalScope, &mut Profiles) -> T,
+        read: impl FnOnce(LocalScope, &Profiles) -> T,
     ) -> Result<T, String> {
         self.with_operation(self.ready_epoch()?, |adapter, epoch, installation| {
-            let (owner, mut profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
-            Ok(read(owner, &mut profiles))
+            let (owner, profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
+            Ok(read(owner, &profiles))
         })
     }
 

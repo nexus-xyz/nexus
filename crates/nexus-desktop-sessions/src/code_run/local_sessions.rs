@@ -119,6 +119,18 @@ impl LocalSessions {
         self.engine.thread_events(id, after).await
     }
 
+    pub(crate) async fn latest_events(&self, id: String, limit: usize) -> Result<Vec<StoredEvent>, String> {
+        let Some(acp) = self.custom_for(&id)? else {
+            return self.engine.latest_events(id, limit).await;
+        };
+        let thread = id.clone();
+        let events = acp
+            .read_history(move |history| history.latest_events(&thread, limit))
+            .await?;
+        self.custom_enabled().ok_or(LOCAL_ONLY)?;
+        Ok(project::events(&id, 0, events))
+    }
+
     pub async fn start(
         &self,
         identity: SessionIdentity,

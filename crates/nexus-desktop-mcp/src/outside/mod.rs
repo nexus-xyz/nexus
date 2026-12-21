@@ -415,6 +415,7 @@ mod tests {
             call_with(&token, tools::SEND, json!({"session_id": "t_b", "text": "hi"})),
             call(&token, tools::START),
             call(&token, tools::STOP),
+            call(&token, tools::ANSWER_APPROVAL),
         ] {
             for caller in [&from_session, &Caller::Unidentified] {
                 let reply = outside.handle_from(&fake, &request, caller);

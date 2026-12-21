@@ -21,40 +21,31 @@ pub(super) async fn run(host: &GpuiOutside, name: &str, args: &Map<String, Value
     let engine = &host.api;
     let local = &host.sessions;
     let word = args.get("session_id").and_then(Value::as_str).unwrap_or_default();
-    let custom = is_custom_thread_id(word);
     if name == ANSWER_APPROVAL {
         return answer_approval(local, word, args).await;
     }
-    // Resolve canonical IDs before reading the engine, which may be the background service.
-    let resolved = if custom && name != LIST {
-        if name == SEND && as_session(args)?.is_some() {
-            reject_custom_as_session(word)?;
-        }
-        Some(local.resolve(word).await?.summary)
-    } else {
-        None
-    };
-    let (mut threads, projects, facts) = engine.sessions().await?;
+    let (threads, projects, facts) = engine.sessions().await?;
     let facts = facts.as_ref();
-    let lookup = || match resolved {
-        Some(thread) => Ok(thread),
-        None => find(&threads, word).cloned(),
+    let lookup = || async {
+        match find(&threads, word) {
+            Ok(thread) => Ok((thread.clone(), false)),
+            Err(_) if is_custom_thread_id(word) => Ok((local.resolve(word).await?.summary, true)),
+            Err(error) => Err(error),
+        }
     };
     match name {
         LIST => {
             let as_session = as_session(args)?;
-            if as_session.is_none() {
-                local.append_custom(&mut threads, |session| session.summary).await;
-            }
             let project = match args.get("project").and_then(Value::as_str) {
                 Some(query) => Some(find_project(&projects, query)?.id.clone()),
                 None => None,
             };
             let archived = args.get("archived").and_then(Value::as_bool).unwrap_or(false);
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 200) as usize;
-            let rows: Vec<(ThreadSummary, Option<Role>)> = match pull_arg(args)? {
+            let pull = pull_arg(args)?;
+            let rows: Vec<(ThreadSummary, Option<Role>)> = match pull.as_ref() {
                 // Archived holders too: an archived creator still names the pull request's history.
-                Some(key) => holders(&threads, &key)
+                Some(key) => holders(&threads, key)
                     .into_iter()
                     .filter(|(thread, _)| project.as_deref().is_none_or(|id| thread.project_id == id))
                     .take(limit)
@@ -85,17 +76,23 @@ pub(super) async fn run(host: &GpuiOutside, name: &str, args: &Map<String, Value
                         Err(error) => json!(error),
                     };
                 }
+            } else if pull.is_none() {
+                let mut custom = Vec::new();
+                local.append_custom(&mut custom, |session| session.summary).await;
+                sessions.extend(
+                    listed(custom, project.as_deref(), archived, limit)
+                        .iter()
+                        .map(|thread| summary(thread, &projects, facts)),
+                );
             }
             Ok(json!({"sessions": sessions}))
         }
         SHOW => {
-            let thread = lookup()?;
+            let (thread, custom) = lookup().await?;
             let count = args.get("turns").and_then(Value::as_u64).unwrap_or(3).clamp(1, 20) as usize;
             let page = page_args(args)?;
             let events = if custom {
-                let mut events = local.events(thread.id.clone(), 0).await?;
-                events.drain(..events.len().saturating_sub(SHOW_EVENTS));
-                events
+                local.latest_events(thread.id.clone(), SHOW_EVENTS).await?
             } else {
                 engine.latest_events(thread.id.clone(), SHOW_EVENTS).await?
             };
@@ -113,13 +110,16 @@ pub(super) async fn run(host: &GpuiOutside, name: &str, args: &Map<String, Value
             Ok(shown)
         }
         SEND => {
-            let thread = lookup()?;
+            let (thread, custom) = lookup().await?;
             if let Some(project) = projects.iter().find(|project| project.id == thread.project_id) {
                 in_sight(project)?;
             }
             let id = thread.id;
             let text = text_arg(args, "text")?;
             if let Some((from, token)) = as_session(args)? {
+                if custom {
+                    reject_custom_as_session(&id)?;
+                }
                 // An agent's command: the target's inbox, as that session's, never the person's path.
                 let sent = engine.send_as_session(&from, &token, &id, &text).await?;
                 return Ok(json!({"sent": true, "sessionId": id, "from": from,
@@ -133,7 +133,8 @@ pub(super) async fn run(host: &GpuiOutside, name: &str, args: &Map<String, Value
             Ok(json!({"sent": true, "sessionId": id}))
         }
         NAME => {
-            let id = lookup()?.id;
+            let (thread, custom) = lookup().await?;
+            let id = thread.id;
             if custom {
                 return Err("name_session is unavailable for custom ACP sessions.".into());
             }
@@ -153,8 +154,13 @@ pub(super) async fn run(host: &GpuiOutside, name: &str, args: &Map<String, Value
             Ok(summary(&thread, &projects, facts))
         }
         STOP => {
-            let id = lookup()?.id;
-            local.interrupt(id.clone()).await?;
+            let (thread, custom) = lookup().await?;
+            let id = thread.id;
+            if custom {
+                local.interrupt(id.clone()).await?;
+            } else {
+                engine.interrupt(&id).await?;
+            }
             Ok(json!({"stopped": true, "sessionId": id}))
         }
         _ => unreachable!("session tool dispatch"),

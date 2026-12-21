@@ -391,14 +391,17 @@ pub(crate) async fn available(wb: &Workbench, caller: &str, grant: Option<&Grant
     let Some(grant) = grant.filter(|grant| grant.toolsets.app == AppActions::Full).cloned() else {
         return false;
     };
-    let Some(review) = wb.inner.host.acp_setup() else {
-        return false;
-    };
     let wb = wb.clone();
     let caller = caller.to_owned();
-    nexus_task::spawn_blocking(move || context(&wb, &caller, &grant, review.as_ref()).is_some())
+    nexus_task::spawn_blocking(move || available_now(&wb, &caller, Some(&grant)))
         .await
         .unwrap_or(false)
+}
+
+pub(crate) fn available_now(wb: &Workbench, caller: &str, grant: Option<&Grant>) -> bool {
+    grant
+        .zip(wb.inner.host.acp_setup())
+        .is_some_and(|(grant, review)| context(wb, caller, grant, review.as_ref()).is_some())
 }
 
 #[cfg(test)]

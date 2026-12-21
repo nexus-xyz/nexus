@@ -11,7 +11,7 @@ use nexus_workbench::{
     acp_profile::{LocalScope, ProfileId, Profiles},
     api::StartAuthority,
     event::WbEvent,
-    local_acp::{History, LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, launch_configured},
+    local_acp::{History, LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, check_launch_policy},
     store::custom::{CustomEvent, CustomThread, CustomThreadStatus},
 };
 use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
@@ -67,24 +67,23 @@ impl super::GpuiHost {
     }
 }
 
-fn profile_status(owner: LocalScope, profiles: &mut Profiles) -> Vec<AcpProfileStatus> {
-    let entries: Vec<_> = profiles
+fn profile_status(owner: LocalScope, profiles: &Profiles) -> Vec<AcpProfileStatus> {
+    let policy_allows_launch = check_launch_policy().is_ok();
+    profiles
         .approved_profiles(owner)
-        .map(|(id, profile)| (id, profile.name().to_owned(), !profile.environment_names().is_empty()))
-        .collect();
-    entries
-        .into_iter()
-        .map(|(id, name, needs_env)| {
-            let reason = if needs_env {
+        .map(|(id, profile)| {
+            let reason = if !profile.environment_names().is_empty() {
                 Some(ENV_UNAVAILABLE)
-            } else if !launch_configured() {
+            } else if !policy_allows_launch {
                 Some(UNAVAILABLE)
-            } else if profiles.resolve(id, owner).is_none() {
-                Some("Review and approve this profile before launching it.")
             } else {
-                None
+                profiles.check_approval(id, owner).err()
             };
-            AcpProfileStatus { id, name, reason }
+            AcpProfileStatus {
+                id,
+                name: profile.name().to_owned(),
+                reason,
+            }
         })
         .collect()
 }

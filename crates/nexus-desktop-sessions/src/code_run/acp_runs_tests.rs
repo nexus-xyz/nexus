@@ -362,6 +362,42 @@ async fn lists_approved_profiles_with_environment_as_unlaunchable() {
 }
 
 #[tokio::test]
+async fn listing_a_changed_profile_preserves_its_stored_approval() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = SessionFixture::new().await;
+    let peers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nexus-workbench/tests/fixtures/acp");
+    let command = fixture.bound.dir.path().join("local-agent");
+    symlink(peers.join("fresh"), &command).unwrap();
+    let definition = serde_json::json!({"version": 1, "name": "Local", "protocol": "acp", "command": command});
+    let id = fixture
+        .change_profiles(move |owner, profiles| {
+            let id = ProfileId::generate();
+            profiles.insert(
+                id,
+                owner,
+                LocalProfile::new(Profile::parse(&definition.to_string())?, BTreeMap::new())?,
+            )?;
+            let review = profiles.review(id, owner)?;
+            profiles.approve(id, owner, review)?;
+            Ok(id)
+        })
+        .await;
+    let replacement = fixture.bound.dir.path().join("replacement");
+    symlink(peers.join("load"), &replacement).unwrap();
+    std::fs::rename(replacement, command).unwrap();
+
+    let entries = fixture.runner.profiles().await.unwrap();
+    assert!(!entries.iter().find(|entry| entry.id == id).unwrap().launchable());
+    fixture
+        .change_profiles(move |owner, profiles| {
+            assert!(profiles.approved_profiles(owner).any(|(profile, _)| profile == id));
+            Ok(())
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn the_custom_peer_receives_the_id_that_outside_access_refuses() {
     let fixture = SessionFixture::new().await;
     let profile = fixture.approve("fresh", false).await;

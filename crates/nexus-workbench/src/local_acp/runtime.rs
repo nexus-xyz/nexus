@@ -25,12 +25,17 @@ pub use session::tests as runtime_tests;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod launch_setup;
 #[cfg(target_os = "linux")]
-pub use launch_setup::{install_launch_setup, launch_configured};
+pub use launch_setup::{check_launch_policy, install_launch_setup, launch_configured};
 
 /// Whether the app installed a launch policy for custom ACP.
 #[cfg(not(target_os = "linux"))]
 pub fn launch_configured() -> bool {
     false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn check_launch_policy() -> Result<()> {
+    Err(super::UNAVAILABLE.into())
 }
 
 pub enum StartLocal<'a> {

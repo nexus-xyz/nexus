@@ -1,7 +1,11 @@
 use std::{path::PathBuf, sync::Arc};
 
 use nexus_desktop_mcp::outside::{Outside, grants::Scope, tools};
-use nexus_workbench::local_acp::LOCAL_ONLY;
+use nexus_workbench::{
+    event::ThreadSummary,
+    local_acp::LOCAL_ONLY,
+    store::{Store, ThreadRecord},
+};
 use serde_json::{Value, json};
 
 use super::{SessionFixture, wait_until};
@@ -54,6 +58,65 @@ impl Client {
         })
         .await
     }
+}
+
+fn insert_builtin(fixture: &SessionFixture, id: &str, name: Option<&str>, updated_at: i64) {
+    let summary: ThreadSummary = serde_json::from_value(json!({
+        "id": id, "projectId": fixture.project, "name": name, "title": id,
+        "agent": "claude", "permissionMode": "default", "via": "nexus",
+        "status": "idle", "costUsd": 0, "createdAt": 1, "updatedAt": updated_at, "archived": false,
+        "nexusSessions": [],
+    }))
+    .expect("built-in summary");
+    Store::open(&fixture.bound.dir.path().join(nexus_workbench::reader::STORE_FILE))
+        .unwrap()
+        .insert_thread(&ThreadRecord {
+            summary,
+            native_id: id.into(),
+            native_started: false,
+            scope: fixture.bound.host.scope(),
+            fork_from: None,
+            seed: None,
+            automatic_title: false,
+            delivered_seq: 0,
+            halt: None,
+        })
+        .expect("insert the built-in session");
+}
+
+#[tokio::test]
+async fn outside_lookup_keeps_a_builtin_name_shaped_like_a_custom_id() {
+    let fixture = SessionFixture::new().await;
+    let name = uuid::Uuid::now_v7().to_string();
+    insert_builtin(&fixture, "t_builtin", Some(&name), 1);
+    let client = Client::new(fixture.outside(false, false), Scope::Act);
+    let shown = client.call(tools::SHOW, json!({"session_id": name})).await.unwrap();
+    assert_eq!(shown["id"], "t_builtin");
+    let renamed = client
+        .call(tools::NAME, json!({"session_id": name, "name": "renamed"}))
+        .await
+        .unwrap();
+    assert_eq!(renamed["id"], "t_builtin");
+    assert_eq!(renamed["name"], "renamed");
+}
+
+#[tokio::test]
+async fn outside_list_preserves_a_full_builtin_page() {
+    let fixture = SessionFixture::new().await;
+    insert_builtin(&fixture, "t_older", None, 1);
+    insert_builtin(&fixture, "t_newer", None, 2);
+    let profile = fixture.approve("fresh", false).await;
+    let id = fixture.start(profile, "session-id").await;
+    let client = Client::new(fixture.outside(true, false), Scope::Read);
+    let listed = client
+        .call(tools::LIST, json!({"project": fixture.project, "limit": 1}))
+        .await
+        .unwrap();
+    let rows = listed["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "t_newer");
+    assert_eq!(rows[1]["id"], id);
+    fixture.runner.wb.drain_local_acp().await;
 }
 
 #[tokio::test]
@@ -259,6 +322,17 @@ async fn outside_tools_refuse_custom_sessions_without_a_local_runner() {
                 .await
                 .unwrap_err(),
             LOCAL_ONLY
+        );
+        let found = client
+            .call(tools::FIND, json!({"query": "acp.profiles.list"}))
+            .await
+            .unwrap();
+        assert!(
+            !found["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|action| action["id"] == "acp.profiles.list")
         );
         let listed = client.call(tools::LIST, json!({})).await.unwrap();
         assert!(!listed["sessions"].as_array().unwrap().iter().any(|row| row["id"] == id));
