@@ -325,10 +325,13 @@ Gateway's verified person; continuing it as a native fork preserves the original
 Project memory is off in every build by default. Turn it on with a build switch, in a debug build only.
 
 1. Get a debug build: the `android-debug-apk` artifact of the mobile CI run, or a local `npx expo run:android`.
-2. Start Metro with the switch and your development Gateway:
+2. Start Metro with the switch and your development Gateway. Give the Gateway's host in
+   `NEXUS_MOBILE_DEV_GATEWAY_HOST` too. Without it, the app moves a `*.nexus.xyz` sign-in to production at its next
+   launch, and the sign-in ends.
 
    ```sh
-   EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on EXPO_PUBLIC_NEXUS_DEV_GATEWAY=<dev gateway url> npx expo start
+   NEXUS_MOBILE_DEV_GATEWAY_HOST=<dev gateway host> EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on \
+     EXPO_PUBLIC_NEXUS_DEV_GATEWAY=<dev gateway url> npx expo start
    ```
 
 3. Sign in with a device grant: open `nexus://dev/connect?code=<device_code>` on the phone.
