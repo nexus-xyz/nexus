@@ -259,6 +259,34 @@ async fn only_a_running_machine_waits_for_gateway_to_start_the_session() {
     assert!(!run.reaching());
 }
 
+/// Gateway ends a start at its deadline: the start says Gateway's reason, which names where it stood, and not "ended
+/// before it started". A note Gateway makes on a start that goes on is kept for the start's row.
+#[tokio::test]
+async fn a_start_gateway_ended_at_its_deadline_says_gateways_reason() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let reason = "The session did not start within 30 minutes: the machine was still cloning the repository.";
+    let mut noted = session(State::Starting, None, None);
+    noted.start_note = Some(serde_json::json!({"code": "host_not_wanted", "text": "It runs on another host."}));
+    let mut ended = session(State::Failed, None, Some(reason));
+    ended.error_code = Some("start_timed_out".into());
+    let answers = script(vec![Ok(noted), Ok(ended)]);
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
+    };
+    let failed = thread_of(&start, &run, QUICK, read)
+        .await
+        .expect_err("Gateway ended it");
+    assert_eq!(failed, reason);
+    assert_eq!(run.note().as_deref(), Some("It runs on another host."));
+    assert_eq!(
+        words::start_failure(&start, &failed),
+        reason,
+        "the person reads Gateway's reason"
+    );
+}
+
 #[tokio::test]
 async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
     let start = start(Via::Nexus);

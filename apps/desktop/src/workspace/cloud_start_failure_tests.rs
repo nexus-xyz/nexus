@@ -209,6 +209,38 @@ fn a_hidden_github_refusal_restores_the_setup_action(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("composer-connect-github").is_some());
 }
 
+/// Gateway's note on a start that goes on shows under its step while it starts, and once as a notice when the session
+/// is made, since the start's row goes then.
+#[gpui_kit::test]
+fn gateways_start_note_shows_on_the_row_and_once_the_session_is_made(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    let note = "The machine's own Nexus runs this session.";
+    let start = workspace.read_with(cx, |workspace, _| workspace.starting_cloud().unwrap().clone());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("cloud-start-note").is_none(), "no note, no line");
+    start.run.noted(note);
+    workspace.update(cx, |_, cx| cx.notify());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("cloud-start-note").is_some(), "the note under the step");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft,
+                id: "t_made".into(),
+            }],
+            window,
+            cx,
+        );
+        let shown = workspace
+            .notices
+            .read(cx)
+            .current()
+            .map(|notice| notice.text.to_string());
+        assert_eq!(shown.as_deref(), Some(note));
+    });
+}
+
 #[gpui_kit::test]
 fn a_hidden_start_keeps_its_reply_and_queued_messages(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);

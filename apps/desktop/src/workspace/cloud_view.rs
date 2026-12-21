@@ -1758,10 +1758,20 @@ impl Workspace {
                     .children(clock.map(|took| div().flex_none().text_color(palette.faint).child(elapsed_clock(took))))
                     .child(div().flex_1())
                     .children(end);
+                // Gateway's note on the start (`startNote`), such as a host other than the wanted one.
+                let note = start.and_then(|start| start.run.note()).map(|note| {
+                    div()
+                        .debug_selector(|| "cloud-start-note".into())
+                        .px(px(4.))
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .child(note)
+                });
                 v_flex()
                     .w_full()
                     .gap(px(2.))
                     .child(row)
+                    .children(note)
                     .children(done_steps(&steps, agent, palette))
                     .into_any_element()
             }

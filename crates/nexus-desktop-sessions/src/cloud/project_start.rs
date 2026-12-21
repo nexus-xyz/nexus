@@ -96,6 +96,10 @@ struct RunState {
     refused: Option<String>,
     /// A local failure before the request, not a refusal from Gateway.
     local_host_error: Option<LocalHostError>,
+    /// Gateway's readable reason when it ended the start at its deadline (`start_timed_out`): the start says it as is.
+    timed_out: Option<String>,
+    /// Gateway's note on the start while it goes on (`startNote`), for its row.
+    note: Option<String>,
     /// The start's files as its first message, made once per session: Try again does not send them again, and a
     /// session Gateway started after the last one ended gets them.
     files: Option<Waiting>,
@@ -246,6 +250,22 @@ impl ProjectRun {
         self.with(|state| state.local_host_error)
     }
 
+    /// Gateway's reason when it ended the start at its deadline.
+    pub(super) fn timed_out(&self) -> Option<String> {
+        self.with(|state| state.timed_out.clone())
+    }
+
+    /// Gateway's note on the start while it goes on, such as a host other than the wanted one.
+    pub fn note(&self) -> Option<String> {
+        self.with(|state| state.note.clone())
+    }
+
+    /// Gateway noted `text` on this start.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn noted(&self, text: &str) {
+        self.with(|state| state.note = Some(text.into()));
+    }
+
     /// Why Gateway refused the start. Read once: Try again starts clean.
     pub fn take_refused(&self) -> Option<String> {
         self.with(|state| state.refused.take())
@@ -352,7 +372,11 @@ async fn start_run(
     if start.waiting.ended() {
         return Err(ENDED.into());
     }
-    run.with(|state| state.local_host_error = None);
+    run.with(|state| {
+        state.local_host_error = None;
+        state.timed_out = None;
+        state.note = None;
+    });
     let mut clock = StartClock::new();
     run.with_steps(|steps| steps.begin(&crate::paths::cloud_start_times(), Instant::now()));
     let reconnecting = run.reconnecting();
@@ -627,11 +651,20 @@ where
         }
         // A read that fails (a blip) is asked again; the deadline still holds.
         if let Ok(session) = read().await {
+            if let Some(note) = session.start_note() {
+                run.with(|state| state.note = Some(note.text));
+            }
             if let Some(thread) = session.thread_id {
                 return Ok(thread);
             }
             if session.ended() {
                 run.next_session(&start.waiting);
+                // Gateway's own deadline: its reason says where the start stood, in the person's words.
+                if let Some(reason) = session.timed_out() {
+                    let reason = reason.to_string();
+                    run.with(|state| state.timed_out = Some(reason.clone()));
+                    return Err(reason);
+                }
                 return Err(ended_line(session.error));
             }
         }

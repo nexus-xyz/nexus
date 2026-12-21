@@ -486,6 +486,11 @@ impl Workspace {
                         self.file_new_chat(&id);
                     }
                     if let Some(started) = self.cloud_ui.starts.take(&draft) {
+                        // Gateway's note on how the start went (`startNote`), such as a host other than the wanted
+                        // one: the start's row is gone now, so a notice says it once.
+                        if let Some(note) = started.start.run.note() {
+                            self.show_notice(note, None, nexus_desktop_core::notice::NOTICE, cx);
+                        }
                         self.place_project_start(&started.start);
                         self.started_in_cloud(&id, cx);
                         if let Some(home) = started.home.clone() {
