@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::*;
+use gpui_kit::{AnyElement, App, Context, Entity, ScrollHandle, Subscription, Window};
 use nexus_desktop_protocol::SessionsFeed;
 use nexus_desktop_ui::palette::ThemeChoice;
 
@@ -68,6 +68,7 @@ mod tests {
     use std::cell::Cell;
 
     use futures::{FutureExt as _, StreamExt as _};
+    use gpui_kit::{AppContext as _, TestAppContext};
     use nexus_desktop_composer::status_marks::Marks;
     use nexus_desktop_protocol::GpuiRuntime;
     use nexus_desktop_services::paths::IsolatedAppSettings;
