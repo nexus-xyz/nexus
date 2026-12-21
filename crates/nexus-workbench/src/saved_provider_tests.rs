@@ -264,7 +264,7 @@ async fn saved_provider_session_admission_and_launches() {
         fast: false,
     };
     if mode.enabled() {
-        refused(wb.check_saved_provider_creation(), DISABLED);
+        wb.check_saved_provider_creation().expect("a local creation is allowed");
         host.source_generation.store(1, Ordering::Relaxed);
         let source = api::StartAuthority {
             scope: session_scope::SessionScope::local_text().into(),
