@@ -24,7 +24,7 @@ pub enum ClientFrame {
     Call(Call),
 }
 
-/// One call. Missing `args` means `{}`. `Debug` leaves out the arguments of `refreshAuth`: they hold a token.
+/// One call. Missing `args` means `{}`.
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Call {
     #[schemars(range(max = 9_007_199_254_740_991u64))]
@@ -35,6 +35,7 @@ pub struct Call {
     pub args: Map<String, Value>,
 }
 
+/// Leaves out the arguments of `refreshAuth`: they hold a token.
 impl std::fmt::Debug for Call {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut call = f.debug_struct("Call");
