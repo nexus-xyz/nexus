@@ -8,7 +8,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/web/**", "crates/nexus-client-core/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py"]
+    paths: ["apps/web/**", "crates/nexus-client-core/**", "crates/nexus-session-types/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py"]
 
 permissions:
   contents: read
@@ -20,7 +20,7 @@ concurrency:
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
   CI_PATHS: >-
-    apps/web/** crates/nexus-client-core/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py
+    apps/web/** crates/nexus-client-core/** crates/nexus-session-types/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: 0
 
@@ -72,7 +72,9 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --check -p nexus-web-gpui
       - name: cargo clippy (wasm32)
-        run: cargo clippy --locked --target wasm32-unknown-unknown -p nexus-web-gpui -- -D warnings
+        # The app and each Desktop crate that must also build for the browser. Such a crate joins this list, and its
+        # folder joins CI_PATHS, so a Desktop change that breaks the browser build fails here.
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p nexus-web-gpui -p nexus-client-core -p nexus-session-types --all-features -- -D warnings
       - name: cargo clippy (native)
         run: cargo clippy --locked -p nexus-web-gpui --all-targets -- -D warnings
       - name: cargo test

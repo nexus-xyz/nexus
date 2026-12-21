@@ -173,14 +173,14 @@ mod send_now_hold;
 pub mod send_once;
 pub mod send_step;
 pub mod session_choice;
-pub mod session_name;
+pub use nexus_session_types::session_name;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
-pub mod session_tree;
+pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
 pub mod setup_timeline;
@@ -230,8 +230,8 @@ pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
 use crate::driver::{Background, Out, Protocol, QueuedTurn, Say};
 use crate::event::{
     AgentCapabilities, Decision, Delta, Effort, Image, LimitStop, NoticeKind, Pending, PermissionMode, Project, Sender,
-    SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
-    Via, WbEvent, Worktree,
+    SessionAgent, SessionAgentExt, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary,
+    TurnStatus, Usage, Via, WbEvent, Worktree,
 };
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;

@@ -10,8 +10,13 @@ publish = false
 license = "MIT"
 
 [dependencies]
-gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+gpui-kit = "=1.0.0"
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+
+# Code highlighting is native only: its grammars are C, which the browser build cannot compile. A cargo feature here
+# would be on for every target, so the web's build would fail too.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 
 [features]
 # The app's tests: `Pane::set` measures a pane by hand. `cfg(test)` is set only for this crate's own tests.

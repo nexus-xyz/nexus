@@ -1149,7 +1149,8 @@ fn stream_snapshot_fields_match_the_contract() {
 /// Every event kind the core writes is a member of contract.ts's `WbEvent`, and the other way round.
 #[test]
 fn every_event_kind_is_in_the_contract() {
-    let source = read("src/event.rs");
+    // The events live in the plain-data crate; workbench re-exports them (`src/event.rs`).
+    let source = read("../nexus-session-types/src/event.rs");
     let start = source.find("pub enum WbEvent {").expect("no WbEvent in event.rs");
     let body = &source[start..];
     let body = &body[..body.find("\n}").expect("WbEvent ends")];
