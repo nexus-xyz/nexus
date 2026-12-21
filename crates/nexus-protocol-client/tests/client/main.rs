@@ -13,11 +13,11 @@ use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::ops;
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::transport::Incoming;
-use nexus_protocol_client::{BoxFuture, CallError, Status, Tokens, WatchItem};
+use nexus_protocol_client::{BoxFuture, CallError, Client, Status, Tokens, WatchItem};
 use serde_json::{Map, json};
 use tokio::time::Instant;
 
-use server::{args, seqs, start, started};
+use server::{args, engine, seqs, start, started};
 
 /// Gives `token-1`, `token-2`, … and keeps whether each was asked for as fresh.
 #[derive(Clone, Default)]
@@ -220,6 +220,66 @@ async fn the_token_is_replaced_before_it_ends_and_after_the_server_says_it_ended
     assert_eq!(hello["token"], "token-3");
     assert!(closed.elapsed().is_zero(), "a new token needs no wait");
     assert_eq!(*tokens.0.lock().expect("the list"), [false, true, true]);
+}
+
+/// The status after the ones that pass by.
+async fn stopped(client: &Client) -> (Option<u16>, String) {
+    let mut changes = client.status_changes();
+    loop {
+        if let Status::Stopped { code, error } = changes.next().await.expect("a status") {
+            return (code, error.map(|error| error.code).unwrap_or_default());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_counts_when_the_server_never_closes() {
+    let tokens = Counted::default();
+    let (client, mut server) = start(tokens.clone());
+    let refusal = |kind: &str, code: &str| json!({"error": {"type": kind, "code": code, "message": "No."}});
+    // A new token first, and the reason is still there when that one is refused too.
+    let (first, _) = server.accept().await;
+    first.send(refusal("authentication_error", "invalid_token"));
+    let (second, _) = server.accept().await;
+    second.send(refusal("authentication_error", "invalid_token"));
+    assert_eq!(stopped(&client).await, (None, "invalid_token".to_owned()));
+    assert_eq!(*tokens.0.lock().expect("the list"), [false, true]);
+
+    client.reconnect();
+    let (side, _) = server.accept().await;
+    side.send(refusal("invalid_request_error", "protocol_unsupported"));
+    assert_eq!(stopped(&client).await, (None, "protocol_unsupported".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hello_without_the_reconnect_limits_gets_the_specs_waits() {
+    let (client, mut server) = start("t".to_owned());
+    let old = json!({"frameBytes": 1000, "pingIntervalMs": 20_000, "quietTimeoutMs": 45_000});
+    let mut waits = Vec::new();
+    let mut closed = Instant::now();
+    for _ in 0..4 {
+        let (side, _) = server.accept().await;
+        waits.push(closed.elapsed().as_secs());
+        side.hello_with(engine(), serde_json::Value::Null, old.clone());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(client.status(), Status::Up);
+        closed = Instant::now();
+        side.close(1012);
+    }
+    assert_eq!(waits, [0, 1, 2, 4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_states_days_is_not_believed() {
+    let (_client, mut server) = start("t".to_owned());
+    let mut side = server.up_with(u32::MAX, u32::MAX, u32::MAX).await;
+    let begin = Instant::now();
+    side.call("ping").await;
+    assert_eq!(begin.elapsed().as_secs(), 750, "a quarter past ten minutes");
+    side.close(1012);
+    let closed = Instant::now();
+    server.up().await;
+    assert_eq!(closed.elapsed().as_secs(), 600);
 }
 
 #[tokio::test(start_paused = true)]

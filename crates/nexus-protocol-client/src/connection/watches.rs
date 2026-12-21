@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use super::calls::object;
 use super::{Connection, Subject, WatchKey};
+use crate::hello::LONGEST;
 use crate::reconnect::retry_after;
 use crate::watch::{Items, WatchItem};
 
@@ -187,7 +188,7 @@ impl Connection {
             return self.start_watch(key, now);
         }
         if matches!(error.kind, ErrorType::RateLimit | ErrorType::ServerError) || error.code == "host_offline" {
-            let wait = retry_after(&error).unwrap_or(self.waits().base);
+            let wait = retry_after(&error).unwrap_or(self.waits().base).min(LONGEST);
             return self.watch_later(key, Some(wait), now);
         }
         self.remove_watch(key, error);

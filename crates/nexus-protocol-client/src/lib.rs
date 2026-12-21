@@ -21,6 +21,7 @@ mod client;
 mod config;
 mod connection;
 mod driver;
+mod hello;
 mod marker;
 mod reconnect;
 mod runtime;

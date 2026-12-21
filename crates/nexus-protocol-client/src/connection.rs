@@ -21,6 +21,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::client::CallError;
 use crate::config::Timings;
+use crate::hello::timing;
 use crate::reconnect::Waits;
 use crate::watch::Items;
 
@@ -252,8 +253,7 @@ impl Connection {
 impl Link {
     /// How often the server pings, which is also how long an answer to our `ping` may take.
     fn ping_interval(&self) -> Duration {
-        // A server that says 0 does not get a ping without end.
-        Duration::from_millis(self.limits.ping_interval_ms.max(1_000).into())
+        timing(self.limits.ping_interval_ms, Duration::from_secs(1))
     }
 
     /// When to call `ping`, if nothing comes before: a quarter past the server's own ping. While a ping waits for its
