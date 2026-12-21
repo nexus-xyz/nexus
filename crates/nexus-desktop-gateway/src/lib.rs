@@ -4205,7 +4205,7 @@ async fn recording_gateway() -> (String, Arc<Mutex<Vec<String>>>) {
     let url = format!("http://{}", listener.local_addr().expect("address"));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let mut buffer = vec![0; 16 * 1024];
             let read = stream.read(&mut buffer).await.unwrap_or(0);
