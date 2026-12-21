@@ -2,20 +2,27 @@
 //!
 //! Five reads, over the same span:
 //! - `spend`: `GET /v1/analytics/usage?groupBy=product`. The Overview's report, so the `cloud/compute` group is the
-//!   Cloud row. It is the first read: its failure fails the verb.
+//!   Cloud row, and its series is the spend per day. Its failure alone leaves the spend as "Did not load" and keeps the
+//!   rest.
 //! - `machines` and `machinesByPerson`: `GET /v1/analytics/cloud` by day and by person. Sessions started, the hours the
 //!   machines ran, and the plan's cloud hours.
 //! - `spendByPerson` and `spendByTeam`: `GET /v1/analytics/usage?product=cloud/compute` by person and by team. They
 //!   count only when the body names `"product": "cloud/compute"`: a Gateway that ignores the filter would pass off every
 //!   product's spend as cloud spend. The `product` filter's contract is still moving; this reads it as the web app
-//!   reads it today.
+//!   reads it today. `--json` holds them to it too: a body that does not name the product is `null` there.
+//!
+//! A 403 from any of the five reads is the tab's permission failure (the web's "for owners and admins" state). It fails
+//! the verb before anything prints, so a member never reads their own usage spend as the organization's Cloud row. The
+//! spend and the machines by day both failing also fail the verb, as the web's error state.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::{Read, count, head, read, read_first, span_path, table, tiles, unserved_text};
+use super::{Read, count, head, read, span_path, table, tiles, unserved_text};
 use crate::cli::Cmd;
-use crate::error::Result;
-use crate::json::{a, n, n_opt, s};
+use crate::error::{Error, Result};
+use crate::json::{a, n, n_opt, s, s_nonempty};
 use crate::style::{Style, col, iso, js_round, list, locale, parse_ms, right, rows_of, usd};
 
 const USAGE: &str = "/v1/analytics/usage";
@@ -37,9 +44,8 @@ struct Reads {
 }
 
 pub fn command(cmd: &Cmd) -> Result<i32> {
-    let spend = read_first(cmd, &span_path(cmd, USAGE, &[("groupBy", "product")])?)?;
     let reads = Reads {
-        spend,
+        spend: read(cmd, &span_path(cmd, USAGE, &[("groupBy", "product")])?),
         machines: read(cmd, &span_path(cmd, CLOUD, &[("groupBy", "day")])?),
         machines_by_person: read(cmd, &span_path(cmd, CLOUD, &[("groupBy", "person")])?),
         spend_by_person: read(
@@ -51,22 +57,48 @@ pub fn command(cmd: &Cmd) -> Result<i32> {
             &span_path(cmd, USAGE, &[("product", CLOUD_PRODUCT), ("groupBy", "team")])?,
         ),
     };
+    if let Some(error) = tab_failure(&reads) {
+        return Err(error);
+    }
     if cmd.json {
         return Ok(cmd.print(&json!({
             "spend": reads.spend.json(),
             "machines": reads.machines.json(),
             "machinesByPerson": reads.machines_by_person.json(),
-            "spendByPerson": reads.spend_by_person.json(),
-            "spendByTeam": reads.spend_by_team.json(),
+            "spendByPerson": held_to_cloud(&reads.spend_by_person).json(),
+            "spendByTeam": held_to_cloud(&reads.spend_by_team).json(),
         })));
     }
     cmd.lines(lines(cmd, &reads));
     Ok(0)
 }
 
+/// What fails the verb: a 403 from any read (the role gate), or the spend and the machines by day both failing.
+fn tab_failure(reads: &Reads) -> Option<Error> {
+    let all = [
+        &reads.spend,
+        &reads.machines,
+        &reads.machines_by_person,
+        &reads.spend_by_person,
+        &reads.spend_by_team,
+    ];
+    let forbidden = all.iter().find_map(|one| match one {
+        Read::Failed(error) if matches!(**error, Error::Core(ref core) if core.status == 403) => Some(error),
+        _ => None,
+    });
+    if let Some(error) = forbidden {
+        return Some((**error).clone());
+    }
+    match (&reads.spend, &reads.machines) {
+        (Read::Failed(error), Read::Failed(_)) => Some((**error).clone()),
+        _ => None,
+    }
+}
+
 fn lines(cmd: &Cmd, reads: &Reads) -> Vec<String> {
     let style = cmd.style;
-    let mut lines = vec![head(style, "Cloud", reads.spend.value(), cmd), String::new()];
+    let span = reads.spend.value().or(reads.machines.value());
+    let mut lines = vec![head(style, "Cloud", span, cmd), String::new()];
     lines.extend(tiles(style, tile_figures(style, reads)));
     for line in [
         why(style, &reads.spend, &unserved_text(USAGE)),
@@ -78,6 +110,11 @@ fn lines(cmd: &Cmd, reads: &Reads) -> Vec<String> {
         lines.push(format!("  {line}"));
     }
     lines.push(String::new());
+    let by_day = days(style, reads);
+    if !by_day.is_empty() {
+        lines.extend(by_day);
+        lines.push(String::new());
+    }
     lines.extend(people(style, reads));
     lines.push(String::new());
     lines.extend(teams(style, reads));
@@ -94,7 +131,7 @@ fn tile_figures(style: &Style, reads: &Reads) -> Vec<(&'static str, Option<Strin
         .figure(style, |body| count(&totals(body), "sessionsStarted"));
     let hours_used = reads.machines.figure(style, |body| {
         let used = hours(&totals(body), "machineHours")?;
-        Some(match plan_note(body.get("allowance")) {
+        Some(match plan_note(body) {
             Some(note) => format!("{used} {} {}", style.bullet, style.dim(&note)),
             None => used,
         })
@@ -104,6 +141,66 @@ fn tile_figures(style: &Style, reads: &Reads) -> Vec<(&'static str, Option<Strin
         ("Sessions started", sessions),
         ("Hours used", hours_used),
     ]
+}
+
+/// The tab's table by day, newest first: cloud spend, sessions started and hours used. A day is listed when either
+/// series names it. A figure a series leaves out, or sends as `null`, is a gap; the web fills it with 0, and this does
+/// not. A real 0 prints as 0.
+fn days(style: &Style, reads: &Reads) -> Vec<String> {
+    let mut by_day: BTreeMap<&str, (Option<f64>, Option<&Value>)> = BTreeMap::new();
+    if let Some(report) = reads.spend.value() {
+        for day in a(report, "series") {
+            if let Some(key) = s_nonempty(day, "day") {
+                by_day.entry(key).or_default().0 = day_spend(day);
+            }
+        }
+    }
+    if let Some(body) = reads.machines.value() {
+        for day in a(body, "series") {
+            if let Some(key) = s_nonempty(day, "day") {
+                by_day.entry(key).or_default().1 = Some(day);
+            }
+        }
+    }
+    let rows = by_day
+        .into_iter()
+        .rev()
+        .map(|(day, (spend, machines))| {
+            let cells = vec![
+                spend.map(usd),
+                machines.and_then(|figures| count(figures, "sessionsStarted")),
+                machines.and_then(|figures| hours(figures, "machineHours")),
+            ];
+            (day.to_string(), cells)
+        })
+        .collect();
+    let shown = table(
+        style,
+        &[
+            col("Day"),
+            right("Spend"),
+            right("Sessions started"),
+            right("Hours used"),
+        ],
+        rows,
+    );
+    if shown.is_empty() {
+        return shown;
+    }
+    let mut lines = vec![style.bold("By day")];
+    lines.extend(shown);
+    lines
+}
+
+/// The Cloud group's spend on one day of the usage report's series: `groupsDecimal` first, else `groups`. `None` when
+/// the day names no cloud group.
+fn day_spend(day: &Value) -> Option<f64> {
+    let decimal = day
+        .get("groupsDecimal")
+        .and_then(|groups| s(groups, CLOUD_PRODUCT))
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|dollars| dollars.is_finite());
+    decimal.or_else(|| day.get("groups").and_then(|groups| n_opt(groups, CLOUD_PRODUCT)))
 }
 
 /// The tab's table by person: the people of both reads. The machines' people come first, most hours first as Gateway
@@ -192,8 +289,8 @@ fn teams(style: &Style, reads: &Reads) -> Vec<String> {
     lines
 }
 
-/// The read as the tab counts it: a body that does not name the cloud product is not cloud spend. `--json` keeps the
-/// body as sent.
+/// The read as the tab counts it: a body that does not name the cloud product is not cloud spend. `--json` holds it
+/// too: there it is `null`, as for an unserved route.
 fn held_to_cloud(read: &Read) -> Read {
     match read {
         Read::Served(body) if s(body, "product") != Some(CLOUD_PRODUCT) => Read::Unserved,
@@ -271,10 +368,16 @@ fn hours(value: &Value, key: &str) -> Option<String> {
     n_opt(value, key).map(hours_text)
 }
 
-/// The plan's hours, for the note by Hours used; `None` when the allowance lacks its hours.
-fn plan_note(allowance: Option<&Value>) -> Option<String> {
-    let Some(plan) = allowance.filter(|plan| plan.is_object()) else {
-        return Some("the plan includes no cloud hours".into());
+/// The note by Hours used, from the cloud body's `allowance` and `allowanceStatus` (the web's `planNote`). An included
+/// allowance is the plan's usage month, which is not the span. With no allowance, only a status that says why gets a
+/// note: `not_enabled`, no status or one this verb does not know leave it out.
+fn plan_note(usage: &Value) -> Option<String> {
+    let Some(plan) = usage.get("allowance").filter(|plan| plan.is_object()) else {
+        return match s(usage, "allowanceStatus") {
+            Some("no_hours") => Some("the plan includes no cloud hours".into()),
+            Some("unavailable") => Some("the plan's cloud hours did not load".into()),
+            _ => None,
+        };
     };
     let used = hours(plan, "usedHours")?;
     let included = hours(plan, "includedHours")?;
@@ -282,7 +385,7 @@ fn plan_note(allowance: Option<&Value>) -> Option<String> {
         .and_then(month_day)
         .map(|day| format!(", resets {day}"))
         .unwrap_or_default();
-    Some(format!("{used} of the plan's {included} used{resets}"))
+    Some(format!("{used} of the plan's {included} used this usage month{resets}"))
 }
 
 /// `Jan 1`: the UTC day of an ISO time.
@@ -309,18 +412,81 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_note_names_the_reset_day() {
-        let plan =
-            json!({ "resetAt": "2026-12-31T23:59:59.000Z", "includedHours": 10, "usedHours": 4.5, "leftHours": 5.5 });
+    fn the_plan_note_names_the_usage_month_and_the_reset_day() {
+        let included = json!({
+            "allowanceStatus": "included",
+            "allowance": { "resetAt": "2026-12-31T23:59:59.000Z", "includedHours": 10, "usedHours": 4.5, "leftHours": 5.5 },
+        });
         assert_eq!(
-            plan_note(Some(&plan)).as_deref(),
-            Some("4.5 h of the plan's 10 h used, resets Dec 31")
+            plan_note(&included).as_deref(),
+            Some("4.5 h of the plan's 10 h used this usage month, resets Dec 31")
         );
+        let partial = json!({ "allowance": { "includedHours": 10 } });
+        assert_eq!(plan_note(&partial), None);
+    }
+
+    #[test]
+    fn with_no_allowance_the_note_follows_the_status() {
+        let note = |status: Option<&str>| {
+            let mut body = json!({ "allowance": null });
+            if let Some(status) = status {
+                body["allowanceStatus"] = json!(status);
+            }
+            plan_note(&body)
+        };
         assert_eq!(
-            plan_note(Some(&Value::Null)).as_deref(),
+            note(Some("no_hours")).as_deref(),
             Some("the plan includes no cloud hours")
         );
-        assert_eq!(plan_note(Some(&json!({ "includedHours": 10 }))), None);
+        assert_eq!(
+            note(Some("unavailable")).as_deref(),
+            Some("the plan's cloud hours did not load")
+        );
+        assert_eq!(note(Some("not_enabled")), None);
+        assert_eq!(note(Some("something_new")), None);
+        assert_eq!(note(None), None);
+    }
+
+    #[test]
+    fn a_days_spend_is_the_cloud_group_or_a_gap() {
+        let decimal = json!({ "groups": { "cloud/compute": 1.25 }, "groupsDecimal": { "cloud/compute": "1.500000" } });
+        assert_eq!(day_spend(&decimal), Some(1.5));
+        assert_eq!(day_spend(&json!({ "groups": { "cloud/compute": 1.25 } })), Some(1.25));
+        assert_eq!(
+            day_spend(&json!({ "groupsDecimal": { "cloud/compute": "0.000000" } })),
+            Some(0.0)
+        );
+        assert_eq!(day_spend(&json!({ "groups": { "core": 3 } })), None);
+        assert_eq!(day_spend(&json!({ "groups": { "cloud/compute": null } })), None);
+        assert_eq!(day_spend(&json!({})), None);
+    }
+
+    #[test]
+    fn a_403_from_any_read_fails_the_tab_and_one_failed_read_does_not() {
+        use crate::error::CoreError;
+        let failed = |status: u16| {
+            Read::Failed(Box::new(Error::Core(Box::new(CoreError {
+                status,
+                message: "nope".into(),
+                code: None,
+                interval: None,
+                details: None,
+            }))))
+        };
+        let served = || Read::Served(json!({}));
+        let reads = |spend: Read, machines: Read, spend_by_team: Read| Reads {
+            spend,
+            machines,
+            machines_by_person: served(),
+            spend_by_person: served(),
+            spend_by_team,
+        };
+        assert!(tab_failure(&reads(served(), served(), served())).is_none());
+        assert!(tab_failure(&reads(failed(500), served(), served())).is_none());
+        assert!(tab_failure(&reads(served(), failed(500), served())).is_none());
+        assert!(tab_failure(&reads(failed(500), failed(500), served())).is_some());
+        assert!(tab_failure(&reads(served(), failed(403), served())).is_some());
+        assert!(tab_failure(&reads(served(), served(), failed(403))).is_some());
     }
 
     #[test]

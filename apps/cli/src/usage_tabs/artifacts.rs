@@ -2,9 +2,12 @@
 //! admins.
 //!
 //! One read, `GET /v1/analytics/artifacts` with the span and `top=10`: what the organization shared (pages, chats and
-//! coding sessions with a share), the shares by audience, the top authors, and the shares outside the organization.
+//! coding sessions with a share), the shares per day and by audience, the top authors, and the shares outside the
+//! organization.
 //! The tab asks for at most 366 days. This verb sends the span as asked, and Gateway answers a longer one with its own
 //! 400.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -46,8 +49,15 @@ fn lines(cmd: &Cmd, artifacts: &Read) -> Vec<String> {
     };
     let published = body.get("published").cloned().unwrap_or(Value::Null);
     let external = body.get("external").cloned().unwrap_or(Value::Null);
-    // Opens are counted all time, not over the span: the tile says so.
-    let opens = count(&external, "opens").map(|opens| format!("{opens} {} {}", style.bullet, style.dim("all time")));
+    // Opens and reports are counted since each share was made, not over the span: the tiles say so.
+    let noted = |figure: Option<String>, note: &str| {
+        figure.map(|figure| format!("{figure} {} {}", style.bullet, style.dim(note)))
+    };
+    let opens = noted(count(&external, "opens"), "all time");
+    let reports = noted(
+        count(&external, "reports"),
+        "of public links, since each share was made",
+    );
     lines.extend(tiles(
         style,
         vec![
@@ -62,10 +72,10 @@ fn lines(cmd: &Cmd, artifacts: &Read) -> Vec<String> {
         vec![
             ("Readers outside", count(&external, "readers")),
             ("Access requests", count(&external, "requests")),
-            ("Reports", count(&external, "reports")),
+            ("Reports", reports),
         ],
     );
-    let mut sections = vec![audiences(style, body), top_authors(style, body)];
+    let mut sections = vec![days(style, body), audiences(style, body), top_authors(style, body)];
     if !outside.is_empty() {
         let mut section = vec![style.bold("Outside the organization")];
         section.extend(outside);
@@ -75,6 +85,29 @@ fn lines(cmd: &Cmd, artifacts: &Read) -> Vec<String> {
         lines.push(String::new());
         lines.extend(section);
     }
+    lines
+}
+
+/// The shares per day, newest first. A day the answer leaves out has no row, and a day with no count has none either:
+/// the web fills both with 0, and this does not. A real 0 prints as 0. The first entry of a day counts, as the web's.
+fn days(style: &Style, body: &Value) -> Vec<String> {
+    let mut by_day: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    for entry in a(body, "series") {
+        if let Some(day) = s_nonempty(entry, "day") {
+            by_day.entry(day).or_insert_with(|| count(entry, "published"));
+        }
+    }
+    let rows = by_day
+        .into_iter()
+        .rev()
+        .map(|(day, shares)| (day.to_string(), vec![shares]))
+        .collect();
+    let shown = table(style, &[col("Day"), right("Shares")], rows);
+    if shown.is_empty() {
+        return shown;
+    }
+    let mut lines = vec![style.bold("Shares per day")];
+    lines.extend(shown);
     lines
 }
 
@@ -163,6 +196,27 @@ mod tests {
                 (4, "usr_d".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn days_come_newest_first_with_a_real_zero_and_no_row_for_a_gap() {
+        let style = Style::new(false);
+        let body = json!({ "series": [
+            { "day": "2026-10-01", "published": 2 },
+            { "day": "2026-10-02", "published": 0 },
+            { "day": "2026-10-03", "published": null },
+            { "day": "2026-10-04", "published": 5 },
+            { "day": "2026-10-04", "published": 9 },
+            { "published": 4 },
+        ] });
+        let shown = days(&style, &body).join("\n");
+        let at = |day: &str| shown.find(day).unwrap_or_else(|| panic!("no {day}:\n{shown}"));
+        assert!(
+            at("2026-10-04") < at("2026-10-02") && at("2026-10-02") < at("2026-10-01"),
+            "{shown}"
+        );
+        assert!(!shown.contains("2026-10-03") && !shown.contains('9'), "{shown}");
+        assert!(days(&style, &json!({ "series": [] })).is_empty());
     }
 
     #[test]
