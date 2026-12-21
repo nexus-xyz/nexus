@@ -360,6 +360,8 @@ pub struct Figures {
     /// Memory the listed sessions use, with their subsessions (MB).
     pub memory_mb: u64,
     pub memory_total_mb: u64,
+    /// Memory in use on the whole computer (MB): the total less what is available.
+    pub memory_computer_mb: u64,
     /// Percent of all CPUs the listed sessions use, with their subsessions: the sum of the rows. None before a sample.
     pub cpu: Option<f32>,
     /// Percent of all CPUs busy on the whole computer, over the same samples.
@@ -373,6 +375,34 @@ impl Figures {
             return 0.;
         }
         (self.memory_mb as f32 / self.memory_total_mb as f32 * 100.).min(100.)
+    }
+
+    /// Percent of the computer's memory in use, by everything.
+    pub fn memory_computer_share(&self) -> f32 {
+        if self.memory_total_mb == 0 {
+            return 0.;
+        }
+        (self.memory_computer_mb as f32 / self.memory_total_mb as f32 * 100.).min(100.)
+    }
+
+    /// The memory meter's parts, 0 to 1: the sessions' share, then what else the computer holds.
+    pub fn memory_meter(&self) -> [f32; 2] {
+        let sessions = self.memory_share();
+        let rest = (self.memory_computer_share() - sessions).max(0.);
+        [sessions / 100., rest / 100.]
+    }
+
+    /// The words beside the sessions' memory: "18% of 30.7 GB · computer 62%".
+    pub fn memory_caption(&self) -> String {
+        if self.memory_total_mb == 0 {
+            return String::new();
+        }
+        format!(
+            "{} of {} · computer {}",
+            percent(self.memory_share()),
+            memory_words(self.memory_total_mb),
+            percent(self.memory_computer_share())
+        )
     }
 
     /// The CPU meter's parts, 0 to 1: the sessions' share, then what else keeps the computer busy.
@@ -397,6 +427,7 @@ pub fn figures(
     rows: &[SessionRow],
     lines: &[Line],
     memory_total_mb: u64,
+    memory_available_mb: u64,
     computer: Option<f32>,
     cores: u32,
 ) -> Figures {
@@ -405,6 +436,7 @@ pub fn figures(
         loaded: rows.iter().filter(|row| row.working || row.live).count(),
         memory_mb: lines.iter().map(|line| u64::from(line.usage.rss_mb)).sum(),
         memory_total_mb,
+        memory_computer_mb: memory_total_mb.saturating_sub(memory_available_mb),
         cpu: computer.map(|_| lines.iter().map(|line| line.usage.cpu).sum::<f32>() / cores.max(1) as f32),
         cpu_computer: computer.unwrap_or(0.),
         cores,

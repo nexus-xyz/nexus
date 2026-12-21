@@ -93,6 +93,25 @@ pub struct CloudView {
 }
 
 impl CloudView {
+    fn from_saved(setting: MachineSetting, read: bool, cloud: Option<&Cloud>) -> Self {
+        let id = setting.id.clone();
+        let (info, status, progress) = match cloud {
+            Some(cloud) => {
+                let progress = cloud.progress(&id);
+                let view = cloud.view(setting);
+                (view.cloud, view.status, progress)
+            }
+            None => (setting.cloud.as_ref().map(CloudInfo::from), Status::Closed, None),
+        };
+        Self {
+            id,
+            info: info.unwrap_or_else(|| CloudInfo::from(&Default::default())),
+            status,
+            progress,
+            read,
+        }
+    }
+
     /// What the app calls this machine: never its session's title ([`machine_label`](nexus_desktop_core::machine_label)).
     pub fn label(&self, room: Room) -> String {
         self.info.label(room)
@@ -270,7 +289,9 @@ struct Followed {
     events: BTreeMap<i64, (i64, WbEvent)>,
     /// What Gateway's history held for it (a cloud machine's session, `history.rs`); None until asked, and on a server.
     history: Option<HistoryRead>,
-    /// Try again invalidates failures from the previous Gateway read's machine fallback.
+    /// The latest sleep the machine reported when the last Gateway tail read started.
+    history_sleep: Option<i64>,
+    /// A retry invalidates failures from the previous Gateway read's machine fallback.
     history_attempt: u64,
     /// The first page arrived.
     loaded: bool,
@@ -745,25 +766,21 @@ impl Machines {
         let cloud = self.cloud_machines();
         saved
             .into_iter()
-            .map(|(setting, read)| {
-                let id = setting.id.clone();
-                let (info, status, progress) = match &cloud {
-                    Some(cloud) => {
-                        let progress = cloud.progress(&id);
-                        let view = cloud.view(setting);
-                        (view.cloud, view.status, progress)
-                    }
-                    None => (setting.cloud.as_ref().map(CloudInfo::from), Status::Closed, None),
-                };
-                CloudView {
-                    id,
-                    info: info.unwrap_or_else(|| CloudInfo::from(&Default::default())),
-                    status,
-                    progress,
-                    read,
-                }
-            })
+            .map(|(setting, read)| CloudView::from_saved(setting, read, cloud.as_ref()))
             .collect()
+    }
+
+    /// The same view as [`Self::cloud`] for one machine. Release the registry lock before asking Cloud.
+    pub(crate) fn cloud_view(&self, id: &str) -> Option<CloudView> {
+        let (setting, read) = {
+            let state = self.state.lock().ok()?;
+            let server = state
+                .servers
+                .iter()
+                .find(|server| server.setting.id == id && matches!(server.reach, Reach::Cloud))?;
+            (server.setting.clone(), server.read)
+        };
+        Some(CloudView::from_saved(setting, read, self.cloud_machines().as_ref()))
     }
 
     /// What holds the computer awake on connected servers, including linked sessions hidden from the sidebar.
@@ -824,6 +841,7 @@ impl Machines {
     pub fn transcript(&self, machine: &str, thread: &str, older: bool) -> Option<Result<Transcript, String>> {
         let (start, before, answer) = self.with_server(machine, |server| {
             let followed = server.followed.entry(thread.to_string()).or_default();
+            followed.refresh_empty_history(server.setting.cloud.as_ref());
             if let Some(error) = &followed.error {
                 return (false, None, Some(Err(error.clone())));
             }

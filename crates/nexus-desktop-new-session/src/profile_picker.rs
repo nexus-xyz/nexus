@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 pub struct ProfileRow {
     pub id: ProfileId,
     pub label: String,
+    pub command_label: String,
 }
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ pub fn launchable_rows(profiles: Vec<AcpProfileStatus>) -> Vec<ProfileRow> {
         .map(|profile| ProfileRow {
             id: profile.id,
             label: profile.name,
+            command_label: profile.command_label,
         })
         .collect();
     rows.sort_by_cached_key(|row| (row.label.to_lowercase(), row.id.to_string()));
@@ -86,16 +88,19 @@ mod tests {
             AcpProfileStatus {
                 id: zulu,
                 name: "Zulu".into(),
+                command_label: "zulu".into(),
                 reason: None,
             },
             AcpProfileStatus {
                 id: ProfileId::generate(),
                 name: "Env peer".into(),
+                command_label: "peer".into(),
                 reason: Some("Needs environment"),
             },
             AcpProfileStatus {
                 id: alpha,
                 name: "alpha Peer".into(),
+                command_label: "alpha".into(),
                 reason: None,
             },
         ]);
@@ -110,6 +115,7 @@ mod tests {
         let profile = ProfileRow {
             id: ProfileId::generate(),
             label: "Peer".into(),
+            command_label: "peer".into(),
         };
         let mut saved = json!({"agent": "codex"});
         assert!(remember(&mut saved, Some(profile.id)));
@@ -129,6 +135,7 @@ mod tests {
         let profile = ProfileRow {
             id: ProfileId::generate(),
             label: "Peer".into(),
+            command_label: "peer".into(),
         };
         let mut form = CodeForm::default();
         form.profile_picker.rows.push(profile.clone());
@@ -162,16 +169,19 @@ mod tests {
             AcpProfileStatus {
                 id: ProfileId::generate(),
                 name: "Zulu peer".into(),
+                command_label: "zulu".into(),
                 reason: None,
             },
             AcpProfileStatus {
                 id: ProfileId::generate(),
                 name: "Alpha PEER".into(),
+                command_label: "alpha".into(),
                 reason: None,
             },
             AcpProfileStatus {
                 id: ProfileId::generate(),
                 name: "Another agent".into(),
+                command_label: "other".into(),
                 reason: None,
             },
         ]);

@@ -6,6 +6,7 @@ use nexus_workbench::acp_profile::{Profile, ProfileId, Profiles};
 use nexus_workbench::{
     Workbench,
     acp_profile::LocalScope,
+    app_actions::acp_setup::{Authority, RevokeTarget},
     local_acp::{LOCAL_ONLY, UNAVAILABLE},
 };
 use uuid::Uuid;
@@ -75,6 +76,13 @@ impl Owner {
 }
 
 impl Control {
+    fn check_revocation_authority(&self, authority: &Authority) -> Result<(), &'static str> {
+        self.current()
+            .is_some_and(|(current, _)| current.same_epoch(authority))
+            .then_some(())
+            .ok_or(LOCAL_ONLY)
+    }
+
     fn account_at(&self, epoch: Uuid) -> Result<&AccountBinding, String> {
         self.account
             .as_ref()
@@ -334,6 +342,29 @@ impl Adapter {
         Ok((ready.owner, profiles))
     }
 
+    pub(super) fn read_revocation_target(
+        &self,
+        authority: &Authority,
+        id: ProfileId,
+    ) -> Result<Option<RevokeTarget>, String> {
+        self.with_operation(authority.epoch, |adapter, epoch, installation| {
+            let (owner, profiles) = adapter.read_profiles(epoch, installation)?;
+            let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.check_revocation_authority(authority)?;
+            Ok(RevokeTarget::lookup(&profiles, owner, id)?)
+        })
+    }
+
+    pub(super) fn apply_revocation(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String> {
+        self.with_operation(authority.epoch, |adapter, epoch, installation| {
+            let (owner, mut profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
+            let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+            let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.check_revocation_authority(authority)?;
+            target.revoke(&mut profiles, owner).map_err(String::from)
+        })
+    }
+
     fn with_operation<T>(
         &self,
         epoch: Uuid,
@@ -490,7 +521,7 @@ impl CodeRunner {
     }
 
     pub fn refresh_acp_sidebar_admission(&self) {
-        let Some(adapter) = self.host.acp_proposals.clone() else {
+        let Ok(adapter) = self.host.acp_proposals.clone() else {
             return;
         };
         let keep_running = self.keep_running.clone();
@@ -525,7 +556,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) fn reopen_local_acp_after_cancelled_update(&self) {
-        if let Some(adapter) = &self.host.acp_proposals
+        if let Ok(adapter) = &self.host.acp_proposals
             && let Ok(mut control) = adapter.control.lock()
             && control.runtime == Admission::Updating
         {
@@ -534,7 +565,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench, update: bool) {
-        if let Some(adapter) = &self.host.acp_proposals {
+        if let Ok(adapter) = &self.host.acp_proposals {
             adapter.close(wb, update);
             let _transition = adapter.runtime_owner.drain.lock().await;
             if let Err(error) = adapter.drain_runs(wb).await {
@@ -549,7 +580,7 @@ impl GpuiHost {
         &self,
         action: impl FnOnce(&str, LocalScope) -> T,
     ) -> Result<T, String> {
-        self.acp_proposals.as_ref().ok_or(UNAVAILABLE)?.with_owner(action)
+        self.acp_proposals.as_ref().map_err(|_| UNAVAILABLE)?.with_owner(action)
     }
 
     pub(in crate::code_run) fn local_acp_publication(
@@ -558,7 +589,7 @@ impl GpuiHost {
     ) -> Result<(), String> {
         self.acp_proposals
             .as_ref()
-            .ok_or(UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?
             .with_publication(publish)
     }
 }

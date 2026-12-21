@@ -15,9 +15,9 @@ use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
 #[cfg(target_family = "wasm")]
 use nexus_client_core::sse;
-use nexus_desktop_ui::buttons;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 use nexus_desktop_ui::tokens;
+use nexus_desktop_ui::{buttons, chat_message, external_link};
 use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
 /// Where the app stands with the person's sign-in.
@@ -526,7 +526,8 @@ impl NexusWeb {
             .open
             .messages
             .iter()
-            .map(|message| message_row(message.role == "user", message.content.clone(), palette))
+            .enumerate()
+            .map(|(index, message)| message_row(index, message.role == "user", message.content.clone(), palette))
             .collect();
         if let Some(answer) = &self.open.streaming {
             let text = if answer.is_empty() {
@@ -534,7 +535,7 @@ impl NexusWeb {
             } else {
                 answer.clone()
             };
-            rows.push(message_row(false, text, palette));
+            rows.push(message_row(rows.len(), false, text, palette));
         }
         let empty = rows.is_empty();
         div()
@@ -609,24 +610,18 @@ impl NexusWeb {
     }
 }
 
-fn message_row(mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
-    let body = div().child(text);
+/// One message as Desktop's chat draws it (`nexus_desktop_ui::chat_message`): the person's in its bubble on the
+/// right, an answer as Markdown.
+fn message_row(index: usize, mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
     if mine {
         div()
             .flex()
             .justify_end()
-            .child(
-                div()
-                    .max_w(px(520.))
-                    .px_3()
-                    .py_2()
-                    .rounded(px(18.))
-                    .bg(palette.bubble)
-                    .child(body),
-            )
+            .child(chat_message::question_bubble(palette).child(text))
             .into_any_element()
     } else {
-        div().child(body).into_any_element()
+        let view = external_link::message_markdown(("message", index), text.into()).selectable(true);
+        chat_message::answer(view, palette).into_any_element()
     }
 }
 

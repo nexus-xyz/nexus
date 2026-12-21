@@ -1,7 +1,7 @@
 import { CoreError, type DeviceReset } from "@nexus/kit";
 import { b64u } from "@nexus/kit/e2e";
 import { thisDevice } from "@nexus/kit/pairing";
-import { useFocusEffect } from "expo-router";
+import { Redirect, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { ScrollView, Text } from "react-native";
 import { useCore } from "@/auth";
@@ -11,6 +11,7 @@ import { TextInput } from "@/controls";
 import { createDeviceKey, loadDeviceKey } from "@/device-key";
 import { Blank, Loading } from "@/list";
 import { forgetDevices } from "@/remote-cache";
+import { COMPUTER_SESSIONS_ON_PHONE } from "@/phone-sessions";
 import { shownError } from "@/shown-error";
 import { text, useTheme } from "@/theme";
 
@@ -20,7 +21,12 @@ type View =
   | { kind: "ready"; reset: DeviceReset | null }
   | { kind: "claimed" };
 
-export default function RecoverDevice() {
+/** Settings instead while the phone shows no computer sessions (`phone-sessions.ts`). */
+export default function RecoverDeviceRoute() {
+  return COMPUTER_SESSIONS_ON_PHONE ? <RecoverDevice /> : <Redirect href="/settings" />;
+}
+
+function RecoverDevice() {
   const core = useCore();
   const theme = useTheme();
   const [view, setView] = useState<View>({ kind: "loading" });

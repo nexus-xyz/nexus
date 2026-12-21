@@ -30,6 +30,7 @@ const ENV_UNAVAILABLE: &str = "Desktop cannot supply this profile's environment 
 pub struct AcpProfileStatus {
     pub id: ProfileId,
     pub name: String,
+    pub command_label: String,
     pub reason: Option<&'static str>,
 }
 
@@ -57,7 +58,7 @@ impl super::GpuiHost {
         let adapter = self
             .acp_proposals
             .as_ref()
-            .ok_or(nexus_workbench::local_acp::LOCAL_ONLY)?;
+            .map_err(|_| nexus_workbench::local_acp::LOCAL_ONLY)?;
         let entries = adapter.with_profile_read(profile_status)?;
         Ok(serde_json::json!({"profiles": entries.into_iter().map(|entry| {
             serde_json::json!({
@@ -83,10 +84,35 @@ fn profile_status(owner: LocalScope, profiles: &Profiles) -> Vec<AcpProfileStatu
             AcpProfileStatus {
                 id,
                 name: profile.name().to_owned(),
+                command_label: command_label(profile.command(), profile.args()),
                 reason,
             }
         })
         .collect()
+}
+
+fn command_label(command: &Path, args: &[String]) -> String {
+    let mut label = command.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    for arg in args {
+        label.push(' ');
+        if arg.is_empty() || arg.contains(char::is_whitespace) || arg.contains(['"', '\\']) {
+            label.push_str(&format!("{arg:?}"));
+        } else {
+            label.push_str(arg);
+        }
+    }
+    label
+}
+
+#[cfg(test)]
+#[test]
+fn command_label_shows_the_file_name_and_keeps_literal_arguments_distinct() {
+    let command = Path::new("tools").join("agents").join("hermes");
+    let args = ["acp", "--profile", "work team", ""].map(str::to_owned);
+    assert_eq!(
+        command_label(&command, &args),
+        "hermes acp --profile \"work team\" \"\""
+    );
 }
 
 impl AcpRunner {
@@ -96,7 +122,7 @@ impl AcpRunner {
         runtime: &Handle,
     ) -> Option<Self> {
         Some(Self {
-            adapter: host.acp_proposals.as_ref()?.clone(),
+            adapter: host.acp_proposals.as_ref().ok()?.clone(),
             wb: api.workbench().clone(),
             runtime: runtime.clone(),
         })

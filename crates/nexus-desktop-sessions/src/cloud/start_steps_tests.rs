@@ -13,6 +13,43 @@ fn answer(now: i64, steps: &[(&str, i64, Option<i64>)]) -> Value {
     json!({ "state": "cloning", "start": { "version": 1, "now": now, "steps": steps } })
 }
 
+#[tokio::test]
+async fn the_machine_watch_finishes_at_ready_without_ending_the_connect() {
+    use crate::machines::tests::{Fake, machines};
+    use nexus_desktop_core::settings::{CloudSetting, MachineSetting, Settings};
+    use nexus_workbench::api::PROTOCOL;
+
+    let machines = machines(&Fake::new(PROTOCOL));
+    machines.sync(&Settings {
+        machines: vec![MachineSetting {
+            id: "one".into(),
+            name: "Cloud".into(),
+            kind: "cloud".into(),
+            ssh: String::new(),
+            cloud: Some(CloudSetting {
+                state: CloudState::Ready,
+                ..Default::default()
+            }),
+        }],
+        ..Default::default()
+    });
+    let run = ProjectRun::plain();
+    run.with_steps(|steps| steps.begin(&[], Instant::now()));
+    let finished = std::cell::Cell::new(false);
+    let watch = async {
+        watch_machine(&machines, "one", &run).await;
+        finished.set(true);
+    };
+    let (connected, wait) = tokio::sync::oneshot::channel();
+    let start = beside(wait, watch);
+    tokio::pin!(start);
+    assert!(futures::poll!(&mut start).is_pending());
+    assert!(run.with_steps(|steps| steps.ready.is_some()));
+    assert!(finished.get(), "the watcher still schedules machine scans");
+    connected.send(()).expect("still waiting for the host");
+    start.await.expect("connected");
+}
+
 #[test]
 fn the_row_names_the_running_step_and_folds_the_finished_ones_with_their_times() {
     let began = Instant::now();
