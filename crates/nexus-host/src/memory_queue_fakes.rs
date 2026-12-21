@@ -1,11 +1,31 @@
-//! A test fake for [`super::ports::Disk`]: a disk a test can crash after any step.
+//! Test fakes for [`super::ports`]: a disk a test can crash after any step, and a queue whose folder sync fails.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::ports::Disk;
+use nexus_agent_memory::{ChangeQueue, QueuedChange, Uuid};
+
+use super::ports::{Changes, Disk};
+
+/// A queue whose push renames the new queue into place, then fails, as a failed folder sync does.
+pub(crate) struct SyncFails(pub(crate) ChangeQueue);
+
+impl Changes for SyncFails {
+    fn changes(&self) -> io::Result<Vec<QueuedChange>> {
+        self.0.changes()
+    }
+
+    fn push(&self, change: QueuedChange) -> Result<(), String> {
+        self.0.push(change)?;
+        Err("The note was not saved: the folder did not sync".into())
+    }
+
+    fn done(&self, id: Uuid) -> io::Result<()> {
+        self.0.done(id)
+    }
+}
 
 #[derive(Clone)]
 enum Step {

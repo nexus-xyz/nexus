@@ -120,7 +120,7 @@ impl MemoryQueue {
                 self.retried(operation, thread, name, arguments),
             ));
         }
-        if connected && !self.has_waiting(arguments) {
+        if connected && !self.has_waiting(name, arguments) {
             return None;
         }
         let kept = self.keep(name, arguments, repository.as_ref(), (&agent, thread), operation);
@@ -209,16 +209,21 @@ impl MemoryQueue {
         nexus_workbench::memory::recalled(message, session.call("recall", &message["params"]["arguments"]))
     }
 
-    /// Whether the note that `arguments` name has a change waiting.
-    fn has_waiting(&self, arguments: &Value) -> bool {
-        let Some(id) = arguments["id"].as_str() else {
-            return false;
+    /// Whether the note that tool `name`'s `arguments` name has a change waiting. The id is read as the app reads it
+    /// (`tools::note_id`), so any form of the same UUID matches. An id that does not parse waits here too: the queue
+    /// then refuses it, as the app would. A `remember` names no note.
+    fn has_waiting(&self, name: &str, arguments: &Value) -> bool {
+        let id = match arguments.get("id") {
+            _ if name == "remember" => return false,
+            None | Some(Value::Null) => return false,
+            Some(id) => id.as_str().and_then(|id| nexus_agent_memory::Uuid::parse_str(id).ok()),
         };
-        self.queue.changes().is_ok_and(|changes| {
-            changes
-                .iter()
-                .any(|change| change.note().to_string().eq_ignore_ascii_case(id.trim()))
-        })
+        let Some(id) = id else {
+            return true;
+        };
+        self.queue
+            .changes()
+            .is_ok_and(|changes| changes.iter().any(|change| change.note() == id))
     }
 
     fn keep(
@@ -245,11 +250,25 @@ impl MemoryQueue {
             };
             self.record(operation, record).map_err(failed)?;
         }
+        let id = change.id;
         if let Err(error) = self.queue.push(change) {
-            if let Err(error) = self.prune() {
-                eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
+            // A push can fail after its rename, at the folder sync: then the change waits all the same.
+            match self.queue.changes() {
+                Ok(changes) if changes.iter().any(|change| change.id == id) => {
+                    eprintln!("nexus-host: a kept change may not outlive a machine crash: {error}");
+                }
+                Ok(_) => {
+                    if let Err(error) = self.prune() {
+                        eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
+                    }
+                    return Err(error);
+                }
+                // Neither kept nor refused for sure. Its record stays, so a retry is told the same.
+                Err(read) => {
+                    eprintln!("nexus-host: a change's push failed ({error}) and the queue did not read: {read}");
+                    return Err(UNKNOWN_RETRY.to_string());
+                }
             }
-            return Err(error);
         }
         // On disk from here: the change is kept, whatever the copy can show now.
         match self.queue.changes() {
