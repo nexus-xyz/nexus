@@ -291,8 +291,6 @@ pub struct HeadlessHost {
     /// The file this host's sign-in is saved in, when it follows it: a cloud wake writes a fresh token there
     /// ([`HeadlessHost::reload_credentials`]).
     credentials: RwLock<Option<PathBuf>>,
-    /// The desktop app's service only: session sync with the app's device key ([`crate::local_sync`]).
-    local_sync: crate::local_sync::LocalSync,
     /// Where Codex's catalog is written.
     data: PathBuf,
     hub: Hub,
@@ -301,9 +299,6 @@ pub struct HeadlessHost {
     /// `agent.env` and `mcp.json` in the host's folder, read at each start ([`AgentFiles`]).
     files: Arc<AgentFiles>,
     history_secrets: Option<HistorySecrets>,
-    /// Session sync's backend while this server is a trusted device ([`crate::session_sync`]); none, the default,
-    /// syncs nothing.
-    sync: Arc<crate::session_sync::HostSync>,
     /// The built-in Nexus server and the app's socket its agents get ([`crate::app_relay`]).
     app_tools: OnceLock<Arc<crate::app_relay::AppTools>>,
     /// A cloud machine only: this binary, which serves its agents the built-in Nexus server, and the notes' read-only
@@ -426,7 +421,6 @@ impl HeadlessHost {
                 SessionScope::from(format!("{gateway}|{org}")),
             ))),
             credentials: RwLock::new(None),
-            local_sync: Default::default(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
                     .with_history_secrets(history_secrets.clone())
@@ -439,7 +433,6 @@ impl HeadlessHost {
             hub,
             prices: Arc::default(),
             plans_cache: Arc::new(RwLock::new(None)),
-            sync: Default::default(),
             app_tools: OnceLock::new(),
             cloud_tools: OnceLock::new(),
             owner_keys: Arc::default(),
@@ -537,16 +530,6 @@ impl HeadlessHost {
             .map(nexus_workbench::session_choice::sign_in_identity)
             .unwrap_or_default();
         (current.scope.into_text(), identity)
-    }
-
-    /// Session sync in the desktop app's service, with the device key of the app's sign-in.
-    pub fn local_sync(&self) -> &crate::local_sync::LocalSync {
-        &self.local_sync
-    }
-
-    /// Session sync's slot, which `serve` fills once this server's device is trusted.
-    pub fn sync(&self) -> Arc<crate::session_sync::HostSync> {
-        self.sync.clone()
     }
 
     fn current(&self) -> SignIn {
@@ -739,17 +722,6 @@ impl Host for HeadlessHost {
             .await
             .map_err(|_| "Could not inspect the installed agents.")?;
             nexus_workbench::computer::settings::native_choices_by_account(client, infos, env, profiles).await
-        })
-    }
-    /// None while the build has session sync off (`session_sync::AVAILABLE`), whatever device key the app handed over.
-    fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
-        if !nexus_workbench::session_sync::AVAILABLE {
-            return None;
-        }
-        self.sync.current().or_else(|| {
-            let current = self.current();
-            self.local_sync
-                .current(current.client, current.scope.as_str(), current.token.as_deref()?)
         })
     }
     fn session_choice_identity(&self) -> Option<String> {
