@@ -1,5 +1,5 @@
 import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
-import { syncedTimeline } from "@nexus/kit/synced-timeline";
+import { sessionTimeline } from "@nexus/kit/session-timeline";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useMemo } from "react";
 import { useCore } from "@/auth";
@@ -27,7 +27,7 @@ function SessionChanges({ id, thread, hasPull }: { id: string; thread?: string; 
   const title = session?.title?.trim() || row?.title || "Cloud session";
   const { body, foundPull } = useMemo(() => {
     const { opened } = cloudEventsToOpened(page?.events ?? [], { threadId: threadId ?? undefined, title, repo: session?.repo });
-    const timeline = syncedTimeline(opened);
+    const timeline = sessionTimeline(opened);
     const output = sessionOutput(timeline);
     return {
       body: output.summary?.text ?? timeline.events.find((event) => event.kind === "user")?.text ?? "",

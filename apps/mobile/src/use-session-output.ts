@@ -1,13 +1,12 @@
 import type { CoreClient, SessionEvent } from "@nexus/kit";
-import type { OpenedEvent } from "@nexus/kit/synced-sessions";
-import type { InlineImage } from "@nexus/kit/synced-timeline";
+import type { InlineImage, OpenedEvent } from "@nexus/kit/session-timeline";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { leftOut, needsEarlier, outputShown, sessionOutput, SUMMARY_EARLIER_PAGES, type Preview, type SessionOutput } from "./session-output";
 import { cloudPreviewLink } from "./session-preview";
 
 /**
  * A session's output for its Summary (`session-output-summary.tsx`), from the timeline its screen already reads
- * (`syncedTimeline`). `running` is true while the agent works or waits on the person; a session that stopped, or whose
+ * (`sessionTimeline`). `running` is true while the agent works or waits on the person; a session that stopped, or whose
  * machine sleeps, is at rest. `machineId` is a cloud session's machine: its preview opens through a port link on it,
  * woken first when it sleeps. `history` is a cloud session's
  * events as `cloudEventsToOpened` read them, for what they left out as too large.

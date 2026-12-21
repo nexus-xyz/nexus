@@ -296,7 +296,7 @@ const cloud = (key: string, state: CloudListRow["state"], project: string | null
   live: true, starting: null, queuedUntil: null, lifecycle: null, failed: false, asleep: false, sleptBecause: null, rootId: null, state,
 });
 const chat = (id: string, minutesAgo: number): UnifiedSession => ({
-  source: "chat", id, updatedAt: at(minutesAgo), chat: { id, title: id, updatedAt: at(minutesAgo) } as ChatSessionSummary, origin: { kind: "chat" },
+  source: "chat", id, updatedAt: at(minutesAgo), chat: { id, title: id, updatedAt: at(minutesAgo) } as ChatSessionSummary,
 });
 const keys = (entries: { key: string }[]) => entries.map(({ key }) => key);
 

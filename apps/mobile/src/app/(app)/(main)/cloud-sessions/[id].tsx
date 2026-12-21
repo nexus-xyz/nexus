@@ -1,7 +1,6 @@
 import type { CodeAction } from "@nexus/kit";
 import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
-import { pendingCodeApprovals } from "@nexus/kit/remote-control";
-import { syncedTimeline } from "@nexus/kit/synced-timeline";
+import { pendingCodeApprovals, sessionTimeline } from "@nexus/kit/session-timeline";
 import { router, Stack, useLocalSearchParams, useNavigation } from "expo-router";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -97,7 +96,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const converted = useMemo(() => cloudEventsToOpened(view.page?.events ?? [], {
     threadId: view.page?.threadId, title, repo: view.session?.repo,
   }), [view.page, title, view.session?.repo]);
-  const timeline = useMemo(() => syncedTimeline(converted.opened), [converted]);
+  const timeline = useMemo(() => sessionTimeline(converted.opened), [converted]);
   const working = !!row?.live && (view.session?.state === "starting" || turnOpen(timeline.events));
   const inProgress = !!row?.starting || working;
   const items = useMemo(() => foldTimeline(timeline.events, working), [timeline, working]);

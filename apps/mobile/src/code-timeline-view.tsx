@@ -1,4 +1,4 @@
-import type { InlineImage } from "@nexus/kit/synced-timeline";
+import type { InlineImage } from "@nexus/kit/session-timeline";
 import * as Clipboard from "expo-clipboard";
 import { memo, useState } from "react";
 import { Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";

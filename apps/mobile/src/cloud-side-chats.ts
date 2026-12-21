@@ -2,9 +2,7 @@ import {
   relayApprove, relayCloseSideChat, relaySend, relaySideChats, relayStartSideChat, relayThreadEvents,
   type RelayApproval, type RelaySideChat, type RelayThreadEvent,
 } from "@nexus/kit/cloud-relay";
-import { pendingCodeApprovals } from "@nexus/kit/remote-control";
-import type { OpenedEvent } from "@nexus/kit/synced-sessions";
-import { syncedTimeline } from "@nexus/kit/synced-timeline";
+import { type OpenedEvent, pendingCodeApprovals, sessionTimeline } from "@nexus/kit/session-timeline";
 import { turnOpen } from "./cloud-sessions";
 import type { CloudSteer, SteerTarget } from "./cloud-steer";
 
@@ -63,8 +61,8 @@ export function sideChatNeedsYou(chat: RelaySideChat): boolean {
 
 export function sideChatTranscript(chat: RelaySideChat, rows: readonly RelayThreadEvent[]) {
   const thread = { localId: chat.id, title: chat.title, projectName: "", projectPath: "" };
-  const opened = rows.map(({ seq, at, event }): OpenedEvent => ({ state: "open", seq: seq - 1, at, thread, event }));
-  const { events } = syncedTimeline(opened);
+  const opened = rows.map(({ seq, at, event }): OpenedEvent => ({ seq: seq - 1, at, thread, event }));
+  const { events } = sessionTimeline(opened);
   const messages = events.flatMap((event) =>
     event.kind === "user" || (event.kind === "text" && !event.parent) ? [{ kind: event.kind, text: event.text }] : []);
   const last = events.findLast((event) => event.kind === "user" || event.kind === "turnStart" || event.kind === "turnEnd" || event.kind === "error");

@@ -1,6 +1,6 @@
 import type { SessionEvent } from "@nexus/kit";
 import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
-import { syncedTimeline, type InlineImage } from "@nexus/kit/synced-timeline";
+import { sessionTimeline, type InlineImage } from "@nexus/kit/session-timeline";
 import { describe, expect, it } from "vitest";
 import {
   checksWords,
@@ -204,7 +204,7 @@ describe("what was too large", () => {
   ].map((event, index) => ({ seq: index + 1, at: index, body: JSON.stringify(event) }));
   const read = (events: { seq: number; at: number; body: string | null }[]) => {
     const converted = cloudEventsToOpened(events);
-    return sessionOutput(syncedTimeline(converted.opened), leftOut(converted));
+    return sessionOutput(sessionTimeline(converted.opened), leftOut(converted));
   };
 
   it("counts the screenshots a cloud machine left out, and the events it sent without a body", () => {

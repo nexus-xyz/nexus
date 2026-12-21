@@ -12,7 +12,7 @@
  */
 
 import { newIdempotencyKey } from "./core-client";
-import { base64 } from "./link/protocol";
+import { base64 } from "./base64";
 
 /** The host protocol this client speaks (nexus-workbench `api::PROTOCOL`). */
 export const HOST_PROTOCOL = 1;

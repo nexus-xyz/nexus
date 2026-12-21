@@ -1,4 +1,4 @@
-import type { OpenedEvent } from "@nexus/kit/synced-sessions";
+import type { OpenedEvent } from "@nexus/kit/session-timeline";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Keyboard } from "react-native";
 import { cloudError } from "./cloud-sessions";
@@ -21,7 +21,7 @@ export function useCloudTasks({ steer, target, online, visible, pollCount, histo
     [steer, sessionId, machineId, threadId]);
   const saved = useMemo(() => {
     const log = new CloudTaskLog();
-    for (const event of history) if (event.state === "open") log.add(event);
+    for (const event of history) log.add(event);
     return log;
   }, [history]);
   const [snapshot, setSnapshot] = useState<{ reader: CloudTasks; log: CloudTaskLog }>();
