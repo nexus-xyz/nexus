@@ -267,7 +267,10 @@ impl AcpRunner {
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, _| {
                 adapter.with_runs(epoch, |runs| {
-                    Ok(runs.get(&id).map(LocalProcess::pending_approvals).unwrap_or_default())
+                    let Some(process) = runs.get(&id) else {
+                        return Ok(Vec::new());
+                    };
+                    Ok(process.pending_approvals())
                 })
             })
             .await
