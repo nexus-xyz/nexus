@@ -1,11 +1,15 @@
 //! Gateway's chat routes: the person's chats, one chat's messages, attachments, rewind and suggestion, the voice
 //! token, the voice's speech and the one-shot completion.
 //!
-//! Each path is named once here. The caller sends the call with its own transport. An id is encoded with [`enc`], as
+//! Each path is named once here. The typed calls every client makes ([`chats`], [`open`], [`start`],
+//! [`send_message`]) run on any transport ([`crate::Http`]); a caller can also send a path with its own. An id is encoded with [`enc`], as
 //! the gateway worker always did, except [`session_form`], which keeps the form encoding the chat menu and the share
 //! dialog always used (a space is `+`).
 
 use crate::url::{enc, form};
+
+mod calls;
+pub use calls::{ChatDetail, ChatList, ChatMessage, ChatSummary, chats, open, send_message, start};
 
 /// `GET`: the person's chats. `POST`: start one.
 pub const SESSIONS: &str = "/v1/chat/sessions";

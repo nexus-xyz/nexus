@@ -130,6 +130,14 @@ pub fn delta(chunk: &Value) -> Option<&str> {
         .filter(|delta| !delta.is_empty())
 }
 
+/// The chat's title, when a chunk carries the stored session (`nexus.session.title`) and it has one.
+pub fn session_title(chunk: &Value) -> Option<&str> {
+    chunk
+        .pointer("/nexus/session/title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,11 +17,17 @@ crate-type = ["cdylib", "rlib"]
 # Without `tree-sitter-languages`: tree-sitter's grammars are C, and gpui-component's highlighter does not build for
 # wasm yet (README.md, "What is left").
 gpui-kit = "=0.9.0"
+# Gateway's paths, answers, errors and chat stream, shared with Desktop; this crate adds the `fetch` transport.
+nexus-client-core = { workspace = true }
+# Desktop's palette, tokens and widgets (`nexus-desktop-ui` builds for WebAssembly without its Code-session modules).
+nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
+nexus-desktop-values = { path = "../../crates/nexus-desktop-values" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = "=0.4.35"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+futures = { workspace = true }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
