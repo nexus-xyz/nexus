@@ -2619,15 +2619,6 @@ impl Workspace {
     /// Esc and Tab, before the composer sees them: Esc closes the model menu or stops the answer, and Tab in an empty
     /// composer takes the suggestion. Otherwise the keys go on to the composer as usual.
     fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_none()
-            && self
-                .org_scope
-                .active_board()
-                .is_some_and(|board| board.key(keystroke, window, cx))
-        {
-            cx.stop_propagation();
-            return;
-        }
         // Esc during a session or project drag cancels it, before anything else takes the key (`session_drag.rs`,
         // `project_drag.rs`).
         if keystroke.key == "escape" && (self.cancel_session_drag(window, cx) || self.cancel_project_drag(window, cx)) {
@@ -2684,6 +2675,19 @@ impl Workspace {
             return;
         }
         if self.file_picker_open() {
+            return;
+        }
+        // Board covers the session but leaves the sidebar and window dialogs available.
+        // Let an unclaimed key reach the Board text field without consulting the hidden session.
+        if self.overlay.is_none()
+            && self.rename.is_none()
+            && self.pr_form.is_none()
+            && self.org_scope.project_ui.section_renaming.is_none()
+            && let Some(board) = self.org_scope.active_board()
+        {
+            if board.key(keystroke, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.ide_selection_keystroke(keystroke, window, cx) {

@@ -53,6 +53,11 @@ struct Session {
 }
 
 impl ChannelsOpen {
+    #[cfg(test)]
+    pub(super) fn without_account(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        Self::new(None, window, cx)
+    }
+
     fn new(session: Option<Session>, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let host = cx.weak_entity();
         let entity = cx.new(|cx| {

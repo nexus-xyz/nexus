@@ -29,7 +29,8 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return false;
         };
-        self.runner.is_some()
+        self.org_scope.active_board().is_none()
+            && self.runner.is_some()
             && self.open_secret_request().is_none()
             && matches!(view.dock.permissions.current(&view.blocks),
                 Some(Block::Approval { tool, .. }) if tool != QUESTION_TOOL && tool != PLAN_TOOL)
@@ -71,8 +72,7 @@ impl Workspace {
         if typing {
             return;
         }
-        let target = keys.allow.clone();
-        window.defer(cx, move |window, cx| window.focus(&target, cx));
+        Self::focus_card_after_update(keys.allow.clone(), window, cx);
     }
 
     /// Where a key goes, for the card.

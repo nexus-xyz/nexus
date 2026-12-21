@@ -97,3 +97,55 @@ fn a_question_step_gives_the_card_the_keys(cx: &mut TestAppContext) {
         assert!(!dock(workspace).refocus, "the card took the keys")
     });
 }
+
+#[gpui_kit::test]
+fn board_keeps_session_keys_and_deferred_dock_focus_out_of_its_editor(cx: &mut TestAppContext) {
+    let workspace = fixture(cx);
+    let window = workspace.read_with(cx, |ws, _| ws.window_handle);
+    let data = tempfile::tempdir().unwrap();
+    let (runner, _events) = crate::code_run::test_runner(data.path().into(), "|");
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.auth = crate::workspace::Auth::SignedIn;
+            ws.runner = Some(std::rc::Rc::new(runner));
+            assert!(ws.on_code_screen());
+            // Schedule the question's focus change immediately before opening Board.
+            ws.prepare_question_fields(window, cx);
+            ws.org_scope.board = Some(crate::workspace::channels::ChannelsOpen::without_account(window, cx));
+            ws.org_scope.board_active = true;
+            window.focus(&ws.focus, cx);
+            assert!(!ws.on_code_screen());
+            for key in ["1", "enter", "right"] {
+                assert!(!ws.question_key(key, window, cx));
+            }
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |ws, cx| {
+            assert!(!dock(ws).keys.card.is_focused(window));
+            let View::Code(view) = &mut ws.view else { unreachable!() };
+            let Block::Approval { tool, .. } = &mut view.blocks[0] else {
+                unreachable!()
+            };
+            *tool = "Read".into();
+            view.dock.keys.shown();
+            ws.dock_request_changed(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |ws, cx| {
+            assert!(!dock(ws).keys.allow.is_focused(window));
+            // Even focus left on Allow from the previous view cannot claim a Board key.
+            window.focus(&dock(ws).keys.allow, cx);
+            assert!(!ws.approval_key("enter", window, cx));
+            assert!(!ws.approval_key("space", window, cx));
+            ws.org_scope.board_active = false;
+            assert!(ws.on_code_screen());
+        });
+    })
+    .unwrap();
+}
