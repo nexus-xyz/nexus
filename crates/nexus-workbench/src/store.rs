@@ -667,21 +667,6 @@ impl Reader {
         })
     }
 
-    /// The spawn path records a session event after the provider process starts.
-    pub(crate) fn has_spawned_agent(&self, thread_id: &str) -> Result<bool> {
-        self.with(|db| {
-            db.prepare_cached(
-                "select exists (
-                    select 1 from events where thread_id=?1
-                    and json_extract(body,'$.kind') = 'session'
-                )",
-            )
-            .map_err(sql)?
-            .query_row([thread_id], |row| row.get(0))
-            .map_err(sql)
-        })
-    }
-
     /// The session's last two `TurnEnd` events, newest first.
     pub fn last_turn_ends(&self, thread_id: &str) -> Result<Vec<StoredEvent>> {
         self.turn_ends_through(thread_id, i64::MAX)
