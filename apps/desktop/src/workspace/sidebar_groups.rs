@@ -122,6 +122,27 @@ impl Default for GroupsState {
 }
 
 impl GroupsState {
+    /// Whether the organization's groups are read: before the account read, a change has nowhere to save.
+    pub(super) fn loaded(&self) -> bool {
+        self.org.is_some()
+    }
+
+    /// Reads the organization's groups again with `load`, before a change from outside this window (an agent's), so it
+    /// starts from what another window saved since. A change here whose save failed goes. Answers a notice when the file
+    /// doesn't read; the groups stay as they were.
+    pub(super) fn reread(&mut self, load: impl FnOnce(&str) -> Result<Groups, String>) -> Option<String> {
+        let org = self.org.clone()?;
+        match load(&org) {
+            Ok(groups) => {
+                self.groups = groups;
+                self.unread = false;
+                self.ensure_default_section();
+                None
+            }
+            Err(error) => Some(tr("Couldn't read your projects: {error}").replace("{error}", &error)),
+        }
+    }
+
     /// Takes the organization's groups as read (`project_groups::load`). Answers the notice for a failed read.
     ///
     /// Signed in again, the window draws the Gateway projects of the account it was last in before this read arrives
@@ -187,7 +208,7 @@ impl GroupsState {
     /// that works now takes the file's groups, and the change made over the empty ones is dropped. Before the groups
     /// are read at all there is no file to write yet: the change waits (`unsaved`), and the account read keeps its
     /// Gateway picks and saves them (`take_load`). Answers a notice.
-    fn save_with(
+    pub(super) fn save_with(
         &mut self,
         load: impl FnOnce(&str) -> Result<Groups, String>,
         save: impl FnOnce(&str, &Groups) -> Result<(), String>,
