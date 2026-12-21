@@ -145,6 +145,7 @@ fn desktop_setup_blocker(service: bool) -> Option<Unavailable> {
     startup_blocker(config::LOCAL_ACP_SUPPORTED, config::local_acp_enabled(), service)
 }
 
+#[cfg(unix)]
 pub(crate) fn desktop_service_blocker() -> Unavailable {
     desktop_setup_blocker(true).unwrap_or(Unavailable::ServiceMode)
 }

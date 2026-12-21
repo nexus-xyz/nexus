@@ -1040,13 +1040,19 @@ async fn a_long_wait_keeps_its_stream_alive() {
     // Without one, a comment.
     let mut stream = open_wait(&lead.at, &[&b.id], None).await;
     read_until(&mut stream, ": keep-alive").await;
-    // The result last, then the stream ends.
+    // The answer last, then the stream ends. The interrupt halts b at once, and its result follows when its turn has
+    // ended: a wait that looks in between (its tick) answers b blocked as halted instead.
     s.workbench.interrupt(&b.id).unwrap_or_else(|e| panic!("{e}"));
-    let read = read_until(&mut stream, "</nexus-session-result>").await;
-    assert!(read.contains("\"jsonrpc\":\"2.0\",\"id\":9"), "{read}");
-    let mut rest = Vec::new();
-    let ended = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+    let mut read = read_until(&mut stream, "\"jsonrpc\":\"2.0\",\"id\":9")
+        .await
+        .into_bytes();
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut read)).await;
     assert!(ended.is_ok(), "the stream stayed open");
+    let read = String::from_utf8_lossy(&read);
+    assert!(
+        read.contains("</nexus-session-result>") || read.contains(r#"reason=\"halted\""#),
+        "{read}"
+    );
     end_relay(s, &lead.id).await;
     done(lead).await;
 }
