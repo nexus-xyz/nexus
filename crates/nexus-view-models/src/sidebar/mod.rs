@@ -43,7 +43,7 @@ pub struct Sidebar {
     pub snoozed: Vec<Row>,
     /// In the same order.
     pub settled: Vec<Row>,
-    /// The latest activity first.
+    /// The one that last asked for attention first.
     pub archived: Vec<Row>,
     /// How many sessions wait on the person, for a badge.
     pub needs_you: usize,
@@ -137,7 +137,7 @@ impl<'a> Reading<'a> {
     fn sidebar(&self) -> Sidebar {
         let waiting = |row: &&&SessionRow| self.state(row).0 == Some(Attention::Needs);
         let mut archived: Vec<&SessionRow> = self.input.sessions.iter().filter(|row| row.archived).collect();
-        archived.sort_by_cached_key(|row| latest_first(row));
+        archived.sort_by_cached_key(|row| latest_first(row.attention_at.as_ref().unwrap_or(&row.updated_at), row));
         let archived = if self.searching { Vec::new() } else { archived };
         Sidebar {
             groups: self.groups(),
@@ -253,7 +253,7 @@ impl<'a> Reading<'a> {
             lists::arrange(&mut rows, order, pinned, |row| &row.id);
         }
         // An answer moves a chat, as in Desktop.
-        chats.sort_by_cached_key(|row| latest_first(row));
+        chats.sort_by_cached_key(|row| latest_first(&row.updated_at, row));
         let tree = self.tree(&rows);
         let folded = !self.searching && arrangement.folded.contains(&key);
         let mark = folded
@@ -383,7 +383,7 @@ impl<'a> Reading<'a> {
         let activity = Activity {
             status,
             updated_at: millis(&row.updated_at),
-            listed_at: None,
+            listed_at: row.attention_at.as_ref().map(millis),
         };
         // The person reads the open session as it moves.
         let seen = if self.is_open(row) {
@@ -435,8 +435,8 @@ enum Aside {
     Settled,
 }
 
-fn latest_first(row: &SessionRow) -> (std::cmp::Reverse<i64>, String) {
-    (std::cmp::Reverse(millis(&row.updated_at)), row.id.clone())
+fn latest_first(at: &Time, row: &SessionRow) -> (std::cmp::Reverse<i64>, String) {
+    (std::cmp::Reverse(millis(at)), row.id.clone())
 }
 
 /// A wire time in milliseconds since 1970. One that does not read counts as the oldest.

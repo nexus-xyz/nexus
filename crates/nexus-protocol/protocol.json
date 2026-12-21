@@ -2386,6 +2386,17 @@
             }
           ],
           "description": "When a person last acted on it: made it, or sent it a message or a command. What an agent does never changes it.\nAbsent: use `createdAt`."
+        },
+        "attentionAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a person last had a reason to look: a turn ended, or the agent asked something. Absent: use `updatedAt`."
         }
       },
       "required": [

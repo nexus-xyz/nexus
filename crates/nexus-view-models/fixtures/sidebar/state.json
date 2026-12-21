@@ -90,6 +90,20 @@
           {"key": "gw:p", "rows": [{"id": "a", "kind": "hologram"}]}
         ]
       }
+    },
+    {
+      "name": "only a reason to look makes a session unread, not any later change",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"seen": {"a": 1796083800000, "b": 1796083800000}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:50:00Z", "attentionAt": "2026-12-01T00:05:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:50:00Z", "attentionAt": "2026-12-01T00:20:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b", "mark": "you", "state": "Finished, unread"}, {"id": "a"}]}
+        ]
+      }
     }
   ]
 }

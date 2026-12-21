@@ -86,6 +86,9 @@ impl Session {
         if let Some(turn) = &turn {
             stored["turn"] = turn.clone().into();
         }
+        if matches!(kind.as_str(), "turnEnd" | "approval") {
+            self.row.insert("attentionAt".into(), at.into());
+        }
         match kind.as_str() {
             "turnStart" => {
                 let id = field("turnId");

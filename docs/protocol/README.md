@@ -219,7 +219,7 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
  "openPrompts": 1, "queued": 0, "where": {"kind": "cloud", "machine": "cm_…"}, "org": "…", "project": "…",
  "agent": "claude", "model": null, "parent": null, "archived": false,
  "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z",
- "actedAt": "2026-12-21T06:55:00Z"}
+ "actedAt": "2026-12-21T06:55:00Z", "attentionAt": "2026-12-21T06:58:00Z"}
 ```
 
 - `id` is opaque. Do not parse it.
@@ -233,6 +233,10 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
   - It moves when the server accepts the message, also when the message waits in the queue.
   - These never change it: an agent's work, a message from another session, an answer to a prompt, a stop, a rename.
   - When it is absent, use `createdAt`.
+- `attentionAt` is when a person last had a reason to look: a turn ended, in any way, or the agent asked something.
+  Compare it with when the person last opened the session, to say "Finished, unread".
+  - These never change it: a rename, a new model, a cost, a machine that wakes.
+  - When it is absent, use `updatedAt`.
 
 ## Subscriptions
 
