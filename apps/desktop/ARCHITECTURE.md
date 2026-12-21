@@ -141,6 +141,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 
 1. `nexus-desktop-ui` (`crates/nexus-desktop-ui`): done. No app state.
    It reads and writes its saved choices through the `Saved` trait (`saved.rs`), which `main` installs.
+   It asks where it runs through the `Platform` trait (`platform.rs`): what the place offers, and the `Saved` store.
+   `main` installs Desktop's (`services/ui_platform.rs`); the browser app installs its own.
    `main.rs` names it `crate::ui`, so the app's paths did not change.
    `settings_fields` (the Settings search anchors) and the card row corners (`card_edge.rs`) joined it later too.
    `motion` (the shared animations every feature folder draws with) joined it later, with the two things it took

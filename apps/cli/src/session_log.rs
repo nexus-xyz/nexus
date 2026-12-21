@@ -189,6 +189,10 @@ pub struct Start {
     /// How the CLI joins the Grok run's leader (`grok_remote.rs`): the phone can then direct the run. None: read-only.
     #[cfg(unix)]
     pub grok: Option<crate::grok_remote::Client>,
+    /// The `nexus agy` run's phone control (`antigravity_remote.rs`): the phone can then direct the run. None:
+    /// read-only.
+    #[cfg(unix)]
+    pub agy: Option<crate::antigravity_remote::control::Control>,
 }
 
 /// How the run ended, for a turn the agent left open.
@@ -364,7 +368,7 @@ enum Source {
     Messages(Opencode),
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -451,13 +455,14 @@ async fn run(
         tokio::spawn(async move { workbench.run_session_uploads(stopped).await })
     };
     #[cfg(unix)]
-    let (claude, grok) = (start.claude.clone(), start.grok.clone());
+    let (claude, grok, agy) = (start.claude.clone(), start.grok.clone(), start.agy.clone());
     #[cfg(not(unix))]
-    let (claude, grok) = (None, None);
+    let (claude, grok, agy) = (None, None, None);
     let performer = control::performer(
         start.codex.as_deref(),
         claude,
         grok,
+        agy,
         start.opencode.clone().filter(|_| start.opencode_control),
         &workbench,
         thread_id.clone(),

@@ -114,6 +114,26 @@ async fn a_wake_that_never_connects_stops_counting() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_history_page_is_not_an_empty_session() {
+    let rig = still().await;
+    rig.cloud.sleep(&rig.id).await.expect("asleep");
+    let read = || rig.cloud.history(&rig.id, "t_1", history::Page::Tail, 50);
+    let empty = read().await.expect("no events yet");
+    assert!(empty.enabled && empty.events.is_empty());
+
+    let message = r#"{"kind":"user","text":"First message"}"#;
+    rig.gateway.store_history(&rig.id, "t_1", &[(1, 1, Some(message))]);
+    rig.gateway.refuse(Some((404, "not_found")));
+    assert!(read().await.is_err(), "a 404 must let the person try again");
+
+    rig.gateway.refuse(None);
+    let page = read().await.expect("history available again");
+    assert_eq!(page.events[0].body.as_deref(), Some(message));
+    assert!(!rig.gateway.calls().iter().any(|call| call.path.ends_with("/wake")));
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sleeping_sessions_history_waits_out_a_gateway_blip() {
     let rig = running().await;
     // Gateway answers 503 for a moment, then is back: the read asks again and gets the page.

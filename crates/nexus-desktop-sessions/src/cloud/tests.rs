@@ -1689,6 +1689,74 @@ async fn a_sleeping_session_opens_from_gateways_history_on_another_device() {
     );
 }
 
+/// The laptop missed a whole wake and sleep while another device used the machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_sleep_refreshes_an_empty_history_once_without_waking_the_machine() {
+    let dir = Scratch::new("history-refresh");
+    let (boat, gateway) = rig().await;
+    let (desktop, env, cloud, _) = device(dir.path(), &gateway, DESKTOP);
+    let thread = project_start::start(&desktop, &cloud, &move || env.settings(), &start(SESSION_7))
+        .await
+        .expect("started");
+    let id = only(&desktop).id;
+    let boat_id = gateway.boat_id(&id).expect("its boat machine");
+    cloud.sleep(&id).await.expect("sleep requested");
+    until("asleep", || boat.state(&boat_id).as_deref() == Some("archived")).await;
+
+    // Start the laptop only now so its initial sync cannot connect to a still-running machine.
+    let (laptop, laptop_env, laptop_cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    until("the laptop's first list", || laptop_env.saw("cloud:machines")).await;
+    laptop_cloud.remember_thread(&id, &thread);
+    let read = || laptop.transcript(&id, &thread, false);
+
+    // The fake provider always reports the same sleep time. Deliver timestamps as cloud state events.
+    let since = only(&laptop).info.sleeping_since.expect("first sleep");
+    let asleep = |time| {
+        laptop_env
+            .update_settings(&mut |settings| settings.machines[0].cloud.as_mut().unwrap().sleeping_since = time)
+            .expect("set the sleep time");
+        laptop_env.emit("cloud:state", serde_json::json!({"machine": id}));
+    };
+    asleep(None);
+    until("the sleeping machine's answer", || read().is_some()).await;
+    assert_eq!(laptop.history(&id, &thread), Some(HistoryRead::Empty));
+    for time in [since, since - 1, since] {
+        asleep(Some(time));
+        assert!(matches!(read(), Some(Err(_))));
+    }
+    assert_eq!(history_reads(&gateway, &id, &thread).len(), 1);
+
+    // An empty refresh must not cause a loop. A thread with history off must not refresh at all.
+    gateway.set_history_enabled(false);
+    let off = || laptop.transcript(&id, "t_off", false);
+    until("history off", || off().is_some()).await;
+    gateway.set_history_enabled(true);
+    asleep(Some(since + 1));
+    assert!(read().is_none(), "a later sleep can have new events");
+    until("another empty page", || read().is_some()).await;
+    for _ in 0..3 {
+        asleep(Some(since + 1));
+        assert!(matches!(read(), Some(Err(_))));
+        assert!(matches!(off(), Some(Err(_))));
+    }
+    assert_eq!(history_reads(&gateway, &id, &thread).len(), 2);
+    assert_eq!(history_reads(&gateway, &id, "t_off").len(), 1);
+
+    gateway.store_history(&id, &thread, &[(1, 1, Some(&said(1).to_string()))]);
+    asleep(Some(since + 2));
+    assert!(read().is_none(), "the next sleep can have a new upload");
+    until("the stored message", || {
+        matches!(read(), Some(Ok(page)) if matches!(page.blocks.as_slice(), [Block::User { text, .. }] if text == "Step 1"))
+    })
+    .await;
+    asleep(Some(since + 3));
+    assert!(matches!(read(), Some(Ok(_))));
+    assert_eq!(history_reads(&gateway, &id, &thread).len(), 3);
+    assert_eq!(host.opened.load(Ordering::SeqCst), 0);
+    assert_eq!(boat.state(&boat_id).as_deref(), Some("archived"));
+    assert!(!gateway.calls().iter().any(|call| call.path.ends_with("/wake")));
+}
+
 /// With cloud history off for the organization, or Gateway failing, a sleeping session reads as before (nothing until
 /// its machine wakes); a failure says so, and Try again asks Gateway once more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

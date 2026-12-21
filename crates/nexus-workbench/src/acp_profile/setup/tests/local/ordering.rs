@@ -13,7 +13,7 @@ fn a_live_guard_can_launch_an_existing_profile_before_the_proposal_write() {
     other.on_busy(|_| false);
 
     let mut profiles = f.open();
-    let queue = f.pending();
+    let queue = f.pending_with(f.proposal_with("Work profile", &f.command, &["--profile", "work"]));
     let draft = f.stage(&queue, &profiles);
     let approved = other.resolve(id, f.owner.scope).expect("existing approval");
     let (saved, ()) = queue

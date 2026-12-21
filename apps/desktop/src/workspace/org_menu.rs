@@ -191,7 +191,7 @@ impl Workspace {
         // The Assistant view open now opens on the new account, and ⌘[ comes back (A24·g).
         self.before_switch(cx);
         // The other organization's sessions and account come with `SignedIn`; until then, nothing of this one shows.
-        // The account lands the window on its last place there, else New session (`last_place::landing`).
+        // The account lands the window on New session there (`last_place::lands`).
         self.new_chat(window, cx);
         // Nor its projects, payer, chats or lists (`org_scope.rs`): New session picks from them before the new store's
         // read lands.

@@ -9,7 +9,7 @@ pub mod registry_files;
 pub mod setup;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use registry::RunApproval;
-pub use registry::{ApprovedProfile, Profiles, Review};
+pub use registry::{ApprovedProfile, ProfileConflict, Profiles, Review};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -180,6 +180,15 @@ impl Profile {
     pub fn name(&self) -> &str {
         &self.0.name
     }
+
+    pub fn command(&self) -> &Path {
+        Path::new(&self.0.command)
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.0.args
+    }
+
     pub fn environment_names(&self) -> &[String] {
         &self.0.env
     }

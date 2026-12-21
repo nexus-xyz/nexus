@@ -442,7 +442,7 @@ impl Workspace {
         );
         // It stays where the session is, on its cloud machine too.
         self.open_new_code_at(project, window, cx);
-        self.code_form.take_agent(agent);
+        self.code_form.pick_builtin_agent(agent);
         self.code_form.model = model;
         self.code_form.effort = effort;
         self.code_form.mode = mode;

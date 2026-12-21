@@ -72,7 +72,9 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --check -p nexus-web-gpui
       - name: cargo clippy (wasm32)
-        run: cargo clippy --locked --target wasm32-unknown-unknown -p nexus-web-gpui -- -D warnings
+        # The app and each Desktop crate that must also build for the browser. Such a crate joins this list, and its
+        # folder joins CI_PATHS, so a Desktop change that breaks the browser build fails here.
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p nexus-web-gpui -p nexus-client-core -- -D warnings
       - name: cargo clippy (native)
         run: cargo clippy --locked -p nexus-web-gpui --all-targets -- -D warnings
       - name: cargo test
