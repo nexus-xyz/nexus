@@ -12,6 +12,7 @@ use serde_json::json;
 use super::Workspace;
 use super::project_import_run::{ImportSheet, Phase};
 use crate::models::project_create::Owner;
+use crate::models::project_import::Outcome;
 use crate::models::project_writes::StepState;
 use crate::projects_mode::Mode;
 
@@ -299,4 +300,86 @@ fn offline_import_is_off(cx: &mut TestAppContext) {
     assert!(!writes(&backend, PROBE_PATH));
     sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.phase, Phase::Review));
     assert!(drawn(cx, "import-note"));
+}
+
+/// #2069 item 2: the Gateway list changes while the sheet is open. The rows follow the new list, the person's
+/// choices stay where they still apply, and a row whose picked project left waits for a new pick.
+#[gpui_kit::test]
+fn a_list_read_while_the_sheet_is_open_plans_it_again(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    start(&workspace, &backend, "import-refresh", computer(), cx);
+    answer(&backend, LINKED_REPOS, Ok(linked()), cx);
+    open_sheet(&workspace, cx);
+    // The person picks Payments API for shared-ui, and leaves notes out.
+    sheet(&workspace, cx).update_in(cx, |sheet, _, cx| {
+        sheet.cycle_pick("shared-ui", cx);
+        sheet.cycle_pick("shared-ui", cx);
+        sheet.toggle_row("notes", cx);
+        assert_eq!(sheet.pick("shared-ui").as_deref(), Some("pay"));
+    });
+    // Payments API leaves the list; Infra now lists shared-ui and checkout.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(
+        &backend,
+        PROBE_PATH,
+        Ok(json!({"data": [
+            {"id": "web", "name": "Web App", "role": "admin", "ownerKind": "org",
+             "repos": [{"repoKey": "github:1", "fullName": "acme/web"}, {"repoKey": "github:5", "fullName": "acme/shared-ui"}]},
+            {"id": "infra", "name": "Infra", "role": "admin", "ownerKind": "org",
+             "repos": [{"repoKey": "github:5", "fullName": "acme/shared-ui"}, {"repoKey": "github:7", "fullName": "acme/checkout"}]}
+        ]})),
+        cx,
+    );
+    sheet(&workspace, cx).read_with(cx, |sheet, _| {
+        let row = |local: &str| {
+            sheet
+                .plan
+                .rows
+                .iter()
+                .find(|row| row.local == local)
+                .unwrap()
+                .outcome
+                .clone()
+        };
+        assert_eq!(
+            row("checkout"),
+            Outcome::Link {
+                choices: vec![("infra".into(), "Infra".into())],
+                several: false
+            },
+            "checkout's repo is in Infra now"
+        );
+        assert_eq!(sheet.pick("shared-ui"), None, "Payments API left");
+        assert_eq!(sheet.unpicked(), 1);
+        assert!(sheet.checked.contains("checkout") && sheet.checked.contains("shared-ui"));
+        assert!(!sheet.checked.contains("notes"), "the person left notes out");
+    });
+    // Import waits for the new pick.
+    run(&workspace, cx);
+    assert!(!writes(&backend, PROBE_PATH));
+    sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.phase, Phase::Review));
+}
+
+/// #2069 item 4, drawn: a repository in one shown and one hidden project names the shown one on its picker, with the
+/// cue that it takes a click; once picked, the cue goes.
+#[gpui_kit::test]
+fn the_picker_names_the_one_shown_project_and_shows_its_cue(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    start(
+        &workspace,
+        &backend,
+        "import-cue",
+        vec![folder("shared-ui", Some("git@github.com:acme/shared-ui.git"))],
+        cx,
+    );
+    workspace.update_in(cx, |workspace, _, cx| workspace.hide_gateway_project("pay", true, cx));
+    answer(&backend, LINKED_REPOS, Ok(linked()), cx);
+    open_sheet(&workspace, cx);
+    assert!(drawn(cx, "import-pick-label: Pick Web App"));
+    assert!(drawn(cx, "import-pick-cue"));
+    let picker = cx.debug_bounds("import-pick").expect("the picker");
+    cx.simulate_click(picker.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(drawn(cx, "import-pick-label: Web App"));
+    assert!(!drawn(cx, "import-pick-cue"), "one choice, picked: nothing to change");
 }

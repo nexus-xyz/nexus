@@ -887,6 +887,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The Gateway list was read again: an open Import sheet plans again from it (#2069 item 2).
+    pub(super) fn refresh_import_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()) else {
+            return;
+        };
+        let inputs = self.import_inputs(true, cx);
+        sheet.update(cx, |sheet, cx| sheet.refresh(inputs, cx));
+    }
+
     /// How many projects here the one-time offer says can join: online, not dismissed for this account and mode
     /// (`ProjectsMode::offer_scope`), and the linked repositories read (once per account). None: no offer.
     fn import_offer(&self, cx: &App) -> Option<usize> {

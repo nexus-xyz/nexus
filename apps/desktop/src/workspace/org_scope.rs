@@ -554,6 +554,7 @@ impl Workspace {
             cx.subscribe(projects_mode, |this, _, event, cx| match event {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
+                    this.refresh_import_sheet(cx);
                     this.read_linked_for_offer(cx);
                     super::gateway_project_delete::GatewayDelete::say_left(this, cx);
                 }

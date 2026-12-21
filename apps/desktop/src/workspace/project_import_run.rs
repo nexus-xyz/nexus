@@ -25,7 +25,7 @@ use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::project_create::{
     LinkedRepo, Owner, Step, create_body, create_error, name_taken, new_key, parse_linked, step_call, step_error,
 };
-use crate::models::project_import::{Inputs, Outcome, Plan};
+use crate::models::project_import::{Inputs, Outcome, Plan, carry};
 use crate::models::project_writes::StepState;
 use crate::models::projects_mode::ProjectsMode;
 
@@ -205,10 +205,52 @@ impl ImportSheet {
         cx.notify();
     }
 
+    /// The window read the Gateway list again while the sheet is open (#2069 item 2). In Review, the plan is read
+    /// again from `inputs`: the person's checks and picks stay where their row and its choice still exist
+    /// (`project_import::carry`). Once Import runs, the rows it runs stay as they were.
+    pub fn refresh(&mut self, inputs: Inputs, cx: &mut Context<Self>) {
+        if self.phase != Phase::Review {
+            return;
+        }
+        self.inputs = inputs;
+        let Load::Ready(linked) = &self.linked else {
+            return;
+        };
+        let plan = self.inputs.plan(linked);
+        if plan == self.plan {
+            return;
+        }
+        (self.checked, self.picks) = carry(&self.plan, &plan, &self.checked, &self.picks);
+        let kept = |local: &String| plan.rows.iter().any(|row| &row.local == local);
+        self.owners.retain(|local, _| kept(local));
+        // A row that is a new project only now gets its name field at the next draw (`fill_names`).
+        self.names.retain(|local, _| kept(local));
+        self.plan = plan;
+        cx.notify();
+    }
+
+    /// Each new project's name field, holding its folder's name: it shows when the Gateway refuses that name. A row
+    /// that has one keeps it.
+    pub(super) fn fill_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for row in &self.plan.rows {
+            if !matches!(row.outcome, Outcome::New { .. }) || self.names.contains_key(&row.local) {
+                continue;
+            }
+            let name = row.name.clone();
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx);
+                state.set_value(name, window, cx);
+                state
+            });
+            self.names.insert(row.local.clone(), input);
+        }
+    }
+
     /// The plan with the linked repositories: what moves starts checked.
     fn take_linked(&mut self, linked: Vec<LinkedRepo>, window: &mut Window, cx: &mut Context<Self>) {
         self.plan = self.inputs.plan(&linked);
-        self.names = name_fields(&self.plan, window, cx);
+        self.names.clear();
+        self.fill_names(window, cx);
         self.checked = self
             .plan
             .rows
@@ -442,21 +484,4 @@ impl ImportSheet {
         }
         self.next_row(cx);
     }
-}
-
-/// Each new project's name field, holding its folder's name: it shows when the Gateway refuses that name.
-fn name_fields(plan: &Plan, window: &mut Window, cx: &mut Context<ImportSheet>) -> HashMap<String, Entity<InputState>> {
-    plan.rows
-        .iter()
-        .filter(|row| matches!(row.outcome, Outcome::New { .. }))
-        .map(|row| {
-            let name = row.name.clone();
-            let input = cx.new(|cx| {
-                let mut state = InputState::new(window, cx);
-                state.set_value(name, window, cx);
-                state
-            });
-            (row.local.clone(), input)
-        })
-        .collect()
 }

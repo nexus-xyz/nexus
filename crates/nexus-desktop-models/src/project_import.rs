@@ -4,6 +4,8 @@
 //! organization linked, and no project lists, becomes a new project with it; the rest stay on this computer. Nothing local is deleted. The sheet that runs it is
 //! `workspace/project_import_run.rs`.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::code_sessions::CodeProject;
 use crate::plain_project::PlainProject;
 use crate::project_create::{LinkedRepo, linked_for};
@@ -203,6 +205,37 @@ pub fn plan(
     // What moves first, in the order the person knows them; what stays after.
     plan.rows.sort_by_key(|row| !row.outcome.moves());
     plan
+}
+
+/// The person's checks and picks on `before`, carried to `after`: the same sheet planned again from a newer Gateway
+/// list (#2069 item 2). A row that moved and still moves keeps its check; a row that moves only now starts checked,
+/// as every row that moves does when the sheet opens. A pick stays only while its row still links and still offers
+/// that project, so a row whose picked project left, and whose repository is now in several, waits for a new pick.
+pub fn carry(
+    before: &Plan,
+    after: &Plan,
+    checked: &HashSet<String>,
+    picks: &HashMap<String, String>,
+) -> (HashSet<String>, HashMap<String, String>) {
+    let moved = |local: &str| before.rows.iter().any(|row| row.local == local && row.outcome.moves());
+    let checked = after
+        .rows
+        .iter()
+        .filter(|row| row.outcome.moves())
+        .filter(|row| checked.contains(&row.local) || !moved(&row.local))
+        .map(|row| row.local.clone())
+        .collect();
+    let picks = picks
+        .iter()
+        .filter(|(local, pick)| {
+            after.rows.iter().any(|row| match &row.outcome {
+                Outcome::Link { choices, .. } => &row.local == *local && choices.iter().any(|(id, _)| id == *pick),
+                _ => false,
+            })
+        })
+        .map(|(local, pick)| (local.clone(), pick.clone()))
+        .collect();
+    (checked, picks)
 }
 
 /// What a plan reads of this computer and of the Gateway list, taken at once: the sheet keeps it until the linked
