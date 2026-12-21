@@ -12,9 +12,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::calls::object;
-use super::{Connection, Items, Subject, WatchKey};
+use super::{Connection, Subject, WatchKey};
 use crate::reconnect::retry_after;
-use crate::watch::WatchItem;
+use crate::watch::{Items, WatchItem};
 
 #[derive(Debug)]
 pub(super) struct Watched {
@@ -70,10 +70,23 @@ impl Connection {
             return;
         };
         watched.retry_at = None;
+        if watched.subject.behind() {
+            // `caught_up` starts it, once the app read what waits.
+            return;
+        }
         let (call, args) = watched.subject.call();
         let id = self.ask_watch(call, args, key, now);
         if let Some(watched) = self.watches.get_mut(&key) {
             watched.asked = Some(id);
+        }
+    }
+
+    /// The app read everything that waited on a subscription that had too much: watch it again.
+    pub(crate) fn caught_up(&mut self, key: WatchKey, now: Duration) {
+        let stopped =
+            |watched: &Watched| watched.sub.is_none() && watched.asked.is_none() && watched.retry_at.is_none();
+        if self.watches.get(&key).is_some_and(stopped) {
+            self.start_watch(key, now);
         }
     }
 
@@ -125,6 +138,13 @@ impl Connection {
         }
     }
 
+    /// Ends the subscription that a `watch…` answer brings, when nobody wants it any more.
+    pub(super) fn unwatch_answer(&mut self, ok: Map<String, Value>, now: Duration) {
+        if let Ok(WatchAnswer { sub }) = read(ok) {
+            self.end_sub(sub, now);
+        }
+    }
+
     pub(super) fn watch_answered(
         &mut self,
         key: WatchKey,
@@ -133,10 +153,8 @@ impl Connection {
     ) {
         let Some(watched) = self.watches.get_mut(&key) else {
             // Dropped while the call was out.
-            if let Ok(ok) = answer
-                && let Ok(WatchAnswer { sub }) = read(ok)
-            {
-                self.end_sub(sub, now);
+            if let Ok(ok) = answer {
+                self.unwatch_answer(ok, now);
             }
             return;
         };
@@ -175,13 +193,14 @@ impl Connection {
         self.remove_watch(key, error);
     }
 
-    fn remove_watch(&mut self, key: WatchKey, error: Box<ErrorObject>) {
+    pub(super) fn remove_watch(&mut self, key: WatchKey, error: Box<ErrorObject>) {
         if let Some(watched) = self.watches.remove(&key) {
             watched.subject.ended(error);
         }
     }
 
-    pub(super) fn pushed(&mut self, push: Push, now: Duration) {
+    /// Passes a push on. `bytes`: the size of its frame.
+    pub(super) fn pushed(&mut self, push: Push, bytes: usize, now: Duration) {
         let Some(sub) = push.sub else {
             return;
         };
@@ -192,13 +211,18 @@ impl Connection {
         let Some(watched) = self.watches.get_mut(&key) else {
             return;
         };
-        let (new, then) = watched.subject.push(push);
+        let (new, then) = watched.subject.push(push, bytes);
         if new {
             watched.tries = 0;
         }
-        let (Then::WatchAgain { unwatch } | Then::Remove { unwatch }) = then else {
-            return;
+        let behind = watched.subject.behind();
+        let unwatch = match then {
+            Then::GoOn if !behind => return,
+            // The app reads too slowly. Do what a server does: stop, and go on from the last event later.
+            Then::GoOn => true,
+            Then::WatchAgain { unwatch } | Then::Remove { unwatch } => unwatch,
         };
+        watched.sub = None;
         if let Some(link) = &mut self.link {
             link.subs.remove(&sub);
         }
@@ -207,7 +231,7 @@ impl Connection {
         }
         if matches!(then, Then::Remove { .. }) {
             self.watches.remove(&key);
-        } else {
+        } else if !behind {
             self.watch_later(key, None, now);
         }
     }
@@ -224,23 +248,19 @@ impl Subject {
         }
     }
 
-    // A send fails only when the app dropped its `Watch`: the `unwatch` that follows ends the subscription.
-
     fn started(&self, head: Seq) {
         match self {
-            Subject::Session { after, items, .. } => {
-                drop(items.unbounded_send(WatchItem::Started { after: *after, head }))
-            }
-            Subject::Sessions { items, .. } => drop(items.unbounded_send(WatchItem::Started { after: Seq(0), head })),
-            Subject::Account { items } => drop(items.unbounded_send(WatchItem::Started { after: Seq(0), head })),
+            Subject::Session { after, items, .. } => items.send(WatchItem::Started { after: *after, head }),
+            Subject::Sessions { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Account { items } => items.send(WatchItem::Started { after: Seq(0), head }),
         }
     }
 
     fn ended(&self, error: Box<ErrorObject>) {
         match self {
-            Subject::Session { items, .. } => drop(items.unbounded_send(WatchItem::Ended(error))),
-            Subject::Sessions { items, .. } => drop(items.unbounded_send(WatchItem::Ended(error))),
-            Subject::Account { items } => drop(items.unbounded_send(WatchItem::Ended(error))),
+            Subject::Session { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::Sessions { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::Account { items } => items.send(WatchItem::Ended(error)),
         }
     }
 
@@ -249,29 +269,38 @@ impl Subject {
         match self {
             Subject::Session { after, items, .. } if after.0 > 0 => {
                 *after = Seq(0);
-                drop(items.unbounded_send(WatchItem::Restarted(Box::new(error.clone()))));
+                items.send(WatchItem::Restarted(Box::new(error.clone())));
                 true
             }
             _ => false,
         }
     }
 
-    /// Passes a push on. Returns whether it brought something new, and what follows.
-    fn push(&mut self, push: Push) -> (bool, Then) {
+    /// Passes a push of `bytes` on. Returns whether it brought something new, and what follows.
+    fn push(&mut self, push: Push, bytes: usize) -> (bool, Then) {
         match self {
-            Subject::Session { after, items, .. } => session_push(after, items, push),
-            Subject::Sessions { items, .. } => list_push(items, "sessionsChanged", push),
-            Subject::Account { items } => list_push(items, "accountChanged", push),
+            Subject::Session { after, items, .. } => session_push(after, items, push, bytes),
+            Subject::Sessions { items, .. } => list_push(items, "sessionsChanged", push, bytes),
+            Subject::Account { items } => list_push(items, "accountChanged", push, bytes),
+        }
+    }
+
+    /// Whether too much waits for the app to read it.
+    fn behind(&self) -> bool {
+        match self {
+            Subject::Session { items, .. } => items.behind(),
+            Subject::Sessions { items, .. } => items.behind(),
+            Subject::Account { items } => items.behind(),
         }
     }
 }
 
-fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push) -> (bool, Then) {
+fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push, bytes: usize) -> (bool, Then) {
     let push = match SessionPush::read(push) {
         Ok(Some(push)) => push,
         Ok(None) => return (false, Then::GoOn),
         Err(error) => {
-            let _ = items.unbounded_send(WatchItem::Ended(unreadable(&error)));
+            items.send(WatchItem::Ended(unreadable(&error)));
             return (false, Then::Remove { unwatch: true });
         }
     };
@@ -280,7 +309,7 @@ fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push) -> (boo
             let gap = keep_next(after, &mut page);
             let new = !page.events.is_empty();
             if new {
-                let _ = items.unbounded_send(WatchItem::Push(SessionPush::Events(page)));
+                items.push(SessionPush::Events(page), bytes);
             }
             (
                 new,
@@ -292,15 +321,15 @@ fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push) -> (boo
             )
         }
         SessionPush::Lagged(_) => {
-            let _ = items.unbounded_send(WatchItem::Push(push));
+            items.push(push, bytes);
             (false, Then::WatchAgain { unwatch: false })
         }
         SessionPush::Ended(SubscriptionEnded { error }) => {
-            let _ = items.unbounded_send(WatchItem::Ended(Box::new(error)));
+            items.send(WatchItem::Ended(Box::new(error)));
             (false, Then::Remove { unwatch: false })
         }
         SessionPush::Live(_) | SessionPush::Delta(_) => {
-            let _ = items.unbounded_send(WatchItem::Push(push));
+            items.push(push, bytes);
             (false, Then::GoOn)
         }
     }
@@ -320,18 +349,18 @@ fn keep_next(after: &mut Seq, page: &mut SessionEvents) -> bool {
     gap
 }
 
-fn list_push<P: DeserializeOwned>(items: &Items<P>, name: &str, push: Push) -> (bool, Then) {
+fn list_push<P: DeserializeOwned>(items: &Items<P>, name: &str, push: Push, bytes: usize) -> (bool, Then) {
     match push.event.as_str() {
         event if event == name => {
             // Each watch starts from the first page, so a list that never gets to its last page got nowhere.
             let whole = push.payload.get("more") != Some(&Value::Bool(true));
             match serde_json::from_value(push.payload) {
                 Ok(push) => {
-                    let _ = items.unbounded_send(WatchItem::Push(push));
+                    items.push(push, bytes);
                     (whole, Then::GoOn)
                 }
                 Err(error) => {
-                    let _ = items.unbounded_send(WatchItem::Ended(unreadable(&error)));
+                    items.send(WatchItem::Ended(unreadable(&error)));
                     (false, Then::Remove { unwatch: true })
                 }
             }
@@ -342,7 +371,7 @@ fn list_push<P: DeserializeOwned>(items: &Items<P>, name: &str, push: Push) -> (
                 |error| unreadable(&error),
                 |SubscriptionEnded { error }| Box::new(error),
             );
-            let _ = items.unbounded_send(WatchItem::Ended(error));
+            items.send(WatchItem::Ended(error));
             (false, Then::Remove { unwatch: false })
         }
         _ => (false, Then::GoOn),
@@ -354,7 +383,7 @@ fn read<T: DeserializeOwned>(ok: Map<String, Value>) -> Result<T, serde_json::Er
 }
 
 /// The server sent a push or an answer this client cannot read. The code is the client's own.
-fn unreadable(error: &serde_json::Error) -> Box<ErrorObject> {
+pub(super) fn unreadable(error: &serde_json::Error) -> Box<ErrorObject> {
     Box::new(ErrorObject::new(
         "unreadable_push",
         format!("The server sent something this app cannot read: {error}"),

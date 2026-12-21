@@ -212,8 +212,10 @@ operations! {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Starts a session.
+    // Beta until the start flow's types land. The spec makes it stable, with an intent that these arguments do not
+    // cover yet and an answer of `{row, start}`. Stable freezes a shape, so it waits for that one.
     CreateSession = "createSession" (CreateSessionArgs => CreateSessionAnswer) {
-        scope: Some("sessions.start"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+        scope: Some("sessions.start"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Ends a session. A stopped session can be read but runs no more.
     StopSession = "stopSession" (SessionCommandArgs => Empty) {
