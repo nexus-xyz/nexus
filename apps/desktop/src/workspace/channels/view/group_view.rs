@@ -293,7 +293,7 @@ impl Channels {
                 a.child(
                     action("group-remove", tr("Ungroup"), p)
                         .debug_selector(|| "board-group-remove".into())
-                        .tooltip(|w, cx| Tooltip::new(tr("Remove the group and keep all its channels")).build(w, cx))
+                        .aria_description(tr("Remove the group and keep all its channels"))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.groups.remove(i);
                             this.close_group_editor(w, cx);

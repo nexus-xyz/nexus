@@ -1,6 +1,7 @@
 //! Board's right divider shares the native Workbench sizing and keyboard rules.
 //! The header and both editors use the same split. Narrow windows never overwrite a preference.
 use super::*;
+use crate::ui::tooltip::Tip as _;
 use nexus_desktop_core::pane_resize;
 use std::time::Duration;
 
@@ -83,10 +84,9 @@ impl Channels {
             .cursor_col_resize()
             .track_focus(&self.split.focus)
             .tab_index(0)
-            .aria_label(name)
+            .tip_icon(format!("{name} · Double-click to reset"))
             .hover(move |s| s.bg(p.strong.opacity(0.08)))
             .focus_visible(move |s| s.bg(p.strong.opacity(0.12)))
-            .tooltip(|w, cx| Tooltip::new("Drag to resize · Double-click to reset").build(w, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, w, cx| {

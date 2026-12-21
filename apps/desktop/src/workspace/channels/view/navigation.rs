@@ -174,7 +174,6 @@ impl Channels {
             path: Some(path.clone()),
             root: None,
         };
-        let hint = name.clone();
         let nav = nav_row(format!("board-nav-{path}"), name.clone(), p)
             .h(px(NAV_HEIGHT))
             .pl(px(if group.is_some() { 32. } else { 16. }))
@@ -182,7 +181,6 @@ impl Channels {
             .when(selected, |r| {
                 r.bg(p.selected).text_color(p.strong).font_weight(FontWeight::MEDIUM)
             })
-            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
             .child(h_flex().w(px(19.)).flex_none().justify_center().child(icon))
             .child(nav_label(name))
             .on_click(cx.listener(move |this, _, w, cx| {
