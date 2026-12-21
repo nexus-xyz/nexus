@@ -62,8 +62,10 @@ Workbench defines `SessionIdentity` and uses the custom variant to select a prof
 On Linux, the dedicated [local runtime](runtime.rs) starts and resumes sessions.
 Its process handle accepts prompts, interrupts and approval responses.
 Custom history returns `CustomThread` and `CustomEvent` from the separate store.
-The shared projection and dispatcher are the intended design.
-Today the picker, sidebar, transcript and outside-access tools call the built-in session paths.
+Custom threads store creation and activity times, archive and pin flags, and an optional name.
+Desktop projects custom history for transcript reads through its local session layer.
+The layer also dispatches starts, messages, interrupts, stops, approval responses and session updates.
+The picker, sidebar and outside-access tools still use the built-in session paths.
 
 ## Capability and boundary checks
 
@@ -75,9 +77,10 @@ It reports local-only operation and offers no plan usage reads, account folders 
 Use the purpose of a `require_builtin` guard to decide how it fits the shared layer.
 
 - **Capability check.** Use the harness to decide if the agent supports an operation such as reading usage or accounts.
+  Gateway model choice uses a harness capability that custom ACP disables.
 - **Local dispatch.** At a local session entry point, route the request by identity to the corresponding runtime.
   Keep built-in storage and launch helpers behind that dispatch.
-- **Remote refusal.** Keep the refusal at Gateway launch and model choice, cloud starts and host entry points.
+- **Remote refusal.** Keep the refusal at Gateway launch, cloud starts and host entry points.
   These boundaries must reject custom profiles.
 
 ## When to revisit storage

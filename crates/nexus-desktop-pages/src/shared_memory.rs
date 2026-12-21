@@ -74,6 +74,7 @@ fn build_view_with(
             checkout_menu_focus: cx.focus_handle(),
             confirming_off: false,
             confirming_forget: None,
+            confirming_note: None,
             entries_scroll: UniformListScrollHandle::new(),
             editor: None,
             notice: None,
@@ -189,6 +190,9 @@ struct SharedMemory {
     checkout_menu_focus: FocusHandle,
     confirming_off: bool,
     confirming_forget: Option<ForgetConfirmation>,
+    /// The synced project note whose Delete asks, by its project's cache and its id, with the version Delete opened on
+    /// (`project_notes.rs`).
+    confirming_note: Option<(PathBuf, String, nexus_agent_memory::project::Seen)>,
     entries_scroll: UniformListScrollHandle,
     editor: Option<(Option<Uuid>, Entity<TextareaState>)>,
     notice: Option<String>,
@@ -328,7 +332,7 @@ impl SharedMemory {
                                 return;
                             }
                         };
-                        snapshot.project_memory = project_notes::settled(
+                        let projects = project_notes::settled(
                             std::mem::take(&mut snapshot.project_memory),
                             started,
                             std::mem::take(&mut this.snapshot.project_memory),
@@ -338,6 +342,7 @@ impl SharedMemory {
                         this.confirming_off = snapshot.enabled && confirm_disable;
                         let filter = snapshot.selection.filter.clone();
                         this.snapshot = snapshot;
+                        this.show_project_memory(projects);
                         this.editor = None;
                         this.set_filter(filter, cx);
                         if forget_all {

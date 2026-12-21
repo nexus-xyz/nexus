@@ -262,6 +262,84 @@ fn a_paused_project_memory_says_why_in_each_answer() {
     assert_eq!(saved["projectMemory"], PAUSED);
 }
 
+/// D140: a session keeps its tools while the project's memory is off. Each answer says it is off, nothing reaches
+/// the project's notes, and they come back when it is on again.
+#[test]
+fn a_session_says_project_memory_is_off_and_works_again_once_it_is_on() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    handle.set_memory_off(generation).expect("off");
+
+    let saved = tools.call("remember", &json!({"text": "A fact"})).expect("saved here");
+    assert_ne!(saved["scope"], "project");
+    let off = saved["projectMemory"].as_str().expect("says why").to_owned();
+    assert!(off.starts_with("Project memory is off for this project (Atlas)"));
+    let refused = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect_err("no project notes");
+    assert_eq!(refused, off);
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(!ids(&listed).contains(&"project:p1".to_owned()));
+    assert_eq!(
+        listed.as_array().and_then(|list| list.last()).expect("an entry")["message"],
+        off.as_str()
+    );
+    assert_eq!(pending(&cache), 0);
+
+    handle.set_access(generation, Access::Write).expect("on again");
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(ids(&listed).contains(&"project:p1".to_owned()));
+    let saved = tools
+        .call("remember", &json!({"text": "Back", "scope": "project"}))
+        .expect("saved to the project");
+    assert_eq!(
+        (saved["scope"].as_str(), saved.get("projectMemory")),
+        (Some("project"), None)
+    );
+}
+
+/// The Memory page waits for an edit in review before it deletes (`ProjectCache::delete_confirmed`); an agent's forget
+/// doesn't: it still answers, on the version it recalled.
+#[test]
+fn forget_still_answers_while_an_edit_of_the_note_is_in_review() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let first = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    tools
+        .call(
+            "edit",
+            &json!({"id": "p1", "text": "Mine.", "version": first["version"]}),
+        )
+        .expect("edit");
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    for op in handle.claim_next().expect("claim") {
+        let changed = crate::project::Outcome::Conflict {
+            revision: Some(2),
+            deleted: false,
+        };
+        handle.settle(generation, &op.op_id, changed).expect("settle");
+    }
+    assert_eq!(handle.review().expect("review").len(), 1, "the edit waits for review");
+    let shown = handle.note("p1").expect("read").expect("shown").seen;
+    let refused = handle.delete_confirmed("p1", &shown).expect_err("the page waits");
+    assert_eq!(refused.to_string(), crate::project::IN_REVIEW);
+    drop(handle);
+    let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    let forgot = tools
+        .call("forget", &json!({"id": "p1", "version": read["version"]}))
+        .expect("forget answers, not a tool error");
+    assert!(forgot["deleted"].is_boolean(), "{forgot}");
+}
+
 #[test]
 fn edit_and_forget_act_on_the_project_note_they_name() {
     let tmp = tempfile::tempdir().expect("temp dir");
