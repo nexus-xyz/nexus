@@ -15,6 +15,9 @@
 //! array matches an array of the same length, item by item.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -276,35 +279,101 @@ pub trait Target {
 
 /// Plays a scenario against a target. Fails at the first step that does not match, naming it.
 pub fn run(scenario: &Scenario, target: &mut impl Target) -> Result<(), String> {
+    // A target that answers at once never waits, so one poll plays it all.
+    let mut target = AtOnce(target);
+    match pin!(play(scenario, &mut target)).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(result) => result,
+        Poll::Pending => Err(format!("{}: the target waited", scenario.name)),
+    }
+}
+
+/// A [`Target`] that has to wait: a server over a socket, or a client library in front of one.
+#[expect(
+    async_fn_in_trait,
+    reason = "one test plays one scenario on its own thread, so nothing needs these futures to be Send"
+)]
+pub trait AsyncTarget {
+    /// See [`Target::vars`].
+    fn vars(&self) -> Vars {
+        Vars::new()
+    }
+    async fn setup(&mut self, setup: &Setup);
+    async fn connect(&mut self);
+    async fn send(&mut self, frame: Value);
+    async fn receive(&mut self) -> Received;
+    async fn advance(&mut self, ms: u64);
+    async fn emit(&mut self, emit: &Value);
+    async fn emit_delta(&mut self, delta: &Value);
+    async fn pause(&mut self);
+    async fn resume(&mut self);
+}
+
+struct AtOnce<'a, T>(&'a mut T);
+
+impl<T: Target> AsyncTarget for AtOnce<'_, T> {
+    fn vars(&self) -> Vars {
+        self.0.vars()
+    }
+    async fn setup(&mut self, setup: &Setup) {
+        self.0.setup(setup);
+    }
+    async fn connect(&mut self) {
+        self.0.connect();
+    }
+    async fn send(&mut self, frame: Value) {
+        self.0.send(frame);
+    }
+    async fn receive(&mut self) -> Received {
+        self.0.receive()
+    }
+    async fn advance(&mut self, ms: u64) {
+        self.0.advance(ms);
+    }
+    async fn emit(&mut self, emit: &Value) {
+        self.0.emit(emit);
+    }
+    async fn emit_delta(&mut self, delta: &Value) {
+        self.0.emit_delta(delta);
+    }
+    async fn pause(&mut self) {
+        self.0.pause();
+    }
+    async fn resume(&mut self) {
+        self.0.resume();
+    }
+}
+
+/// Plays a scenario against a target that waits. The same steps as [`run`].
+pub async fn play(scenario: &Scenario, target: &mut impl AsyncTarget) -> Result<(), String> {
     let mut vars = target.vars();
-    target.setup(&scenario.setup);
-    target.connect();
+    target.setup(&scenario.setup).await;
+    target.connect().await;
     for (index, step) in scenario.steps.iter().enumerate() {
         let fail = |message: String| format!("{} step {}: {message}", scenario.name, index + 1);
         match step {
-            Step::Send(frame) => target.send(substitute(frame, &vars)),
-            Step::Expect(expected) => match target.receive() {
+            Step::Send(frame) => target.send(substitute(frame, &vars)).await,
+            Step::Expect(expected) => match target.receive().await {
                 Received::Frame(frame) => matches(&substitute(expected, &vars), &frame, &mut vars).map_err(fail)?,
                 other => return Err(fail(format!("expected {expected}, got {other:?}"))),
             },
             Step::ExpectClose(code) => loop {
-                match target.receive() {
+                match target.receive().await {
                     Received::Closed(got) if got == *code => break,
                     Received::Closed(got) => return Err(fail(format!("expected close {code}, got close {got}"))),
                     Received::Quiet => return Err(fail(format!("expected close {code}, got nothing"))),
                     Received::Frame(_) => {}
                 }
             },
-            Step::ExpectQuiet => match target.receive() {
+            Step::ExpectQuiet => match target.receive().await {
                 Received::Quiet => {}
                 other => return Err(fail(format!("expected nothing, got {other:?}"))),
             },
-            Step::Reconnect => target.connect(),
-            Step::Advance(ms) => target.advance(*ms),
-            Step::Emit(emit) => target.emit(&substitute(emit, &vars)),
-            Step::EmitDelta(delta) => target.emit_delta(&substitute(delta, &vars)),
-            Step::Pause => target.pause(),
-            Step::Resume => target.resume(),
+            Step::Reconnect => target.connect().await,
+            Step::Advance(ms) => target.advance(*ms).await,
+            Step::Emit(emit) => target.emit(&substitute(emit, &vars)).await,
+            Step::EmitDelta(delta) => target.emit_delta(&substitute(delta, &vars)).await,
+            Step::Pause => target.pause().await,
+            Step::Resume => target.resume().await,
         }
     }
     Ok(())
