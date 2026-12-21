@@ -310,6 +310,41 @@ pub fn run(scenario: &Scenario, target: &mut impl Target) -> Result<(), String> 
     Ok(())
 }
 
+/// Lists each scenario file with its text, in the crate.
+macro_rules! bundle {
+    ($($name:literal),* $(,)?) => {
+        &[$((concat!($name, ".json"), include_str!(concat!("../conformance/", $name, ".json")))),*]
+    };
+}
+
+/// Every scenario file's name and text. A test compares it with the folder.
+const BUNDLED: &[(&str, &str)] = bundle![
+    "01-hello",
+    "02-version-unsupported",
+    "03-token-refused",
+    "04-hello-timeout",
+    "05-errors",
+    "06-rows",
+    "07-resume",
+    "08-seq-ahead",
+    "09-live-events",
+    "10-deltas",
+    "11-lagged",
+    "12-idempotency",
+    "13-prompts",
+    "14-turns",
+    "15-token-expiry",
+    "16-subscription-ended",
+];
+
+/// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.
+pub fn bundled() -> Result<Vec<Scenario>, String> {
+    BUNDLED
+        .iter()
+        .map(|(name, text)| serde_json::from_str(text).map_err(|error| format!("{name}: {error}")))
+        .collect()
+}
+
 /// Reads every scenario in a folder and its subfolders, sorted by path.
 pub fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
     let mut paths = Vec::new();
@@ -367,6 +402,12 @@ mod tests {
             );
         }
         assert!(matches(&json!([1]), &json!([1, 2]), &mut vars).is_err());
+    }
+
+    #[test]
+    fn the_crate_bundles_the_whole_folder() {
+        let folder = load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance")).expect("folder");
+        assert_eq!(bundled().expect("bundled"), folder, "add the new file to BUNDLED");
     }
 
     #[test]
