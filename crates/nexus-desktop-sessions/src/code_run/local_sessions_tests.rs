@@ -129,6 +129,10 @@ impl Pair {
         pair
     }
 
+    fn db_path(&self) -> std::path::PathBuf {
+        self.fixture.bound.dir.path().join(nexus_workbench::reader::STORE_FILE)
+    }
+
     fn ids(&self) -> [&str; 2] {
         [&self.builtin.summary.id, &self.custom.summary.id]
     }
@@ -235,12 +239,77 @@ async fn list_includes_both_agents_in_the_project() {
 }
 
 #[tokio::test]
+async fn list_preserves_the_builtin_prefix_when_custom_activity_is_newer() {
+    let pair = Pair::new().await;
+    let id = &pair.builtin.summary.id;
+    let store = nexus_workbench::store::Store::open(&pair.db_path()).unwrap();
+    let mut older = store.thread(id).unwrap().unwrap();
+    older.summary.id = "t_older".into();
+    older.summary.updated_at -= 1;
+    store.insert_thread(&older).unwrap();
+    let db = rusqlite::Connection::open(pair.db_path()).unwrap();
+    db.execute("update custom_threads set updated_at=?1", [i64::MAX])
+        .unwrap();
+
+    let (builtins, _, _) = pair.layer.engine.sessions().await.unwrap();
+    assert_eq!(builtins.len(), 2);
+    let listed = pair.layer.list().await.unwrap();
+    assert_eq!(listed.len(), 3);
+    for (actual, builtin) in listed.iter().zip(builtins) {
+        assert_eq!(actual.summary.id, builtin.id);
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn the_builtin_list_survives_a_custom_store_read_error() {
+    let pair = Pair::new().await;
+    let db = rusqlite::Connection::open(pair.db_path()).unwrap();
+    db.execute("alter table custom_threads rename to unreadable_threads", [])
+        .unwrap();
+    assert!(pair.fixture.runner.threads().await.is_err());
+    let listed = pair.layer.list().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].summary.id, pair.builtin.summary.id);
+    db.execute("alter table unreadable_threads rename to custom_threads", [])
+        .unwrap();
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn a_session_with_an_unreadable_profile_remains_manageable() {
+    let pair = Pair::new().await;
+    let id = &pair.custom.summary.id;
+    let db = rusqlite::Connection::open(pair.db_path()).unwrap();
+    db.execute("update custom_threads set profile='unreadable' where id=?1", [id])
+        .unwrap();
+    let listed = pair.layer.list().await.unwrap();
+    let row = listed.iter().find(|row| &row.summary.id == id).unwrap();
+    assert!(row.identity.is_none());
+    assert_eq!(row.summary.status, nexus_workbench::event::ThreadStatus::Error);
+    assert!(
+        pair.update(
+            id,
+            UpdateArgs {
+                archived: Some(true),
+                ..Default::default()
+            }
+        )
+        .await
+        .archived
+    );
+    pair.fixture.bound.wb.custom_acp_history().delete(id).unwrap();
+    assert!(pair.layer.resolve(id).await.is_err());
+    pair.finish().await;
+}
+
+#[tokio::test]
 async fn resolve_keeps_the_session_identity() {
     let pair = Pair::new().await;
     for session in [&pair.builtin, &pair.custom] {
         let result = pair.layer.resolve(&session.summary.id).await.unwrap();
         assert_eq!(result.identity, session.identity);
-        assert_eq!(result.summary.agent, session.identity.agent());
+        assert_eq!(result.summary.agent, session.identity.unwrap().agent());
         assert_eq!(result.summary.title, session.summary.title);
     }
     pair.finish().await;
@@ -250,8 +319,8 @@ async fn resolve_keeps_the_session_identity() {
 async fn start_refuses_mismatched_agent_identities() {
     let pair = Pair::new().await;
     for (identity, agent) in [
-        (pair.builtin.identity, SessionAgent::Acp),
-        (pair.custom.identity, SessionAgent::Antigravity),
+        (pair.builtin.identity.unwrap(), SessionAgent::Acp),
+        (pair.custom.identity.unwrap(), SessionAgent::Antigravity),
     ] {
         assert!(
             pair.layer

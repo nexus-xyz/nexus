@@ -8,11 +8,11 @@ use nexus_workbench::{
 
 use super::local_sessions::LocalSession;
 
-pub(super) fn session(thread: CustomThread) -> Result<LocalSession, String> {
-    let profile = ProfileId::parse(&thread.profile).ok_or("Unknown custom ACP profile ID.")?;
+pub(super) fn session(thread: CustomThread) -> LocalSession {
+    let identity = ProfileId::parse(&thread.profile).map(SessionIdentity::Acp);
     let agent = SessionAgent::Acp;
-    Ok(LocalSession {
-        identity: SessionIdentity::Acp(profile),
+    LocalSession {
+        identity,
         summary: ThreadSummary {
             id: thread.id,
             project_id: thread.project_id,
@@ -27,8 +27,8 @@ pub(super) fn session(thread: CustomThread) -> Result<LocalSession, String> {
             provider: None,
             account: None,
             status: match thread.status {
-                CustomThreadStatus::Known(status) => status,
-                CustomThreadStatus::Unsupported(_) => ThreadStatus::Error,
+                CustomThreadStatus::Known(status) if identity.is_some() => status,
+                _ => ThreadStatus::Error,
             },
             cost_usd: 0.0,
             nexus_sessions: Vec::new(),
@@ -72,7 +72,7 @@ pub(super) fn session(thread: CustomThread) -> Result<LocalSession, String> {
             limited: None,
             aside: Default::default(),
         },
-    })
+    }
 }
 
 pub(super) fn events(thread_id: &str, after: i64, rows: Vec<CustomEvent>) -> Vec<StoredEvent> {

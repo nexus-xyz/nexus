@@ -18,14 +18,15 @@ const LOCAL_SETTINGS: &str = "This setting is unavailable for custom ACP session
 
 #[derive(Debug)]
 pub struct LocalSession {
-    pub identity: SessionIdentity,
+    /// A saved custom session can outlive the profile ID format this version understands.
+    pub identity: Option<SessionIdentity>,
     pub summary: ThreadSummary,
 }
 
 impl LocalSession {
     fn builtin(summary: ThreadSummary) -> Result<Self, String> {
         Ok(Self {
-            identity: SessionIdentity::new(summary.agent, None)?,
+            identity: Some(SessionIdentity::new(summary.agent, None)?),
             summary,
         })
     }
@@ -79,10 +80,9 @@ impl LocalSessions {
         if let Some(acp) = self.custom_enabled() {
             match acp.threads().await {
                 Ok(threads) if self.custom_enabled().is_some() => {
-                    let custom = threads.into_iter().filter_map(|thread| project::session(thread).ok());
-                    sessions.extend(custom);
+                    sessions.extend(threads.into_iter().map(project::session));
                 }
-                Err(error) if error != LOCAL_ONLY => return Err(error),
+                Err(error) if error != LOCAL_ONLY => log::warn!("Could not list local ACP sessions: {error}"),
                 _ => {}
             }
         }
@@ -93,7 +93,7 @@ impl LocalSessions {
         if let Some(acp) = self.custom_for(id)? {
             let id = id.to_owned();
             let session = acp
-                .read_history(move |history| project::session(history.thread(&id)?))
+                .read_history(move |history| history.thread(&id).map(project::session))
                 .await?;
             self.custom_enabled().ok_or(LOCAL_ONLY)?;
             return Ok(session);
@@ -158,7 +158,7 @@ impl LocalSessions {
                     .start_thread(profile, args.project_id, args.text, source.cloned(), Some(valid))
                     .await?;
                 self.custom_enabled().ok_or(LOCAL_ONLY)?;
-                project::session(thread)
+                Ok(project::session(thread))
             }
         }
     }
@@ -270,7 +270,7 @@ impl LocalSessions {
         let name = name.map(|name| Some(name).filter(|name| !name.is_empty()));
         let thread = acp.update_details(thread_id, archived, pinned, name, title).await?;
         self.custom_enabled().ok_or(LOCAL_ONLY)?;
-        project::session(thread)
+        Ok(project::session(thread))
     }
 }
 
