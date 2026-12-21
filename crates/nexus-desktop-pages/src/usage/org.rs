@@ -3,11 +3,13 @@
 //!
 //! Who sees what. Coding agents: everyone; the Gateway gives a member only their own sessions (`scope: member`).
 //! Cloud needs `spend.read_all` and Artifacts `artifacts.manage_all`, which only owners and admins hold: a member
-//! sees neither tab, and the page never asks for them. Every figure the Gateway does not report reads "Not measured".
+//! sees neither tab, and the page never asks for them. A figure the Gateway reports as `null`, or a route it does not
+//! serve, leaves the page: no tile says "not measured", and no figure reads 0 in its place.
 
 use super::org_model::{
-    ArtifactUsage, CloudUsage, NOT_MEASURED, OwnPlanUsage, SessionCounts, SessionStats, agent_label, audience_label,
-    count_text, duration_text, estimate_text, hours_text, rate_text, route_label, served,
+    AllowanceStatus, ArtifactUsage, CloudUsage, OwnPlanUsage, SessionCounts, SessionStats, Tile, agent_label,
+    audience_label, cloud_tiles, count_text, duration_text, estimate_coverage, estimate_text, hours_text, rate_text,
+    route_label, served, session_tiles,
 };
 use super::*;
 use nexus_client::spend;
@@ -104,8 +106,6 @@ impl UsagePage {
             |o| &mut o.own_plan,
             cx,
         );
-        // Active engineers: the Adoption tab's read.
-        self.load_adoption(cx);
     }
 
     pub(super) fn load_cloud(&mut self, cx: &mut Context<Self>) {
@@ -161,145 +161,116 @@ impl UsagePage {
     pub(super) fn render_coding_agents(&self, palette: Palette) -> Div {
         let mut body = v_flex().gap(px(16.));
         let stats = match &self.org.sessions {
-            Load::Loading => return body.child(ui::skeleton(5, palette)),
-            Load::Failed(error) => return body.child(ui::failed(error.clone(), palette)),
-            Load::Ready(stats) => stats.as_ref(),
+            // Own-plan usage is its own read: it draws whatever the sessions read did.
+            Load::Loading => {
+                return body
+                    .child(ui::skeleton(5, palette))
+                    .children(self.render_own_plan(palette));
+            }
+            Load::Failed(error) => {
+                return body
+                    .child(ui::failed(error.clone(), palette))
+                    .children(self.render_own_plan(palette));
+            }
+            Load::Ready(None) => {
+                return body
+                    .child(ui::empty(
+                        "This Gateway does not count agent sessions yet",
+                        format!("It needs the release that serves GET {}.", spend::AGENT_SESSIONS),
+                        palette,
+                    ))
+                    .children(self.render_own_plan(palette));
+            }
+            Load::Ready(Some(stats)) => stats,
         };
-        if stats.is_some_and(|s| s.member) {
+        if stats.member {
             body = body.child(ui::note(
                 "You see your own sessions. Owners and admins see the whole organization's.",
                 palette,
             ));
         }
-        let totals = stats.map(|s| &s.totals);
-        let engineers = match &self.adoption {
-            Load::Ready(adoption) => Some(adoption.people as u64),
-            _ => None,
-        };
-        body = body.child(
-            h_flex()
-                .gap(px(12.))
-                .flex_wrap()
-                .child(kpi(
-                    "Sessions",
-                    count_text(totals.map(|t| t.started)),
-                    "started in this range",
-                    palette,
-                ))
-                .child(kpi(
-                    "Success rate",
-                    rate_text(totals.and_then(|t| t.success_rate)),
-                    "of the sessions that ended",
-                    palette,
-                ))
-                .child(kpi(
-                    "Median duration",
-                    duration_text(totals.and_then(|t| t.median_ms)),
-                    "approximate, within a factor of two",
-                    palette,
-                ))
-                .child(kpi(
-                    "Active engineers",
-                    count_text(engineers),
-                    "people with an agent session",
-                    palette,
-                )),
-        );
-        body = match stats {
-            None => body.child(ui::empty(
-                "This Gateway does not count agent sessions yet",
-                "It needs the release that serves GET /v1/analytics/agents/sessions.",
-                palette,
-            )),
-            Some(stats) if stats.totals.started == 0 => body.child(ui::empty(
+        body = body.child(kpi_row(session_tiles(stats), palette));
+        body = if stats.totals.started == 0 {
+            body.child(ui::empty(
                 "No agent sessions in this range",
                 "Sessions of nexus claude, nexus codex and the other coding agents show here when they start.",
                 palette,
-            )),
-            Some(stats) => body
-                .child(series_card(
-                    "Sessions by day",
-                    "UTC days · sessions started",
-                    &stats.bars,
-                    palette,
-                ))
-                .child(outcome_table(
-                    "By agent",
-                    "Agent",
-                    &self.org.by_agent,
-                    agent_label,
-                    palette,
-                ))
-                .child(outcome_table(
-                    "By access route",
-                    "Access route",
-                    &self.org.by_route,
-                    route_label,
-                    palette,
-                )),
+            ))
+        } else {
+            body.child(series_card(
+                "Sessions by day",
+                "UTC days · sessions started",
+                &stats.bars,
+                palette,
+            ))
+            .children(outcome_table(
+                "By agent",
+                "Agent",
+                &self.org.by_agent,
+                agent_label,
+                palette,
+            ))
+            .children(outcome_table(
+                "By access route",
+                "Access route",
+                &self.org.by_route,
+                route_label,
+                palette,
+            ))
         };
-        body.child(self.render_own_plan(palette))
+        body.children(self.render_own_plan(palette))
     }
 
-    fn render_own_plan(&self, palette: Palette) -> Div {
-        let mut card = v_flex().child(card_head(
+    /// Own-plan usage by agent; None when this Gateway does not report it or no agent reported a call in the range.
+    fn render_own_plan(&self, palette: Palette) -> Option<Div> {
+        let card = v_flex().child(card_head(
             "On their own plan",
             "Claude or ChatGPT plans · a list-price estimate, never a charge",
             palette,
         ));
         let usage = match &self.org.own_plan {
-            Load::Loading => return card.child(ui::skeleton(2, palette)),
-            Load::Failed(error) => return card.child(ui::failed(error.clone(), palette)),
-            Load::Ready(None) => {
-                return card.child(ui::note(
-                    format!("{NOT_MEASURED}: this Gateway does not report own-plan usage."),
-                    palette,
-                ));
-            }
+            Load::Loading => return Some(card.child(ui::skeleton(2, palette))),
+            Load::Failed(error) => return Some(card.child(ui::failed(error.clone(), palette))),
+            Load::Ready(None) => return None,
+            Load::Ready(Some(usage)) if usage.groups.is_empty() => return None,
             Load::Ready(Some(usage)) => usage,
         };
-        if usage.groups.is_empty() {
-            return card.child(ui::note(
-                format!("{NOT_MEASURED}: no agent reported own-plan calls in this range."),
-                palette,
-            ));
-        }
-        card = card.child(
+        let mut card = card.child(
             ui::head_row(palette)
                 .child(cell(160., "Agent", palette.faint))
                 .children(
                     ["Calls", "Input tokens", "Output tokens", "Estimate"].map(|c| right(120., c, palette.faint)),
                 ),
         );
+        // A figure the agents did not report is a blank cell, never 0.
         let row = |name: String, figures: &super::org_model::OwnPlan, color: Hsla| {
             h_flex()
                 .min_h(px(32.))
                 .gap(px(12.))
                 .px(px(8.))
                 .child(cell(160., name, color))
-                .child(right(120., count_text(figures.calls), color))
+                .child(right(120., count_text(figures.calls).unwrap_or_default(), color))
                 .child(right(
                     120.,
-                    figures
-                        .input_tokens
-                        .map(compact_with_billions)
-                        .unwrap_or_else(|| NOT_MEASURED.into()),
+                    figures.input_tokens.map(compact_with_billions).unwrap_or_default(),
                     color,
                 ))
                 .child(right(
                     120.,
-                    figures
-                        .output_tokens
-                        .map(compact_with_billions)
-                        .unwrap_or_else(|| NOT_MEASURED.into()),
+                    figures.output_tokens.map(compact_with_billions).unwrap_or_default(),
                     color,
                 ))
-                .child(right(120., estimate_text(figures.estimate.as_deref()), color))
+                .child(right(
+                    120.,
+                    estimate_text(figures.estimate.as_deref()).unwrap_or_default(),
+                    color,
+                ))
         };
         for (agent, figures) in &usage.groups {
             card = card.child(row(agent_label(agent), figures, palette.foreground));
         }
-        card.child(row("Total".into(), &usage.totals, palette.strong))
+        card = card.child(row("Total".into(), &usage.totals, palette.strong));
+        Some(card.children(estimate_coverage(&usage.totals).map(|text| ui::note(text, palette))))
     }
 
     /* -------------------------------------------------------------- cloud */
@@ -318,37 +289,19 @@ impl UsagePage {
             Load::Ready(None) => {
                 return body.child(ui::empty(
                     "This Gateway does not report cloud usage yet",
-                    "It needs the release that serves GET /v1/analytics/cloud.",
+                    format!("It needs the release that serves GET {}.", spend::CLOUD_USAGE),
                     palette,
                 ));
             }
             Load::Ready(Some(usage)) => usage,
         };
-        let (plan_value, plan_note) = match &usage.allowance {
-            Some(a) => (
-                format!("{} of {}", hours_text(a.used), hours_text(a.included)),
-                format!("{} left · resets {}", hours_text(a.left), short_date(&a.resets)),
-            ),
-            None => (NOT_MEASURED.into(), "no plan with cloud hours".into()),
-        };
-        let body = body.child(
-            h_flex()
-                .gap(px(12.))
-                .flex_wrap()
-                .child(kpi(
-                    "Sessions started",
-                    ui::count(usage.totals.sessions),
-                    "Nexus Cloud machines",
-                    palette,
-                ))
-                .child(kpi(
-                    "Machine hours",
-                    hours_text(usage.totals.machine_hours),
-                    "each at its own size",
-                    palette,
-                ))
-                .child(kpi("Plan hours", plan_value, plan_note, palette)),
-        );
+        let mut body = body.child(kpi_row(cloud_tiles(usage), palette));
+        if usage.allowance_status == AllowanceStatus::Unavailable {
+            body = body.child(ui::note(
+                "Couldn't read the plan's included cloud hours. The usage figures are complete.",
+                palette,
+            ));
+        }
         if usage.totals.sessions == 0 && usage.totals.machine_hours == 0. {
             return body.child(ui::empty(
                 "No cloud usage in this range",
@@ -361,7 +314,7 @@ impl UsagePage {
         match &self.org.cloud_people {
             Load::Loading => people = people.child(ui::skeleton(3, palette)),
             Load::Failed(error) => people = people.child(ui::failed(error.clone(), palette)),
-            Load::Ready(None) => people = people.child(ui::note(NOT_MEASURED, palette)),
+            Load::Ready(None) => return body,
             Load::Ready(Some(by_person)) => {
                 people = people.child(
                     ui::head_row(palette)
@@ -408,7 +361,7 @@ impl UsagePage {
             Load::Ready(None) => {
                 return body.child(ui::empty(
                     "This Gateway does not report artifacts yet",
-                    "It needs the release that serves GET /v1/analytics/artifacts.",
+                    format!("It needs the release that serves GET {}.", spend::ARTIFACT_USAGE),
                     palette,
                 ));
             }
@@ -494,19 +447,29 @@ fn series_card(title: &'static str, meta: &'static str, values: &[f64], palette:
         .child(sparkline(values, 440., palette))
 }
 
-/// Sessions by one key (an agent, a route) and their outcomes. Running: started, with no outcome yet.
+/// A row of KPI tiles.
+fn kpi_row(tiles: Vec<Tile>, palette: Palette) -> Div {
+    h_flex().gap(px(12.)).flex_wrap().children(
+        tiles
+            .into_iter()
+            .map(|(title, value, note)| kpi(title, value, note, palette)),
+    )
+}
+
+/// Sessions by one key (an agent, a route) and their outcomes. Running: started, with no outcome yet. None when this
+/// Gateway does not serve the grouping. A rate or a median with no ended session is a blank cell, never 0.
 fn outcome_table(
     title: &'static str,
     first: &'static str,
     load: &Load<Option<SessionStats>>,
     name: fn(&str) -> String,
     palette: Palette,
-) -> Div {
+) -> Option<Div> {
     let card = v_flex().child(card_head(title, "", palette));
     let rows: &[(String, SessionCounts)] = match load {
-        Load::Loading => return card.child(ui::skeleton(2, palette)),
-        Load::Failed(error) => return card.child(ui::failed(error.clone(), palette)),
-        Load::Ready(None) => return card.child(ui::note(NOT_MEASURED, palette)),
+        Load::Loading => return Some(card.child(ui::skeleton(2, palette))),
+        Load::Failed(error) => return Some(card.child(ui::failed(error.clone(), palette))),
+        Load::Ready(None) => return None,
         Load::Ready(Some(stats)) => &stats.groups,
     };
     let columns = [
@@ -540,9 +503,17 @@ fn outcome_table(
                 .px(px(8.))
                 .child(cell(160., name(key), palette.foreground))
                 .children(figures.map(|n| right(80., ui::count(n), palette.foreground)))
-                .child(right(80., rate_text(counts.success_rate), palette.foreground))
-                .child(right(80., duration_text(counts.median_ms), palette.foreground)),
+                .child(right(
+                    80.,
+                    rate_text(counts.success_rate).unwrap_or_default(),
+                    palette.foreground,
+                ))
+                .child(right(
+                    80.,
+                    duration_text(counts.median_ms).unwrap_or_default(),
+                    palette.foreground,
+                )),
         );
     }
-    card
+    Some(card)
 }

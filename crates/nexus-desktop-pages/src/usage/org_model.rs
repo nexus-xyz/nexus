@@ -1,20 +1,19 @@
 //! The organization analytics of Usage's Coding agents, Cloud and Artifacts tabs as plain data.
 //!
 //! Each route's body is read from `serde_json::Value`, like the page's other tabs, with the shapes of the Gateway's
-//! contract: `AgentSessionStats`, `AgentSubscriptionUsage`, `CloudUsage` and `ArtifactUsage`. A figure the Gateway reports as `null` stays `None`, and reads "Not measured", never 0.
-//! A route this Gateway does not serve is `Load::Ready(None)` (`served`).
+//! contract: `AgentSessionStats`, `AgentSubscriptionUsage`, `CloudUsage` and `ArtifactUsage`. A figure the Gateway
+//! reports as `null` stays `None`, never 0, and the page leaves it out. A route this Gateway does not serve is
+//! `Load::Ready(None)` (`served`).
 
 use serde_json::Value;
 
-use super::format::text_of;
+use super::format::{short_date, text_of};
 use super::model::usd_decimal;
 use crate::Load;
 use crate::ui;
 
-pub(super) const NOT_MEASURED: &str = "Not measured";
-
 /// A route's answer: `Ready(None)` when this Gateway does not serve the route (404, or 405 `method_not_allowed` while
-/// its release is out of date), so the tab says "Not measured". Any other error fails the read.
+/// its release is out of date), so the page leaves its figures out. Any other error fails the read.
 pub(super) fn served<T>(
     answer: nexus_client::Result<Value>,
     parse: impl FnOnce(&Value) -> Option<T>,
@@ -92,6 +91,9 @@ pub(super) struct SessionStats {
     /// `scope: member`: only the signed-in person's sessions.
     pub(super) member: bool,
     pub(super) totals: SessionCounts,
+    /// Distinct people with a session that started in the range, under the same scope. None from a Gateway that
+    /// does not report it yet.
+    pub(super) people: Option<u64>,
     /// One per key (a day, an agent or a route), most sessions first except by day.
     pub(super) groups: Vec<(String, SessionCounts)>,
     /// Sessions started per day, every day of the range, oldest first.
@@ -114,6 +116,7 @@ impl SessionStats {
             bars: series.iter().map(|(_, n)| *n as f64).collect(),
             member: text_of(value, "scope").as_deref() == Some("member"),
             totals: SessionCounts::parse(value.get("totals")?)?,
+            people: value.get("totals").and_then(|totals| whole(totals, "people")),
             groups,
             series,
         })
@@ -149,8 +152,10 @@ pub(super) struct OwnPlan {
     /// Input tokens with the prompt cache's reads and writes.
     pub(super) input_tokens: Option<u64>,
     pub(super) output_tokens: Option<u64>,
-    /// Exact decimal string in US dollars (`"12.245000"`).
+    /// Exact decimal string in US dollars (`"12.245000"`), over the priced calls only.
     pub(super) estimate: Option<String>,
+    /// Calls with no list price, which `estimate` leaves out.
+    pub(super) unpriced_calls: Option<u64>,
 }
 
 impl OwnPlan {
@@ -161,6 +166,7 @@ impl OwnPlan {
             input_tokens: whole(value, "inputTokens").map(|input| input + cache),
             output_tokens: whole(value, "outputTokens"),
             estimate: text_of(value, "estimatedCostUsdDecimal"),
+            unpriced_calls: whole(value, "unpricedCalls"),
         }
     }
 }
@@ -221,6 +227,30 @@ pub(super) struct Allowance {
     pub(super) resets: String,
 }
 
+/// Why `CloudUsage::allowance` is or is not there (`allowanceStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AllowanceStatus {
+    /// The plan includes cloud hours.
+    Included,
+    /// No plan of the organization includes cloud hours.
+    NoHours,
+    /// The read of the plan's hours failed; the usage figures still came.
+    Unavailable,
+    /// This server does not report plan cloud hours, or a Gateway older than the field.
+    NotEnabled,
+}
+
+impl AllowanceStatus {
+    fn parse(value: Option<&str>) -> AllowanceStatus {
+        match value {
+            Some("included") => AllowanceStatus::Included,
+            Some("no_hours") => AllowanceStatus::NoHours,
+            Some("unavailable") => AllowanceStatus::Unavailable,
+            _ => AllowanceStatus::NotEnabled,
+        }
+    }
+}
+
 /// `GET /v1/analytics/cloud`, by day or by person.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct CloudUsage {
@@ -231,8 +261,9 @@ pub(super) struct CloudUsage {
     pub(super) series: Vec<(String, f64)>,
     /// `series` as the chart's bars.
     pub(super) bars: Vec<f64>,
-    /// None without a plan that gives cloud hours.
+    /// None unless `allowance_status` is `Included`.
     pub(super) allowance: Option<Allowance>,
+    pub(super) allowance_status: AllowanceStatus,
 }
 
 impl CloudUsage {
@@ -264,6 +295,7 @@ impl CloudUsage {
             groups,
             series,
             allowance,
+            allowance_status: AllowanceStatus::parse(value.get("allowanceStatus").and_then(Value::as_str)),
         })
     }
 }
@@ -335,39 +367,111 @@ pub(super) fn audience_label(key: &str) -> String {
 
 /* ------------------------------------------------------------------ text */
 
-/// A count, or "Not measured" when the Gateway reported none.
-pub(super) fn count_text(value: Option<u64>) -> String {
-    value.map(ui::count).unwrap_or_else(|| NOT_MEASURED.into())
+/// A count, or None when the Gateway reported none: the page leaves the figure out.
+pub(super) fn count_text(value: Option<u64>) -> Option<String> {
+    value.map(ui::count)
 }
 
-/// A success rate as a whole percent ("87%"), or "Not measured" when no session ended.
-pub(super) fn rate_text(rate: Option<f64>) -> String {
-    rate.map(|rate| format!("{}%", (rate * 100.).round() as i64))
-        .unwrap_or_else(|| NOT_MEASURED.into())
+/// A success rate as a whole percent ("87%"), or None when no session ended. A rate above 0 that rounds to 0 reads
+/// "<1%", so only a real zero reads "0%".
+pub(super) fn rate_text(rate: Option<f64>) -> Option<String> {
+    rate.map(|rate| match (rate * 100.).round() as i64 {
+        0 if rate > 0. => "<1%".to_string(),
+        percent => format!("{percent}%"),
+    })
 }
 
-/// An approximate duration ("~12 min", "~45 s"), or "Not measured" when no session ended.
-pub(super) fn duration_text(ms: Option<u64>) -> String {
-    let Some(ms) = ms else { return NOT_MEASURED.into() };
-    let seconds = (ms as f64 / 1000.).round() as u64;
+/// An approximate duration ("~12 min", "~45 s"), or None when no session ended.
+pub(super) fn duration_text(ms: Option<u64>) -> Option<String> {
+    let seconds = (ms? as f64 / 1000.).round() as u64;
     if seconds < 60 {
-        return format!("~{seconds} s");
+        return Some(format!("~{seconds} s"));
     }
     let minutes = (seconds as f64 / 60.).round() as u64;
     if minutes < 60 {
-        return format!("~{minutes} min");
+        return Some(format!("~{minutes} min"));
     }
-    format!("~{} h {} min", minutes / 60, minutes % 60)
+    Some(format!("~{} h {} min", minutes / 60, minutes % 60))
 }
 
-/// A list-price estimate ("~$12.245", as `usd_decimal` writes it), or "Not measured" when nothing priced was reported.
-pub(super) fn estimate_text(decimal: Option<&str>) -> String {
-    decimal
-        .map(|decimal| format!("~{}", usd_decimal(decimal)))
-        .unwrap_or_else(|| NOT_MEASURED.into())
+/// A list-price estimate ("~$12.245", as `usd_decimal` writes it), or None when nothing priced was reported.
+pub(super) fn estimate_text(decimal: Option<&str>) -> Option<String> {
+    decimal.map(|decimal| format!("~{}", usd_decimal(decimal)))
+}
+
+/// What the own-plan estimate covers when some calls have no list price ("Estimates cover 9 of 12 calls: 3 have no
+/// list price."). None when every reported call is priced, or nothing was reported.
+pub(super) fn estimate_coverage(totals: &OwnPlan) -> Option<String> {
+    let calls = totals.calls?;
+    let unpriced = totals.unpriced_calls.filter(|n| *n > 0)?;
+    let priced = calls.saturating_sub(unpriced);
+    let verb = if unpriced == 1 { "has" } else { "have" };
+    Some(format!(
+        "Estimates cover {} of {} calls: {} {verb} no list price.",
+        ui::count(priced),
+        ui::count(calls),
+        ui::count(unpriced)
+    ))
 }
 
 /// Hours with one decimal ("12.5 h").
 pub(super) fn hours_text(hours: f64) -> String {
     format!("{hours:.1} h")
+}
+
+/* ------------------------------------------------------------------ tiles */
+
+/// One KPI tile: its title, its figure and the line under it.
+pub(super) type Tile = (&'static str, String, String);
+
+/// Coding agents' tiles. A figure the Gateway reports as `null` (no ended session, or no people count from an older
+/// Gateway) has no tile.
+pub(super) fn session_tiles(stats: &SessionStats) -> Vec<Tile> {
+    let totals = &stats.totals;
+    [
+        ("Sessions", Some(ui::count(totals.started)), "started in this range"),
+        (
+            "Success rate",
+            rate_text(totals.success_rate),
+            "of the sessions that ended",
+        ),
+        (
+            "Median duration",
+            duration_text(totals.median_ms),
+            "approximate, within a factor of two",
+        ),
+        (
+            "Active engineers",
+            count_text(stats.people),
+            "people with an agent session",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(title, value, note)| Some((title, value?, note.to_string())))
+    .collect()
+}
+
+/// Cloud's tiles. Plan hours this month show only when the plan includes cloud hours (`allowanceStatus: included`).
+pub(super) fn cloud_tiles(usage: &CloudUsage) -> Vec<Tile> {
+    let mut tiles = vec![
+        (
+            "Sessions started",
+            ui::count(usage.totals.sessions),
+            "Nexus Cloud machines".to_string(),
+        ),
+        (
+            "Machine hours",
+            hours_text(usage.totals.machine_hours),
+            "each at its own size".to_string(),
+        ),
+    ];
+    if let Some(a) = &usage.allowance {
+        // The allowance is the plan's usage month, whatever range the page shows.
+        tiles.push((
+            "Plan hours this month",
+            format!("{} of {}", hours_text(a.used), hours_text(a.included)),
+            format!("{} left · resets {}", hours_text(a.left), short_date(&a.resets)),
+        ));
+    }
+    tiles
 }

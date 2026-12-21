@@ -15,11 +15,11 @@ use support::backend::{BackendFixture, Pending};
 
 use super::org::{ARTIFACTS_PERMISSION, CLOUD_PERMISSION, tab_shown};
 use super::org_model::{
-    Allowance, ArtifactUsage, CloudFigures, CloudUsage, NOT_MEASURED, OwnPlan, OwnPlanUsage, SessionCounts,
-    SessionStats, agent_label, audience_label, count_text, duration_text, estimate_text, hours_text, rate_text,
-    route_label, served,
+    Allowance, AllowanceStatus, ArtifactUsage, CloudFigures, CloudUsage, OwnPlan, OwnPlanUsage, SessionCounts,
+    SessionStats, agent_label, audience_label, cloud_tiles, count_text, duration_text, estimate_coverage,
+    estimate_text, hours_text, rate_text, route_label, served, session_tiles,
 };
-use super::{Adoption, Me, Range, TABS, Tab, UsagePage};
+use super::{Me, Range, TABS, Tab, UsagePage};
 use crate::Load;
 use crate::gateway::Verb;
 
@@ -30,7 +30,6 @@ const CLOUD: &str = nexus_client::spend::CLOUD_USAGE;
 const ARTIFACTS: &str = nexus_client::spend::ARTIFACT_USAGE;
 const SESSIONS: &str = nexus_client::spend::AGENT_SESSIONS;
 const SUBSCRIPTION: &str = nexus_client::spend::AGENT_SUBSCRIPTION;
-const ADOPTION: &str = nexus_client::spend::AGENTS;
 const MEMBERS: &str = nexus_client::account::MEMBERS;
 const TENANT: &str = nexus_client::account::TENANT;
 
@@ -55,9 +54,11 @@ fn session_stats_by(group_by: &str, scope: &str, keys: [&str; 2]) -> Value {
     let mut codex = counts_row(Some(keys[1]), 3, 1, 0, 1);
     codex["successRate"] = json!(0.5);
     codex["medianDurationMs"] = json!(3900000);
+    let mut totals = counts_row(None, 10, 6, 1, 1);
+    totals["people"] = json!(4);
     json!({
         "from": "2026-12-01", "to": "2026-12-03", "scope": scope, "approximate": true, "groupBy": group_by,
-        "totals": counts_row(None, 10, 6, 1, 1),
+        "totals": totals,
         "groups": [claude, codex],
         "series": [
             {"day": "2026-12-01", "started": 4, "succeeded": 2, "failed": 0, "interrupted": 0, "lost": 0},
@@ -76,7 +77,7 @@ fn sessions_none_ended() -> Value {
     json!({
         "from": "2026-12-01", "to": "2026-12-03", "scope": "org", "approximate": true, "groupBy": "day",
         "totals": {"started": 2, "succeeded": 0, "failed": 0, "interrupted": 0, "lost": 0,
-                   "successRate": null, "medianDurationMs": null, "p90DurationMs": null},
+                   "successRate": null, "medianDurationMs": null, "p90DurationMs": null, "people": 1},
         "groups": [],
         "series": [{"day": "2026-12-01", "started": 2, "succeeded": 0, "failed": 0, "interrupted": 0, "lost": 0}]
     })
@@ -86,6 +87,7 @@ fn sessions_none_ended() -> Value {
 fn sessions_empty() -> Value {
     let mut body = sessions_none_ended();
     body["totals"]["started"] = json!(0);
+    body["totals"]["people"] = json!(0);
     body["series"] = json!([]);
     body
 }
@@ -118,15 +120,6 @@ fn own_plan_none() -> Value {
     })
 }
 
-fn adoption_body() -> Value {
-    json!({"scope": "org", "days": [
-        {"day": "2026-12-01", "engineers": 2, "products": [{"product": "agents", "engineers": 2}],
-         "people": [{"userId": "u1"}], "subscription": [{"userId": "u2"}]},
-        {"day": "2026-12-02", "engineers": 1, "products": [{"product": "agents", "engineers": 1}],
-         "people": [{"userId": "u1"}], "subscription": []}
-    ]})
-}
-
 fn cloud_day_body() -> Value {
     json!({
         "from": "2026-12-01", "to": "2026-12-03", "groupBy": "day",
@@ -137,7 +130,8 @@ fn cloud_day_body() -> Value {
             {"day": "2026-12-02", "sessionsStarted": 0, "machineHours": 0, "planHours": 0},
             {"day": "2026-12-03", "sessionsStarted": 0, "machineHours": 0, "planHours": 0}
         ],
-        "allowance": null
+        "allowance": null,
+        "allowanceStatus": "no_hours"
     })
 }
 
@@ -154,7 +148,8 @@ fn cloud_person_body() -> Value {
             {"userId": "u9", "sessionsStarted": 1, "machineHours": 1.5, "planHours": 0.0}
         ],
         "series": [{"day": "2026-12-01", "sessionsStarted": 3, "machineHours": 4.5, "planHours": 2.0}],
-        "allowance": allowance_body()
+        "allowance": allowance_body(),
+        "allowanceStatus": "included"
     })
 }
 
@@ -165,7 +160,8 @@ fn cloud_zero_body() -> Value {
         "totals": {"sessionsStarted": 0, "machineHours": 0.0, "planHours": 0.0},
         "groups": [],
         "series": [{"day": "2026-12-01", "sessionsStarted": 0, "machineHours": 0.0, "planHours": 0.0}],
-        "allowance": null
+        "allowance": null,
+        "allowanceStatus": "no_hours"
     })
 }
 
@@ -238,6 +234,7 @@ fn reads_the_session_stats_of_the_contract() {
             median_ms: Some(720_000),
         }
     );
+    assert_eq!(stats.people, Some(4));
     let keys: Vec<&str> = stats.groups.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, ["claude", "codex"]);
     assert_eq!(stats.groups[0].1.started, 7);
@@ -275,35 +272,46 @@ fn a_members_session_stats_say_so() {
 }
 
 #[test]
-fn sessions_with_no_ended_session_read_not_measured_for_the_rate_and_the_median() {
+fn sessions_with_no_ended_session_have_no_rate_and_no_median() {
     let stats = SessionStats::parse(&sessions_none_ended()).unwrap();
     assert_eq!(stats.totals.success_rate, None);
     assert_eq!(stats.totals.median_ms, None);
-    assert_eq!(NOT_MEASURED, "Not measured");
-    assert_eq!(rate_text(stats.totals.success_rate), "Not measured");
-    assert_eq!(duration_text(stats.totals.median_ms), "Not measured");
+    assert_eq!(rate_text(stats.totals.success_rate), None);
+    assert_eq!(duration_text(stats.totals.median_ms), None);
     assert_eq!(stats.totals.running(), 2);
 }
 
 #[test]
-fn a_real_zero_is_a_figure_and_a_null_is_not_measured() {
-    assert_eq!(rate_text(Some(0.)), "0%");
-    assert_eq!(rate_text(Some(1.)), "100%");
-    assert_eq!(rate_text(Some(0.75)), "75%");
-    assert_eq!(rate_text(Some(0.8333)), "83%");
-    assert_eq!(count_text(Some(0)), "0");
-    assert_eq!(count_text(Some(1_234_567)), "1,234,567");
-    assert_eq!(count_text(None), "Not measured");
-    assert_eq!(estimate_text(Some("0.000000")), "~$0.00");
-    assert_eq!(estimate_text(None), "Not measured");
-    assert_eq!(duration_text(Some(0)), "~0 s");
+fn session_stats_from_a_gateway_without_the_people_count_have_none() {
+    let mut body = session_stats();
+    body["totals"].as_object_mut().unwrap().remove("people");
+    let stats = SessionStats::parse(&body).unwrap();
+    assert_eq!(stats.people, None);
+    assert_eq!(count_text(stats.people), None);
+}
+
+#[test]
+fn a_real_zero_is_a_figure_and_a_null_has_no_text() {
+    assert_eq!(rate_text(Some(0.)).as_deref(), Some("0%"));
+    assert_eq!(rate_text(Some(1.)).as_deref(), Some("100%"));
+    assert_eq!(rate_text(Some(0.75)).as_deref(), Some("75%"));
+    assert_eq!(rate_text(Some(0.8333)).as_deref(), Some("83%"));
+    // Above zero but under half a percent: never "0%".
+    assert_eq!(rate_text(Some(0.004)).as_deref(), Some("<1%"));
+    assert_eq!(rate_text(Some(0.005)).as_deref(), Some("1%"));
+    assert_eq!(count_text(Some(0)).as_deref(), Some("0"));
+    assert_eq!(count_text(Some(1_234_567)).as_deref(), Some("1,234,567"));
+    assert_eq!(count_text(None), None);
+    assert_eq!(estimate_text(Some("0.000000")).as_deref(), Some("~$0.00"));
+    assert_eq!(estimate_text(None), None);
+    assert_eq!(duration_text(Some(0)).as_deref(), Some("~0 s"));
 }
 
 #[test]
 fn durations_read_in_seconds_minutes_or_hours() {
-    assert_eq!(duration_text(Some(45_000)), "~45 s");
-    assert_eq!(duration_text(Some(720_000)), "~12 min");
-    assert_eq!(duration_text(Some(3_900_000)), "~1 h 5 min");
+    assert_eq!(duration_text(Some(45_000)).as_deref(), Some("~45 s"));
+    assert_eq!(duration_text(Some(720_000)).as_deref(), Some("~12 min"));
+    assert_eq!(duration_text(Some(3_900_000)).as_deref(), Some("~1 h 5 min"));
 }
 
 #[test]
@@ -315,7 +323,10 @@ fn own_plan_input_tokens_include_the_cache_tokens() {
     assert_eq!(usage.totals.input_tokens, Some(3_300));
     assert_eq!(usage.totals.output_tokens, Some(500));
     assert_eq!(usage.totals.estimate.as_deref(), Some("12.250000"));
-    assert_eq!(estimate_text(usage.totals.estimate.as_deref()), "~$12.25");
+    assert_eq!(
+        estimate_text(usage.totals.estimate.as_deref()).as_deref(),
+        Some("~$12.25")
+    );
     assert_eq!(usage.groups.len(), 2);
     assert_eq!(usage.groups[0].0, "claude");
     assert_eq!(usage.groups[0].1.input_tokens, Some(2_500));
@@ -327,20 +338,47 @@ fn own_plan_cache_tokens_the_gateway_did_not_report_count_as_none_added() {
     let codex = &usage.groups[1].1;
     assert_eq!(codex.calls, Some(3));
     assert_eq!(codex.input_tokens, Some(200));
-    // Three calls with no list price: the estimate is not measured, not $0.
+    // Three calls with no list price: no estimate, never $0.
     assert_eq!(codex.estimate, None);
-    assert_eq!(estimate_text(codex.estimate.as_deref()), "Not measured");
+    assert_eq!(estimate_text(codex.estimate.as_deref()), None);
+    assert_eq!(codex.unpriced_calls, Some(3));
 }
 
 #[test]
-fn own_plan_with_null_totals_reads_not_measured() {
+fn a_partly_priced_estimate_says_what_it_covers() {
+    let mut body = own_plan_body();
+    body["totals"]["unpricedCalls"] = json!(3);
+    let usage = OwnPlanUsage::parse(&body).unwrap();
+    assert_eq!(
+        estimate_coverage(&usage.totals).as_deref(),
+        Some("Estimates cover 9 of 12 calls: 3 have no list price.")
+    );
+    body["totals"]["unpricedCalls"] = json!(1);
+    let one = OwnPlanUsage::parse(&body).unwrap();
+    assert_eq!(
+        estimate_coverage(&one.totals).as_deref(),
+        Some("Estimates cover 11 of 12 calls: 1 has no list price.")
+    );
+    // Every call priced, or no row at all: nothing to qualify.
+    assert_eq!(
+        estimate_coverage(&OwnPlanUsage::parse(&own_plan_body()).unwrap().totals),
+        None
+    );
+    assert_eq!(
+        estimate_coverage(&OwnPlanUsage::parse(&own_plan_none()).unwrap().totals),
+        None
+    );
+}
+
+#[test]
+fn own_plan_with_null_totals_has_no_figure() {
     let usage = OwnPlanUsage::parse(&own_plan_none()).unwrap();
     assert!(!usage.own);
     assert_eq!(usage.totals, OwnPlan::default());
     assert!(usage.groups.is_empty());
-    assert_eq!(count_text(usage.totals.calls), "Not measured");
-    assert_eq!(count_text(usage.totals.input_tokens), "Not measured");
-    assert_eq!(estimate_text(usage.totals.estimate.as_deref()), "Not measured");
+    assert_eq!(count_text(usage.totals.calls), None);
+    assert_eq!(count_text(usage.totals.input_tokens), None);
+    assert_eq!(estimate_text(usage.totals.estimate.as_deref()), None);
 }
 
 #[test]
@@ -363,6 +401,28 @@ fn cloud_without_an_allowance_reads_none() {
         ]
     );
     assert_eq!(usage.allowance, None);
+    assert_eq!(usage.allowance_status, AllowanceStatus::NoHours);
+}
+
+#[test]
+fn cloud_allowance_status_reads_each_value_and_a_missing_one_as_not_enabled() {
+    for (wire, status) in [
+        (json!("included"), AllowanceStatus::Included),
+        (json!("no_hours"), AllowanceStatus::NoHours),
+        (json!("unavailable"), AllowanceStatus::Unavailable),
+        (json!("not_enabled"), AllowanceStatus::NotEnabled),
+        (json!("something_new"), AllowanceStatus::NotEnabled),
+    ] {
+        let mut body = cloud_day_body();
+        body["allowanceStatus"] = wire;
+        assert_eq!(CloudUsage::parse(&body).unwrap().allowance_status, status);
+    }
+    let mut body = cloud_day_body();
+    body.as_object_mut().unwrap().remove("allowanceStatus");
+    assert_eq!(
+        CloudUsage::parse(&body).unwrap().allowance_status,
+        AllowanceStatus::NotEnabled
+    );
 }
 
 #[test]
@@ -472,10 +532,57 @@ fn names_agents_routes_and_audiences_as_people_say_them() {
     assert_eq!(audience_label("later"), "later");
 }
 
+fn titles(tiles: &[(&'static str, String, String)]) -> Vec<&'static str> {
+    tiles.iter().map(|(title, _, _)| *title).collect()
+}
+
 #[test]
-fn adoption_counts_each_person_once_across_gateway_and_own_plan() {
-    assert_eq!(Adoption::parse(&adoption_body()).unwrap().people, 2);
-    assert_eq!(Adoption::parse(&json!({"days": []})).unwrap().people, 0);
+fn session_tiles_show_every_figure_the_gateway_reported() {
+    let tiles = session_tiles(&SessionStats::parse(&session_stats()).unwrap());
+    assert_eq!(
+        titles(&tiles),
+        ["Sessions", "Success rate", "Median duration", "Active engineers"]
+    );
+    let values: Vec<&str> = tiles.iter().map(|(_, value, _)| value.as_str()).collect();
+    assert_eq!(values, ["10", "75%", "~12 min", "4"]);
+}
+
+#[test]
+fn a_null_rate_median_or_people_count_leaves_the_board_and_never_reads_zero() {
+    // Two sessions started, none ended: no rate, no median.
+    let tiles = session_tiles(&SessionStats::parse(&sessions_none_ended()).unwrap());
+    assert_eq!(titles(&tiles), ["Sessions", "Active engineers"]);
+    let mut older = session_stats();
+    older["totals"].as_object_mut().unwrap().remove("people");
+    let tiles = session_tiles(&SessionStats::parse(&older).unwrap());
+    assert_eq!(titles(&tiles), ["Sessions", "Success rate", "Median duration"]);
+    for (_, value, _) in &tiles {
+        assert!(!value.to_lowercase().contains("measured"), "{value}");
+    }
+}
+
+#[test]
+fn a_range_with_no_session_still_counts_its_real_zeros() {
+    let tiles = session_tiles(&SessionStats::parse(&sessions_empty()).unwrap());
+    assert_eq!(titles(&tiles), ["Sessions", "Active engineers"]);
+    assert_eq!(tiles[0].1, "0");
+    assert_eq!(tiles[1].1, "0");
+}
+
+#[test]
+fn cloud_plan_hours_show_only_when_the_plan_includes_them() {
+    let with = cloud_tiles(&CloudUsage::parse(&cloud_person_body()).unwrap());
+    assert_eq!(
+        titles(&with),
+        ["Sessions started", "Machine hours", "Plan hours this month"]
+    );
+    assert_eq!(with[2].1, "7.5 h of 20.0 h");
+    for status in ["no_hours", "unavailable", "not_enabled"] {
+        let mut body = cloud_day_body();
+        body["allowanceStatus"] = json!(status);
+        let tiles = cloud_tiles(&CloudUsage::parse(&body).unwrap());
+        assert_eq!(titles(&tiles), ["Sessions started", "Machine hours"], "{status}");
+    }
 }
 
 /* ------------------------------------------------------------------ routes this Gateway does not serve */
@@ -791,13 +898,13 @@ fn a_cloud_server_error_fails_the_read_with_the_gateways_message_and_draws(cx: &
 }
 
 #[gpui_kit::test]
-fn a_cloud_route_the_gateway_does_not_serve_reads_not_measured_and_draws(cx: &mut TestAppContext) {
+fn a_cloud_route_the_gateway_does_not_serve_is_left_out_and_draws(cx: &mut TestAppContext) {
     let page = cloud_after(Err(gateway_error(404, None)), cx);
     page.read_with(cx, |p, _| assert!(matches!(p.org.cloud, Load::Ready(None))));
 }
 
 #[gpui_kit::test]
-fn a_cloud_route_an_old_release_answers_with_405_reads_not_measured_and_draws(cx: &mut TestAppContext) {
+fn a_cloud_route_an_old_release_answers_with_405_is_left_out_and_draws(cx: &mut TestAppContext) {
     let page = cloud_after(Err(gateway_error(405, Some("method_not_allowed"))), cx);
     page.read_with(cx, |p, _| assert!(matches!(p.org.cloud, Load::Ready(None))));
 }
@@ -853,7 +960,7 @@ fn cloud_with_usage_draws_its_allowance_and_a_row_per_person(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn cloud_people_that_the_gateway_cannot_serve_read_not_measured_and_draw(cx: &mut TestAppContext) {
+fn cloud_people_that_the_gateway_cannot_serve_are_left_out_and_draw(cx: &mut TestAppContext) {
     let page = cloud_with_people(Err(gateway_error(405, Some("method_not_allowed"))), cx);
     page.read_with(cx, |p, _| {
         assert!(matches!(p.org.cloud, Load::Ready(Some(_))));
@@ -915,20 +1022,20 @@ fn an_artifacts_server_error_fails_the_read_and_draws(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_artifacts_route_the_gateway_does_not_serve_reads_not_measured_and_draws(cx: &mut TestAppContext) {
+fn an_artifacts_route_the_gateway_does_not_serve_is_left_out_and_draws(cx: &mut TestAppContext) {
     let page = artifacts_after(Err(gateway_error(404, None)), cx);
     page.read_with(cx, |p, _| assert!(matches!(p.org.artifacts, Load::Ready(None))));
 }
 
 #[gpui_kit::test]
-fn an_artifacts_route_an_old_release_answers_with_405_reads_not_measured_and_draws(cx: &mut TestAppContext) {
+fn an_artifacts_route_an_old_release_answers_with_405_is_left_out_and_draws(cx: &mut TestAppContext) {
     let page = artifacts_after(Err(gateway_error(405, Some("method_not_allowed"))), cx);
     page.read_with(cx, |p, _| assert!(matches!(p.org.artifacts, Load::Ready(None))));
 }
 
 /* ------------------------------------------------------------------ the page: Coding agents */
 
-/// The page on Coding agents for `permissions`, drawn once while its five reads are pending.
+/// The page on Coding agents for `permissions`, drawn once while its four reads are pending.
 fn coding_agents(
     cx: &mut TestAppContext,
     permissions: &[&str],
@@ -955,10 +1062,6 @@ fn own_plan(gateway: &BackendFixture) -> Pending {
     take_where(gateway, "own plan", is(SUBSCRIPTION, "groupBy=agent"))
 }
 
-fn adoption(gateway: &BackendFixture) -> Pending {
-    take_where(gateway, "adoption", is(ADOPTION, ""))
-}
-
 #[gpui_kit::test]
 fn coding_agents_draw_sessions_routes_the_own_plan_and_active_engineers(cx: &mut TestAppContext) {
     let (page, gateway, window) = coding_agents(cx, MANAGER);
@@ -974,14 +1077,13 @@ fn coding_agents_draw_sessions_routes_the_own_plan_and_active_engineers(cx: &mut
         cx,
     );
     settle(own_plan(&gateway), Ok(own_plan_body()), cx);
-    settle(adoption(&gateway), Ok(adoption_body()), cx);
     draw(cx, window);
     page.read_with(cx, |p, _| {
         assert!(matches!(&p.org.sessions, Load::Ready(Some(s)) if !s.member && s.totals.started == 10));
         assert!(matches!(&p.org.by_agent, Load::Ready(Some(s)) if s.groups.len() == 2));
         assert!(matches!(&p.org.by_route, Load::Ready(Some(s)) if s.groups.len() == 2));
         assert!(matches!(&p.org.own_plan, Load::Ready(Some(u)) if u.groups.len() == 2));
-        assert!(matches!(&p.adoption, Load::Ready(a) if a.people == 2));
+        assert!(matches!(&p.org.sessions, Load::Ready(Some(s)) if s.people == Some(4)));
     });
 }
 
@@ -1012,7 +1114,7 @@ fn a_member_sees_their_own_sessions_and_own_plan_figures(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn coding_agents_on_a_gateway_without_the_routes_read_not_measured(cx: &mut TestAppContext) {
+fn coding_agents_on_a_gateway_without_the_routes_leave_the_figures_out(cx: &mut TestAppContext) {
     let (page, gateway, window) = coding_agents(cx, MANAGER);
     settle(sessions_by_day(&gateway), Err(gateway_error(404, None)), cx);
     settle(sessions_by_agent(&gateway), Err(gateway_error(404, None)), cx);
@@ -1028,8 +1130,6 @@ fn coding_agents_on_a_gateway_without_the_routes_read_not_measured(cx: &mut Test
         assert!(matches!(p.org.by_agent, Load::Ready(None)));
         assert!(matches!(p.org.by_route, Load::Ready(None)));
         assert!(matches!(p.org.own_plan, Load::Ready(None)));
-        // Active engineers keep the Adoption tab's read, still pending.
-        assert!(matches!(p.adoption, Load::Loading));
     });
 }
 
@@ -1046,7 +1146,7 @@ fn coding_agents_with_no_session_in_the_range_and_no_own_plan_row_draw(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn coding_agents_sessions_that_none_ended_draw_not_measured_figures(cx: &mut TestAppContext) {
+fn coding_agents_sessions_that_none_ended_draw_without_a_rate_or_a_median(cx: &mut TestAppContext) {
     let (page, gateway, window) = coding_agents(cx, MANAGER);
     settle(sessions_by_day(&gateway), Ok(sessions_none_ended()), cx);
     settle(sessions_by_agent(&gateway), Ok(sessions_none_ended()), cx);
@@ -1082,11 +1182,15 @@ fn a_failed_read_of_one_coding_agents_table_does_not_stop_the_others_drawing(cx:
 }
 
 #[gpui_kit::test]
-fn a_failed_sessions_read_fails_the_coding_agents_tab(cx: &mut TestAppContext) {
+fn a_failed_sessions_read_fails_the_coding_agents_tab_and_the_own_plan_still_draws(cx: &mut TestAppContext) {
     let (page, gateway, window) = coding_agents(cx, MANAGER);
     settle(sessions_by_day(&gateway), Err(gateway_error(500, None)), cx);
+    settle(own_plan(&gateway), Ok(own_plan_body()), cx);
     draw(cx, window);
-    page.read_with(cx, |p, _| assert_eq!(failure(&p.org.sessions).as_deref(), Some("boom")));
+    page.read_with(cx, |p, _| {
+        assert_eq!(failure(&p.org.sessions).as_deref(), Some("boom"));
+        assert!(matches!(&p.org.own_plan, Load::Ready(Some(u)) if u.groups.len() == 2));
+    });
 }
 
 /* ------------------------------------------------------------------ the page: late answers */
