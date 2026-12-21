@@ -51,7 +51,9 @@ pub(super) use nexus_desktop_new_session::form::{
     default_name, listed_pick_in, plan_only, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::{ModelPanelHost, NewSessionHost};
-use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, render_machine_menu};
+use nexus_desktop_new_session::machine_menu::{
+    DefaultPlace, MachineMenu, MachinePick, SetDefault, render_machine_menu,
+};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
 use nexus_desktop_new_session::model_panel::{
@@ -828,7 +830,7 @@ impl Workspace {
         self.open_new_code(window, cx);
         self.code_form.project = None;
         // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
-        // The project's own default applies afresh, as "Cloud by default for this project" does.
+        // The project's own default applies afresh, as picking the place tagged "Default" in Runs on does.
         self.leave_plain();
         self.leave_cloud(cx);
         self.cloud_ui.missing = None;
@@ -1274,28 +1276,27 @@ impl Workspace {
         render_where_line(self, look, palette, cx)
     }
 
-    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
+    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window. The
+    /// project's default (`cloud_default.rs`) tags its place and adds Set default…; No project has none.
     fn machine_menu(&self, cx: &mut Context<Self>) -> MachineMenu {
+        let (default, set_default) = if self.new_plain() {
+            (None, SetDefault::Hidden)
+        } else {
+            self.menu_default(cx)
+        };
         MachineMenu {
             place: run_place::place(self, cx),
-            // The project's default row is checked instead of Cloud while the session follows it.
-            following: !self.new_plain() && self.default_chip(cx).is_some(),
+            default,
             servers: run_place::server_rows(self, cx),
             running: run_place::running_rows(self, cx),
             cloud_closed: cloud_closed(self.cloud_ui.account.as_ref()),
+            set_default,
         }
     }
 
-    /// "Runs on" with the project's own choice (`projects_mode.rs`, `cloud_default.rs`) after Cloud.
     fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.machine_menu(cx);
-        let default_row = (!self.new_plain())
-            .then(|| {
-                let row = self.default_row(cx);
-                super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
-            })
-            .flatten();
-        render_machine_menu(self, &menu, default_row, palette, cx)
+        render_machine_menu(self, &menu, palette, cx)
     }
 
     /// Run the new session on this computer (None) or on server `server`: its latest project, as a server's + does.
@@ -3155,6 +3156,10 @@ impl NewSessionHost for Workspace {
                 self.run_picked(false, cx);
                 self.run_on(None, window, cx);
             }
+            // Cloud tagged "Default": the session follows the project's default again, as it does with no pick.
+            MachinePick::Cloud if !self.new_plain() && self.menu_default(cx).0 == Some(DefaultPlace::Cloud) => {
+                self.pick_project_default(window, cx)
+            }
             MachinePick::Cloud => {
                 if !self.new_plain() {
                     self.run_picked(true, cx);
@@ -3171,6 +3176,8 @@ impl NewSessionHost for Workspace {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
                 return;
             }
+            // The page takes the focus, on where new sessions run.
+            MachinePick::SetDefault => return self.open_default_setting(window, cx),
         }
         // The picked row is gone, and a keyboard pick had the focus on it: the person goes on typing.
         if self.overlay.launch_menu().is_none() {

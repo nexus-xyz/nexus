@@ -564,6 +564,15 @@ _version: 2
 "Add a server…":
   es: "Agregar un servidor…"
   pt-BR: "Adicionar um servidor…"
+"Run sessions on a machine of yours":
+  es: "Ejecuta sesiones en una máquina tuya"
+  pt-BR: "Rode sessões em uma máquina sua"
+"Default":
+  es: "Predeterminado"
+  pt-BR: "Padrão"
+"Set default…":
+  es: "Elegir predeterminado…"
+  pt-BR: "Definir padrão…"
 "Running machines":
   es: "Máquinas en marcha"
   pt-BR: "Máquinas em execução"
