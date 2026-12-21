@@ -9,8 +9,9 @@
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, px,
 };
 
 #[cfg(target_family = "wasm")]
@@ -74,6 +75,8 @@ pub struct NexusWeb {
     error: Option<SharedString>,
     composer: Entity<InputState>,
     transcript: ScrollHandle,
+    /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
+    transcript_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -101,6 +104,7 @@ impl NexusWeb {
             error: None,
             composer,
             transcript: ScrollHandle::new(),
+            transcript_focus: cx.focus_handle(),
             _subscriptions: vec![subscription],
         };
         this.follow_history(cx);
@@ -772,6 +776,18 @@ impl NexusWeb {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.transcript)
+                    // A press on an answer focuses its text view. A press between messages focuses the transcript:
+                    // with the composer focused, Ctrl or Cmd + C would copy the composer's empty selection instead.
+                    // The window's Copy then copies what the drag selected.
+                    .track_focus(&self.transcript_focus)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if !this.transcript_focus.contains_focused(window, cx) {
+                                this.transcript_focus.focus(window, cx);
+                            }
+                        }),
+                    )
                     .child(
                         div()
                             .mx_auto()
