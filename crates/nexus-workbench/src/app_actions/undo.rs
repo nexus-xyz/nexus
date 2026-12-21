@@ -32,6 +32,17 @@ pub struct Notice {
     pub undo: Option<String>,
 }
 
+/// Proof that the undo executor runs a call, for a step it kept and has just taken out ([`super::Targets::undo_grant`]).
+/// Its field is private and only this module makes one, so no other code, in this crate or another, can grant itself
+/// an undo's rights.
+pub struct UndoGrant(());
+
+/// A grant for a test that runs an undo step as the executor does.
+#[cfg(test)]
+pub(super) fn test_grant() -> UndoGrant {
+    UndoGrant(())
+}
+
 struct Kept {
     caller: String,
     scope: String,
@@ -201,7 +212,7 @@ impl Workbench {
             }
             undos.kept.remove(token).ok_or_else(gone)?
         };
-        let targets = Owned::for_undo(self);
+        let targets = Owned::for_undo(self, UndoGrant(()));
         let mut undone = Vec::with_capacity(kept.steps.len());
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;

@@ -276,7 +276,7 @@ pub(super) fn project_link_folder_args() -> Value {
 }
 
 /// The step argument that names the revision a link or unlink left its folder at (None: no revision, an app from before
-/// them). Only the undo executor runs a step with it ([`Targets::undo_step`]): its steps live as long as the undo, and
+/// them). Only the undo executor runs a step with it ([`Targets::undo_grant`]): its steps live as long as the undo, and
 /// run once ([`super::undo::KEEP`], [`super::undo::MAX_KEPT`]).
 const UNDO_REV: &str = "undo_rev";
 
@@ -285,7 +285,7 @@ const ONLY_AN_UNDO: &str = "undo_rev belongs to an undo step: undo a change with
 /// An undo step's revision: `Some(if_rev)` for a step the undo executor runs, None for any other call. Refuses
 /// [`UNDO_REV`] from anyone else, so a caller can't skip the window's list check.
 fn undo_rev(targets: &dyn Targets, args: &Map<String, Value>) -> Result<Option<Option<u64>>, OrchError> {
-    match (targets.undo_step(), args.get(UNDO_REV)) {
+    match (targets.undo_grant().is_some(), args.get(UNDO_REV)) {
         (false, None) => Ok(None),
         (false, Some(_)) => Err(bad(ONLY_AN_UNDO)),
         (true, None | Some(Value::Null)) => Ok(Some(None)),
@@ -607,12 +607,12 @@ mod tests {
     }
 
     /// Projects `web` in /src/web and `api` in /src/api; `secret` is one the caller may not touch. `.0`: the undo
-    /// executor runs the call.
-    struct Folders(bool);
+    /// executor's grant, when it runs the call.
+    struct Folders(Option<super::super::UndoGrant>);
 
     impl Targets for Folders {
-        fn undo_step(&self) -> bool {
-            self.0
+        fn undo_grant(&self) -> Option<&super::super::UndoGrant> {
+            self.0.as_ref()
         }
         fn session(&self, _: &str) -> Result<crate::store::ThreadRecord, OrchError> {
             Err(bad("no sessions"))
@@ -641,12 +641,12 @@ mod tests {
 
     fn link(args: Value) -> Result<WindowCommand, OrchError> {
         let Value::Object(args) = args else { unreachable!() };
-        project_link_folder(&Folders(false), &args)
+        project_link_folder(&Folders(None), &args)
     }
 
     fn unlink(args: Value) -> Result<WindowCommand, OrchError> {
         let Value::Object(args) = args else { unreachable!() };
-        project_unlink_folder(&Folders(false), &args)
+        project_unlink_folder(&Folders(None), &args)
     }
 
     /// Runs `step` as the undo executor does.
@@ -655,8 +655,8 @@ mod tests {
             unreachable!()
         };
         match step.id {
-            "project.link_folder" => project_link_folder(&Folders(true), &args),
-            _ => project_unlink_folder(&Folders(true), &args),
+            "project.link_folder" => project_link_folder(&Folders(Some(super::super::undo::test_grant())), &args),
+            _ => project_unlink_folder(&Folders(Some(super::super::undo::test_grant())), &args),
         }
     }
 

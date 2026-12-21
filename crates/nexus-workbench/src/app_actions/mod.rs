@@ -38,7 +38,7 @@ pub(crate) use confirm::Requests;
 pub use confirm::{ActionRequest, MAX_WAITING, mcp};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
-pub use undo::{Notice, UNDO, done_text};
+pub use undo::{Notice, UNDO, UndoGrant, done_text};
 pub use window::{WindowCall, WindowCommand, WindowRun};
 
 /// The most sessions or projects one call may change.
@@ -169,10 +169,11 @@ pub trait Targets {
     fn sessions(&self) -> Result<Vec<ThreadRecord>, OrchError>;
     fn project(&self, id: &str) -> Result<Project, OrchError>;
     fn projects(&self) -> Result<Vec<Project>, OrchError>;
-    /// Whether the undo executor runs this call, for a step it kept ([`undo`]): only such a step may put back what an
-    /// earlier change took away. A caller's own arguments never can.
-    fn undo_step(&self) -> bool {
-        false
+    /// The undo executor's grant, when it runs this call for a step it kept ([`undo`]): only such a step may put back
+    /// what an earlier change took away. A caller's own arguments never can, and no code outside the undo executor can
+    /// make a grant ([`UndoGrant`]).
+    fn undo_grant(&self) -> Option<&UndoGrant> {
+        None
     }
 }
 
