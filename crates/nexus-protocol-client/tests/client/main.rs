@@ -14,7 +14,7 @@ use nexus_protocol::ops;
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::transport::Incoming;
 use nexus_protocol_client::{BoxFuture, CallError, Status, Tokens, WatchItem};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 use tokio::time::Instant;
 
 use server::{args, seqs, start, started};
