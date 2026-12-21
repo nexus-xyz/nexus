@@ -468,6 +468,7 @@ impl Workspace {
                 let name =
                     super::session_peek::session_agent_label(session, |agent| crate::agents::ui(agent).short_name())
                         .to_owned();
+                let mark = super::model_menu::session_mark(session, 12., palette);
                 let selector = format!("session-agent-{}", session.id);
                 // In the state slot's box: on a row with no mark the slot folds and the logo ends the row, on the
                 // same centre as a moon or a working mark in the next row.
@@ -482,11 +483,7 @@ impl Workspace {
                             }
                         })
                         .tip_status(name)
-                        .child(super::model_menu::maker_mark(
-                            super::new_code::agent_maker(session.agent),
-                            12.,
-                            palette,
-                        )),
+                        .child(mark),
                 )
             })
             .children(pull)

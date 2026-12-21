@@ -289,7 +289,7 @@ impl Workspace {
         };
         let line = |icon: Lucide, text: String| row(glyph(icon, palette.faint).size(px(14.)).into_any_element(), text);
         // The harness's own logo, as the new-session form and the session view draw it.
-        let harness = super::model_menu::maker_mark(super::new_code::agent_maker(session.agent), 14., palette);
+        let harness = super::model_menu::session_mark(session, 14., palette);
         // The pull request's summary scrolls with the body; its action stays pinned in the foot.
         let (own_pull, foot) = crate::pr_watch::summary(&session.id)
             .and_then(|(watch, summary)| super::session_peek_pull::body(&watch, &summary, palette))
