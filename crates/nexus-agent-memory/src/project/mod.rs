@@ -278,6 +278,19 @@ impl ProjectCache {
         Self::account_dir(root, account).join(format!("{}.db", crate::hash(project)))
     }
 
+    /// The mark a sign-out leaves under the memory root until every cache there is gone. While it is there, no cache
+    /// opens: a cache that would not go never comes back.
+    pub fn sign_out_mark(root: &Path) -> PathBuf {
+        root.join("sign-out-pending")
+    }
+
+    /// Whether a sign-out's cleanup is unfinished under the memory root of the cache at `path` ([`Self::path`]).
+    pub fn sign_out_pending(path: &Path) -> bool {
+        path.ancestors()
+            .nth(3)
+            .is_some_and(|root| Self::sign_out_mark(root).exists())
+    }
+
     pub fn open(path: &Path) -> io::Result<Self> {
         if let Some(dir) = path.parent() {
             let mut builder = fs::DirBuilder::new();

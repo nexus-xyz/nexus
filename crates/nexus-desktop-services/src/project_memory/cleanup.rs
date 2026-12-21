@@ -2,7 +2,7 @@
 //! upgrade (D120). The app has one sign-in, so caches any earlier account or organization left go too. One entry that
 //! won't go doesn't keep the others.
 //!
-//! A sign-out leaves a mark ([`PENDING`]) until every cache is gone. While it is there, no sync opens or restores
+//! A sign-out leaves a mark ([`ProjectCache::sign_out_mark`]) until every cache is gone. While it is there, no sync opens or restores
 //! any cache, of this account or another (`Target::open`): a cache that would not go never comes back with its
 //! notes and unsent changes, not even on a sign-in to the same account. Each open tries the cleanup again, and so does
 //! a background retry, past the next sign-in; the mark goes once nothing is left.
@@ -18,9 +18,6 @@ use super::gate;
 
 /// How many times a failed removal is tried again in the background.
 const RETRIES: u32 = 5;
-
-/// The mark a sign-out leaves in the cache folder until every cache is gone.
-const PENDING: &str = "sign-out-pending";
 
 /// Remove every cache under `root` now, under the cache gate with a new epoch, so no sync of the account that left
 /// opens one after it. What failed stays marked, and is tried again in the background, whatever sign-in comes next.
@@ -55,11 +52,11 @@ pub(super) fn begin(root: &Path) -> usize {
 
 fn mark(root: &Path) -> io::Result<()> {
     std::fs::create_dir_all(root)?;
-    std::fs::write(root.join(PENDING), b"")
+    std::fs::write(ProjectCache::sign_out_mark(root), b"")
 }
 
 fn unmark(root: &Path) {
-    if let Err(error) = std::fs::remove_file(root.join(PENDING))
+    if let Err(error) = std::fs::remove_file(ProjectCache::sign_out_mark(root))
         && error.kind() != io::ErrorKind::NotFound
     {
         log::warn!("project memory: the sign-out mark wasn't removed: {}", error.kind());
@@ -69,7 +66,7 @@ fn unmark(root: &Path) {
 /// Whether no sign-out's cleanup is left under `root`, so a cache may open. With the mark there, the cleanup runs
 /// again first: true once nothing is left and the mark is gone. Run under the gate.
 pub(super) fn cleared(root: &Path) -> bool {
-    let mark = root.join(PENDING);
+    let mark = ProjectCache::sign_out_mark(root);
     if !mark.exists() {
         return true;
     }
