@@ -164,6 +164,11 @@ impl<'a> Desktop<'a> {
         Ok(self.service.get_or_init(|| chosen).as_ref())
     }
 
+    /// The background service the calls go to, starting it as a call would; None while the app answers.
+    pub(crate) fn service_place(&self) -> Option<Place> {
+        self.service().ok().flatten().cloned()
+    }
+
     /// Calls tool `name` on the background service, which needs no grant: this person can read its token.
     fn call_service(&self, place: &Place, name: &str, arguments: Value) -> Result<Value> {
         if in_session(self.ctx) && !session_may(Some(name), &arguments) {

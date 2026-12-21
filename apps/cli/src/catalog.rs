@@ -1939,6 +1939,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("sessions --turns", "How many of the latest turns (1 to 20, default 3)"),
     ("sessions --timeout", "Wait up to this many seconds (default 1800)"),
+    (
+        "sessions --interactive",
+        "While the app is closed, answer the agents' secret requests on this terminal",
+    ),
     ("sessions --model", "The model; default: the project's"),
     (
         "sessions --mode",

@@ -6,6 +6,10 @@
 //! hello. Reading that token is the CLI's access: only this person's account can, so no consent prompt asks.
 //!
 //! With no service running, the CLI starts one from the installed app's binary, as the app starts it.
+//!
+//! Its calls' hello declares no capability (nexus-host's `ui_routes`), so the service sends them none of its agents'
+//! calls. `wait --interactive` holds one more connection that declares `secret`: the agents' `request_secret` calls are
+//! asked on the terminal while the app is closed ([`Place::answer_secrets`]).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -222,22 +226,25 @@ impl Place {
             .unwrap_or_else(|_| Err("Nexus for desktop's background service did not answer in time.".into()))
     }
 
-    fn call_on(&self, name: &str, arguments: &Value, wait: Duration) -> Result<Value, String> {
-        let deadline = Instant::now() + wait;
+    /// A connection to the service after its hello, which declares `capabilities` (`nexus_host::ui_routes`). `wait`
+    /// bounds each read on Unix; None: reads wait for as long as it takes.
+    fn open(&self, capabilities: &[&str], wait: Option<Duration>) -> Result<tungstenite::WebSocket<Stream>, String> {
+        let deadline = Instant::now() + wait.unwrap_or(START_WAIT);
         let token = self
             .token()
             .ok_or("Nexus for desktop's background service has no token yet.")?;
         let unreachable = |e: String| format!("Could not reach Nexus for desktop's background service: {e}");
         let stream = self.connect().map_err(|e| unreachable(e.to_string()))?;
         #[cfg(unix)]
-        {
+        if let Some(wait) = wait {
             let _ = stream.set_read_timeout(Some(wait));
             let _ = stream.set_write_timeout(Some(wait.min(Duration::from_secs(5))));
         }
         let (mut socket, _) =
             tungstenite::client::client("ws://localhost/", stream).map_err(|e| unreachable(e.to_string()))?;
         let protocol = nexus_workbench::api::PROTOCOL;
-        send(&mut socket, &json!({"hello": {"token": token, "protocol": protocol}})).map_err(unreachable)?;
+        let hello = json!({"hello": {"token": token, "protocol": protocol, "capabilities": capabilities}});
+        send(&mut socket, &hello).map_err(unreachable)?;
         let hello = read(&mut socket, deadline, |answer| {
             answer.get("hello").is_some() || answer.get("error").is_some()
         })
@@ -247,6 +254,42 @@ impl Place {
                 "Nexus for desktop's background service refused the nexus CLI: {error}"
             ));
         }
+        Ok(socket)
+    }
+
+    /// `nexus sessions wait --interactive`: until the service closes the connection, the agents' `request_secret`
+    /// calls come here (the connection declares `secret`), and `ask(name, reason)` asks the person: their value, or
+    /// None to decline. The service writes the value to the agent's file, as for the app's.
+    pub fn answer_secrets(&self, ask: &dyn Fn(&str, &str) -> Option<String>) -> Result<(), String> {
+        let secret = nexus_workbench::app_socket::Capability::Secret.name();
+        let mut socket = self.open(&[secret], None)?;
+        let mut next = 1;
+        loop {
+            let text = match socket.read() {
+                Ok(Message::Text(text)) => text,
+                Ok(Message::Close(_)) | Err(_) => {
+                    return Err("Nexus for desktop's background service closed the connection.".into());
+                }
+                Ok(_) => continue,
+            };
+            let Ok(push) = serde_json::from_str::<Value>(text.as_str()) else {
+                continue;
+            };
+            if let Some((id, message)) = secret_call(&push) {
+                let arguments = &message["params"]["arguments"];
+                let text = |key: &str| arguments[key].as_str().unwrap_or_default().to_string();
+                let value = ask(&text("name"), &text("reason"));
+                send(&mut socket, &secret_answer(next, id, message, &text("name"), value))?;
+                next += 1;
+            }
+        }
+    }
+
+    fn call_on(&self, name: &str, arguments: &Value, wait: Duration) -> Result<Value, String> {
+        let deadline = Instant::now() + wait;
+        let unreachable = |e: String| format!("Could not reach Nexus for desktop's background service: {e}");
+        // It declares no capability: the service sends this short connection none of the agents' calls.
+        let mut socket = self.open(&[], Some(wait))?;
         let request = json!({"id": 1, "call": TOOL_CALL, "args": {"name": name, "arguments": arguments}});
         send(&mut socket, &request).map_err(unreachable)?;
         let reply = read(&mut socket, deadline, |answer| answer["id"] == 1)?;
@@ -255,6 +298,77 @@ impl Place {
             Some(error) => Err(error.as_str().unwrap_or("The sessions tool failed.").to_string()),
             None => Ok(reply["ok"].clone()),
         }
+    }
+}
+
+/// The `request_secret` call in a pushed event: its id, and its MCP message. None for any other push.
+pub(crate) fn secret_call(push: &Value) -> Option<(u64, &Value)> {
+    let payload = &push["payload"];
+    let wanted = push["event"] == nexus_workbench::app_socket::CALL_EVENT
+        && payload["tools"] == nexus_workbench::mcp_servers::SECRET_TOOLS
+        && payload["message"]["params"]["name"] == "request_secret";
+    Some((payload["id"].as_u64()?, &payload["message"])).filter(|_| wanted)
+}
+
+/// The request (`id` on this connection) that answers call `call` (its MCP `message`, secret `name`) with the
+/// person's `value`, or declines it: the app's answer (`nexus_desktop_mcp::secret_request::answer_remote`).
+pub(crate) fn secret_answer(id: u64, call: u64, message: &Value, name: &str, value: Option<String>) -> Value {
+    let (text, failed) = match value {
+        Some(_) => (String::new(), false),
+        None => (
+            format!("The person declined to provide {name}. Go on without it, or ask them what to do."),
+            true,
+        ),
+    };
+    let mut reply = json!({"jsonrpc": "2.0", "id": message["id"],
+        "result": {"content": [{"type": "text", "text": text}], "isError": failed}});
+    if let Some(value) = value {
+        reply[nexus_workbench::secret_files::VALUE_FIELD] = json!({"name": name, "value": value});
+    }
+    json!({"id": id, "call": nexus_workbench::app_socket::REPLY_CALL, "args": {"id": call, "reply": reply}})
+}
+
+/// Asks the person on this terminal for the secret `name` (why: `reason`), the agent's words shown safely. What they
+/// type is not shown. None: they declined (Esc, Ctrl-C or nothing typed), or this is no terminal.
+pub(crate) fn ask_on_terminal(name: &str, reason: &str) -> Option<String> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    use std::io::IsTerminal as _;
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    let (name, reason) = (crate::safe_text::safe_text(name), crate::safe_text::safe_text(reason));
+    eprintln!("\nAn agent asks for {name}: {reason}");
+    eprint!("Type it and press Enter (Esc declines): ");
+    crossterm::terminal::enable_raw_mode().ok()?;
+    let mut typed = String::new();
+    let answer = loop {
+        match read() {
+            Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Enter => break Some(typed),
+                KeyCode::Esc => break None,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break None,
+                KeyCode::Backspace => {
+                    typed.pop();
+                }
+                KeyCode::Char(c) => typed.push(c),
+                _ => {}
+            },
+            Ok(Event::Paste(text)) => typed.push_str(&text),
+            Ok(_) => {}
+            Err(_) => break None,
+        }
+    };
+    let _ = crossterm::terminal::disable_raw_mode();
+    eprintln!();
+    answer.filter(|value| !value.is_empty())
+}
+
+/// Gives the terminal back when `wait` ends during [`ask_on_terminal`]'s prompt: the process then exits without that
+/// thread's own clean-up.
+pub(crate) fn restore_terminal() {
+    if crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        eprintln!();
     }
 }
 

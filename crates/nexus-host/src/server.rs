@@ -35,6 +35,10 @@
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
 //! app as `host:app_call` pushes, which the app answers with `host_app_reply` ([`crate::app_relay`]). While the app is
 //! closed, the person's `nexus` CLI runs the app's sessions tools on it with the token alone (`host_sessions_tool`).
+//!
+//! A hello may say what the client does for the host's agents (`"capabilities": ["browser", "secret", "window",
+//! "consent"]`); one with none provides all of them. A call that needs one goes to every client that provides it, the
+//! first answer winning ([`crate::ui_routes`]).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -91,6 +95,8 @@ pub struct Hub {
     beat: Arc<tokio::sync::Notify>,
     /// The app asked its own service to stop ([`Hub::ask_stop`]).
     stop: Arc<tokio::sync::Notify>,
+    /// The connected clients and what each provides ([`crate::ui_routes`]).
+    routes: Arc<Mutex<crate::ui_routes::Routes>>,
 }
 
 /// Whether a session's agent is working, or waiting for the person: a turn is in progress. A turn that waits for the
@@ -282,7 +288,29 @@ impl Hub {
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
             beat: Arc::new(tokio::sync::Notify::new()),
             stop: Arc::new(tokio::sync::Notify::new()),
+            routes: Arc::default(),
         }
+    }
+
+    /// A client that provides `provides` joined, until the [`Route`](crate::ui_routes::Route) is dropped.
+    pub fn join(&self, provides: crate::ui_routes::Capabilities) -> crate::ui_routes::Route {
+        crate::ui_routes::Route::join(&self.routes, provides)
+    }
+
+    /// Whether a connected client provides `capability`.
+    pub fn provides(&self, capability: crate::ui_routes::Capability) -> bool {
+        crate::ui_routes::lock(&self.routes).provides(capability)
+    }
+
+    /// Sends the host's own event `event` to every client that provides `capability` ([`crate::ui_routes`]). False:
+    /// no connected client provides it, and nothing was sent.
+    pub fn send_to(&self, capability: crate::ui_routes::Capability, event: &str, payload: &Value) -> bool {
+        if !self.provides(capability) {
+            return false;
+        }
+        let push = json!({ "event": event, "payload": payload }).to_string();
+        self.broadcast(crate::ui_routes::mark(capability, &push).into());
+        true
     }
 
     /// The app asked its own service to stop (`host_stop`). Kept until [`Hub::stop_asked`] hears it.
@@ -372,12 +400,6 @@ impl Hub {
         let _ = self.desktop.send(push);
     }
 
-    /// Only a local Desktop that opted into service-owned files may open the consent card.
-    pub(crate) fn request_secret(&self, payload: &Value) -> bool {
-        let push = json!({ "event": nexus_workbench::app_socket::CALL_EVENT, "payload": payload });
-        self.desktop.send(push.to_string().into()).is_ok()
-    }
-
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
         self.tx.subscribe()
     }
@@ -401,6 +423,9 @@ struct HelloBody {
     protocol: u32,
     #[serde(default, rename = "signIn")]
     sign_in: Option<DesktopHello>,
+    /// What the client does for the host's agents ([`crate::ui_routes`]). Absent (an older app): everything.
+    #[serde(default)]
+    capabilities: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1270,6 +1295,7 @@ struct Subscription {
     pushes: broadcast::Receiver<Arc<str>>,
     active: bool,
     authority: Option<(String, String)>,
+    route: crate::ui_routes::Route,
 }
 
 fn owner(body: &SignInBody) -> (String, String) {
@@ -1308,6 +1334,16 @@ where
                 .iter()
                 .any(|f| f == nexus_workbench::secret_files::SERVICE_FEATURE)
         });
+    let provides = crate::ui_routes::provided(
+        hello.hello.capabilities.as_deref(),
+        server.local.is_none() || accepts_secrets,
+        relayed_refusal(
+            peer == Peer::Relayed,
+            server.on_cloud(),
+            nexus_workbench::app_socket::REPLY_CALL,
+        )
+        .is_none(),
+    );
     let mut authority = None;
     match hello.hello.sign_in.map(|desktop| desktop.session) {
         Some(HelloSession::SignedIn(sign_in)) => {
@@ -1352,6 +1388,7 @@ where
         },
         active,
         authority,
+        route: server.hub.join(provides),
     })
 }
 
@@ -1456,6 +1493,7 @@ pub async fn serve_socket<S>(
         mut pushes,
         active,
         mut authority,
+        route,
     } = match hello(&mut source, &server, peer).await {
         Ok(pushes) => pushes,
         Err(error) => {
@@ -1572,6 +1610,7 @@ pub async fn serve_socket<S>(
             push = pushes.recv() => match push {
                 Ok(push) if !controls && *push==changed => continue,
                 Ok(push) => {
+                    let Some(push) = route.deliverable(&push) else { continue };
                     if sink.send(Message::text(push.to_string())).await.is_err() {
                         return;
                     }
@@ -1855,11 +1894,13 @@ pub(crate) mod tests {
             let server = &server;
             async move {
                 let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
-                hello(&mut input, server, Peer::Local)
-                    .await
-                    .expect("local hello")
-                    .pushes
+                hello(&mut input, server, Peer::Local).await.expect("local hello")
             }
+        };
+        // What a connection sends on: an addressed push only to its own client.
+        let next = |client: &mut Subscription| {
+            std::iter::from_fn(|| client.pushes.try_recv().ok())
+                .find_map(|push| client.route.deliverable(&push).map(str::to_string))
         };
         let ask = || {
             let address = relay.address();
@@ -1879,17 +1920,18 @@ pub(crate) mod tests {
                 .expect("caller");
             assert_eq!(refused["result"]["isError"], true);
             assert!(refused.to_string().contains("update Nexus Desktop"));
-            assert!(old.is_empty());
+            assert!(old.pushes.is_empty());
             let mut current = connect(true).await;
             assert_eq!(server.hub.clients(), 2);
             let caller = ask();
-            let push = tokio::time::timeout(Duration::from_secs(2), current.recv())
+            let push = tokio::time::timeout(Duration::from_secs(2), current.pushes.recv())
                 .await
                 .expect("request timeout")
                 .expect("request");
-            let event: Value = serde_json::from_str(&push).expect("push JSON");
+            let push = current.route.deliverable(&push).expect("addressed to it");
+            let event: Value = serde_json::from_str(push).expect("push JSON");
             let call = Relayed::from_payload(&event["payload"]).expect("call");
-            assert!(old.is_empty());
+            assert_eq!(next(&mut old), None, "the older app gets no secret request");
             relay
                 .answered(&call.reply(json!({"id":1,secret_files::VALUE_FIELD:{"name":"test","value":"fixture"}})))
                 .expect("answer");
@@ -1897,13 +1939,13 @@ pub(crate) mod tests {
             assert_eq!(reply["result"]["isError"], false);
             assert!(!reply.to_string().contains("fixture"));
             for queue in [&mut old, &mut current] {
-                let event: Value = serde_json::from_str(&queue.try_recv().expect("invalidation")).expect("event");
+                let event: Value = serde_json::from_str(&next(queue).expect("invalidation")).expect("event");
                 assert_eq!(event, json!({"event":secret_files::CHANGED,"payload":null}));
             }
             server.hub.push(CALL_EVENT, &json!({"tools":"ordinary"}));
             assert_eq!(
-                old.try_recv().expect("legacy app call"),
-                current.try_recv().expect("current app call")
+                next(&mut old).expect("legacy app call"),
+                next(&mut current).expect("current app call")
             );
             drop(current);
             assert_eq!(server.hub.clients(), 1);

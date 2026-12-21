@@ -26,6 +26,11 @@
 //!
 //! The service's `do_app_action` hands an agent's window command to the app the same way ([`AppRelay::window`],
 //! [`WINDOW_EVENT`]): with no app connected, no window takes it, and the agent hears `ui_unavailable`.
+//!
+//! `request_secret`, a browser call and a window command go to every connected client that provides them, the first
+//! answer winning ([`crate::ui_routes`]): the app, or for a secret an interactive `nexus` CLI too. With none, the call
+//! fails at once and says so. A local service has no browser of its own: a cloud machine's ([`crate::cloud_browser`]) needs Linux and its
+//! image's Chromium.
 
 use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
@@ -52,6 +57,7 @@ use serde_json::{Value, json};
 
 use crate::project_memory::service::{Handled, ProjectMemory};
 use crate::server::Hub;
+use crate::ui_routes::Capability;
 
 pub(crate) async fn launch_saved_provider(
     local: &nexus_workbench::provider::LocalProviders,
@@ -94,7 +100,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(crate) enum FileLocation {
+/// Where a `request_secret` value is written: the app's own service's folder, or a server's.
+pub enum FileLocation {
     Desktop(PathBuf),
     Server(PathBuf),
 }
@@ -118,6 +125,16 @@ pub struct AppRelay {
     secret_files: std::sync::OnceLock<(FileLocation, tokio::runtime::Handle)>,
     written: Arc<secret_files::Grants>,
 }
+
+/// `request_secret` on the app's own service with no client that asks the person for a secret.
+pub const NO_SECRET_CLIENT_HERE: &str = "No Nexus app or interactive nexus CLI is connected to ask the person for this \
+    secret. Open or update Nexus Desktop, or run `nexus sessions wait <session> --interactive` in a terminal, then \
+    request the secret again.";
+/// `request_secret` on a server or a cloud machine with no connected app that asks the person for a secret.
+pub const NO_SECRET_CLIENT: &str = "No connected Nexus app can ask the person for this secret. Open Nexus Desktop and \
+    connect it to this machine, then request the secret again.";
+/// A browser call with no connected app that provides the browser.
+const NO_BROWSER_CLIENT: &str = "No connected Nexus app provides the browser on this machine.";
 
 fn secret_error(message: &Value, text: &str) -> Value {
     json!({"jsonrpc":"2.0","id":message["id"],"result":{"content":[{"type":"text","text":text}],"isError":true}})
@@ -196,7 +213,7 @@ impl AppRelay {
     }
 
     /// Initialize once after acquiring the session store.
-    pub(crate) fn write_secrets_in(&self, base: FileLocation) {
+    pub fn write_secrets_in(&self, base: FileLocation) {
         self.secret_files.get_or_init(|| {
             if let FileLocation::Server(path) = &base {
                 let _ = std::fs::remove_dir_all(path);
@@ -325,13 +342,31 @@ impl AppRelay {
         {
             return kept;
         }
-        let local_secret =
-            input["tools"] == SECRET_TOOLS && matches!(self.secret_files.get(), Some((FileLocation::Desktop(_), _)));
-        if !local_secret && self.hub.clients() == 0 {
-            if memory {
-                return nexus_workbench::memory::no_app(message);
+        // A call that needs the person goes to one client that provides it ([`crate::ui_routes`]); any other to every
+        // connected app, the first answer winning.
+        let capability = if input["tools"] == SECRET_TOOLS {
+            Some(Capability::Secret)
+        } else if input["tools"].is_null() {
+            Some(Capability::Browser)
+        } else {
+            None
+        };
+        let local_secret = capability == Some(Capability::Secret)
+            && matches!(self.secret_files.get(), Some((FileLocation::Desktop(_), _)));
+        let unavailable = |capability| match capability {
+            Capability::Secret if local_secret => secret_error(message, NO_SECRET_CLIENT_HERE),
+            Capability::Secret => secret_error(message, NO_SECRET_CLIENT),
+            _ => secret_error(message, NO_BROWSER_CLIENT),
+        };
+        match capability {
+            Some(capability) if !self.hub.provides(capability) => return unavailable(capability),
+            None if self.hub.clients() == 0 => {
+                if memory {
+                    return nexus_workbench::memory::no_app(message);
+                }
+                return relayed(message, Err("no Nexus app is connected to this machine".into()));
             }
-            return relayed(message, Err("no Nexus app is connected to this machine".into()));
+            _ => {}
         }
         let wait = if memory {
             MEMORY_WAIT
@@ -351,16 +386,14 @@ impl AppRelay {
         };
         let (waiter, answer) = mpsc::channel();
         lock(&self.waiting).insert(call.id, waiter);
-        if local_secret {
-            if !self.hub.request_secret(&call.payload()) {
+        match capability {
+            // The client left since the check above.
+            Some(capability) if !self.hub.send_to(capability, CALL_EVENT, &call.payload()) => {
                 lock(&self.waiting).remove(&call.id);
-                return secret_error(
-                    message,
-                    "Open or update Nexus Desktop to match the running service, then request the secret again.",
-                );
+                return unavailable(capability);
             }
-        } else {
-            self.hub.push(CALL_EVENT, &call.payload());
+            Some(_) => {}
+            None => self.hub.push(CALL_EVENT, &call.payload()),
         }
         let reply = answer.recv_timeout(wait);
         lock(&self.waiting).remove(&call.id);
@@ -388,14 +421,14 @@ impl AppRelay {
 
     /// Whether an app is connected now to take a window command.
     pub fn app_connected(&self) -> bool {
-        self.hub.clients() > 0
+        self.hub.provides(Capability::Window)
     }
 
     /// Passes an agent's window command to the app ([`WINDOW_EVENT`]) and waits for the window's answer. The service's
     /// `do_app_action` asks it after its checks; nothing on the socket reaches it. With no app connected, or no answer
     /// in time, no window took it: `ui_unavailable`.
     pub fn window(&self, call: WindowCall, scope: &str) -> Result<Value, OrchError> {
-        if self.hub.clients() == 0 {
+        if !self.hub.provides(Capability::Window) {
             return Err(window::unavailable());
         }
         let relayed = WindowRelayed {
@@ -405,7 +438,10 @@ impl AppRelay {
         };
         let (waiter, answer) = mpsc::channel();
         lock(&self.waiting).insert(relayed.id, waiter);
-        self.hub.push(WINDOW_EVENT, &relayed.payload());
+        if !self.hub.send_to(Capability::Window, WINDOW_EVENT, &relayed.payload()) {
+            lock(&self.waiting).remove(&relayed.id);
+            return Err(window::unavailable());
+        }
         // The app waits up to `WAIT` for its window; a little longer here, so its own answer wins.
         let reply = answer.recv_timeout(relayed.call.command.wait() + Duration::from_secs(5));
         lock(&self.waiting).remove(&relayed.id);
@@ -908,7 +944,7 @@ mod tests {
         let relay = AppRelay::bind(hub.clone(), signed_in("gw|acme", "me")).expect("bind relay");
         relay.write_secrets_in(FileLocation::Server(base.clone()));
         for ended in [true, false] {
-            let mut pushes = hub.subscribe();
+            let (route, mut pushes) = app(&hub);
             let run = if ended { "ended" } else { "live" };
             let token = relay.grant("t1", "gw|acme", run, "me");
             let address = relay.address();
@@ -921,7 +957,7 @@ mod tests {
                 .await
                 .expect("request timeout")
                 .expect("request push");
-            let event: Value = serde_json::from_str(&push).expect("JSON push");
+            let event: Value = serde_json::from_str(route.deliverable(&push).expect("ours")).expect("JSON push");
             let call = Relayed::from_payload(&event["payload"]).expect("relayed call");
             if ended {
                 relay.end_run(run);
@@ -932,7 +968,7 @@ mod tests {
             let reply = caller.await.expect("caller");
             assert_eq!(reply["result"]["isError"], ended);
             assert!(!reply.to_string().contains("fixture"));
-            drop(pushes);
+            drop((route, pushes));
             if ended {
                 assert_eq!(reply["result"]["content"][0]["text"], "The secret request ended.");
                 assert!(!base.exists());
@@ -1084,6 +1120,67 @@ mod tests {
         assert_eq!(caller.join().expect("caller")["result"]["ok"], true);
     }
 
+    /// A connected app that provides everything ([`crate::ui_routes`]): its route, and the pushes it gets.
+    fn app(hub: &Hub) -> (crate::ui_routes::Route, tokio::sync::broadcast::Receiver<Arc<str>>) {
+        (hub.join(crate::ui_routes::Capabilities::ALL), hub.subscribe())
+    }
+
+    /// A call that needs the person, with no app that provides it: refused at once, and it says why.
+    #[test]
+    fn a_secret_or_browser_call_with_no_client_that_provides_it_says_so_at_once() {
+        let hub = Hub::new();
+        let relay = AppRelay::bind(hub.clone(), signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        // A connected client that declared no capability (the `nexus` CLI's sessions calls) takes none of them.
+        let _cli = (hub.join(crate::ui_routes::Capabilities::default()), hub.subscribe());
+        for (tools, said) in [
+            (json!(SECRET_TOOLS), NO_SECRET_CLIENT),
+            (Value::Null, NO_BROWSER_CLIENT),
+        ] {
+            let started = std::time::Instant::now();
+            let request = json!({"token": token, "tools": tools, "message": {"jsonrpc": "2.0", "id": 5}});
+            let reply = app_socket::relay(&relay.address(), &request, REPLY_WAIT).expect("a reply");
+            let reply: Value = serde_json::from_str(reply.trim()).expect("json");
+            assert!(started.elapsed() < Duration::from_secs(2), "it does not wait");
+            assert_eq!(reply["result"]["isError"], true);
+            // As it is: no "did not answer" around it.
+            assert_eq!(reply["result"]["content"][0]["text"], said, "{reply}");
+        }
+        let refused = relay.window(read_call("t1"), "gw|acme").expect_err("no window");
+        assert_eq!(refused.code, nexus_workbench::linked::OrchCode::UiUnavailable);
+    }
+
+    /// Two clients that provide the browser both get its call; the second answers, and the agent gets its answer.
+    #[test]
+    fn every_capable_client_gets_the_call_and_any_one_may_answer() {
+        let hub = Hub::new();
+        let relay = AppRelay::bind(hub.clone(), signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let (first, mut first_pushes) = app(&hub);
+        let (second, mut second_pushes) = app(&hub);
+        // The CLI's sessions connection provides nothing: the call never reaches it.
+        let (cli, mut cli_pushes) = (hub.join(crate::ui_routes::Capabilities::default()), hub.subscribe());
+        let address = relay.address();
+        let caller = std::thread::spawn(move || {
+            let request = json!({"token": token, "message": {"jsonrpc": "2.0", "id": 9}});
+            let reply = app_socket::relay(&address, &request, REPLY_WAIT).expect("a reply");
+            serde_json::from_str::<Value>(reply.trim()).expect("json")
+        });
+        let call = |route: &crate::ui_routes::Route, pushes: &mut tokio::sync::broadcast::Receiver<Arc<str>>| {
+            let push = pushes.blocking_recv().expect("the push");
+            let push: Value = serde_json::from_str(route.deliverable(&push).expect("for it")).expect("json");
+            Relayed::from_payload(&push["payload"]).expect("a relayed call")
+        };
+        let (one, two) = (call(&first, &mut first_pushes), call(&second, &mut second_pushes));
+        assert_eq!(one, two);
+        let push = cli_pushes.try_recv().expect("the marked push");
+        assert_eq!(cli.deliverable(&push), None);
+        relay
+            .answered(&two.reply(json!({"jsonrpc": "2.0", "id": 9, "result": {"ok": true}})))
+            .expect("answered");
+        assert_eq!(caller.join().expect("caller")["result"]["ok"], true);
+    }
+
     fn read_call(caller: &str) -> WindowCall {
         WindowCall {
             caller: caller.into(),
@@ -1104,12 +1201,16 @@ mod tests {
     #[test]
     fn a_window_command_goes_to_the_app_and_the_windows_answer_comes_back() {
         let hub = Hub::new();
-        let mut pushes = hub.subscribe();
+        let (route, mut pushes) = app(&hub);
         let relay = AppRelay::bind(hub, signed_in("gw|acme", "me")).expect("bind");
         assert!(relay.app_connected());
         let asking = relay.clone();
         let caller = std::thread::spawn(move || asking.window(read_call("t1"), "gw|acme"));
-        let push: Value = serde_json::from_str(&pushes.blocking_recv().expect("the push")).expect("json");
+        let mut next = || {
+            let push = pushes.blocking_recv().expect("the push");
+            serde_json::from_str::<Value>(route.deliverable(&push).expect("ours")).expect("json")
+        };
+        let push = next();
         assert_eq!(push["event"], WINDOW_EVENT);
         let relayed = WindowRelayed::from_payload(&push["payload"]).expect("a window command");
         assert_eq!(
@@ -1126,7 +1227,7 @@ mod tests {
         // The window's refusal comes back as it is.
         let asking = relay.clone();
         let caller = std::thread::spawn(move || asking.window(read_call("t1"), "gw|acme"));
-        let push: Value = serde_json::from_str(&pushes.blocking_recv().expect("the push")).expect("json");
+        let push = next();
         let relayed = WindowRelayed::from_payload(&push["payload"]).expect("a window command");
         relay
             .answered(&relayed.reply(&Err(window::unavailable())))
@@ -1554,7 +1655,7 @@ mod tests {
         use nexus_workbench::mcp_servers::{BROWSER_ADDRESS_VAR, BROWSER_ARG, BROWSER_TOKEN_VAR};
 
         let hub = Hub::new();
-        let mut pushes = hub.subscribe();
+        let (route, mut pushes) = app(&hub);
         // The service is signed in as the token the run starts on.
         let relay = AppRelay::bind(hub, signed_in_as("nx_tok")).expect("bind");
         let tools = AppTools::new("/opt/Nexus/nexus-desktop".into(), relay.clone());
@@ -1608,7 +1709,7 @@ mod tests {
                 Err(_) => std::thread::sleep(Duration::from_millis(10)),
             }
         };
-        let push: Value = serde_json::from_str(&push).expect("json");
+        let push: Value = serde_json::from_str(route.deliverable(&push).expect("ours")).expect("json");
         let call = Relayed::from_payload(&push["payload"]).expect("a relayed call");
         assert!(call.input["tools"].is_null(), "{}", call.input);
         assert_eq!((call.grant.thread.as_str(), call.grant.run.as_str()), ("t1", "ns_1"));

@@ -30,6 +30,7 @@ mod desktop;
 #[path = "sessions_service.rs"]
 mod service;
 pub use desktop::{Desktop, exchange};
+pub(crate) use service::{ask_on_terminal as ask_secret_on_terminal, restore_terminal};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
     (

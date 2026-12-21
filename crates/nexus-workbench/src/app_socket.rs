@@ -293,6 +293,45 @@ pub fn relayed(message: &Value, reply: Result<String, String>) -> Value {
         })
 }
 
+/// What a client of a host can do for the host's agents, as its hello declares it (`"capabilities": ["secret"]`). The
+/// host sends each call that needs one to a single connected client that declared it. A hello with no `capabilities`
+/// (an older app) declares all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    /// The session's browser tabs (`nexus_browser`'s calls).
+    Browser,
+    /// `request_secret`: asks the person for a value.
+    Secret,
+    /// The app's window commands (`do_app_action`).
+    Window,
+    /// The person's approvals. Declared only: no host call needs it yet.
+    Consent,
+}
+
+impl Capability {
+    pub const ALL: [Capability; 4] = [
+        Capability::Browser,
+        Capability::Secret,
+        Capability::Window,
+        Capability::Consent,
+    ];
+
+    /// Its name in the hello.
+    pub fn name(self) -> &'static str {
+        match self {
+            Capability::Browser => "browser",
+            Capability::Secret => "secret",
+            Capability::Window => "window",
+            Capability::Consent => "consent",
+        }
+    }
+
+    /// The capability `name` declares; None for a name this build does not know.
+    pub fn named(name: &str) -> Option<Capability> {
+        Capability::ALL.into_iter().find(|capability| capability.name() == name)
+    }
+}
+
 /// The push that carries a [`Relayed`] call from the background service to the app.
 pub const CALL_EVENT: &str = "host:app_call";
 /// The app's answer to a [`Relayed`] call: `{ id, reply }`.

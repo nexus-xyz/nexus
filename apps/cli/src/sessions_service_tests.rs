@@ -129,7 +129,10 @@ fn stand_in(place: &Place, connections: usize) -> (std::thread::JoinHandle<()>, 
     let thread = std::thread::spawn(move || {
         for _ in 0..connections {
             let mut socket = tungstenite::accept(accept()).expect("upgrade");
-            assert_eq!(json_of(&mut socket)["hello"]["token"], TOKEN);
+            let said = json_of(&mut socket);
+            assert_eq!(said["hello"]["token"], TOKEN);
+            // A sessions call takes none of the agents' calls.
+            assert_eq!(said["hello"]["capabilities"], json!([]));
             let hello =
                 json!({"hello": {"version": "test", "protocol": nexus_workbench::api::PROTOCOL, "machine": "m"}});
             socket.send(Message::text(hello.to_string())).expect("hello");
@@ -155,6 +158,77 @@ fn stand_in(place: &Place, connections: usize) -> (std::thread::JoinHandle<()>, 
         }
     });
     (thread, calls)
+}
+
+fn secret_push(id: u64) -> Value {
+    json!({"event": nexus_workbench::app_socket::CALL_EVENT, "payload": {
+        "id": id, "thread": "t_1", "scope": "gw|acme", "run": "r", "tools": nexus_workbench::mcp_servers::SECRET_TOOLS,
+        "message": {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "request_secret", "arguments": {"name": "Stripe key", "reason": "To deploy."}}}}})
+}
+
+#[test]
+fn only_a_request_secret_call_is_answered_with_the_value_or_a_decline() {
+    let push = secret_push(4);
+    let (id, message) = secret_call(&push).expect("a secret call");
+    assert_eq!((id, &message["id"]), (4, &json!(7)));
+    let mut other = push.clone();
+    other["payload"]["tools"] = json!("pull_requests");
+    assert_eq!(secret_call(&other), None);
+    assert_eq!(secret_call(&json!({"event": "wb:event", "payload": {}})), None);
+
+    let given = secret_answer(2, 4, message, "Stripe key", Some("sk-fixture".into()));
+    assert_eq!(
+        (&given["id"], &given["call"], &given["args"]["id"]),
+        (&json!(2), &json!(nexus_workbench::app_socket::REPLY_CALL), &json!(4))
+    );
+    let reply = &given["args"]["reply"];
+    assert_eq!((&reply["id"], &reply["result"]["isError"]), (&json!(7), &json!(false)));
+    let carried = &reply[nexus_workbench::secret_files::VALUE_FIELD];
+    assert_eq!(carried, &json!({"name": "Stripe key", "value": "sk-fixture"}));
+    let declined = secret_answer(3, 4, message, "Stripe key", None);
+    let reply = &declined["args"]["reply"];
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(reply.get(nexus_workbench::secret_files::VALUE_FIELD).is_none());
+}
+
+/// `wait --interactive`'s connection declares `secret`, and answers the service's `request_secret` push with what the
+/// person typed.
+#[test]
+fn an_interactive_connection_answers_the_services_secret_request() {
+    let dir = std::env::temp_dir().join(format!("nexus-cli-secret-{}", uuid::Uuid::new_v4().simple()));
+    let place = Place {
+        data: dir.clone(),
+        socket: dir.join("s.sock"),
+    };
+    std::fs::create_dir_all(place.data.join("run")).expect("run folder");
+    std::fs::write(place.data.join("token"), TOKEN).expect("token");
+    let mut accept = listen(&place);
+    let service = std::thread::spawn(move || {
+        let mut socket = tungstenite::accept(accept()).expect("upgrade");
+        assert_eq!(json_of(&mut socket)["hello"]["capabilities"], json!(["secret"]));
+        let hello = json!({"hello": {"version": "test", "protocol": nexus_workbench::api::PROTOCOL}});
+        socket.send(Message::text(hello.to_string())).expect("hello");
+        socket.send(Message::text(secret_push(9).to_string())).expect("push");
+        let answer = json_of(&mut socket);
+        // The service closes: the CLI's loop ends.
+        drop(socket);
+        answer
+    });
+    let asked = Mutex::new(Vec::new());
+    let ask = |name: &str, reason: &str| {
+        asked.lock().expect("asked").push(format!("{name}: {reason}"));
+        Some("sk-typed".to_string())
+    };
+    assert!(place.answer_secrets(&ask).is_err(), "it runs until the service closes");
+    let answer = service.join().expect("the stand-in service");
+    assert_eq!(asked.into_inner().expect("asked"), ["Stripe key: To deploy."]);
+    assert_eq!(answer["args"]["id"], 9);
+    assert_eq!(
+        answer["args"]["reply"][nexus_workbench::secret_files::VALUE_FIELD]["value"],
+        "sk-typed"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// With the app closed, list, start, send and stop reach the running service with its token, and no access prompt.

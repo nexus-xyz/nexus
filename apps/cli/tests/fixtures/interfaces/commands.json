@@ -4258,13 +4258,17 @@
         },
         {
           "name": "sessions wait",
-          "usage": "nexus sessions wait <id|name|title> [--timeout S]",
+          "usage": "nexus sessions wait <id|name|title> [--timeout S] [--interactive]",
           "description": "Wait for a session to finish, stop, fail or need approval. The default timeout is 1800 seconds. It can run up to 3 seconds past --timeout for one last check.",
           "flags": [
             {
               "name": "--timeout",
               "value": "<S>",
               "description": "Wait up to this many seconds (default 1800)"
+            },
+            {
+              "name": "--interactive",
+              "description": "While the app is closed, answer the agents' secret requests on this terminal"
             }
           ],
           "examples": []

@@ -58,6 +58,7 @@ const BOOLEAN_FLAGS: &[&str] = &[
     "skip-export",
     "cloud",
     "wait",
+    "interactive",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq)]

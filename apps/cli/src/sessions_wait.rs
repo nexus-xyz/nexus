@@ -9,8 +9,8 @@ use crate::sessions::{CLIENT, Desktop, app_unavailable, ends_wait, session_of};
 use crate::style::Style;
 use crate::{Context, Io};
 
-pub(crate) const USAGE: &str = "wait <id|name|title> [--timeout S]";
-pub(crate) const COMMAND: &str = "nexus sessions wait <id|name|title> [--timeout S]";
+pub(crate) const USAGE: &str = "wait <id|name|title> [--timeout S] [--interactive]";
+pub(crate) const COMMAND: &str = "nexus sessions wait <id|name|title> [--timeout S] [--interactive]";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1800);
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -150,6 +150,19 @@ pub(crate) fn command(ctx: &Context, style: &Style, word: String, args: &Args) -
             return Ok(outcome.report(ctx.io.as_ref(), style, &word, timeout));
         }
     };
+    if args.has("interactive") {
+        match desktop.service_place() {
+            // Ends with the command: the service then sends this terminal nothing more.
+            Some(place) => drop(std::thread::spawn(move || {
+                if let Err(error) = place.answer_secrets(&crate::sessions::ask_secret_on_terminal) {
+                    eprintln!("{}", safe_text(&error));
+                }
+            })),
+            None => ctx
+                .io
+                .err("Nexus for desktop is open: it asks for the agents' secrets itself."),
+        }
+    }
     let mut session = None;
     let outcome = wait(
         timeout,
@@ -173,6 +186,9 @@ pub(crate) fn command(ctx: &Context, style: &Style, word: String, args: &Args) -
         std::thread::sleep,
         || start.elapsed(),
     );
+    if args.has("interactive") {
+        crate::sessions::restore_terminal();
+    }
     Ok(outcome.report(ctx.io.as_ref(), style, session.as_deref().unwrap_or(&word), timeout))
 }
 
