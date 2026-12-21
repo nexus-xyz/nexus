@@ -1602,7 +1602,10 @@ impl Workspace {
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let open = self.overlay.launch_menu();
         // The mark says what runs: the agent's (rule M1). Who pays is the gauge's mark, after this chip.
-        let mark = maker_mark(harness_mark(agent), 14., palette).into_any_element();
+        let mark = profile.map_or_else(
+            || maker_mark(harness_mark(agent), 14., palette),
+            |row| nexus_desktop_ui::profile_mark::mark(&row.label, row.icon.as_ref(), 14., palette),
+        );
         let effort_tip = if efforts.is_empty() {
             String::new()
         } else {
@@ -2462,7 +2465,12 @@ impl Workspace {
                 let look = ModelRowLook {
                     name: profile.label.clone(),
                     runs_by: None,
-                    mark: Some(maker_mark(harness_mark(SessionAgent::Acp), 13., palette)),
+                    mark: Some(nexus_desktop_ui::profile_mark::mark(
+                        &profile.label,
+                        profile.icon.as_ref(),
+                        13.,
+                        palette,
+                    )),
                     favorite: false,
                     picked: launch.selected_profile == Some(profile.id),
                 };

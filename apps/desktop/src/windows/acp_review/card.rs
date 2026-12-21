@@ -1,7 +1,8 @@
-use gpui_kit::SharedString;
+use gpui_kit::{RenderImage, SharedString};
 use nexus_desktop_services::paths::LOCAL_ACP_DIR;
 use nexus_workbench::acp_profile::{Declaration, REVIEW_WARNING, setup::Preview};
 use nexus_workbench::app_actions::{ActionRequest, acp_setup};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::state::{Decision, Pending, State};
@@ -11,20 +12,21 @@ pub(crate) struct CardContent {
     pub(crate) origin: Option<String>,
     pub(crate) request: ActionRequest,
     pub(crate) proposal_json: Option<SharedString>,
+    pub(crate) icon: Option<Arc<RenderImage>>,
     load_failed: bool,
     actions: &'static [(&'static str, Decision)],
 }
 
 impl CardContent {
     pub(super) fn new(id: Uuid, pending: &Pending) -> Self {
-        let (name, detail, submitted_json) = match &pending.state {
+        let (name, mut detail, submitted_json, icon) = match &pending.state {
             State::Ready(save) | State::SaveFailed(save) => {
                 let preview = save.preview();
                 let mut text = describe(preview.declaration());
                 if matches!(pending.state, State::SaveFailed(_)) {
                     text.push_str("\nCould not save the profile. Approve again to retry the save.");
                 }
-                (Some(preview.name()), text, Some(preview.submitted_json()))
+                (Some(preview.name()), text, Some(preview.submitted_json()), Some(preview.icon()))
             }
             State::Blocked(review) | State::PreparationFailed(review) => {
                 let preview = review.preview();
@@ -32,12 +34,20 @@ impl CardContent {
                 if matches!(pending.state, State::PreparationFailed(_)) {
                     text.push_str("\nCould not prepare the save. Retry to review the profile again.");
                 }
-                (Some(preview.name()), text, Some(preview.submitted_json()))
+                (Some(preview.name()), text, Some(preview.submitted_json()), Some(preview.icon()))
             }
-            State::LoadFailed(_) => (None, "Could not load the pending ACP profile.".into(), None),
+            State::LoadFailed(_) => (None, "Could not load the pending ACP profile.".into(), None, None),
         };
+        if let Some(notice) = icon.and_then(|icon| icon.notice()) {
+            detail.push_str(&format!("\n{notice} Approval saves the profile without an icon."));
+        }
         let (detail, proposal_json) = profile_details(detail, submitted_json);
+        let icon = icon
+            .and_then(|icon| icon.pixels())
+            .cloned()
+            .map(nexus_desktop_ui::profile_mark::image);
         Self {
+            icon,
             origin: pending.origin.as_ref().map(|origin| origin.session_id.clone()),
             proposal_json,
             request: ActionRequest {
@@ -63,6 +73,7 @@ impl CardContent {
         Self {
             origin: Some("fixture".into()),
             proposal_json,
+            icon: None,
             request: ActionRequest {
                 id: id.to_string(),
                 action: acp_setup::PROPOSE.into(),
