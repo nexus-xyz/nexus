@@ -232,6 +232,12 @@ pub fn kept(message: &Value, result: Result<Value, String>) -> Value {
     json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
 }
 
+/// What the machine's host answers a relayed `recall` it read from its copy: [`kept`], with the answer marked as
+/// [`from_copy`] marks the session's own read. The session passes the host's answer through, so this is the only mark.
+pub fn recalled(message: &Value, result: Result<Value, String>) -> Value {
+    kept(message, result.map(from_copy))
+}
+
 #[cfg(test)]
 #[path = "memory_tests.rs"]
 mod tests;

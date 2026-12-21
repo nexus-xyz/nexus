@@ -694,16 +694,7 @@ impl Workspace {
             .when(!entry.text.is_empty(), |column| {
                 column.child(
                     // `.msg-user`: no ring, the bubble tone, 14/22.
-                    div()
-                        .relative()
-                        .max_w(relative(0.8))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded(px(12.))
-                        .bg(palette.bubble)
-                        .text_size(px(14.))
-                        .line_height(px(22.))
-                        .child(self.question_text(entry)),
+                    crate::ui::chat_message::question_bubble(palette).child(self.question_text(entry)),
                 )
             })
     }
@@ -799,23 +790,21 @@ impl Workspace {
                     .gap(px(8.))
                     .when(thinking, |column| column.child(render_thinking(entry.id, palette)))
                     .when_some(entry.answer.as_ref().filter(|_| !thinking), |column, answer| {
-                        column.child(
-                            div().w_full().text_size(px(14.)).line_height(px(22.)).child(prose(
-                                crate::external_link::text_view(answer)
-                                    .markdown_extensions(crate::rich_text::extensions())
-                                    .selectable(true)
-                                    .stream_fade(true)
-                                    .on_reveal({
-                                        let list = self.chat_list.list.clone();
-                                        move |bounds, _, _| super::find_bar::reveal_bounds(&list, bounds)
-                                    })
-                                    .on_link_click({
-                                        let handler = self.context_link_handler(self.link_opener(cx), cx);
-                                        move |url, event, window, cx| handler(url, event, window, cx)
-                                    }),
-                                palette,
-                            )),
-                        )
+                        column.child(crate::ui::chat_message::answer(
+                            crate::external_link::text_view(answer)
+                                .markdown_extensions(crate::rich_text::extensions())
+                                .selectable(true)
+                                .stream_fade(true)
+                                .on_reveal({
+                                    let list = self.chat_list.list.clone();
+                                    move |bounds, _, _| super::find_bar::reveal_bounds(&list, bounds)
+                                })
+                                .on_link_click({
+                                    let handler = self.context_link_handler(self.link_opener(cx), cx);
+                                    move |url, event, window, cx| handler(url, event, window, cx)
+                                }),
+                            palette,
+                        ))
                     })
                     .when_some(entry.page.as_ref(), |column, page| {
                         column.child(self.render_page_card(entry.id, page, palette, cx))

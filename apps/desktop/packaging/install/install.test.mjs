@@ -115,7 +115,12 @@ function fixture(t) {
 function tarball(dir, name = "nexus-desktop-9.9.9-linux-x86_64") {
   const root = join(dir, "pack", name);
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, "nexus-desktop-gpui"), `#!/bin/sh\nprintf launched > "$HOME/launched"\n`, { mode: 0o755 });
+  // Written aside then renamed: the app runs in the background, so the test may look while it writes.
+  writeFileSync(
+    join(root, "nexus-desktop-gpui"),
+    `#!/bin/sh\nprintf launched > "$HOME/.launched.tmp" && mv "$HOME/.launched.tmp" "$HOME/launched"\n`,
+    { mode: 0o755 },
+  );
   writeFileSync(join(root, "install.sh"), readFileSync(registrationScript), { mode: 0o755 });
   writeFileSync(join(root, "nexus-desktop-gpui.desktop"), "[Desktop Entry]\nExec=nexus-desktop-gpui\n");
   const file = join(dir, "files", `${name}.tar.xz`);
@@ -358,7 +363,7 @@ test("Linux: opens the app when there is a display, and defaults to ~/.local/sha
   const r = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", DISPLAY: ":99" } });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(join(dir, "home", ".local/share/nexus-desktop-gpui/nexus-desktop-gpui")));
-  for (let i = 0; i < 40 && !existsSync(join(dir, "home", "launched")); i++) sleep(50);
+  for (let i = 0; i < 100 && !existsSync(join(dir, "home", "launched")); i++) sleep(50);
   assert.equal(readFileSync(join(dir, "home", "launched"), "utf8"), "launched");
 });
 

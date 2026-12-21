@@ -600,10 +600,12 @@
     },
     {
       "name": "analytics",
-      "usage": "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N] [--under T] [--person P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
-      "description": "Usage by team, person, model, provider, key, product or day, with a daily series",
+      "usage": "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F] | nexus analytics coding-agents|cloud|artifacts|adoption [--days N] [--from D] [--to D]",
+      "description": "Usage by team, person, model, provider, key, product or day, with a daily series; coding-agents, cloud, artifacts and adoption read Usage's tabs of the same names",
       "examples": [
         "nexus analytics --by team --days 7",
+        "nexus analytics coding-agents --days 30",
+        "nexus analytics adoption --from 2026-12-01 --json",
         "nexus analytics --by model --json",
         "nexus analytics --csv --days 30 > usage.csv",
         "nexus analytics --jsonl --team web --out usage.jsonl"
@@ -622,7 +624,7 @@
         {
           "name": "--from",
           "value": "<D>",
-          "description": "From this day (YYYY-MM-DD)"
+          "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
         },
         {
           "name": "--to",
@@ -636,8 +638,8 @@
         },
         {
           "name": "--depth",
-          "value": "<N>",
-          "description": "How many levels of teams to show or roll up"
+          "value": "<N|all>",
+          "description": "With --by team: roll teams up to this level (default 1, the top teams, as on the web); all for each team's own spend"
         },
         {
           "name": "--under",
@@ -646,8 +648,8 @@
         },
         {
           "name": "--person",
-          "value": "<P>",
-          "description": "With --csv or --jsonl: only this person's usage (a user id)"
+          "value": "<me|P>",
+          "description": "me for only your own usage; with --csv or --jsonl, any person (a user id)"
         },
         {
           "name": "--model",
@@ -4204,9 +4206,15 @@
         },
         {
           "name": "sessions send",
-          "usage": "nexus sessions send <id|name|title> \"<message>\"",
+          "usage": "nexus sessions send <id|name|title> \"<message>\" [--key K]",
           "description": "Message a session; a busy one gets it after its current turn (- reads stdin). Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
-          "flags": [],
+          "flags": [
+            {
+              "name": "--key",
+              "value": "<K>",
+              "description": "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text"
+            }
+          ],
           "examples": []
         },
         {
@@ -4398,18 +4406,6 @@
               "value": "<FILE>",
               "description": "Compute a fingerprint offline from your vault's X25519 public-key export, raw 32 bytes or base64url"
             },
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices notices",
-          "usage": "nexus devices notices [--json]",
-          "description": "Devices that signed in to your account in the last 7 days, other than this computer. Not you? Revoke it",
-          "flags": [
             {
               "name": "--json",
               "description": "Print only JSON on stdout"

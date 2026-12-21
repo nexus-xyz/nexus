@@ -53,11 +53,15 @@
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
+mod auto_retry;
+pub use auto_retry::AUTO_RETRIES;
 mod bot_plan;
 pub mod codex_sign_in;
 pub mod files;
 pub mod gateway;
 pub mod history;
+mod local_host;
+pub use local_host::LocalHostError;
 mod plan_accounts;
 mod repos;
 pub mod sessions;
@@ -415,6 +419,10 @@ pub struct CloudProgress {
     /// machine", not "Starting a machine", although the provider says it starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wake: bool,
+    /// Which of the [`AUTO_RETRIES`] retries after a failure only a person can fix this step belongs to (1 for the
+    /// first); None outside one. On a failed step, the retries already used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<u32>,
 }
 
 /// Why a step failed: its words, and Gateway's code when Gateway refused it.
@@ -579,6 +587,8 @@ struct Live {
     progress: Mutex<Option<CloudProgress>>,
     /// Why the last create, wake or connect failed, for a call waiting on it; cleared by the next try.
     failed: Mutex<Option<String>>,
+    /// The retries calls made by themselves since that failure ([`auto_retry`]).
+    retries: auto_retry::AutoRetry,
     /// Its previews' port forwards (`nexus_remote::forward`).
     forwards: Forwards,
     /// The create in the background.
@@ -641,6 +651,9 @@ impl Live {
     }
 
     fn set_failed(&self, error: Option<String>) {
+        if error.is_some() {
+            self.retries.failed(Instant::now());
+        }
         if let Ok(mut failed) = self.failed.lock() {
             *failed = error;
         }
@@ -1344,6 +1357,7 @@ impl Cloud {
                 inner.cloud_setting(id)?;
                 let live = inner.live_of(id);
                 live.set_failed(None);
+                live.retries.reset();
                 if live.remote().is_none() {
                     if !live.creating() {
                         inner.spawn_bring_up(owner, id, &live);
@@ -1359,7 +1373,12 @@ impl Cloud {
     pub fn wake(&self, id: &str) -> Result<(), String> {
         let owner = self.inner.owner()?;
         self.inner
-            .while_owner(owner, || self.inner.wake(owner, id))
+            .while_owner(owner, || {
+                if let Some(live) = self.inner.live_get(id) {
+                    live.retries.reset();
+                }
+                self.inner.wake(owner, id)
+            })
             .ok_or_else(|| CHANGED.to_string())?
     }
 
@@ -1546,7 +1565,16 @@ impl Cloud {
         }
         let parked = live.asleep.load(Ordering::SeqCst) || live.remote().is_none_or(|r| r.is_held());
         let state = inner.cloud_setting(id).map(|c| c.state).unwrap_or(CloudState::Ready);
-        match connect_by(parked, state, &inner.status(id)) {
+        let by = connect_by(parked, state, &inner.status(id));
+        // The last try stopped on a failure only a person can fix: a call tries again by itself only
+        // [`AUTO_RETRIES`] times, spaced out; otherwise each read would wake the machine again.
+        if by != ConnectBy::Wait
+            && let Some(error) = live.failed()
+            && !live.retries.take(Instant::now())
+        {
+            return Err(error);
+        }
+        match by {
             ConnectBy::Wake => inner
                 .while_owner(owner, || inner.wake(owner, id))
                 .ok_or_else(|| CHANGED.to_string())??,
@@ -2549,16 +2577,19 @@ impl Inner {
             error: error.map(String::from),
             code: None,
             wake: false,
+            retry: None,
         });
     }
 
-    fn say(&self, progress: CloudProgress) {
-        let id = progress.machine.as_str();
-        if self.setting(id).is_none() {
+    fn say(&self, mut progress: CloudProgress) {
+        if self.setting(&progress.machine).is_none() {
             return;
         }
         let step = progress.step;
-        if let Some(live) = self.live_get(id) {
+        if let Some(live) = self.live_get(&progress.machine) {
+            // Each step of a retry, and its failure, says which retry it is.
+            let used = live.retries.used();
+            progress.retry = progress.retry.or((used > 0).then_some(used));
             if let Ok(mut last) = live.step.lock() {
                 *last = Some(step);
             }
@@ -2580,6 +2611,7 @@ impl Inner {
             error: Some(message.clone()),
             code,
             wake: false,
+            retry: None,
         });
         if let Some(live) = self.live_get(id) {
             live.set_failed(Some(message.clone()));
@@ -2820,6 +2852,7 @@ impl Inner {
             error: None,
             code: None,
             wake: last.wake,
+            retry: None,
         });
     }
 
@@ -2889,6 +2922,7 @@ impl Inner {
                 error: None,
                 code: None,
                 wake: steps == Steps::Wake,
+                retry: None,
             });
         }
     }
@@ -2985,6 +3019,7 @@ impl Inner {
         live.set_way(Way::Relay);
         self.while_owner(owner, || {
             live.wake.store(false, Ordering::SeqCst);
+            live.retries.reset();
             self.set_state(id, CloudState::Ready, None, None);
         })
         .ok_or_else(|| CHANGED.to_string())?;
@@ -3068,6 +3103,11 @@ impl Inner {
         let machine = found.machine();
         self.still(owner)?;
         self.check_state(owner, id, &live, &machine)?;
+        // A reconnect can outlive the local build. Stop before SSH and agent setup if its host is gone.
+        let source = self.env.source();
+        local_host::check(&source)
+            .await
+            .map_err(|error| self.stop(owner, id, CloudStep::Install, error))?;
         // A person's own server is not a cloud machine: its host never takes the person's setup through Gateway.
         let cloud_machine = found.provider != "own";
         let key = keys::load_or_generate(&cloud.key)
@@ -3099,6 +3139,7 @@ impl Inner {
         // Kept only while `owner` is the sign-in: an end of it forgets the address.
         self.while_owner(owner, || {
             live.wake.store(false, Ordering::SeqCst);
+            live.retries.reset();
             self.set_state(id, CloudState::Ready, None, None);
             if let Ok(mut slot) = live.target.lock() {
                 *slot = Some(target.clone());
@@ -3152,7 +3193,7 @@ impl Inner {
             .env
             .open_host(Installer {
                 target,
-                source: self.env.source(),
+                source,
                 fetch: self.env.fetch(),
             })
             .await

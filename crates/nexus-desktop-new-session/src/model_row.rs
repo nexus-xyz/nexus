@@ -5,7 +5,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_ui::model_panel_parts::{RowParts, model_row};
+use nexus_desktop_ui::model_panel_parts::{RowParts, model_row_with_subtitle};
 use nexus_desktop_ui::palette::Palette;
 
 use crate::form::{PINNED_MAX, digit_badge};
@@ -43,6 +43,17 @@ pub fn render_model_row<H: ModelPanelHost>(
     palette: Palette,
     cx: &mut Context<H>,
 ) -> AnyElement {
+    render_model_row_with_subtitle(host, ix, look, None, palette, cx)
+}
+
+pub fn render_model_row_with_subtitle<H: ModelPanelHost>(
+    host: &H,
+    ix: usize,
+    look: ModelRowLook,
+    subtitle: Option<String>,
+    palette: Palette,
+    cx: &mut Context<H>,
+) -> AnyElement {
     let parts = RowParts {
         name: look.name,
         runs_by: look.runs_by,
@@ -51,7 +62,7 @@ pub fn render_model_row<H: ModelPanelHost>(
         picked: look.picked,
         cursor: ix == host.picker_cursor(cx),
     };
-    model_row(("launch-row", ix), parts, palette)
+    model_row_with_subtitle(("launch-row", ix), parts, subtitle, palette)
         .debug_selector(move || format!("launch-row-{ix}"))
         .on_click(cx.listener(move |this: &mut H, event: &ClickEvent, window, cx| {
             this.panel_event(row_click(ix, event), window, cx)
