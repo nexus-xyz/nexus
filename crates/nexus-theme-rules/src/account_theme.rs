@@ -40,9 +40,10 @@ pub fn name_ok(name: &str) -> bool {
         && chars.all(|c| word(c) || matches!(c, ' ' | '.' | '_' | '\'' | '-'))
 }
 
-/// A description: plain text of at most [`DESCRIPTION_MAX`] characters, no control characters and no `<` or `>`.
+/// A description: plain text of at most [`DESCRIPTION_MAX`] characters, no control characters (C0, delete or C1) and
+/// no `<` or `>`.
 fn description_ok(text: &str) -> bool {
-    text.chars().count() <= DESCRIPTION_MAX && !text.chars().any(|c| c < ' ' || c == '<' || c == '>')
+    text.chars().count() <= DESCRIPTION_MAX && !text.chars().any(|c| c.is_control() || c == '<' || c == '>')
 }
 
 /// A mode's colours, or `None` with its refusals added.

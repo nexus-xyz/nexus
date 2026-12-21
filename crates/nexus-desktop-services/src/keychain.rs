@@ -68,10 +68,12 @@ fn sealed(own: Vault) -> Vault {
             );
             return own;
         }
-        crate::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
+        if let Err(error) = crate::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
             closed: vec![dir.clone()],
             ..Default::default()
-        });
+        }) {
+            log::warn!("keychain: {error}");
+        }
         return Vault::Sealed(Arc::new(nexus_desktop_core::sealed_vault::SealedVault::new(
             dir.join("vault.bin"),
             Box::new(nexus_desktop_core::sealed_vault::Dpapi),

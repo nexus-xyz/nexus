@@ -8,7 +8,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::buttons::glyph;
-use nexus_desktop_ui::frost::INSET;
+use nexus_desktop_ui::frost::{GUTTER, INSET};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{assets, tokens};
 
@@ -82,9 +82,8 @@ impl Panel {
     }
 }
 
-/// The sidebar's box in the row under the window's head: `INSET` in from the window's left and bottom, with a gap to
-/// the main pane. The host sets its width and puts the [`Sidebar`] view in it; the panel keeps its own width inside and
-/// is clipped here, so its text does not rewrap while the sidebar opens or shuts.
+/// The sidebar's box in the row under the window's head. The host sets its width and puts [`frame_content`] in it; the
+/// content keeps its own width and is clipped here, so its text does not rewrap while the sidebar opens or shuts.
 pub fn frame() -> Stateful<Div> {
     div()
         .id("sidebar-frame")
@@ -93,6 +92,16 @@ pub fn frame() -> Stateful<Div> {
         .h_full()
         .flex_none()
         .overflow_hidden()
+}
+
+/// What [`frame`] clips, for a panel of `width`: `INSET` in from the window's left and bottom, with a gap to the main
+/// pane. The host puts the [`Sidebar`] view in it. The gutters are here, not on the frame: padding on the frame would
+/// give it a minimum width even when shut.
+pub fn frame_content(width: f32) -> Div {
+    div()
+        .relative()
+        .w(px(width + GUTTER))
+        .h_full()
         .pl(px(INSET))
         .pr(px(INSET))
         .pb(px(INSET))
