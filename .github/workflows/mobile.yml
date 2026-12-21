@@ -295,7 +295,7 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           path: apps/mobile/build/Nexus.app
-          key: ios-simulator-app-${{ needs.checks.outputs.native }}
+          key: ios-simulator-app-signed-${{ needs.checks.outputs.native }}
       # ios/ is generated and never committed. The log goes with the report; its tail shows here when the build fails.
       - name: Build the Simulator app
         id: build
@@ -305,15 +305,18 @@ jobs:
           xcodebuild -version
           mkdir -p build "$RUNNER_TEMP/maestro"
           npx --no-install expo prebuild --platform ios
+          # Signed ad hoc ("-"), with no Apple team: the Simulator then grants the app its entitlements, which the
+          # Keychain (the sign-in) and the HTTPS sign-in return need. An unsigned build has none.
           xcodebuild -workspace ios/Nexus.xcworkspace -scheme Nexus -configuration Debug -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build \
             > "$RUNNER_TEMP/maestro/xcodebuild.log" 2>&1 || { tail -150 "$RUNNER_TEMP/maestro/xcodebuild.log"; exit 1; }
           cp -R build/derived/Build/Products/Debug-iphonesimulator/Nexus.app build/Nexus.app
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: steps.build.outcome == 'success'
         with:
           path: apps/mobile/build/Nexus.app
-          key: ios-simulator-app-${{ needs.checks.outputs.native }}
+          key: ios-simulator-app-signed-${{ needs.checks.outputs.native }}
       - name: Start Metro
         working-directory: apps/mobile
         env:
