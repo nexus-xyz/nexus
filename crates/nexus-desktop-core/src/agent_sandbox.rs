@@ -383,19 +383,42 @@ pub fn icacls_entry_count(dacl: &str, access: WindowsAccess) -> usize {
             let [actual, flags, rights, "", "", trustee] = fields.as_slice() else {
                 return false;
             };
-            let actual_mask = match *rights {
-                "FA" => Some(0x1f01ff),
-                "FRFX" | "FXFR" => Some(0x1200a9),
-                value => value
-                    .strip_prefix("0x")
-                    .and_then(|value| u32::from_str_radix(value, 16).ok()),
-            };
             *actual == kind
                 && matches!(*flags, "OICI" | "CIOI")
                 && matches!(*trustee, value if value == sid || value == alias)
-                && actual_mask == Some(mask)
+                && sddl_access_mask(rights) == Some(mask)
         })
         .count()
+}
+
+fn sddl_access_mask(rights: &str) -> Option<u32> {
+    if let Some(hex) = rights.strip_prefix("0x") {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    // Windows also emits named bits for file ACLs. The directory service names use the same low bits.
+    rights.as_bytes().chunks(2).try_fold(0, |mask, right| {
+        let bit = match right {
+            b"FA" => 0x1f01ff,
+            b"FR" => 0x120089,
+            b"FW" => 0x120116,
+            b"FX" => 0x1200a0,
+            b"SD" => 0x10000,
+            b"RC" => 0x20000,
+            b"WD" => 0x40000,
+            b"WO" => 0x80000,
+            b"CC" => 0x001,
+            b"DC" => 0x002,
+            b"LC" => 0x004,
+            b"SW" => 0x008,
+            b"RP" => 0x010,
+            b"WP" => 0x020,
+            b"DT" => 0x040,
+            b"LO" => 0x080,
+            b"CR" => 0x100,
+            _ => return None,
+        };
+        Some(mask | bit)
+    })
 }
 
 pub fn icacls_has_entry(dacl: &str, access: WindowsAccess) -> bool {

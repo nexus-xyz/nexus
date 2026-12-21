@@ -301,9 +301,13 @@ fn an_entry_already_there_is_not_added_again() {
         "an inherited deny is not this folder's own"
     );
     assert!(!icacls_has_entry(open, ReadExecute));
-    let read_only = "D:AI(D;OICI;0xd0156;;;S-1-5-12)(A;OICI;FRFX;;;S-1-5-12)";
-    assert!(icacls_has_entry(read_only, ReadExecute));
-    assert!(icacls_has_entry(read_only, DenyChanges));
+    for read_only in [
+        "D:AI(D;OICI;0xd0156;;;S-1-5-12)(A;OICI;FRFX;;;S-1-5-12)",
+        "D:AI(D;OICI;DCLCRPDTCRSDWDWO;;;RC)(A;OICI;0x1200a9;;;RC)",
+    ] {
+        assert!(icacls_has_entry(read_only, ReadExecute));
+        assert_eq!(icacls_entry_count(read_only, DenyChanges), 1);
+    }
     let other_account = "D:AI(D;OICI;FA;;;BU)(A;OICI;0x1200a9;;;BU)(A;OICI;FA;;;BA)";
     assert!(!icacls_has_entry(other_account, Closed));
     assert!(!icacls_has_entry(other_account, ReadExecute));
