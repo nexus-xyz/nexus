@@ -175,14 +175,48 @@ fn the_newer_revision_wins_in_every_order_whatever_the_clock_says() {
     }
 }
 
-/// The same write again, as a retry after a failed store write sends it, changes nothing more than the first.
+/// The same write again, as a retry after a failed store write sends it a moment later, changes nothing more than the
+/// first: the pick keeps when it was made.
 #[test]
 fn a_write_sent_again_changes_nothing() {
     let db = db();
     assert!(put_manual(&db, "g1", &pick("p1", 2, 5)).expect("linked"));
-    assert!(put_manual(&db, "g1", &pick("p1", 2, 5)).expect("again"));
+    assert!(put_manual(&db, "g1", &pick("p1", 2, 9)).expect("again"));
     assert_eq!(links(&db, "g1"), vec![pick("p1", 2, 5)]);
     assert!(drop_manual(&db, "g1", "l1", 3, 6).expect("unlinked"));
     assert!(drop_manual(&db, "g1", "l1", 3, 6).expect("again"));
     assert!(links(&db, "g1").is_empty());
+}
+
+/// Two picks of one folder in one batch of the window's links: the newer stays, whichever comes first.
+#[test]
+fn in_one_batch_the_newer_pick_of_a_folder_stays() {
+    for newer_first in [true, false] {
+        let db = db();
+        let batch = match newer_first {
+            true => [pick("p2", 8, 1), pick("p1", 7, 2)],
+            false => [pick("p1", 7, 2), pick("p2", 8, 1)],
+        };
+        replace(&db, "g1", &batch);
+        assert_eq!(links(&db, "g1"), vec![pick("p2", 8, 1)], "newer first: {newer_first}");
+    }
+}
+
+/// An unlink older than the folder's pick changes nothing: the pick stays, and no drop is kept.
+#[test]
+fn an_unlink_older_than_the_pick_changes_nothing() {
+    let db = db();
+    put_manual(&db, "g1", &pick("p1", 8, 1)).expect("linked");
+    assert!(!drop_manual(&db, "g1", "l1", 7, 2).expect("refused"));
+    assert_eq!(links(&db, "g1"), vec![pick("p1", 8, 1)]);
+    assert_eq!(drop_order(&db, "g1", "l1").expect("the drops read"), None);
+}
+
+/// From before revisions, a move to another project saved in the pick's millisecond still moves the folder.
+#[test]
+fn a_move_in_the_picks_millisecond_from_before_revisions_moves_the_folder() {
+    let db = db();
+    replace(&db, "g1", &[pick("p1", 0, 100)]);
+    replace(&db, "g1", &[pick("p2", 0, 100)]);
+    assert_eq!(links(&db, "g1"), vec![pick("p2", 0, 100)]);
 }

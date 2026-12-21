@@ -105,15 +105,14 @@ pub(crate) fn replace_automatic(db: &Connection, gateway: &str, links: &[Project
     let kept = read(&tx, gateway)?;
     tx.execute("delete from project_links where gateway = ?1 and manual = 0", [gateway])
         .map_err(sql)?;
+    // Each link is checked against the store as it stands, earlier links of this batch included.
     for link in links.iter().filter(|link| link.manual) {
-        let pick = kept
-            .iter()
-            .find(|old| old.manual && old.local_project_id == link.local_project_id);
         // The same pick again keeps when it was made, unless a later revision made it again.
-        let newer_pick = pick.is_none_or(|old| match old.gateway_project_id == link.gateway_project_id {
-            true => old.rev < link.rev,
-            false => old.order() < link.order(),
-        });
+        let newer_pick = match pick_of(&tx, gateway, &link.local_project_id)? {
+            None => true,
+            Some((project, (rev, _))) if project == link.gateway_project_id => rev < link.rev,
+            Some((_, order)) => moves(order, link.order()),
+        };
         let newer_drop = drop_order(&tx, gateway, &link.local_project_id)?.is_none_or(|drop| drop < link.order());
         if newer_pick && newer_drop {
             put(&tx, gateway, link)?;
@@ -178,24 +177,40 @@ fn drop_order(db: &Connection, gateway: &str, local: &str) -> crate::Result<Opti
     .map_err(sql)
 }
 
-/// The order of `local`'s pick in `gateway`, if any.
-fn pick_order(db: &Connection, gateway: &str, local: &str) -> crate::Result<Option<(i64, i64)>> {
+/// `local`'s pick in `gateway`, if any: its project and its order.
+fn pick_of(db: &Connection, gateway: &str, local: &str) -> crate::Result<Option<(String, (i64, i64))>> {
     db.query_row(
-        "select rev, linked_at from project_links where gateway = ?1 and local_project_id = ?2 and manual = 1",
+        "select gateway_project_id, rev, linked_at from project_links
+         where gateway = ?1 and local_project_id = ?2 and manual = 1",
         params![gateway, local],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))),
     )
     .optional()
     .map_err(sql)
 }
 
+/// Whether a pick of another project at `order` moves the folder from its pick at `kept`. A tie moves it: two different
+/// picks share an order only from before revisions, in one millisecond, and the later write was the later pick.
+fn moves(kept: (i64, i64), order: (i64, i64)) -> bool {
+    kept <= order
+}
+
 /// The person put local project `link`'s folder in `link`'s project: an agent's action writes it at once, not when the
 /// window's next links arrive. It applies unless the store has a newer pick or drop for the folder; it wins a tie, so a
-/// pick from before revisions is saved even in its drop's millisecond. Answers whether it applied.
+/// pick from before revisions is saved even in its drop's millisecond. The same pick at the same revision is already
+/// there: it keeps when it was made. Answers whether the store holds it now.
 pub(crate) fn put_manual(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<bool> {
     let tx = db.unchecked_transaction().map_err(sql)?;
     let order = link.order();
-    let newest = pick_order(&tx, gateway, &link.local_project_id)?.is_none_or(|pick| pick <= order)
+    let pick = pick_of(&tx, gateway, &link.local_project_id)?;
+    if let Some((project, (rev, _))) = &pick
+        && *project == link.gateway_project_id
+        && *rev == link.rev
+        && link.rev > 0
+    {
+        return Ok(true);
+    }
+    let newest = pick.is_none_or(|(_, kept)| moves(kept, order))
         && drop_order(&tx, gateway, &link.local_project_id)?.is_none_or(|drop| drop <= order);
     if newest {
         put(
@@ -213,18 +228,20 @@ pub(crate) fn put_manual(db: &Connection, gateway: &str, link: &ProjectLink) -> 
 
 /// The person took local project `local` out of `gateway`'s project, at revision `rev` and time `at` (ms since 1970):
 /// its pick goes unless the store has a newer one, and the drop is kept, so a pick no newer that arrives later is left
-/// out. Automatic links stay: the next refresh decides those. Answers whether the pick went (or none was there).
+/// out. A drop older than the folder's pick changes nothing. Automatic links stay: the next refresh decides those.
+/// Answers whether the pick went (or none was there).
 pub(crate) fn drop_manual(db: &Connection, gateway: &str, local: &str, rev: i64, at: i64) -> crate::Result<bool> {
     let tx = db.unchecked_transaction().map_err(sql)?;
     let order = (rev, at);
-    let newest = pick_order(&tx, gateway, local)?.is_none_or(|pick| pick <= order);
-    if newest {
-        tx.execute(
-            "delete from project_links where gateway = ?1 and local_project_id = ?2 and manual = 1",
-            params![gateway, local],
-        )
-        .map_err(sql)?;
+    let newest = pick_of(&tx, gateway, local)?.is_none_or(|(_, pick)| pick <= order);
+    if !newest {
+        return Ok(false);
     }
+    tx.execute(
+        "delete from project_links where gateway = ?1 and local_project_id = ?2 and manual = 1",
+        params![gateway, local],
+    )
+    .map_err(sql)?;
     if drop_order(&tx, gateway, local)?.is_none_or(|drop| drop < order) {
         tx.execute(
             "insert into project_link_drops (gateway, local_project_id, dropped_at, rev) values (?1, ?2, ?3, ?4)
