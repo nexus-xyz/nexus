@@ -52,24 +52,34 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
     if !reply.ok() {
         return refused(cache, &reply);
     }
+    // A state is read strictly before it changes anything: one that doesn't say whether memory is on, or on with no
+    // access booleans, is asked again (a lenient read gives false, which would read as off or as no access).
+    let Some(enabled) = reply.body.get("enabled").and_then(serde_json::Value::as_bool) else {
+        return Ok(Status::Retry);
+    };
+    let checked = strict_access(&reply.body);
+    if enabled && checked.is_none() {
+        return Ok(Status::Retry);
+    }
     let state = read_state(&reply.body);
     // A purge moves the generation even while memory is off, so it is applied before anything else: the notes'
     // text leaves this computer now, even if no snapshot ever succeeds after it.
     if state.generation > 0 {
         cache.observe_memory_generation(state.generation)?;
     }
-    // Off only on an explicit `enabled: false`: a state that doesn't say (a lenient read gives false) is asked again.
-    match reply.body.get("enabled").and_then(serde_json::Value::as_bool) {
-        Some(true) => {}
-        Some(false) => {
-            // Access goes first, so no session queues an edit while the purge probe runs. Sessions say memory is off.
-            let local = cache.generation()?;
-            cache.set_memory_off(local)?;
-            return probe_purge(cache, gateway, project).await;
+    if !enabled {
+        // No synced notes here to pause: a revocation dropped them, or none ever synced. That stands until Gateway
+        // gives access again; an off mark would tell sessions the notes are only paused.
+        if !cache.finished_a_sync()? {
+            return Ok(Status::NoAccess);
         }
-        None => return Ok(Status::Retry),
+        // Access goes first, so no session queues an edit while the purge probe runs. Sessions say memory is off.
+        let local = cache.generation()?;
+        cache.set_memory_off(local)?;
+        return probe_purge(cache, gateway, project).await;
     }
-    let access = match (state.access.read, state.access.write) {
+    let (read, write) = checked.map_or((false, false), |(_, read, write)| (read, write));
+    let access = match (read, write) {
         (_, true) => Access::Write,
         (true, false) => Access::Read,
         (false, false) => {
@@ -256,6 +266,8 @@ pub(super) fn refused(cache: &mut ProjectCache, reply: &Reply) -> io::Result<Sta
             cache.purge_notes()?;
             Status::NoAccess
         }
+        // As in a state that says off: with no synced notes here (a revocation dropped them), the revocation stands.
+        Refusal::MemoryOff if !cache.finished_a_sync()? => Status::NoAccess,
         Refusal::MemoryOff => {
             let local = cache.generation()?;
             cache.set_memory_off(local)?;

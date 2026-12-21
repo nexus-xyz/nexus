@@ -7,6 +7,7 @@
 mod account_chip;
 mod account_names;
 mod account_states;
+mod agent_folder_link;
 mod agent_settings;
 mod agent_setup;
 mod agents_tool;
@@ -1722,6 +1723,14 @@ impl Workspace {
                     });
                     return;
                 }
+                // The organization whose projects showed until now, from the account the window was last in: picks
+                // made before this read are its own. Read before anything below moves the scope to this account.
+                let drawn = self
+                    .org_scope
+                    .projects_mode
+                    .read(cx)
+                    .scope()
+                    .map(|scope| crate::models::projects_mode::scope_org(scope).to_string());
                 // An organization switch is another sign-in for the cloud machines.
                 if let Some(account) = self.account_gateway() {
                     account.update_workspace_services(false);
@@ -1753,7 +1762,7 @@ impl Workspace {
                     idle,
                     launch || self.org_scope.had_account(cx),
                 );
-                self.load_groups(&account.org);
+                self.load_groups(&account.org, drawn.as_deref());
                 if before.as_deref() != Some(account.org.as_str()) {
                     self.enter_org_accounts(&account.org, cx);
                 }
