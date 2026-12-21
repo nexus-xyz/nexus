@@ -605,6 +605,18 @@ _version: 2
 "has a copy of {project}":
   es: "tiene una copia de {project}"
   pt-BR: "tem uma cópia de {project}"
+"Can't connect":
+  es: "No se puede conectar"
+  pt-BR: "Não foi possível conectar"
+"Set up":
+  es: "Configurado"
+  pt-BR: "Configurado"
+"Not set up for {project}":
+  es: "Sin configurar para {project}"
+  pt-BR: "Não configurado para {project}"
+"Set up…":
+  es: "Configurar…"
+  pt-BR: "Configurar…"
 "Another session's machine":
   es: "La máquina de otra sesión"
   pt-BR: "A máquina de outra sessão"
