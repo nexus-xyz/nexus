@@ -223,8 +223,9 @@ pub fn error(error: ClientError) -> Error {
                 (503, "cloud_misconfigured") => Error::Api {
                     status,
                     code,
-                    message: "Cloud machines can't start: the cloud provider refused Nexus's account. Try again later."
-                        .into(),
+                    message:
+                        "Cloud machines can't start: the cloud provider refused Nexus's account. Nexus must fix this."
+                            .into(),
                 },
                 (503, _) => Error::Api {
                     status,
