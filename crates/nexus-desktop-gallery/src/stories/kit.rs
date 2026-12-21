@@ -15,6 +15,20 @@ const LONG: &str = "Continue with the whole migration plan, then open a pull req
 
 pub fn buttons(s: &mut Sheet, _: &mut Window, _: &mut Context<Stage>) {
     let p = s.palette();
+    // A dialog's `pop` ground is lighter than the window in dark, so a fill tuned on the window can read differently.
+    for (name, variant, label) in [
+        ("on a dialog's ground: Primary", Variant::Primary, "Send"),
+        ("on a dialog's ground: Secondary", Variant::Secondary, "Cancel"),
+    ] {
+        s.states(name, |id| {
+            div()
+                .p(px(12.))
+                .rounded(px(12.))
+                .bg(p.pop)
+                .child(Button::new(id, variant, label).render(p))
+                .into_any_element()
+        });
+    }
     for (name, variant, label) in [
         ("Button: Primary", Variant::Primary, "Save"),
         ("Button: Secondary", Variant::Secondary, "Cancel"),
