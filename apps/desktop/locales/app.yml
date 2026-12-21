@@ -706,6 +706,15 @@ _version: 2
 "Waking the machine":
   es: "Activando la máquina"
   pt-BR: "Despertando a máquina"
+"Retry {n} of {max}":
+  es: "Reintento {n} de {max}"
+  pt-BR: "Nova tentativa {n} de {max}"
+"Retried {n} of {max} times.":
+  es: "Reintentado {n} de {max} veces."
+  pt-BR: "Tentou de novo {n} de {max} vezes."
+"Stopped retrying after {max} tries. Fix the cause, then Try again.":
+  es: "Dejó de reintentar tras {max} intentos. Corrige la causa y pulsa Intentar de nuevo."
+  pt-BR: "Parou de tentar após {max} tentativas. Corrija a causa e toque em Tentar de novo."
 "The machine did not start":
   es: "La máquina no se inició"
   pt-BR: "A máquina não iniciou"

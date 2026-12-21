@@ -75,7 +75,7 @@ pub(super) use nexus_desktop_code_view::dock_parts::{
 #[cfg(test)]
 pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
 pub(super) use nexus_desktop_composer::marks::chip;
-use nexus_desktop_composer::marks::{ModelChipLook, model_chip};
+use nexus_desktop_composer::marks::{ModelChipLook, model_chip_with_mark};
 
 /// A queue row's tooltip while its message waits for the session's machine. The row itself reads as any "On queue"
 /// row: the message waits behind another, which is what the person needs to see.
@@ -1268,7 +1268,7 @@ impl Workspace {
                     .flex_shrink(1.)
                     .relative()
                     .child(
-                        model_chip(
+                        model_chip_with_mark(
                             "code-model-chip",
                             ModelChipLook {
                                 maker: super::model_menu::harness_mark(session.agent),
@@ -1278,6 +1278,7 @@ impl Workspace {
                                 waiting,
                                 open: open == Some(Menu::Model),
                             },
+                            super::model_menu::session_mark(session, 14., palette),
                             palette,
                         )
                         // The model and effort are words on the chip. Only what it shows without words gets a
