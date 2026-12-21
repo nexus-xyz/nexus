@@ -89,7 +89,8 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-providers` | How an agent's session is reached and paid: plain values, no I/O. | `nexus-agents` |
 | `nexus-agent-memory` | Local coding-agent memory, shared by the desktop app and the CLI. | none |
 | `nexus-local-agents` | Which agents this machine has installed, their versions and their sign-ins. | `nexus-agents`, `nexus-providers`, `nexus-agent-memory` |
-| `nexus-client` | The Gateway client: HTTP (async and blocking), device sign-in, the config file, streaming chat. | `nexus-agents`, `nexus-providers`, `nexus-local-agents` |
+| `nexus-client-core` | The portable Gateway client: paths, answer types, errors, the chat stream, the transport trait. Builds for WebAssembly. | none |
+| `nexus-client` | The Gateway client: HTTP (async and blocking), device sign-in, the config file, streaming chat. | `nexus-client-core`, `nexus-agents`, `nexus-providers`, `nexus-local-agents` |
 | `nexus-workbench` | Runs Claude Code and Codex sessions as child processes and keeps their event logs. | `nexus-client`, `nexus-agents`, `nexus-providers`, `nexus-local-agents`, `nexus-agent-memory` |
 | `nexus-desktop-updates` | The updater: reads a channel's feed and checks signatures. | none |
 | `nexus-remote` | The desktop side of a remote machine: installs and reaches `nexus-host` over SSH. | `nexus-workbench`, `nexus-desktop-updates` |

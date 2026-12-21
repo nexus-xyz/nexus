@@ -5682,6 +5682,7 @@ dependencies = [
  "hex",
  "hpke",
  "nexus-agents",
+ "nexus-client-core",
  "nexus-credentials",
  "nexus-local-agents",
  "nexus-providers",
@@ -5698,6 +5699,17 @@ dependencies = [
  "tokio-tungstenite 0.29.0",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "nexus-client-core"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "http",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
