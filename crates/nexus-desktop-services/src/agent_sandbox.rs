@@ -13,7 +13,8 @@
 //!   stay reachable on the shared network namespace and trigger a warning. The sandbox isolates SysV IPC and POSIX
 //!   message queues. It leaves `/dev/shm` and memfd shared for Chromium, PipeWire, and Wayland. X11 MIT-SHM can fall
 //!   back to the socket. The sandbox requires a separate process namespace and `/proc`. Desktop uses fixed system
-//!   locations for bubblewrap. The file and its directory must be root-owned and writable only by root.
+//!   locations for bubblewrap. The executable and its directory must be root-owned and writable only by root.
+//!   Root-owned sticky folders may be writable by other users further up the directory tree.
 //! - Windows: under this binary as a launcher ([`OUTER`]): it closes the folders to restricted processes, waits until
 //!   the workbench put it in the run's Job Object, and starts itself again on a restricted token ([`INNER`]), which
 //!   starts the agent. So the agent and everything it starts are in the job, and on the restricted token.
@@ -234,33 +235,72 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
 
 /// The workbench's hook: the sandboxed command for a local agent's `spawn`, or `None` to start it as it is.
 pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
-    if !policy::enabled() {
+    let home = home();
+    let Some((home, sandbox)) = launch_decision(
+        policy::enabled(),
+        Os::this(),
+        agent,
+        home.as_deref(),
+        |home| policy::claude_sandbox_on(&claude_settings(spawn, home)),
+        tool,
+    )?
+    else {
         return Ok(None);
-    }
-    match agent.kind() {
-        SessionKind::Nexus => return Ok(None),
-        SessionKind::Coding(_) | SessionKind::Acp => {}
-    }
-    if policy::left_out(Os::this(), agent) {
-        static LEFT_OUT: OnceLock<()> = OnceLock::new();
-        log_once(&LEFT_OUT, || {
-            format!("agent sandbox: {agent:?} keeps its own sandbox here, which cannot start inside this one")
-        });
-        return Ok(None);
-    }
-    let home = home().ok_or_else(|| {
-        io::Error::other("The agent sandbox needs a home folder. Set your home folder, or turn the sandbox off.")
-    })?;
-    wrap_with(spawn, agent, thread, &home).map(Some)
+    };
+    wrap_with(spawn, agent, thread, home, sandbox).map(Some)
 }
 
-fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> io::Result<Spawn> {
-    // macOS cannot start Claude Code's own Seatbelt sandbox inside this one: with it on, Claude Code keeps only its
-    // own, which then holds the same closed folders.
-    let own_sandbox = agent == SessionAgent::Claude
-        && Os::this() == Os::Mac
-        && policy::claude_sandbox_on(&claude_settings(spawn, home));
-    let tool = (!own_sandbox).then(tool).transpose()?;
+#[derive(Debug)]
+enum Sandbox<T> {
+    Desktop(T),
+    Claude,
+}
+
+fn launch_decision<T>(
+    enabled: bool,
+    os: Os,
+    agent: SessionAgent,
+    home: Option<&Path>,
+    claude_sandbox_on: impl FnOnce(&Path) -> bool,
+    tool: impl FnOnce() -> io::Result<T>,
+) -> io::Result<Option<(&Path, Sandbox<T>)>> {
+    if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
+        return Ok(None);
+    }
+    let home = sandbox_home(home)?;
+    let sandbox = if os == Os::Mac && agent == SessionAgent::Claude && claude_sandbox_on(home) {
+        Sandbox::Claude
+    } else {
+        Sandbox::Desktop(tool()?)
+    };
+    Ok(Some((home, sandbox)))
+}
+
+fn sandbox_home(home: Option<&Path>) -> io::Result<&Path> {
+    home.filter(|home| home.is_absolute())
+        .ok_or_else(|| sandbox_start_error("Set your home folder to an absolute path."))
+}
+
+fn sandbox_start_error(reason: &str) -> io::Error {
+    io::Error::other(format!(
+        "The agent sandbox could not start. {reason} Unset NEXUS_DESKTOP_AGENT_SANDBOX to run agents without the sandbox."
+    ))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+type SandboxTool = PathBuf;
+#[cfg(target_os = "macos")]
+type SandboxTool = &'static Path;
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+type SandboxTool = std::convert::Infallible;
+
+fn wrap_with(
+    spawn: &Spawn,
+    agent: SessionAgent,
+    thread: &str,
+    home: &Path,
+    sandbox: Sandbox<SandboxTool>,
+) -> io::Result<Spawn> {
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
     ensure_folders(home)?;
     let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
@@ -289,6 +329,7 @@ fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> i
     }
     let mut spawn = spawn.clone();
     if agent == SessionAgent::Claude {
+        let own_sandbox = matches!(sandbox, Sandbox::Claude);
         #[cfg(target_os = "macos")]
         let (plan, shell_only) = if own_sandbox {
             (
@@ -302,9 +343,9 @@ fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> i
         let shell_only: Vec<PathBuf> = Vec::new();
         policy::with_claude_denies(&mut spawn.args, &plan, home, own_sandbox, &shell_only);
     }
-    match tool {
-        Some(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
-        None => {
+    match sandbox {
+        Sandbox::Desktop(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
+        Sandbox::Claude => {
             static OWN: OnceLock<()> = OnceLock::new();
             log_once(&OWN, || {
                 "agent sandbox: Claude Code keeps its own sandbox here, with the closed folders denied".to_string()
@@ -375,22 +416,49 @@ fn sandboxed(spawn: Spawn, plan: &Plan) -> Spawn {
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 #[cfg(target_os = "macos")]
-fn tool() -> io::Result<&'static Path> {
-    if !nexus_workbench::process::command(SANDBOX_EXEC)
-        .arg("-p")
-        .arg(policy::seatbelt_profile(&Plan::default()))
-        .arg("/usr/bin/true")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-    {
-        return Err(io::Error::other(
-            "The agent sandbox is on, but sandbox-exec cannot run here. Restore sandbox-exec, or turn the sandbox off.",
+fn tool() -> io::Result<SandboxTool> {
+    let sandbox_exec = Path::new(SANDBOX_EXEC);
+    if !sandbox_exec.is_file() {
+        return Err(sandbox_start_error(
+            "Sandbox-exec is unavailable. Restore it at /usr/bin/sandbox-exec.",
         ));
     }
-    Ok(Path::new(SANDBOX_EXEC))
+    let mut command = nexus_workbench::process::command(sandbox_exec);
+    command
+        .arg("-p")
+        .arg(policy::seatbelt_profile(&Plan::default()))
+        .arg("/usr/bin/true");
+    if probe_sandbox(command) {
+        Ok(sandbox_exec)
+    } else {
+        Err(sandbox_start_error(
+            "Sandbox-exec could not start a sandbox here. Restore a working copy at /usr/bin/sandbox-exec.",
+        ))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn probe_sandbox(mut command: std::process::Command) -> bool {
+    let output = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output();
+    if output.as_ref().is_ok_and(|output| output.status.success()) {
+        return true;
+    }
+    static FAILED: OnceLock<()> = OnceLock::new();
+    log_once(&FAILED, || {
+        let reason = match output {
+            Ok(output) if output.stderr.is_empty() => output.status.to_string(),
+            Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            Err(error) => error.to_string(),
+        };
+        format!(
+            "agent sandbox: {} probe failed: {reason}",
+            command.get_program().to_string_lossy()
+        )
+    });
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -406,68 +474,77 @@ fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spa
 }
 
 #[cfg(target_os = "linux")]
-fn tool() -> io::Result<PathBuf> {
-    let unavailable = || {
-        io::Error::other(
-            "The agent sandbox is on, but bubblewrap is not installed or cannot run here. \
-             Install bubblewrap, or turn the sandbox off.",
-        )
-    };
-    let bwrap = bwrap().ok_or_else(unavailable)?;
-    let probe = nexus_workbench::process::command(&bwrap)
-        .args(policy::bwrap_args(&Plan::default(), &|_| false))
-        .args(["--", "/bin/sh", "-c", ":"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .output()
-        .map_err(|_| unavailable())?;
-    if !probe.status.success() {
-        log::debug!(
-            "agent sandbox: bubblewrap probe failed: {}",
-            String::from_utf8_lossy(&probe.stderr).trim()
-        );
-        return Err(io::Error::other(
-            "The agent sandbox is on, but bubblewrap cannot make its own process namespace here. \
-             Allow bubblewrap to create a process namespace, or turn the sandbox off.",
-        ));
+fn tool() -> io::Result<SandboxTool> {
+    const INSTALL: &str = "Install your system's bubblewrap package to provide a working /usr/bin/bwrap or equivalent.";
+    let mut candidates = trusted_bwrap(BWRAP_PATHS.map(Path::new)).peekable();
+    if candidates.peek().is_none() {
+        return Err(sandbox_start_error(&format!(
+            "No bubblewrap was found at a trusted system path. {INSTALL}"
+        )));
     }
-    Ok(bwrap)
+    for bwrap in candidates {
+        let mut command = nexus_workbench::process::command(&bwrap);
+        command
+            .args(policy::bwrap_args(&Plan::default(), &|_| false))
+            .args(["--", "/bin/sh", "-c", ":"]);
+        if probe_sandbox(command) {
+            return Ok(bwrap);
+        }
+    }
+    Err(sandbox_start_error(&format!(
+        "Bubblewrap could not start a sandbox with its own process namespace here. {INSTALL}"
+    )))
 }
 
 #[cfg(target_os = "linux")]
-fn bwrap() -> Option<PathBuf> {
-    [
-        "/usr/bin/bwrap",
-        "/bin/bwrap",
-        "/usr/local/bin/bwrap",
-        "/run/current-system/sw/bin/bwrap",
-    ]
-    .into_iter()
-    .find_map(|path| trusted_bwrap(Path::new(path)))
+const BWRAP_PATHS: [&str; 5] = [
+    "/usr/bin/bwrap",
+    "/bin/bwrap",
+    "/usr/local/bin/bwrap",
+    "/run/current-system/sw/bin/bwrap",
+    "/run/current-system/profile/bin/bwrap",
+];
+
+#[cfg(target_os = "linux")]
+fn trusted_bwrap<'a>(candidates: impl IntoIterator<Item = &'a Path>) -> impl Iterator<Item = PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+
+    candidates
+        .into_iter()
+        .filter_map(|path| resolve_bwrap(path, &|_, metadata| metadata.uid()))
 }
 
 #[cfg(target_os = "linux")]
-fn trusted_bwrap(path: &Path) -> Option<PathBuf> {
+fn resolve_bwrap(path: &Path, owner: &dyn Fn(&Path, &std::fs::Metadata) -> u32) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
 
     let resolved = path.canonicalize().ok()?;
     let file = resolved.metadata().ok()?;
-    if !file.is_file() || file.mode() & 0o111 == 0 || !root_owned_and_protected(file.uid(), file.mode()) {
+    if !file.is_file() || file.mode() & 0o111 == 0 || !protected_owner_mode(owner(&resolved, &file), file.mode(), false)
+    {
         return None;
     }
-    // Check the launcher directory and the resolved file's directory, including their parents.
-    for dir in path.ancestors().skip(1).chain(resolved.ancestors().skip(1)) {
-        let metadata = dir.metadata().ok()?;
-        if !metadata.is_dir() || !root_owned_and_protected(metadata.uid(), metadata.mode()) {
-            return None;
+    for spelling in [path, &resolved] {
+        for (depth, entry) in spelling.ancestors().enumerate() {
+            let link = entry.symlink_metadata().ok()?;
+            if owner(entry, &link) != 0 {
+                return None;
+            }
+            if depth > 0 {
+                let dir = entry.metadata().ok()?;
+                if !dir.is_dir() || !protected_owner_mode(owner(entry, &dir), dir.mode(), depth > 1) {
+                    return None;
+                }
+            }
         }
     }
     Some(resolved)
 }
 
 #[cfg(target_os = "linux")]
-fn root_owned_and_protected(owner: u32, mode: u32) -> bool {
-    owner == 0 && mode & 0o022 == 0
+fn protected_owner_mode(owner: u32, mode: u32, ancestor: bool) -> bool {
+    // A sticky store directory protects its root-owned entries even when other users can create entries there.
+    owner == 0 && (mode & 0o022 == 0 || ancestor && mode & 0o1000 != 0)
 }
 
 #[cfg(target_os = "linux")]
@@ -491,16 +568,12 @@ fn sandboxed_with(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> Spawn {
 }
 
 #[cfg(windows)]
-fn tool() -> io::Result<PathBuf> {
+fn tool() -> io::Result<SandboxTool> {
     SERVES
         .get()
         .and_then(|()| std::env::current_exe().ok())
         .filter(|launcher| launcher.is_file())
-        .ok_or_else(|| {
-            io::Error::other(
-                "The agent sandbox is on, but its launcher is unavailable. Reinstall Nexus, or turn the sandbox off.",
-            )
-        })
+        .ok_or_else(|| sandbox_start_error("The Windows launcher is unavailable. Reinstall Nexus."))
 }
 
 #[cfg(windows)]
@@ -515,10 +588,8 @@ fn sandboxed_with(spawn: Spawn, _plan: &Plan, launcher: PathBuf) -> Spawn {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn tool() -> io::Result<std::convert::Infallible> {
-    Err(io::Error::other(
-        "The agent sandbox is unavailable on this system. Turn the sandbox off to start the agent.",
-    ))
+fn tool() -> io::Result<SandboxTool> {
+    Err(sandbox_start_error("The sandbox is unavailable on this system."))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -526,28 +597,40 @@ fn sandboxed_with(_spawn: Spawn, _plan: &Plan, never: std::convert::Infallible) 
     match never {}
 }
 
-/// Closes `plan`'s folders to restricted processes, and opens its open ones again. Failures are logged; the agent
-/// still starts on the restricted token.
+/// Closes `plan`'s folders to restricted processes and opens the allowed folders again.
 #[cfg(windows)]
-pub fn close_folders(plan: &Plan) {
+pub fn close_folders(plan: &Plan) -> io::Result<()> {
     let icacls = std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("icacls.exe"))
-        .unwrap_or_else(|| "icacls.exe".into());
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| sandbox_start_error("Restore the path to the Windows system folder."))?
+        .join("System32")
+        .join("icacls.exe");
     let dirs = plan
         .closed
         .iter()
         .map(|dir| (dir, false))
         .chain(plan.open.iter().map(|dir| (dir, true)));
     for (dir, open) in dirs {
-        if !dir.is_dir() {
-            continue;
+        let folder_error = || {
+            sandbox_start_error(&format!(
+                "Nexus could not set access to {}. Check its permissions.",
+                dir.display()
+            ))
+        };
+        match dir.metadata() {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            _ => return Err(folder_error()),
         }
         let listing = nexus_workbench::process::command(&icacls)
             .arg(dir)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output();
-        if listing.is_ok_and(|listing| policy::icacls_has_entry(&String::from_utf8_lossy(&listing.stdout), open)) {
+        if listing.is_ok_and(|listing| {
+            listing.status.success() && policy::icacls_has_entry(&String::from_utf8_lossy(&listing.stdout), open)
+        }) {
             continue;
         }
         let done = nexus_workbench::process::command(&icacls)
@@ -557,9 +640,10 @@ pub fn close_folders(plan: &Plan) {
             .stderr(std::process::Stdio::null())
             .status();
         if !done.is_ok_and(|status| status.success()) {
-            log::warn!("agent sandbox: could not set the access of {}", dir.display());
+            return Err(folder_error());
         }
     }
+    Ok(())
 }
 
 /// Set once [`serve`] ran in this process: it is a launcher Windows agents can start through.
@@ -614,16 +698,25 @@ pub fn serve() -> Option<i32> {
 /// runs [`INNER`] on the restricted token.
 #[cfg(windows)]
 fn outer(command: Vec<String>) -> i32 {
-    if let Some(home) = home() {
-        if let Err(error) = ensure_folders(&home) {
-            eprintln!("{error}");
-            return 1;
-        }
-        close_folders(&plan(&home, None));
+    let home = home();
+    let prepared = sandbox_home(home.as_deref()).and_then(|home| {
+        ensure_folders(home)?;
+        close_folders(&plan(home, None))
+    });
+    if let Err(error) = prepared {
+        eprintln!("{error}");
+        return 1;
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if !nexus_process_tree::restricted::in_job() {
+        eprintln!(
+            "{}",
+            sandbox_start_error("The Windows launcher could not isolate the agent process. Try again.")
+        );
+        return 1;
     }
     let Ok(this) = std::env::current_exe() else {
         eprintln!("nexus agent sandbox: this program's path is unknown");

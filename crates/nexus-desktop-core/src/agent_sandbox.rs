@@ -28,6 +28,8 @@
 //!   message queues. It leaves `/dev/shm` and memfd shared for Chromium, PipeWire, and Wayland. X11 MIT-SHM can
 //!   fall back to the X11 socket. Rootless Docker and Podman, display input, and localhost SSH sit outside this protection.
 //!   The agent gets its own process namespace and `/proc`. Desktop stops the launch if bubblewrap cannot create them.
+//!   Landlock allows access under selected folders. To close `~/.nexus`, Desktop would need to list every other
+//!   entry in the home folder. New entries would remain closed until the next launch.
 //! - Windows: a restricted token (`nexus_process_tree::restricted`), and a deny entry for `NT AUTHORITY\RESTRICTED`
 //!   on each closed folder ([`icacls_args`]). The person's own processes never carry that SID, so the entry changes
 //!   nothing for them.
