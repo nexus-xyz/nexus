@@ -80,14 +80,19 @@ impl UsagePage {
         format!("{route}{}", query(&pairs))
     }
 
-    pub(super) fn load_coding_agents(&mut self, cx: &mut Context<Self>) {
-        let sessions = spend::AGENT_SESSIONS;
+    /// The sessions by day: Coding agents' tiles and chart, and Overview's "Active people".
+    pub(super) fn load_sessions(&mut self, cx: &mut Context<Self>) {
         self.read_org(
-            self.range_path(sessions, &[("groupBy", "day")]),
+            self.range_path(spend::AGENT_SESSIONS, &[("groupBy", "day")]),
             SessionStats::parse,
             |o| &mut o.sessions,
             cx,
         );
+    }
+
+    pub(super) fn load_coding_agents(&mut self, cx: &mut Context<Self>) {
+        let sessions = spend::AGENT_SESSIONS;
+        self.load_sessions(cx);
         self.read_org(
             self.range_path(sessions, &[("groupBy", "agent")]),
             SessionStats::parse,

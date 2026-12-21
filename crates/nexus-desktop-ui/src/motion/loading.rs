@@ -7,7 +7,9 @@
 //! above it. Only content that was waiting moves, and only just after it landed: a part drawn again later, or one whose
 //! data was there at once, shows in place. Under less motion both stand still (GPUI's one-shot animations end at once).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::{Animation, AnimationExt as _, AnyElement, App, ElementId, IntoElement, Styled, px};
 
