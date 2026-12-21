@@ -818,6 +818,13 @@ its SDKs, enabled server features and the live policy. Change the form when thos
 
 ## Computer sessions
 
+The phone shows no computer sessions now. It lists, opens and steers cloud sessions and chats only.
+One switch turns the rest off: `COMPUTER_SESSIONS_ON_PHONE` in `src/phone-sessions.ts`.
+With it off, the phone does not use Gateway's session server and never asks to enable Remote control.
+Pairing, approval, device recovery and the sealed reader are not reachable.
+Cloud sessions use their own list and screen, as described above.
+The rest of this section describes the code behind the switch until a later change removes it.
+
 The sidebar, Sessions history and new-session suggestions mix Chat with encrypted computer sessions. A session row,
 header and composer retain its origin. Search queries Chat messages through Gateway and matches computer titles
 already opened on this phone. It does not send decrypted computer titles to server search or the ordinary Chat cache.

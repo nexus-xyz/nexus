@@ -451,7 +451,13 @@ pub async fn serve_as(
             };
             // A cloud machine's agents drive a browser on the machine; a server's drive the app's.
             if on_cloud && let Some(relay) = &relay {
-                relay.browse_here(cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser")));
+                let browsers = cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser"));
+                // A browser that runs keeps the machine awake, under the person's `browser` setting.
+                let held = Arc::downgrade(&browsers);
+                api.workbench().add_lease_claims(Box::new(move || {
+                    held.upgrade().map(|browsers| browsers.claims()).unwrap_or_default()
+                }));
+                relay.browse_here(browsers);
             }
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
