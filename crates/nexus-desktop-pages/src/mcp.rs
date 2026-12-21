@@ -927,7 +927,7 @@ impl McpPage {
 /// A server's mark: the service's logo when its name is one the app knows (`linear`, `github`), else a terminal for a
 /// command or a globe for a URL.
 fn server_tile(name: &str, remote: bool, palette: Palette) -> Div {
-    match crate::assets::connector_named(name) {
+    match crate::assets::mcp_mark(name) {
         Some((path, color)) => ui::mark_tile(path, color, palette),
         None => ui::icon_tile(if remote { Lucide::Globe } else { Lucide::SquareTerminal }, palette),
     }
@@ -1060,6 +1060,21 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn server_tiles_resolve_local_names_and_asset_ids() {
+        for (name, id) in [
+            ("Atlassian", "atlassian"),
+            ("Chrome DevTools", "chrome"),
+            ("PostHog", "posthog"),
+            ("Google Sheets", "googleSheets"),
+            ("Airtable", "airtable"),
+        ] {
+            let (path, _) = crate::assets::mcp_mark(name).unwrap();
+            assert_eq!(path.as_ref(), format!("connectors/{id}.svg"));
+            assert_eq!(crate::assets::mcp_mark(id).unwrap().0, path);
+        }
+    }
 
     fn linear() -> Draft {
         Draft {

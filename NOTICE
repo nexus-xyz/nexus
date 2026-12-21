@@ -73,16 +73,26 @@ Rich-text renderer bundle (apps/desktop/rich-text/assets/renderer.js, renderer.c
   elkjs 0.9.3 is under the Eclipse Public License 2.0. Its source is at https://github.com/kieler/elkjs.
   khroma 2.1.0 declares no license field; its license file (MIT) is included in the package list.
 
-Other companies' marks (apps/desktop/assets/marks)
-  The app uses these logos to identify connectors, agents and model makers.
+Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/marks)
+  The app uses these logos to identify MCP servers, agents and model makers.
   Maker marks appear when the app talks to a model directly or lists it in the catalog.
   Anthropic's mark also identifies the Claude agent. OpenAI's mark also identifies the Codex agent.
   Google's Gemini mark also identifies the Antigravity agent.
   Each logo is a trademark of its owner. The MIT license does not cover these logos, and their use here does not
   mean that the owner sponsors or endorses this product.
-  GitHub mark (icons/github.svg in the gpui-kit-assets crate)
+  Airtable logo (apps/desktop/assets/connectors/airtable.svg)
+    A trademark of Airtable. The drawing is the simple-icons 16.35.0 `airtable` icon (CC0-1.0), unaltered.
+    Used under https://www.airtable.com/company/trademark-guidelines
+  GitHub mark (apps/desktop/assets/connectors/github.svg, and icons/github.svg in the gpui-kit-assets crate)
     A trademark of GitHub, Inc. The drawing is the simple-icons 16.35.0 `github` icon (CC0-1.0), unaltered.
     Used under https://brand.github.com/foundations/logo
+  Slack logo (apps/desktop/assets/connectors/slack.svg)
+    A trademark of Slack Technologies, LLC, a Salesforce company. The drawing is `SLA-Slack-icon-RGB.svg` from Slack's
+    media kit (https://slack.com/media-kit), unaltered; only the canvas around it is widened to match the other logos.
+    Used under https://slack.com/media-kit
+  PostHog logo (apps/desktop/assets/connectors/posthog.svg)
+    A trademark of PostHog. The drawing is the simple-icons 16.35.0 `posthog` icon (CC0-1.0), unaltered.
+    Used under https://posthog.com/handbook/company/brand-assets
   OpenCode logo (apps/desktop/assets/marks/opencode-light.svg, opencode-dark.svg)
     A trademark of Anomaly. The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
     Drawn as OpenCode's brand page asks: https://opencode.ai/brand

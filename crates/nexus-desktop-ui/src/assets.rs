@@ -111,6 +111,58 @@ const COLORED_MARKS: &[(&str, MarkFile, MarkFile, bool)] = &[
     ),
 ];
 
+// MCP servers are configured locally and can appear before any Gateway request.
+const MCP_MARKS: &[(&str, &[u8], Option<u32>)] = &[
+    ("linear", held!("connectors/linear.svg"), Some(0x5E6AD2)),
+    ("slack", held!("connectors/slack.svg"), Some(0xE3066A)),
+    ("github", held!("connectors/github.svg"), None),
+    ("notion", held!("connectors/notion.svg"), None),
+    ("googleDrive", held!("connectors/googleDrive.svg"), Some(0x4285F4)),
+    ("gmail", held!("connectors/gmail.svg"), Some(0xEA4335)),
+    ("googleCalendar", held!("connectors/googleCalendar.svg"), Some(0x4285F4)),
+    ("vercel", held!("connectors/vercel.svg"), None),
+    ("figma", held!("connectors/figma.svg"), Some(0xF24E1E)),
+    ("sentry", held!("connectors/sentry.svg"), None),
+    ("stripe", held!("connectors/stripe.svg"), Some(0x635BFF)),
+    ("atlassian", held!("connectors/atlassian.svg"), Some(0x0052CC)),
+    ("jira", held!("connectors/jira.svg"), Some(0x0052CC)),
+    ("confluence", held!("connectors/confluence.svg"), None),
+    ("posthog", held!("connectors/posthog.svg"), None),
+    ("chrome", held!("connectors/chrome.svg"), Some(0x4285F4)),
+    ("airtable", held!("connectors/airtable.svg"), None),
+    ("asana", held!("connectors/asana.svg"), Some(0xF06A6A)),
+    ("bitbucket", held!("connectors/bitbucket.svg"), Some(0x0052CC)),
+    ("cloudflare", held!("connectors/cloudflare.svg"), Some(0xF38020)),
+    ("datadog", held!("connectors/datadog.svg"), Some(0x632CA6)),
+    ("dropbox", held!("connectors/dropbox.svg"), Some(0x0061FF)),
+    ("gitlab", held!("connectors/gitlab.svg"), Some(0xFC6D26)),
+    ("googleSheets", held!("connectors/googleSheets.svg"), Some(0x34A853)),
+    ("hubspot", held!("connectors/hubspot.svg"), Some(0xFF7A59)),
+    ("intercom", held!("connectors/intercom.svg"), None),
+    ("okta", held!("connectors/okta.svg"), Some(0x007DC1)),
+    ("pagerduty", held!("connectors/pagerduty.svg"), Some(0x06AC38)),
+    ("postgres", held!("connectors/postgres.svg"), Some(0x4169E1)),
+    ("quickbooks", held!("connectors/quickbooks.svg"), Some(0x2CA01C)),
+    ("shopify", held!("connectors/shopify.svg"), Some(0x7AB55C)),
+    ("snowflake", held!("connectors/snowflake.svg"), Some(0x29B5E8)),
+    ("zendesk", held!("connectors/zendesk.svg"), None),
+    ("zoom", held!("connectors/zoom.svg"), Some(0x0B5CFF)),
+];
+
+pub fn mcp_mark(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
+    let key = name.trim().replace(' ', "");
+    let key = if key.eq_ignore_ascii_case("ChromeDevTools") {
+        "chrome"
+    } else {
+        &key
+    };
+    let (id, _, color) = MCP_MARKS.iter().find(|(id, _, _)| id.eq_ignore_ascii_case(key))?;
+    Some((
+        format!("connectors/{id}.svg").into(),
+        color.map(|rgb| gpui_kit::rgb(rgb).into()),
+    ))
+}
+
 pub fn connector(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
     let (path, color) = nexus_desktop_core::agent_cards::connector_presentation(name)?.icon?;
     Some((
@@ -228,6 +280,12 @@ impl AssetSource for Assets {
                 .find(|(mark, _)| *mark == name)
                 .map(|(_, bytes)| Cow::Borrowed(*bytes)));
         }
+        if let Some(id) = path.strip_prefix("connectors/").and_then(|s| s.strip_suffix(".svg")) {
+            return Ok(MCP_MARKS
+                .iter()
+                .find(|(key, _, _)| *key == id)
+                .map(|(_, bytes, _)| Cow::Borrowed(*bytes)));
+        }
         if let Some(data) = path
             .strip_prefix("connector-path/")
             .and_then(|s| s.strip_suffix(".svg"))
@@ -250,6 +308,19 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_server_marks_load_without_the_gateway() {
+        for &(id, bytes, _) in MCP_MARKS {
+            let (path, _) = mcp_mark(id).unwrap();
+            assert_eq!(Assets.load(&path).unwrap().unwrap().as_ref(), bytes);
+        }
+        nexus_desktop_core::agent_cards::remember_connector(&serde_json::json!({
+            "name": "linear", "displayName": "Linear", "icon": null
+        }));
+        assert!(connector("linear").is_none());
+        assert!(mcp_mark("linear").is_some());
+    }
 
     #[test]
     #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]

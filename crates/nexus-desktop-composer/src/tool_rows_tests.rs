@@ -56,3 +56,15 @@ fn ask_the_agent_to_fix_it_sends_the_step_and_its_error() {
     );
     assert!(fix_request("Bash", "", "boom").starts_with("This step failed: Ran\n"));
 }
+
+#[test]
+fn mcp_tool_apps_keep_their_bundled_marks() {
+    for &(app, aliases) in MCP_APPS {
+        if matches!(app, "Nexus" | "Computer Use") {
+            continue;
+        }
+        let call = mcp_tool(&format!("mcp__{}__list", aliases[0])).unwrap();
+        let (label, _) = call.app.unwrap();
+        assert!(nexus_desktop_ui::assets::mcp_mark(label).is_some(), "{app}");
+    }
+}

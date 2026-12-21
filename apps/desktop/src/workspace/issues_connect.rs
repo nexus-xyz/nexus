@@ -54,7 +54,7 @@ impl Workspace {
     /// The empty state for a missing Linear: its logo, what the view needs, and the one way to get it.
     pub(super) fn render_issues_missing(&self, gap: Gap, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let fixer = self.fixer(cx);
-        let logo = match crate::assets::connector(CONNECTOR) {
+        let logo = match crate::assets::mcp_mark(CONNECTOR) {
             Some((path, color)) => ui::mark_tile(path, color, palette),
             None => ui::letter_tile("Linear", palette),
         };
@@ -249,6 +249,12 @@ impl Workspace {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn issues_can_show_linear_before_settings_opens() {
+        let (path, _) = crate::assets::mcp_mark(CONNECTOR).unwrap();
+        assert_eq!(path.as_ref(), "connectors/linear.svg");
+    }
 
     #[test]
     fn the_first_words_say_what_is_missing() {
