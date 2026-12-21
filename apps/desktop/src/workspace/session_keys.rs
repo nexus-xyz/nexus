@@ -108,8 +108,8 @@ fn with_default(efforts: Vec<(Effort, &'static str)>) -> Vec<Option<Effort>> {
 impl Workspace {
     /// A Code screen is on screen: Code's keys are its, as when the Nexus app's Code page claims the keyboard.
     pub(super) fn on_code_screen(&self) -> bool {
-        self.workspace_open()
-            && self.org_scope.active_board().is_none()
+        self.org_scope.active_board().is_none()
+            && self.workspace_open()
             && matches!(self.view, View::Code(_) | View::NewCode)
     }
 

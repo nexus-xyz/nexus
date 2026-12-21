@@ -2616,6 +2616,25 @@ impl Workspace {
         }
     }
 
+    /// These controls belong to the window and sidebar, even when a Board covers the session.
+    fn dismiss_workspace_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if project_clone_here::CloneHere::escape(self, cx) || self.escape_overlay(window, cx) {
+            return true;
+        }
+        if self.pr_form.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if let Some(open) = self.rename.take() {
+            if open.target.is_row() {
+                self.restore_session_anchor(window, cx);
+            }
+            cx.notify();
+            return true;
+        }
+        self.finish_section_rename(true, cx)
+    }
+
     /// Esc and Tab, before the composer sees them: Esc closes the model menu or stops the answer, and Tab in an empty
     /// composer takes the suggestion. Otherwise the keys go on to the composer as usual.
     fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
@@ -2656,6 +2675,18 @@ impl Workspace {
         if self.crew_map_focused(window, cx) {
             return;
         }
+        // Let dialogs, drags and sidebar edits take Esc first. All other unhandled keys belong
+        // to the focused Board control. Never pass them on to the session behind it.
+        if self.overlay.is_none()
+            && let Some(board) = self.org_scope.active_board().cloned()
+        {
+            if (keystroke.key == "escape" && !keystroke.modifiers.modified() && self.dismiss_workspace_edit(window, cx))
+                || board.key(keystroke, window, cx)
+            {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if matches!(self.view, View::Settings(_)) && self.settings_keystroke(keystroke, window, cx) {
             return;
         }
@@ -2675,19 +2706,6 @@ impl Workspace {
             return;
         }
         if self.file_picker_open() {
-            return;
-        }
-        // Board covers the session but leaves the sidebar and window dialogs available.
-        // Let an unclaimed key reach the Board text field without consulting the hidden session.
-        if self.overlay.is_none()
-            && self.rename.is_none()
-            && self.pr_form.is_none()
-            && self.org_scope.project_ui.section_renaming.is_none()
-            && let Some(board) = self.org_scope.active_board()
-        {
-            if board.key(keystroke, window, cx) {
-                cx.stop_propagation();
-            }
             return;
         }
         if self.ide_selection_keystroke(keystroke, window, cx) {
@@ -2938,33 +2956,7 @@ impl Workspace {
             }
         }
         if plain && key == "escape" {
-            // The set-up dialog minimizes while it clones, else closes (`project_clone_here.rs`).
-            if project_clone_here::CloneHere::escape(self, cx) {
-                cx.stop_propagation();
-                return;
-            }
-            // Esc shuts whatever overlay or title field is open, and then leaves Settings. It never reaches a running
-            // turn's Stop or an approval's Deny while one is open (`escape_tests.rs`).
-            if self.escape_overlay(window, cx) {
-                cx.stop_propagation();
-                return;
-            }
-            // Then the pull request form under the top bar, as before it became a separate slot.
-            if self.pr_form.take().is_some() {
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            if let Some(open) = self.rename.take() {
-                if open.target.is_row() {
-                    self.restore_session_anchor(window, cx);
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            // A section's name being edited keeps its old one; a new section still empty goes away.
-            if self.finish_section_rename(true, cx) {
+            if self.dismiss_workspace_edit(window, cx) {
                 cx.stop_propagation();
                 return;
             }

@@ -98,54 +98,99 @@ fn a_question_step_gives_the_card_the_keys(cx: &mut TestAppContext) {
     });
 }
 
+fn on_window(
+    workspace: &Entity<Workspace>,
+    cx: &mut TestAppContext,
+    run: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+) {
+    let handle = workspace.read_with(cx, |ws, _| ws.window_handle);
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |ws, cx| run(ws, window, cx));
+    })
+    .expect("workspace window");
+}
+
+fn show_board(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    ws.auth = crate::workspace::Auth::SignedIn;
+    ws.org_scope.board = Some(crate::workspace::channels::ChannelsOpen::fixture(window, cx));
+    ws.org_scope.board_active = true;
+    window.focus(&ws.focus, cx);
+}
+
 #[gpui_kit::test]
-fn board_keeps_session_keys_and_deferred_dock_focus_out_of_its_editor(cx: &mut TestAppContext) {
+fn board_keys_cannot_answer_a_hidden_question_or_use_session_shortcuts(cx: &mut TestAppContext) {
     let workspace = fixture(cx);
-    let window = workspace.read_with(cx, |ws, _| ws.window_handle);
-    let data = tempfile::tempdir().unwrap();
+    on_window(&workspace, cx, |ws, window, cx| {
+        show_board(ws, window, cx);
+        assert!(!ws.on_code_screen());
+        ws.dock_request_changed(cx);
+        for key in ["enter", "space", "1", "right"] {
+            assert!(!ws.question_key(key, window, cx), "{key} belonged to Board");
+        }
+    });
+    cx.run_until_parked();
+    on_window(&workspace, cx, |ws, window, cx| {
+        assert!(!dock(ws).keys.card.is_focused(window));
+        assert!(dock(ws).refocus, "no hidden question may move the focus");
+        assert_eq!(dock(ws).questions_for.as_deref(), Some("q1"));
+        ws.org_scope.board_active = false;
+        assert!(ws.on_code_screen());
+        ws.prepare_question_fields(window, cx);
+        assert!(!dock(ws).refocus);
+    });
+}
+
+#[gpui_kit::test]
+fn a_tool_request_cannot_take_focus_or_accept_board_input(cx: &mut TestAppContext) {
+    let workspace = fixture(cx);
+    let data = tempfile::tempdir().expect("runner directory");
     let (runner, _events) = crate::code_run::test_runner(data.path().into(), "|");
-    cx.update_window(window, |_, window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.auth = crate::workspace::Auth::SignedIn;
-            ws.runner = Some(std::rc::Rc::new(runner));
-            assert!(ws.on_code_screen());
-            // Schedule the question's focus change immediately before opening Board.
-            ws.prepare_question_fields(window, cx);
-            ws.org_scope.board = Some(crate::workspace::channels::ChannelsOpen::without_account(window, cx));
-            ws.org_scope.board_active = true;
-            window.focus(&ws.focus, cx);
-            assert!(!ws.on_code_screen());
-            for key in ["1", "enter", "right"] {
-                assert!(!ws.question_key(key, window, cx));
-            }
-        });
-    })
-    .unwrap();
+    on_window(&workspace, cx, |ws, window, cx| {
+        ws.runner = Some(std::rc::Rc::new(runner));
+        let View::Code(view) = &mut ws.view else {
+            panic!("code fixture")
+        };
+        let Block::Approval { tool, .. } = &mut view.blocks[0] else {
+            panic!("tool request")
+        };
+        *tool = "Read".into();
+        view.dock.keys.shown();
+        // The session may have scheduled focus just before Board opened.
+        Workspace::defer_dock_focus(view.dock.keys.allow.clone(), window, cx);
+        show_board(ws, window, cx);
+        ws.focus_pending_dock(window, cx);
+        ws.dock_request_changed(cx);
+    });
     cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| {
-        workspace.update(cx, |ws, cx| {
-            assert!(!dock(ws).keys.card.is_focused(window));
-            let View::Code(view) = &mut ws.view else { unreachable!() };
-            let Block::Approval { tool, .. } = &mut view.blocks[0] else {
-                unreachable!()
-            };
-            *tool = "Read".into();
-            view.dock.keys.shown();
-            ws.dock_request_changed(cx);
-        });
-    })
-    .unwrap();
+    on_window(&workspace, cx, |ws, window, cx| {
+        assert!(!dock(ws).keys.allow.is_focused(window));
+        // Even stale focus on Allow must not authorize anything behind Board.
+        window.focus(&dock(ws).keys.allow, cx);
+        for key in ["enter", "space"] {
+            assert!(!ws.approval_key(key, window, cx));
+            ws.on_keystroke(&gpui_kit::Keystroke::parse(key).expect("plain key"), window, cx);
+        }
+        let View::Code(view) = &ws.view else {
+            panic!("session changed")
+        };
+        assert!(matches!(
+            view.dock.permissions.current(&view.blocks),
+            Some(Block::Approval { answer: None, .. })
+        ));
+    });
+}
+
+#[gpui_kit::test]
+fn opening_board_cancels_a_question_focus_already_scheduled(cx: &mut TestAppContext) {
+    let workspace = fixture(cx);
+    on_window(&workspace, cx, |ws, window, cx| {
+        ws.prepare_question_fields(window, cx);
+        assert!(!dock(ws).refocus, "the question has scheduled a focus change");
+        show_board(ws, window, cx);
+    });
     cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| {
-        workspace.update(cx, |ws, cx| {
-            assert!(!dock(ws).keys.allow.is_focused(window));
-            // Even focus left on Allow from the previous view cannot claim a Board key.
-            window.focus(&dock(ws).keys.allow, cx);
-            assert!(!ws.approval_key("enter", window, cx));
-            assert!(!ws.approval_key("space", window, cx));
-            ws.org_scope.board_active = false;
-            assert!(ws.on_code_screen());
-        });
-    })
-    .unwrap();
+    on_window(&workspace, cx, |ws, window, _| {
+        assert!(!dock(ws).keys.card.is_focused(window));
+        assert_eq!(dock(ws).questions_for.as_deref(), Some("q1"));
+    });
 }

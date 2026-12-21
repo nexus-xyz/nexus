@@ -24,7 +24,8 @@ impl Channels {
         }
         let Some(board) = self.board() else { return };
         let id = attachment.id.clone();
-        let job = runtime().spawn_boxed(async move { board.download(&id).await });
+        let limit = attachment.size;
+        let job = runtime().spawn_boxed(async move { board.download_limited(&id, limit).await });
         let name = save_name(&attachment.name).to_owned();
         let pane = self.active_pane();
         self.pane_mut(pane).editor.problem = None;

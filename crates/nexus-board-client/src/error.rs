@@ -63,11 +63,12 @@ impl Error {
         }
     }
 
-    /// Whether asking again can't help: the event feed stops on these. Timeouts and rate limits can recover.
-    pub(crate) fn is_final(&self) -> bool {
+    /// Stop retries for permanent errors. Timeouts and rate limits can clear.
+    pub fn is_final(&self) -> bool {
         match self {
             Error::Transport(_) => false,
-            Error::Api(error) => matches!(error.status, 400..=499 | 501) && !matches!(error.status, 408 | 429),
+            Error::Api(error) if matches!(error.status, 408 | 429) => false,
+            Error::Api(error) => (400..500).contains(&error.status) || error.status == 501,
             _ => true,
         }
     }

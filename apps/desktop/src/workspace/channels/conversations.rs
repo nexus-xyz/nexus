@@ -56,6 +56,13 @@ enum Answer {
 }
 
 impl Panel {
+    pub(super) fn check_recipients(&mut self, people: &std::collections::BTreeMap<String, String>) {
+        // A group must not silently become a one-to-one message if a member leaves.
+        if self.selected.iter().any(|id| !people.contains_key(id)) {
+            self.selected.clear();
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Channels>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let typing = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {

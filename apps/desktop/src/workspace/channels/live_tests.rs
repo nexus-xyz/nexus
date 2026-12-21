@@ -98,8 +98,17 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
     wait_for(cx, "file upload", |cx| {
         view.read_with(cx, |v, _| v.channel_box.editor.draft.files.len() == 1)
     });
-    click(cx, "board-send");
-    wait_for(cx, "the post", |cx| view.read_with(cx, |v, _| v.roots.len() == 1));
+    view.update_in(cx, |v, window, cx| {
+        v.send(super::composer::Pane::Channel, window, cx);
+        assert!(v.writing.is_some());
+        assert!(v.channel_box.input.read(cx).value().is_empty());
+        v.channel_box
+            .input
+            .update(cx, |s, cx| s.set_value("Channel draft", window, cx));
+    });
+    wait_for(cx, "the post", |cx| {
+        view.read_with(cx, |v, _| v.roots.len() == 1 && v.writing.is_none())
+    });
     let root = view.read_with(cx, |v, _| {
         let message = &v.roots[0].message;
         assert_eq!(message.text, "A post with a file");
@@ -115,7 +124,10 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
         std::fs::read(&saved).is_ok_and(|data| data == bytes)
     });
 
-    type_text(cx, &view, "Channel draft");
+    view.read_with(cx, |v, cx| {
+        assert!(v.channel_box.editor.draft.files.is_empty());
+        assert_eq!(v.channel_box.input.read(cx).value().to_string(), "Channel draft");
+    });
     for trigger in ["board-author-name", "board-author-avatar"] {
         click(cx, trigger);
         view.update_in(cx, |v, window, cx| {

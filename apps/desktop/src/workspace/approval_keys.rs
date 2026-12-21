@@ -53,6 +53,9 @@ impl Workspace {
 
     /// Focus a new request's Allow, unless the person was typing in the composer.
     pub(super) fn focus_approval(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org_scope.active_board().is_some() {
+            return;
+        }
         let shown = self.tool_approval_shown();
         let View::Code(view) = &mut self.view else {
             return;
@@ -72,7 +75,8 @@ impl Workspace {
         if typing {
             return;
         }
-        Self::focus_card_after_update(keys.allow.clone(), window, cx);
+        let target = keys.allow.clone();
+        Self::defer_dock_focus(target, window, cx);
     }
 
     /// Where a key goes, for the card.

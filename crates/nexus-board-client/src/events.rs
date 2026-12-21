@@ -1,12 +1,12 @@
 //! The live event feed, `GET /events` over SSE. The board pings every 15 s and closes the stream after about 280 s;
-//! the feed waits after a failure or a stream without a complete frame. It resumes with `Last-Event-ID` from
+//! every reconnect waits, even after a clean close. The feed resumes with `Last-Event-ID` from
 //! the last cursor it read, so nothing is skipped or repeated.
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
 use futures::Stream;
-use reqwest::header::ACCEPT;
+use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, Response, Url};
 
 use crate::error::transport;
@@ -23,7 +23,6 @@ pub(crate) struct Feed {
     /// The last `id` the board sent: where the next connection resumes.
     cursor: Option<String>,
     response: Option<Response>,
-    received_frame: bool,
     parser: Parser,
     ready: VecDeque<Result<Event>>,
     /// Failures in a row: the next connection waits for them.
@@ -38,7 +37,6 @@ impl Feed {
             url,
             cursor,
             response: None,
-            received_frame: false,
             parser: Parser::default(),
             ready: VecDeque::new(),
             failures: 0,
@@ -67,7 +65,6 @@ impl Feed {
                 }
                 match self.connect().await {
                     Ok(response) => {
-                        self.received_frame = false;
                         self.parser = Parser::default();
                         self.response = Some(response);
                     }
@@ -82,17 +79,14 @@ impl Feed {
             match response.chunk().await {
                 Ok(Some(bytes)) => {
                     for frame in self.parser.push(&bytes) {
-                        self.received_frame = true;
-                        self.failures = 0;
                         self.read(frame);
                     }
                 }
-                // Only a complete frame proves this connection delivered events or a cursor.
+                // The board ended the stream, as it does every ~280 s.
                 Ok(None) => {
+                    // A successful handshake can still be an empty proxy response.
                     self.response = None;
-                    if !self.received_frame {
-                        self.failures = self.failures.saturating_add(1);
-                    }
+                    self.failures = self.failures.saturating_add(1);
                 }
                 // A drop, or 45 s without even a ping (the client's read timeout).
                 Err(error) => {
@@ -113,22 +107,20 @@ impl Feed {
             request = request.header("last-event-id", cursor);
         }
         let response = self.board.answer(request).await?;
-        let mime = response
+        let stream = response
             .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim();
-        if response.status() == reqwest::StatusCode::NO_CONTENT || !mime.eq_ignore_ascii_case("text/event-stream") {
-            return Err(transport("Board did not return an event stream"));
+            .get(CONTENT_TYPE)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+        if !stream || response.status() == reqwest::StatusCode::NO_CONTENT {
+            return Err(transport("expected a Board event stream"));
         }
         Ok(response)
     }
 
     fn read(&mut self, frame: Frame) {
+        self.failures = 0;
         if let Some(id) = frame.id.filter(|id| !id.is_empty()) {
             self.cursor = Some(id);
         }

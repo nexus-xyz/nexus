@@ -75,25 +75,46 @@ fn choose(channels: &[Channel], preferred: Destination) -> Destination {
     }
 }
 
+// Keep the current view and its cursor while retrying a failed read. The outer select
+// cancels both the request and the timer when the person changes conversations.
+async fn read<T, F: Future<Output = Result<T>>>(tx: &Sender<Update>, mut request: impl FnMut() -> F) -> Result<T> {
+    let mut delay = Duration::from_secs(1);
+    loop {
+        match request().await {
+            Err(error) if !error.is_final() => {
+                if tx.send(Update::Failed(error.clone())).await.is_err() {
+                    return Err(error);
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(30));
+            }
+            result => return result,
+        }
+    }
+}
+
 async fn watch(board: Board, load: Load, tx: &Sender<Update>) -> Result<()> {
     let Destination { path, root } = match load {
         Load::Directory(preferred) => {
-            let (channels, rooms) = tokio::join!(directory(&board), board.direct_messages());
+            let direct = async {
+                match read(tx, || board.direct_messages()).await {
+                    Ok(rooms) => Ok(Some(rooms)),
+                    Err(Error::NotFound(_)) => Ok(None), // No private conversation extension.
+                    Err(error) => Err(error),
+                }
+            };
+            let (channels, rooms) = tokio::try_join!(read(tx, || directory(&board)), direct)?;
             let mut list = Directory {
-                channels: channels?,
+                channels,
                 ..Default::default()
             };
             // Only the private directory establishes a DM's audience. A public path can have any name.
             list.channels.retain(|c| !c.path.starts_with("dm/"));
-            match rooms {
-                Ok(rooms) => {
-                    list.rooms = Some(BTreeMap::new());
-                    for room in rooms {
-                        list.include(room);
-                    }
+            if let Some(rooms) = rooms {
+                list.rooms = Some(BTreeMap::new());
+                for room in rooms {
+                    list.include(room);
                 }
-                Err(Error::NotFound(_)) => {} // A board without the private conversation extension.
-                Err(error) => return Err(error),
             }
             let selected = choose(&list.channels, preferred);
             if tx.send(Update::Directory(list, selected.clone())).await.is_err() {
@@ -104,7 +125,7 @@ async fn watch(board: Board, load: Load, tx: &Sender<Update>) -> Result<()> {
         Load::Messages(current) => current,
     };
     let Some(path) = path else { return Ok(()) };
-    let page = board.threads(&path, None, Some(50)).await?;
+    let page = read(tx, || board.threads(&path, None, Some(50))).await?;
     let mut feed = Box::pin(board.events(Some(&path), Some(page.cursor.clone())));
     let mut roots = page.threads;
     loop {
@@ -116,7 +137,7 @@ async fn watch(board: Board, load: Load, tx: &Sender<Update>) -> Result<()> {
             (&a.created_at, a.id.len(), &a.id).cmp(&(&b.created_at, b.id.len(), &b.id))
         });
         let thread = if let Some(id) = root.as_ref() {
-            let t = board.thread(id, None, Some(100)).await?;
+            let t = read(tx, || board.thread(id, None, Some(100))).await?;
             std::iter::once(t.message).chain(t.replies).collect()
         } else {
             Vec::new()
@@ -153,7 +174,7 @@ async fn watch(board: Board, load: Load, tx: &Sender<Update>) -> Result<()> {
                 },
             }
         }
-        roots = board.threads(&path, None, Some(50)).await?.threads;
+        roots = read(tx, || board.threads(&path, None, Some(50))).await?.threads;
     }
 }
 
@@ -184,6 +205,32 @@ pub(super) fn emoji_image<'a>(emoji: &'a BTreeMap<String, String>, name: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn refetch_retries_transport_errors_but_stops_when_access_is_lost() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let mut attempts = 0;
+        let answer = read(&tx, || {
+            attempts += 1;
+            std::future::ready(if attempts == 1 {
+                Err(Error::Transport("reset".into()))
+            } else {
+                Ok(42)
+            })
+        })
+        .await;
+        assert_eq!(answer, Ok(42));
+        assert_eq!(attempts, 2);
+        assert!(matches!(rx.try_recv(), Ok(Update::Failed(Error::Transport(_)))));
+        let error = Error::Forbidden(nexus_board_client::ApiError {
+            status: 403,
+            code: "denied".into(),
+            message: String::new(),
+        });
+        let result: Result<()> = read(&tx, || std::future::ready(Err(error.clone()))).await;
+        assert_eq!(result, Err(error));
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test]
     fn refresh_keeps_the_thread_only_while_its_channel_is_listed() {
         let channels = ["general", "news"].map(|path| Channel {
