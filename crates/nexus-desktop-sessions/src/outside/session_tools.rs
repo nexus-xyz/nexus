@@ -3,8 +3,8 @@
 use nexus_desktop_mcp::outside::{
     pull_owner::{Role, holders},
     tools::{
-        ANSWER_APPROVAL, LIST, NAME, SEND, SHOW, SHOW_EVENTS, STOP, as_session, find, find_project, in_sight, listed,
-        page_args, pull_arg, reject_custom_as_session, summary, text_arg, turn_page, turns,
+        ANSWER_APPROVAL, LIST, NAME, SEND, SHOW, SHOW_EVENTS, STOP, as_session, find, find_project, in_sight, key_arg,
+        listed, page_args, pull_arg, reject_custom_as_session, summary, text_arg, turn_page, turns,
     },
 };
 use nexus_workbench::{
@@ -138,7 +138,9 @@ pub(super) async fn run(host: &GpuiOutside, name: &str, args: &Map<String, Value
                     reject_custom_as_session(&id)?;
                 }
                 // An agent's command: the target's inbox, as that session's, never the person's path.
-                let sent = engine.send_as_session(&from, &token, &id, &text).await?;
+                let sent = engine
+                    .send_as_session(&from, &token, &id, &text, key_arg(args)?)
+                    .await?;
                 return Ok(json!({"sent": true, "sessionId": id, "from": from,
                                  "messageId": sent["messageId"], "status": sent["status"]}));
             }

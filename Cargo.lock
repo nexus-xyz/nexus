@@ -1398,7 +1398,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -6216,6 +6218,7 @@ dependencies = [
  "keyring",
  "nexus-client",
  "nexus-credentials",
+ "nexus-desktop-values",
  "nexus-local-agents",
  "nexus-providers",
  "nexus-remote",
@@ -6283,6 +6286,7 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-board-client",
  "nexus-browser",
  "nexus-client",
  "nexus-cloud",
@@ -6741,6 +6745,7 @@ dependencies = [
  "image",
  "log",
  "nexus-desktop-core",
+ "nexus-desktop-values",
  "nexus-remote",
  "nexus-theme-rules",
  "nexus-workbench",
@@ -6757,6 +6762,7 @@ dependencies = [
  "sys-locale",
  "unicode-normalization",
  "url",
+ "web-time",
 ]
 
 [[package]]
@@ -6773,6 +6779,14 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "nexus-desktop-values"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -7023,6 +7037,8 @@ dependencies = [
  "js-sys",
  "log",
  "nexus-client-core",
+ "nexus-desktop-ui",
+ "nexus-desktop-values",
  "serde",
  "serde_json",
  "uuid",
@@ -7066,6 +7082,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
+ "unicase",
  "url",
  "uuid",
 ]

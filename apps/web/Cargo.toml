@@ -21,6 +21,9 @@ crate-type = ["cdylib", "rlib"]
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 # Gateway's paths, answers, errors and chat stream, shared with Desktop; this crate adds the `fetch` transport.
 nexus-client-core = { workspace = true }
+# Desktop's palette, tokens and widgets (`nexus-desktop-ui` builds for WebAssembly without its Code-session modules).
+nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
+nexus-desktop-values = { path = "../../crates/nexus-desktop-values" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = "=0.4.35"

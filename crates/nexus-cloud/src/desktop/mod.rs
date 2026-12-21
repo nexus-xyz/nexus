@@ -58,6 +58,8 @@ pub mod codex_sign_in;
 pub mod files;
 pub mod gateway;
 pub mod history;
+mod local_host;
+pub use local_host::LocalHostError;
 mod plan_accounts;
 mod repos;
 pub mod sessions;
@@ -3068,6 +3070,11 @@ impl Inner {
         let machine = found.machine();
         self.still(owner)?;
         self.check_state(owner, id, &live, &machine)?;
+        // A reconnect can outlive the local build. Stop before SSH and agent setup if its host is gone.
+        let source = self.env.source();
+        local_host::check(&source)
+            .await
+            .map_err(|error| self.stop(owner, id, CloudStep::Install, error))?;
         // A person's own server is not a cloud machine: its host never takes the person's setup through Gateway.
         let cloud_machine = found.provider != "own";
         let key = keys::load_or_generate(&cloud.key)
@@ -3152,7 +3159,7 @@ impl Inner {
             .env
             .open_host(Installer {
                 target,
-                source: self.env.source(),
+                source,
                 fetch: self.env.fetch(),
             })
             .await

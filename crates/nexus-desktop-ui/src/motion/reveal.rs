@@ -9,7 +9,7 @@
 //! The content's height is measured while the area is open, and kept while it closes: content that has already gone
 //! (an `Option` the caller no longer has) closes as an empty area of the same height, never as a jump.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui_kit::*;
 

@@ -34,11 +34,21 @@ pub struct RowParts {
 /// A model row: the mark, the name, the agent or note, the digit, and a check on the picked one. The name shows its
 /// whole text on hover only when it is cut short (`tooltip::truncated`).
 pub fn model_row(id: impl Into<ElementId>, parts: RowParts, palette: Palette) -> Stateful<Div> {
+    model_row_with_subtitle(id, parts, None, palette)
+}
+
+pub fn model_row_with_subtitle(
+    id: impl Into<ElementId>,
+    parts: RowParts,
+    subtitle: Option<String>,
+    palette: Palette,
+) -> Stateful<Div> {
+    let two_lines = subtitle.is_some();
     h_flex()
         .id(id)
         .flex_none()
         .w_full()
-        .h(px(28.))
+        .h(px(if two_lines { 40. } else { 28. }))
         .px(px(8.))
         .gap(px(8.))
         .rounded(px(7.))
@@ -53,7 +63,16 @@ pub fn model_row(id: impl Into<ElementId>, parts: RowParts, palette: Palette) ->
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
-                .child(tooltip::truncated("model-row-name", parts.name)),
+                .child(tooltip::truncated("model-row-name", parts.name))
+                .when_some(subtitle, |label, subtitle| {
+                    label.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(palette.faint)
+                            .child(tooltip::truncated("model-row-subtitle", subtitle)),
+                    )
+                }),
         )
         .when_some(parts.runs_by, |item, agent| {
             item.child(
