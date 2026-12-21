@@ -1067,6 +1067,12 @@ fn from_days(cmd: &Cmd, file: bool) -> Result<Option<String>> {
     Ok(from)
 }
 
+/// Usage's spend: the ledger's records summed by the day each was recorded (UTC), as `/v1/analytics/usage` reports it.
+pub const LEDGER_SPENT: &str = "Spent (by record date)";
+/// A budget's counter for its current period, which admission checks against the cap. It is not Usage's spend by
+/// record date, so the label says which it is.
+pub const BUDGET_SPENT: &str = "Spent (budget counter)";
+
 /// `nexus analytics` and `nexus spend --by`: usage over a date range, grouped, with totals and a daily line.
 pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
     // The usage file, one row per day, team, person, model, provider and product: no grouping applies.
@@ -1154,7 +1160,7 @@ pub fn usage_lines(style: &Style, report: &Value) -> Vec<String> {
     lines.extend(pairs(
         style,
         &[
-            kv("Spent", style.bold(&usd(n(&totals, "spentUsd")))),
+            kv(LEDGER_SPENT, style.bold(&usd(n(&totals, "spentUsd")))),
             kv("Calls", locale(n(&totals, "calls"))),
             kv(
                 "Tokens",
@@ -1368,7 +1374,7 @@ fn show_lines(style: &Style, setting: &Value, id: &str) -> Vec<String> {
     lines.extend(pairs(
         style,
         &[
-            kv("Spent", usd(n(budget, "spentUsd"))),
+            kv(BUDGET_SPENT, usd(n(budget, "spentUsd"))),
             kv("Reserved", usd(n(budget, "reservedUsd"))),
             kv("Left", usd(n(budget, "remainingUsd"))),
             resets,
@@ -1459,7 +1465,7 @@ fn org_show_lines(style: &Style, spend: &Value) -> Vec<String> {
         org_cap_text(spend, "budgetPeriod")
     )];
     let mut rows = vec![
-        kv("Spent", usd(spent)),
+        kv(BUDGET_SPENT, usd(spent)),
         kv("Reserved", usd(n(spend, "reservedUsd"))),
         kv("Left", usd(n(spend, "remainingUsd"))),
     ];
@@ -1660,10 +1666,10 @@ mod tests {
             org_show_lines(&style, &owner),
             vec![
                 "Organization · $50.00 a week, hard stop",
-                "  Spent     $12.00",
-                "  Reserved  $1.50",
-                "  Left      $36.50",
-                "  Resets    2026-11-02 (UTC)",
+                "  Spent (budget counter)  $12.00",
+                "  Reserved                $1.50",
+                "  Left                    $36.50",
+                "  Resets                  2026-11-02 (UTC)",
             ]
         );
         let member = json!({ "remainingUsd": 4.0, "period": "2026-W44", "resetsAt": "2026-11-02T00:00:00.000Z" });

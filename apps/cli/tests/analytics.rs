@@ -267,3 +267,9 @@ fn depth_and_under_still_roll_up_teams_only() {
     assert!(refused.seen.is_empty());
     assert!(refused.err.contains("use them with --by team"), "{}", refused.err);
 }
+
+#[test]
+fn the_total_says_it_is_spend_by_record_date() {
+    let table = run(&["analytics", "--by", "key"]);
+    assert!(table.out.contains("Spent (by record date)"), "{}", table.out);
+}
