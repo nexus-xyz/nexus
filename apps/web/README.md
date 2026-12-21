@@ -50,7 +50,7 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked   # the version Cargo.
 Then:
 
 ```sh
-apps/web/scripts/build.sh          # release bundle in apps/web/dist (14 MB, 3.1 MB with brotli)
+apps/web/scripts/build.sh          # release bundle in apps/web/dist (14 MB, 3.3 MB with brotli)
 apps/web/scripts/build.sh --dev    # faster, larger, readable panics
 python3 -m http.server -d apps/web/dist 8765   # open http://127.0.0.1:8765
 ```
@@ -76,7 +76,10 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
   in the composer.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back.
-- Chinese, Japanese and Korean draw with the browser's fonts. Other scripts the bundled fonts lack draw as boxes.
+- Chinese, Japanese, Korean and emoji draw with the browser's fonts. Greek, Arabic, Thai, rarer Latin and Cyrillic
+  letters, arrows and symbols draw with Noto fallback fonts. The app fetches each one the first time a page shows one
+  of its characters (`src/fonts.rs`). Arabic joins and reads right to left within a line, but its paragraphs align left.
+- GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
 - A failed request or a dropped answer says so in one sentence (`src/notice.rs`).
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
@@ -98,6 +101,9 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
   on this bundle: fat LTO saves 3% of the brotli download over thin LTO; `"z"` saves 11% more but costs about 45% more
   CPU per frame. `wasm-opt` shrinks the raw file but grows the brotli one by 4%, so the build skips it. GPUI's image
   decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui-pre/Cargo.toml`).
+- **Fallback fonts.** Not part of the first load. `fonts/` holds Noto cut to a few Unicode blocks each (9 to 72 KB with
+  brotli), named by content hash. `fonts/fonts.txt` lists what each covers. `scripts/subset-fonts.sh` makes both from
+  a pinned Noto commit; `build.sh` copies them to `assets/fonts/`.
 
 Tests (how a failed call reads) run natively: `cargo test -p nexus-web-gpui`. CI (`.github/workflows/web.yml`)
 lints the WebAssembly build, runs them and builds the bundle.
@@ -109,12 +115,14 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
 | `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. Messages draw with Desktop's `nexus_desktop_ui::chat_message`. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
+| `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
 | `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
 | `src/gateway.rs` | The browser's `fetch` as `nexus-client-core`'s transport, and the nexus.inc session token. |
 | `src/preview.rs` | The sample chats. |
 | `web/` | `index.html`, `boot.js` and the static host's `vercel.json`. `build.sh` fills in the hashed names. |
+| `fonts/` | The fallback fonts, their list (`fonts.txt`) and their licence (SIL OFL 1.1). |
 
 ## What is left for one codebase
 
@@ -135,7 +143,8 @@ Each item below moves code from "Desktop only" to "shared". Items 1 and 2 are do
    either leaves the feature out or does it through Gateway. Code sessions in the browser would run on cloud machines
    only.
 5. **Product gaps to decide.** Accessibility beyond the text copy (GPUI's accessibility tree needs a web output: buttons,
-   focus, actions), scripts other than Latin and CJK (fallback fonts), and load time (3.1 MB to download before the first frame, once: it is cached).
+   focus, actions), scripts with no fallback font yet (Hebrew, Devanagari and the other Indic scripts), right-to-left
+   paragraphs, and load time (3.3 MB to download before the first frame, once: it is cached).
 6. **Code highlighting.** tree-sitter grammars built for WebAssembly.
 
 What stays in Next.js: the public site, sign-in, onboarding, billing (Stripe) and the catalog and profile pages.
