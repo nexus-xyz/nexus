@@ -34,7 +34,7 @@ pub mod app_store;
 pub mod app_tools;
 pub mod attachment_upload;
 pub mod attachments;
-pub mod attention;
+pub use nexus_session_types::attention;
 pub mod attribution;
 pub mod awake;
 pub mod branch_changes;

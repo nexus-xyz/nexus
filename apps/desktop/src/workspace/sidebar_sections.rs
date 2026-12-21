@@ -1010,33 +1010,20 @@ impl Workspace {
         all: bool,
         cx: &mut Context<Self>,
     ) -> (Vec<bool>, usize) {
-        let mut keep: Vec<bool> = Vec::new();
-        for (session, depth) in tree {
-            if *depth == 0 || keep.is_empty() {
-                keep.push(false);
-            }
+        let keep = super::sessions_list::keep_families(tree.iter().map(|(session, depth)| {
             let open = self.session_open(session);
             let loud = matches!(self.session_mark(session, cx), Status::NeedsYou | Status::Running);
-            *keep.last_mut().expect("a top row") |= open || loud || session.pinned;
-        }
+            (*depth, open || loud || session.pinned)
+        }));
         super::sessions_list::limited(&keep, all)
     }
 }
 
 /// The rows of `tree` whose top row `shown` keeps.
 pub(super) fn keep_shown<'a>(tree: &[(&'a CodeSession, usize)], shown: &[bool]) -> Vec<(&'a CodeSession, usize)> {
-    let mut top = 0;
-    tree.iter()
-        .copied()
-        .enumerate()
-        .filter(|(at, (_, depth))| {
-            if *depth == 0 && *at > 0 {
-                top += 1;
-            }
-            shown.get(top).copied().unwrap_or(true)
-        })
-        .map(|(_, row)| row)
-        .collect()
+    let shown = super::sessions_list::in_shown_family(tree.iter().map(|(_, depth)| *depth), shown);
+    let rows = tree.iter().copied().zip(shown);
+    rows.filter(|(_, shown)| *shown).map(|(row, _)| row).collect()
 }
 
 /// A section's name as its head shows it. The default section was named "General" in the language of the day it was

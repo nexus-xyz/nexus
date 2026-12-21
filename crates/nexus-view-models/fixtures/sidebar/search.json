@@ -1,0 +1,85 @@
+{
+  "cases": [
+    {
+      "name": "every word must be in the title or the project's name, in any case",
+      "projects": [{"id": "p", "name": "Payments"}, {"id": "q", "name": "Nexus"}],
+      "query": "NEXUS fix",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "title": "Fix the totals"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "title": "Fix the login", "project": "q"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "title": "Docs", "project": "q"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:q", "rows": [{"id": "b"}]}
+        ]
+      }
+    },
+    {
+      "name": "a search opens folds and shows every row",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"folded": ["gw:p"], "foldedSessions": ["a"]},
+      "query": "fix",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z", "title": "Fix a"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z", "title": "Fix b"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z", "title": "Fix c"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z", "title": "Fix d"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z", "title": "Fix e"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z", "title": "Fix f"},
+        {"id": "g", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "title": "Fix g"},
+        {"id": "child", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "parent": "a", "title": "Fix it"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "children": 1}, {"id": "child", "depth": 1}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}, {"id": "f"}, {"id": "g"}]}
+        ]
+      }
+    },
+    {
+      "name": "a search finds the sessions put aside in their place, and no archived ones",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"a": {"settled": true}, "b": {"snoozedUntil": 1796086800000}}},
+      "query": "fix",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "title": "Fix"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "title": "Fix"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "title": "Fix", "archived": true}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b"}, {"id": "a"}]}
+        ]
+      }
+    },
+    {
+      "name": "a search drops the groups with no match, but a project with no sessions answers to its name",
+      "projects": [{"id": "p", "name": "Payments"}, {"id": "e", "name": "Empty one"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}]},
+      "query": "empty",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "title": "Pay"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:e", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "spaces alone are no search",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}]},
+      "query": "  ",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": []},
+          {"key": "gw:p", "rows": [{"id": "a"}]}
+        ]
+      }
+    }
+  ]
+}

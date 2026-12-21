@@ -1,0 +1,23 @@
+# What the apps show, worked out from the core protocol's rows with no UI toolkit (docs/protocol): the sidebar's groups,
+# order and marks. The desktop and the browser app draw the same model. `fixtures/` holds the rules as JSON for other
+# languages. Portable: no I/O, so it builds for wasm32-unknown-unknown (web.yml's wasm32 lint keeps it so).
+[package]
+name = "nexus-view-models"
+description = "What Nexus's apps show, from the core protocol's rows: grouping, order, labels and marks, with no UI."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+nexus-protocol.workspace = true
+nexus-session-types.workspace = true
+serde.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

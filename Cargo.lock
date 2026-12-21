@@ -6353,6 +6353,7 @@ dependencies = [
  "nexus-desktop-services",
  "nexus-desktop-sessions",
  "nexus-desktop-ui",
+ "nexus-view-models",
  "nexus-workbench",
  "serde",
  "serde_json",
@@ -6679,6 +6680,17 @@ dependencies = [
  "nexus-theme-rules",
  "serde_json",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "nexus-view-models"
+version = "0.1.0"
+dependencies = [
+ "nexus-protocol",
+ "nexus-session-types",
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

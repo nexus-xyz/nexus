@@ -6,6 +6,7 @@
 //! path, and keeps the methods that touch the computer as extension traits (`SessionAgentExt`, `HostOfRepo`).
 
 pub mod app_actions;
+pub mod attention;
 pub mod branch_changes;
 pub mod event;
 pub mod placement;

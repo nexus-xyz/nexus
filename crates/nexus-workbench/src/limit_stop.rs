@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, TimeZone};
 
-use crate::event::{LimitStop, ThreadStatus};
+use crate::event::LimitStop;
 
 /// What a turn the plan refused at its usage limit leads to. `elsewhere`: another of the person's accounts has room.
 /// None: the turn continues there now, with no stop to show. Else the session waits, and continues by itself at the
@@ -17,14 +17,8 @@ pub fn after(elsewhere: bool, resets_at: Option<i64>) -> Option<LimitStop> {
     })
 }
 
-/// The stop shows while nothing runs: a message, or Continue now, clears it in the core.
-pub fn shown(limited: Option<LimitStop>, status: ThreadStatus) -> Option<LimitStop> {
-    let busy = matches!(
-        status,
-        ThreadStatus::Running | ThreadStatus::Starting | ThreadStatus::Approval
-    );
-    limited.filter(|_| !busy)
-}
+/// The stop shows while nothing runs.
+pub use crate::attention::limit_shown as shown;
 
 /// What the row says: the stop, then when the limit resets, or when the session continues by itself. `now` is epoch
 /// ms; `zone` is the person's (`chrono::Local` in the app).
@@ -80,6 +74,7 @@ mod tests {
     use chrono::FixedOffset;
 
     use super::*;
+    use crate::event::ThreadStatus;
 
     fn zone() -> FixedOffset {
         FixedOffset::west_opt(3 * 3600).expect("three hours west is an offset")

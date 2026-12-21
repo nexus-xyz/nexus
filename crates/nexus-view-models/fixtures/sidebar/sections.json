@@ -1,0 +1,136 @@
+{
+  "cases": [
+    {
+      "name": "a section takes sessions from any project",
+      "projects": [{"id": "p", "name": "Payments"}, {"id": "q", "name": "Nexus"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}], "inSection": {"a": "s", "b": "s"}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "project": "q"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": [{"id": "b"}, {"id": "a"}]},
+          {"key": "gw:p", "rows": [{"id": "c"}]},
+          {"key": "gw:q", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "a family goes where its top is filed, whatever its subsessions say",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}, {"id": "t", "name": "Later"}], "inSection": {"lead": "s", "child": "t"}},
+      "sessions": [
+        {"id": "lead", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "child", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "parent": "lead"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": [{"id": "lead", "children": 1}, {"id": "child", "depth": 1}]},
+          {"key": "section:t", "rows": []},
+          {"key": "gw:p", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "a family stays in its section when its parent is archived",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}], "inSection": {"lead": "s"}},
+      "sessions": [
+        {"id": "lead", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "archived": true},
+        {"id": "child", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "parent": "lead"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": [{"id": "child"}]},
+          {"key": "gw:p", "rows": []}
+        ],
+        "archived": [{"id": "lead"}]
+      }
+    },
+    {
+      "name": "a session filed in a deleted section is back in its project",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"inSection": {"a": "gone"}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}]}
+        ]
+      }
+    },
+    {
+      "name": "a session with no project, or one the person cannot see, is in the default section",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "project": null, "kind": "chat"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "project": "unknown"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:default", "rows": [{"id": "b"}, {"id": "a", "kind": "chat"}], "name": "General"},
+          {"key": "gw:p", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "the default section keeps the name and the place the person gave it",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}, {"id": "default", "name": "Loose ends"}]},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "project": null}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": []},
+          {"key": "section:default", "rows": [{"id": "a"}], "name": "Loose ends"},
+          {"key": "gw:p", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "an empty section shows, but not an empty default one",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}, {"id": "default", "name": "General"}]},
+      "sessions": [],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": []},
+          {"key": "gw:p", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "a folded group keeps its rows and shows the strongest state behind it",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"folded": ["gw:p"]},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "busy": true},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "openPrompts": 1},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c"}, {"id": "b", "mark": "you", "state": "Needs you"}, {"id": "a", "mark": "running", "state": "Working"}], "folded": true, "mark": "you"}
+        ],
+        "needsYou": 1
+      }
+    },
+    {
+      "name": "a folded group with nothing to say has no mark",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"folded": ["gw:p"]},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "state": "failed"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "mark": "failed", "state": "Error"}], "folded": true}
+        ]
+      }
+    }
+  ]
+}

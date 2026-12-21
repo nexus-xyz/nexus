@@ -1,0 +1,87 @@
+{
+  "cases": [
+    {
+      "name": "a snoozed session leaves the list until its time",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"a": {"snoozedUntil": 1796086800000}, "b": {"snoozedUntil": 1796083800000}}},
+      "now": 1796085000000,
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c"}, {"id": "b"}]}
+        ],
+        "snoozed": [{"id": "a"}]
+      }
+    },
+    {
+      "name": "the open snoozed session keeps its place",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"a": {"snoozedUntil": 1796086800000}}},
+      "open": "a",
+      "now": 1796085000000,
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b"}, {"id": "a", "open": true}]}
+        ]
+      }
+    },
+    {
+      "name": "a settled session stays settled while it is open",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"a": {"settled": true}}},
+      "open": "a",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b"}]}
+        ],
+        "settled": [{"id": "a", "open": true}]
+      }
+    },
+    {
+      "name": "sessions put aside and archived go by their last activity",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"a": {"settled": true}, "b": {"settled": true}, "c": {"settled": true}}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:03:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:20:00Z", "archived": true},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:30:00Z", "archived": true}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": []}
+        ],
+        "settled": [{"id": "a"}, {"id": "c"}, {"id": "b"}],
+        "archived": [{"id": "e"}, {"id": "d"}]
+      }
+    },
+    {
+      "name": "a subsession stays in the list when its parent is put aside",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"lead": {"settled": true}}},
+      "sessions": [
+        {"id": "lead", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "child", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "parent": "lead"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "child"}]}
+        ],
+        "settled": [{"id": "lead"}]
+      }
+    }
+  ]
+}
