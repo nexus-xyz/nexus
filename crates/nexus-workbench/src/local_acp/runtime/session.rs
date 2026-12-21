@@ -68,8 +68,8 @@ pub(super) async fn launch(
             .map(Arc::new);
             let mark = run_mark::RunMark::new();
             spec.env.insert(run_mark::RUN_VAR.into(), mark.to_string());
-            let protected = agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id())
-                .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?;
+            let protected =
+                agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id()).map_err(|error| error.to_string())?;
             let mut driver = local_driver(start, cwd)?;
 
             let (child, mut state) = start.profile.while_approved(|| {

@@ -152,6 +152,13 @@ impl Machine {
         }
     }
 
+    /// The active tab's address, or the first tab's when none is active. None with no tab.
+    pub(crate) fn active_url(&self) -> Option<String> {
+        let state = lock(&self.state);
+        let active = state.active.as_deref().and_then(|id| state.find(id));
+        active.or(state.tabs.first()).map(|tab| tab.url.clone())
+    }
+
     /// The tabs, for `browser_tabs`, in the app's shape.
     pub(crate) fn tabs_value(&self) -> Value {
         let state = lock(&self.state);

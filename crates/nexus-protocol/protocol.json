@@ -1351,6 +1351,18 @@
           "minimum": 0,
           "description": "The server closes a connection that reads nothing, or answers no ping, for this long."
         },
+        "reconnectBaseMs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The first reconnect waits a random time up to this. Each later wait may be twice as long."
+        },
+        "reconnectMaxMs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "No reconnect waits longer than this. A connection that stays up this long starts the waits over."
+        },
         "callsPerMinute": {
           "type": [
             "integer",
@@ -1391,7 +1403,9 @@
       "required": [
         "frameBytes",
         "pingIntervalMs",
-        "quietTimeoutMs"
+        "quietTimeoutMs",
+        "reconnectBaseMs",
+        "reconnectMaxMs"
       ],
       "description": "The limits and timings the server applies to this connection. Each server picks its own values."
     },

@@ -98,6 +98,10 @@ pub struct Limits {
     pub ping_interval_ms: u32,
     /// The server closes a connection that reads nothing, or answers no ping, for this long.
     pub quiet_timeout_ms: u32,
+    /// The first reconnect waits a random time up to this. Each later wait may be twice as long.
+    pub reconnect_base_ms: u32,
+    /// No reconnect waits longer than this. A connection that stays up this long starts the waits over.
+    pub reconnect_max_ms: u32,
     /// More calls in a minute get `rate_limited`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls_per_minute: Option<u32>,
@@ -119,6 +123,8 @@ impl Default for Limits {
             frame_bytes: 1 << 20,
             ping_interval_ms: 20_000,
             quiet_timeout_ms: 45_000,
+            reconnect_base_ms: 1_000,
+            reconnect_max_ms: 30_000,
             calls_per_minute: Some(300),
             subscriptions: Some(200),
             turn_wait_ms: Some(60_000),

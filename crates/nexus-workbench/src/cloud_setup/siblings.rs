@@ -44,7 +44,8 @@ pub(super) fn clone_siblings(
     let workers = AT_ONCE.min(groups.len());
     let queue = Mutex::new(VecDeque::from(groups));
     let results = Mutex::new(Vec::new());
-    let running = Running::new(setup);
+    let publish = |progress| setup.progress(progress);
+    let running = Running::new(&publish);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -107,14 +108,14 @@ fn clone_one(
 /// The clones that run now, each with git's last progress, so that the progress tells the truth: git's own progress
 /// while one runs, and the repositories' names while several run.
 struct Running<'a> {
-    setup: &'a Setup,
+    publish: &'a (dyn Fn(Progress) + Sync),
     repos: Mutex<Vec<(String, Option<Progress>)>>,
 }
 
 impl<'a> Running<'a> {
-    fn new(setup: &'a Setup) -> Self {
+    fn new(publish: &'a (dyn Fn(Progress) + Sync)) -> Self {
         Running {
-            setup,
+            publish,
             repos: Mutex::new(Vec::new()),
         }
     }
@@ -139,8 +140,11 @@ impl<'a> Running<'a> {
         let mut repos = lock(&self.repos);
         if let Some((_, last)) = repos.iter_mut().find(|(running, _)| running == repo) {
             *last = Some(progress);
+            // With several clones, only start and stop change the names we show.
+            if repos.len() == 1 {
+                self.show(&repos);
+            }
         }
-        self.show(&repos);
     }
 
     /// One clone: git's last progress for it, or its name before git says anything. Several: their names.
@@ -152,7 +156,7 @@ impl<'a> Running<'a> {
                 Progress::stage(&format!("Cloning {}", names.join(", ")))
             }
         };
-        self.setup.progress(progress);
+        (self.publish)(progress);
     }
 }
 

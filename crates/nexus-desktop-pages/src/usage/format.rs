@@ -118,6 +118,51 @@ pub(crate) fn month_name(day: &str) -> &'static str {
         .unwrap_or("This month")
 }
 
+/// The budget's period, from `budgetPeriod` on `GET /v1/spend`. An absent or unknown value is a month, as on the web.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BudgetPeriod {
+    Day,
+    Week,
+    Month,
+}
+
+impl BudgetPeriod {
+    pub(super) fn of(budget_period: Option<&str>) -> BudgetPeriod {
+        match budget_period {
+            Some("day") => BudgetPeriod::Day,
+            Some("week") => BudgetPeriod::Week,
+            _ => BudgetPeriod::Month,
+        }
+    }
+
+    /// Overview's label over the period's spend.
+    pub(super) fn spent_label(self) -> &'static str {
+        match self {
+            BudgetPeriod::Day => "Spent today",
+            BudgetPeriod::Week => "Spent this week",
+            BudgetPeriod::Month => "Spent this month",
+        }
+    }
+
+    /// Limits' unit under the budget's amount.
+    pub(super) fn per(self) -> &'static str {
+        match self {
+            BudgetPeriod::Day => "a day",
+            BudgetPeriod::Week => "a week",
+            BudgetPeriod::Month => "a month",
+        }
+    }
+
+    /// Limits' line on what the organization's budget does.
+    pub(super) fn stop_line(self) -> &'static str {
+        match self {
+            BudgetPeriod::Day => "Every call stops when the day's spend reaches it.",
+            BudgetPeriod::Week => "Every call stops when the week's spend reaches it.",
+            BudgetPeriod::Month => "Every call stops when the month's spend reaches it.",
+        }
+    }
+}
+
 /// "Tue, Nov 4".
 pub(super) fn long_date(day: &str) -> String {
     const WEEK: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

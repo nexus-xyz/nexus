@@ -32,7 +32,7 @@ impl PickerFixture {
             |data, _, composer| {
                 let mut adapter = Adapter::new(data.to_owned(), composer);
                 adapter.runtime_owner.test_policy = Some(AtomicBool::new(true));
-                Some(Arc::new(adapter))
+                Ok(Arc::new(adapter))
             },
         )
         .unwrap()

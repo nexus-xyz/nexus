@@ -219,7 +219,7 @@ pub struct CodeForm {
     pub nexus_install_error: Option<String>,
     pub harness: Option<crate::harness::RemoteHarness>,
     pub setup_line: nexus_desktop_core::setup_line::State,
-    /// No project: the context row reads "No project", "No branch" and the machine, and the session starts on an empty
+    /// No project: the context row reads "No project" and the machine, and the session starts on an empty
     /// workspace there. New session opens so when the person last picked it (`rememberPlace` in `session-defaults.ts`).
     pub plain: bool,
     /// The organization whose remembered choices the form holds.
