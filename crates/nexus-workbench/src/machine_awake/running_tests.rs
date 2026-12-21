@@ -146,6 +146,63 @@ fn an_agents_request_follows_its_switch() {
 }
 
 #[test]
+fn a_server_holds_only_through_its_preview_under_the_persons_settings() {
+    let server = || {
+        let mut claim = titled("s1", Work::Command, "npm run dev", Some(NOW));
+        claim.serves = true;
+        claim
+    };
+    let preview = || titled("s1", Work::Preview, "npm run dev on port 5173", Some(NOW));
+    let settings = CloudSettings::default();
+    let items = judged(vec![server(), preview()], None, Some(&settings));
+    let labels: Vec<(&str, Kind)> = items.iter().map(|item| (item.label.as_str(), item.kind)).collect();
+    assert_eq!(labels, [("npm run dev on port 5173", Kind::Preview)]);
+    let off = CloudSettings {
+        keeps: Keeps {
+            previews: false,
+            ..Keeps::default()
+        },
+        ..settings
+    };
+    assert_eq!(
+        why(
+            &judged(vec![server(), preview()], None, Some(&off)),
+            "npm run dev on port 5173"
+        ),
+        Some(Why::Off)
+    );
+    // An older Gateway: the server holds as a command, as before.
+    let old = judged(vec![server()], None, None);
+    assert_eq!((old[0].kind, old[0].counted), (Kind::Command, true));
+}
+
+#[test]
+fn a_browser_and_an_mcp_call_follow_their_switches_and_a_call_its_task_limit() {
+    let settings = CloudSettings {
+        keeps: Keeps {
+            browser: false,
+            ..Keeps::default()
+        },
+        task_hold_minutes: 15,
+        ..CloudSettings::default()
+    };
+    let items = judged(
+        vec![
+            titled("s1", Work::Browser, "a browser tab on localhost:5173", None),
+            titled("s1", Work::Mcp, "the MCP tool deploy on vercel", Some(NOW - 15 * MIN)),
+            titled("s2", Work::Mcp, "the MCP tool search on linear", Some(NOW)),
+        ],
+        None,
+        Some(&settings),
+    );
+    assert_eq!(why(&items, "a browser tab on localhost:5173"), Some(Why::Off));
+    assert_eq!(why(&items, "the MCP tool deploy on vercel"), Some(Why::Limit));
+    assert_eq!(why(&items, "the MCP tool search on linear"), None);
+    assert_eq!(items[0].kind, Kind::Browser);
+    assert_eq!(items[2].kind, Kind::Mcp);
+}
+
+#[test]
 fn past_the_machine_limit_only_a_running_turn_holds() {
     let settings = CloudSettings {
         machine_hold_minutes: 60,

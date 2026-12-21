@@ -259,6 +259,7 @@ pub(super) fn start(
     let (control, commands) = mpsc::channel();
     state.input = Some(input);
     state.control = Some(control);
+    state.pid = child.process_id();
     state.info.status = "running".into();
     state.info.started_at = Some(crate::now_ms());
     state.last_output = Some(std::time::Instant::now());
