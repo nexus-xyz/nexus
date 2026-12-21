@@ -183,6 +183,13 @@ fn a_write_sent_again_changes_nothing() {
     assert!(put_manual(&db, "g1", &pick("p1", 2, 5)).expect("linked"));
     assert!(put_manual(&db, "g1", &pick("p1", 2, 9)).expect("again"));
     assert_eq!(links(&db, "g1"), vec![pick("p1", 2, 5)]);
+    // The folder's remote changed since: the retry's repository replaces the old one, and the time stays.
+    let moved = ProjectLink {
+        repo_key: "github.com/acme/site".into(),
+        ..pick("p1", 2, 9)
+    };
+    assert!(put_manual(&db, "g1", &moved).expect("again"));
+    assert_eq!(links(&db, "g1"), vec![ProjectLink { linked_at: 5, ..moved }]);
     assert!(drop_manual(&db, "g1", "l1", 3, 6).expect("unlinked"));
     assert!(drop_manual(&db, "g1", "l1", 3, 6).expect("again"));
     assert!(links(&db, "g1").is_empty());

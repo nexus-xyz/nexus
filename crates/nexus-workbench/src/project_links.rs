@@ -198,7 +198,7 @@ fn moves(kept: (i64, i64), order: (i64, i64)) -> bool {
 /// The person put local project `link`'s folder in `link`'s project: an agent's action writes it at once, not when the
 /// window's next links arrive. It applies unless the store has a newer pick or drop for the folder; it wins a tie, so a
 /// pick from before revisions is saved even in its drop's millisecond. The same pick at the same revision is already
-/// there: it keeps when it was made. Answers whether the store holds it now.
+/// there: it keeps when it was made, and takes the repository given. Answers whether the store holds it now.
 pub(crate) fn put_manual(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<bool> {
     let tx = db.unchecked_transaction().map_err(sql)?;
     let order = link.order();
@@ -208,6 +208,13 @@ pub(crate) fn put_manual(db: &Connection, gateway: &str, link: &ProjectLink) -> 
         && *rev == link.rev
         && link.rev > 0
     {
+        // The folder's remote may have changed since: its repository follows.
+        tx.execute(
+            "update project_links set repo_key = ?3 where gateway = ?1 and local_project_id = ?2 and manual = 1",
+            params![gateway, link.local_project_id, link.repo_key],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
         return Ok(true);
     }
     let newest = pick.is_none_or(|(_, kept)| moves(kept, order))
