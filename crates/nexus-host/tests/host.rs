@@ -318,7 +318,7 @@ async fn drops_a_client_that_stops_reading() {
     let host = start("stall");
     let (near, far) = UnixStream::pair().unwrap_or_else(|e| panic!("{e}"));
     let (_stop, stopped) = watch::channel(false);
-    let served = tokio::spawn(nexus_host::server::connection_with(
+    let served = nexus_task::spawn(nexus_host::server::connection_with(
         far,
         host.server.clone(),
         stopped,
@@ -351,7 +351,7 @@ async fn serve_keeps_its_files_private_and_stops_cleanly() {
     let paths = Paths::at(root.join("h"));
     let (stop, stopped) = watch::channel(false);
     let (ready, listening) = tokio::sync::oneshot::channel();
-    let serving = tokio::spawn(nexus_host::serve(
+    let serving = nexus_task::spawn(nexus_host::serve(
         paths.clone(),
         root.join("home"),
         Listen::Socket,
@@ -419,7 +419,7 @@ async fn status_does_not_wait_forever_on_a_host_that_does_not_answer() {
     let _lock = nexus_host::files::Lock::take(&paths.lock()).unwrap_or_else(|e| panic!("{e}"));
     // Accepts connections and never reads or writes a byte.
     let listener = tokio::net::UnixListener::bind(paths.socket()).unwrap_or_else(|e| panic!("{e}"));
-    let mute = tokio::spawn(async move {
+    let mute = nexus_task::spawn(async move {
         let mut held = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
             held.push(stream);
@@ -627,9 +627,28 @@ async fn host_status_reports_idle_time() {
     }
     assert!(!beat.busy, "{beat:?}");
     assert!(beat.agent_idle_since.is_some_and(|t| t >= started_at), "{beat:?}");
+    {
+        use nexus_workbench::machine_awake::running::{Kind, Why};
+        let question = beat.running.iter().find(|item| item.kind == Kind::Question);
+        assert_eq!(question.map(|item| item.why), Some(Some(Why::Limit)), "{beat:?}");
+    }
     // A host replacement still waits for the question: the session's turn holds it.
     let status = call(&mut connection, "host_status", Value::Null, &mut log).await;
     assert_eq!(status["activeWork"], true, "{status}");
+    // Gateway's settings replace the machine's own answer wait: the question counts again for its 60 minutes.
+    host.server
+        .apply_heartbeat_answer(&json!({ "id": "m1", "keepAwake": { "answerWaitMinutes": 60 } }));
+    let beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(beat.busy, "{beat:?}");
+    let kept = call(&mut connection, "host_keep_awake", Value::Null, &mut log).await;
+    assert_eq!(kept["settings"]["answerWaitMinutes"], 60, "{kept}");
+    assert_eq!(kept["asking"][0]["counts"], true, "{kept}");
+    assert_eq!(kept["holds"][0]["kind"], "question", "{kept}");
+    assert_eq!(kept["holds"][0]["session"], json!(thread), "{kept}");
+    // An older Gateway's answer has none: the machine's own wait applies again.
+    host.server.apply_heartbeat_answer(&json!({ "id": "m1" }));
+    let beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(!beat.busy, "{beat:?}");
 
     let approval = log
         .events
@@ -774,7 +793,7 @@ async fn a_cloud_machine_tells_gateway_its_activity() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     host.hub.interacted(1_700_000_000_000);
-    let taken = tokio::spawn(take_one(listener));
+    let taken = nexus_task::spawn(take_one(listener));
     beat(&host.server, &sources).await;
     let (line, auth, body) = taken.await.unwrap_or_else(|e| panic!("{e}"));
     assert!(line.starts_with("POST /v1/cloud/machines/m_1/activity "), "{line}");

@@ -46,6 +46,8 @@ impl TestEnv {
 struct NoSink;
 
 impl Sink for NoSink {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _push: &Pushed) {}
     fn status(&self, _status: &Status) {}
 }
@@ -76,7 +78,7 @@ impl CloudEnv for TestEnv {
 
     fn source(&self) -> Source {
         Source::Local {
-            path: self.data.join("unused"),
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
         }
     }
 

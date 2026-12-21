@@ -108,7 +108,7 @@ fn the_row_gives_way_to_a_wake_and_to_a_message_on_its_way(cx: &mut TestAppConte
     assert!(drawn(cx, "cloud-asleep-row").is_some());
     workspace.update(cx, |workspace, cx| {
         let place = crate::workspace::cloud_outgoing::Place::Transcript;
-        workspace.sending_to_cloud("cs_1", "m_1".into(), "Wake up".into(), None, place, cx);
+        workspace.sending("cs_1", "m_1".into(), "Wake up".into(), None, place, cx);
         cx.notify();
     });
     assert!(drawn(cx, "cloud-asleep-row").is_none(), "the message wakes it");

@@ -8,6 +8,8 @@
 
 use std::collections::HashSet;
 
+use nexus_workbench::send_step::Step;
+
 use crate::cloud::CloudState;
 use crate::cloud::words::is_asleep;
 use crate::machines::CloudView;
@@ -19,14 +21,16 @@ use nexus_remote::machine::Status;
 pub enum Event {
     /// The machines were read again.
     Machines(Vec<CloudView>),
-    /// The person sent a message. The session works from now on: a sleeping machine wakes first.
+    /// The person sent a message. A cloud session works from now on: a sleeping machine wakes first.
     Sent(Sent),
     /// A start in this window made `session` on `machine`, and its machine took the first message.
     Made { session: String, machine: String },
-    /// The machine took the message with this id (`CodeEvent::Sent`).
-    Taken(String),
-    /// The message with this id came back (`CodeEvent::Unsent`).
-    Refused(String),
+    /// `session` took message `id` (`CodeEvent::Sent`). The id alone says which message it ends.
+    Taken { session: String, id: String },
+    /// Message `id` to `session` came back (`CodeEvent::Unsent`). The id alone says which message it ends.
+    Refused { session: String, id: String },
+    /// The message going out to `session` waits on `step` (`CodeEvent::SendStep`).
+    Step { session: String, step: Step },
     /// The session lists were read after every ask. Each entry is one cloud session they list.
     Listed(Vec<Listed>),
     /// `machine` is gone with `sessions`, under every id they had.
@@ -43,15 +47,15 @@ pub struct Applied {
     pub woke: Vec<String>,
 }
 
-/// A message the person sent to a cloud session.
+/// A message the person sent to a session.
 #[derive(Debug, Clone)]
 pub struct Sent {
     /// The id its sends carry ([`crate::send_once::new_id`]).
     pub id: String,
     /// The id the message went to.
     pub session: String,
-    /// The cloud machine the session runs on.
-    pub machine: String,
+    /// The cloud machine the session runs on. None: this computer or a server.
+    pub machine: Option<String>,
     pub text: String,
     /// The log's last message when it went out ([`crate::outgoing::last_logged`]).
     pub after: Option<i64>,
@@ -92,12 +96,8 @@ impl CloudSessions {
                 self.machines = machines;
                 // A message to a machine that failed or went can no longer arrive.
                 let machines = &self.machines;
-                self.outgoing.retain(|message| {
-                    machines
-                        .iter()
-                        .find(|machine| machine.id == message.machine)
-                        .is_some_and(can_arrive)
-                });
+                self.outgoing
+                    .stop(|id| machines.iter().find(|machine| machine.id == id).is_some_and(can_arrive));
             }
             Event::Sent(sent) => self.outgoing.push(Message {
                 id: sent.id,
@@ -112,33 +112,42 @@ impl CloudSessions {
             Event::Made { session, machine } => self.outgoing.push(Message {
                 id: format!("made {session}"),
                 session,
-                machine,
+                machine: Some(machine),
                 text: String::new(),
                 after: None,
                 place: Place::Transcript,
                 delivery: Delivery::Taken,
             }),
-            Event::Taken(id) => self.outgoing.taken(&id),
-            Event::Refused(id) => self.outgoing.retain(|message| message.id != id),
+            Event::Taken { session, id } => {
+                self.outgoing.taken(&id);
+                self.outgoing.step_over(&session);
+            }
+            Event::Refused { session, id } => {
+                self.outgoing.retain(|message| message.id != id);
+                self.outgoing.step_over(&session);
+            }
+            Event::Step { session, step } => self.outgoing.step(&session, step),
             Event::Listed(listed) => {
                 // A taken message shows in the session's own state once its machine lists it, or once the machine
                 // sleeps again. One still on its way keeps the session working.
                 let machines = &self.machines;
                 self.outgoing.retain(|message| {
+                    let on = |machine: &str| message.machine.as_deref() == Some(machine);
                     let shown = listed
                         .iter()
-                        .any(|one| one.machine == message.machine && one.ids.iter().any(|id| *id == message.session));
+                        .any(|one| on(&one.machine) && one.ids.iter().any(|id| *id == message.session));
                     let asleep = machines
                         .iter()
-                        .any(|machine| machine.id == message.machine && is_asleep(&machine.info));
-                    message.delivery == Delivery::Sending || !(shown || asleep)
+                        .any(|machine| on(&machine.id) && is_asleep(&machine.info));
+                    message.delivery != Delivery::Taken || !(shown || asleep)
                 });
             }
             Event::Gone { machine, sessions } => {
                 self.machines.retain(|known| known.id != machine);
                 self.slept.remove(&machine);
-                self.outgoing
-                    .retain(|message| message.machine != machine && !sessions.contains(&message.session));
+                self.outgoing.retain(|message| {
+                    message.machine.as_ref() != Some(&machine) && !sessions.contains(&message.session)
+                });
             }
             Event::GatewayRows => {}
         }

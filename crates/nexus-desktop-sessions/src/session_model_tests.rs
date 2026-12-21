@@ -17,11 +17,25 @@ fn sent(model: &mut CloudSessions, session: &str, id: &str) {
     model.apply(Event::Sent(Sent {
         id: id.into(),
         session: session.into(),
-        machine: "cm_1".into(),
+        machine: Some("cm_1".into()),
         text: format!("text of {id}"),
         after: None,
         place: Place::Queue,
     }));
+}
+
+fn taken(id: &str) -> Event {
+    Event::Taken {
+        session: "cs_1".into(),
+        id: id.into(),
+    }
+}
+
+fn refused(id: &str) -> Event {
+    Event::Refused {
+        session: "cs_1".into(),
+        id: id.into(),
+    }
 }
 
 fn listed(ids: &[&str]) -> Event {
@@ -51,7 +65,7 @@ fn a_session_works_from_the_send_until_its_machine_took_it_and_a_list_has_it() {
     model.apply(Event::Machines(vec![machine("cm_1", "cs_1", CloudState::Ready)]));
     model.apply(listed(&["t_1", "cs_1"]));
     assert!(model.delivering("cs_1"), "listed before the machine took it");
-    model.apply(Event::Taken("m_1".into()));
+    model.apply(taken("m_1"));
     assert!(model.delivering("cs_1"), "taken, and no list read since");
     assert_eq!(model.outgoing().waiting("cs_1").count(), 0, "it left the queue");
     model.apply(listed(&["t_1"]));
@@ -68,15 +82,15 @@ fn an_answer_ends_only_the_message_it_names() {
     let mut model = model(CloudState::Ready);
     sent(&mut model, "cs_1", "m_1");
     sent(&mut model, "cs_1", "m_2");
-    model.apply(Event::Taken("m_continue".into()));
-    model.apply(Event::Refused("m_other".into()));
+    model.apply(taken("m_continue"));
+    model.apply(refused("m_other"));
     model.apply(listed(&["cs_1"]));
     assert!(model.delivering("cs_1"));
     let waiting: Vec<&str> = model.outgoing().waiting("cs_1").collect();
     assert_eq!(waiting, ["text of m_1", "text of m_2"]);
 
-    model.apply(Event::Refused("m_2".into()));
-    model.apply(Event::Taken("m_1".into()));
+    model.apply(refused("m_2"));
+    model.apply(taken("m_1"));
     assert_eq!(model.outgoing().waiting("cs_1").count(), 0);
     model.apply(listed(&["cs_1"]));
     assert!(!model.delivering("cs_1"));
@@ -86,12 +100,16 @@ fn an_answer_ends_only_the_message_it_names() {
 fn a_refused_send_a_failed_wake_or_a_gone_machine_ends_the_delivery() {
     let mut model = model(CloudState::Sleeping);
     sent(&mut model, "cs_1", "m_1");
-    model.apply(Event::Refused("m_1".into()));
+    model.apply(refused("m_1"));
     assert!(!model.delivering("cs_1"));
 
     sent(&mut model, "cs_1", "m_2");
     model.apply(Event::Machines(vec![failed_wake()]));
     assert!(!model.delivering("cs_1"));
+    // Its refusal is still to come, and finds it in the outbox: it stays in the transcript as "Not sent".
+    assert!(model.outgoing().waits("m_2"));
+    model.apply(refused("m_2"));
+    assert!(!model.outgoing().waits("m_2"));
 
     sent(&mut model, "cs_1", "m_3");
     model.apply(Event::Machines(Vec::new()));

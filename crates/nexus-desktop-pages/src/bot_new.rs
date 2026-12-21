@@ -1,14 +1,18 @@
 //! The New bot dialog (canvas 02 "Make a bot": the form, adding a trigger, when the form says no). One short form:
-//! name and look, the job, when it runs, the coding agent and its model, where it works, the owner and who can see
-//! it. Limits and the rest change later in the bot's Overview. Create sends through the window's [`Bots`] model; the
-//! triggers are saved once the bot is made, and the dialog then hands the new bot's id to the window to open.
+//! name and look, the job, when it runs, where it works, the owner and who can see it. The footer has the session's
+//! model chip beside Cancel and Create bot: its panel picks the coding agent and its model (board N1). Limits and the
+//! rest change later in the bot's Overview. Create sends through the window's [`Bots`] model; the triggers are saved
+//! once the bot is made, and the dialog then hands the new bot's id to the window to open.
 //!
-//! The parts live beside it: [`choices`] (what the form offers and says), [`select`] (its selects) and [`add`] (When
-//! it runs, with its Add menu and the trigger form that opens in the list).
+//! The parts live beside it: [`choices`] (what the form says), [`select`] (its selects, the trigger form's too),
+//! [`model`] (the model chip and its panel) and [`add`] (When it runs: its Add menu and the trigger form of
+//! [`crate::trigger_sheet`], which a bot's Overview shows too).
 
 mod add;
 mod choices;
-mod select;
+mod model;
+mod pays;
+pub(crate) mod select;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -18,18 +22,20 @@ use gpui_kit::*;
 use nexus_client::bots::{BotAudience, BotOwnerKind};
 use nexus_desktop_models::bots::{Bots, BotsEvent, WriteState};
 use nexus_desktop_models::bots_rows::NewBot;
-use nexus_desktop_models::bots_triggers::{AddKind, GithubEvent, TriggerDraft};
-use nexus_desktop_services::model::ModelChoice;
+use nexus_desktop_models::bots_triggers::TriggerDraft;
 use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::glass::FloatingGround;
+use nexus_workbench::event::SessionAgent;
 
-use self::choices::{keep_model, limits_line, model_label, model_options, name_taken, owner_help, works_in_label};
+use self::choices::{name_taken, owner_help, works_in_label};
+use self::model::{ModelMenu, Picked};
 pub use self::select::DIALOG_PRIORITY;
 pub(crate) use self::select::field_frame;
-use self::select::{Choice, Select};
+use self::select::{Choice, Select, Selects as _};
 use super::{palette, ui};
 use crate::palette::Palette;
-use crate::schedule_editor::ScheduleEditor;
+use crate::trigger_sheet::repos::RepoOffer;
+use crate::trigger_sheet::{TriggerSheet, TriggerSheetEvent};
 
 /// The coding agents a bot's sessions can run, as Gateway names them.
 pub const AGENTS: [(&str, &str); 2] = [("claude", "Claude Code"), ("codex", "Codex")];
@@ -71,25 +77,20 @@ pub struct NewBotSetup {
     pub projects: Vec<ProjectChoice>,
     /// This computer's time zone (IANA), for schedules.
     pub timezone: String,
-    /// The catalog's chat models (`/v1/models`), for the Model select.
-    pub models: Vec<ModelChoice>,
+    /// Each agent's models, as the session's model panel lists them.
+    pub catalog: crate::bots::Catalog,
     /// The person's first name, for the line that says how the bot signs its work.
     pub first_name: Option<String>,
+    /// What the footer's gauge reads from the window: plans, logins and the budget. None: no gauge.
+    pub pay: Option<crate::bots::PayLinks>,
 }
 
-/// The Add menu, then the form of the kind picked.
+/// The Add menu, then the trigger form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Adding {
     None,
     Menu,
-    Sheet(AddKind),
-}
-
-/// The trigger form's text fields, made once and cleared for each new trigger.
-struct SheetFields {
-    branch: Entity<InputState>,
-    channel: Entity<InputState>,
-    prompt: Entity<InputState>,
+    Sheet,
 }
 
 pub struct NewBotForm {
@@ -98,9 +99,13 @@ pub struct NewBotForm {
     name: Entity<InputState>,
     job: Entity<TextareaState>,
     look: Look,
-    agent: &'static str,
-    /// `None` is Auto: the agent's own default.
+    /// The coding agent, its level and speed, from the model chip's panel.
+    picked: Picked,
+    /// `None` is the agent's own default model.
     model: Option<String>,
+    models: ModelMenu,
+    /// The footer's gauge: who pays and the login it runs on (`pays.rs`).
+    pays: pays::NewPays,
     projects: Vec<String>,
     company: bool,
     private: bool,
@@ -108,15 +113,10 @@ pub struct NewBotForm {
     adding: Adding,
     /// The select whose menu is open.
     open: Option<Select>,
-    /// The schedule trigger's editor.
-    schedule: Entity<ScheduleEditor>,
+    /// The trigger form, open while `adding` is [`Adding::Sheet`].
+    sheet: Entity<TriggerSheet>,
     /// The trigger whose form is open in its row, when one is being changed rather than added.
     editing: Option<usize>,
-    event: GithubEvent,
-    /// The GitHub trigger's repositories picked. Empty: every repository it works in.
-    repos: Vec<String>,
-    sheet: SheetFields,
-    sheet_error: Option<&'static str>,
     /// The form's own check, under the field it names.
     error: Option<&'static str>,
     /// Create was pressed and the model is sending.
@@ -143,14 +143,11 @@ impl NewBotForm {
                 .placeholder("What should it do, and when should it tell you?")
                 .rows(4)
         });
-        let sheet = SheetFields {
-            branch: input("Any branch", window, cx),
-            channel: input("#channel", window, cx),
-            prompt: input("What it should do then", window, cx),
-        };
+        let sheet = cx.new(|cx| TriggerSheet::new("new-bot", &setup.timezone, bots.clone(), window, cx));
         let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
             BotsEvent::Created(id) if this.sent => {
                 this.sent = false;
+                this.save_account(id, cx);
                 cx.emit(NewBotEvent::Made(id.clone()));
             }
             _ => cx.notify(),
@@ -168,33 +165,43 @@ impl NewBotForm {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&sheet, |this: &mut Self, _, event: &TriggerSheetEvent, cx| {
+                this.on_sheet(event, cx)
+            }),
         ];
-        let schedule = cx.new(|cx| ScheduleEditor::new(&setup.timezone, window, cx));
         let projects = setup
             .projects
             .first()
             .map(|project| vec![project.id.clone()])
             .unwrap_or_default();
+        let offer = RepoOffer::new(&setup.projects, &projects, true);
+        sheet.update(cx, |sheet, cx| sheet.set_offer(offer, cx));
+        let pays = pays::NewPays {
+            links: setup.pay.clone(),
+            ..Default::default()
+        };
         Self {
             bots,
             setup,
             name,
             job,
             look: Look::next_unused(&taken),
-            agent: AGENTS[0].0,
+            picked: Picked {
+                agent: SessionAgent::Claude,
+                effort: None,
+                fast: false,
+            },
             model: None,
+            models: ModelMenu::default(),
+            pays,
             projects,
             company: false,
             private: false,
             triggers: Vec::new(),
             adding: Adding::None,
             open: None,
-            schedule,
-            editing: None,
-            event: GithubEvent::default(),
-            repos: Vec::new(),
             sheet,
-            sheet_error: None,
+            editing: None,
             error: None,
             sent: false,
             _watch: watch,
@@ -225,10 +232,24 @@ impl NewBotForm {
     }
 
     /// Escape's first step: closes an open menu or the trigger form. `false` when none is open, so the window closes
-    /// the dialog itself (`Workspace::new_bot_key`).
+    /// the dialog itself (`Workspace::new_bot_key`). In the model panel, Escape goes back to the form's model first
+    /// (`panel_state.rs`). The window calls this inside its own update, and the panel's rows read the catalog from the
+    /// window, so the step runs once that update ends.
     pub fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.open.take().is_some() {
+        if self.models.open {
+            let form = cx.entity();
+            cx.defer(move |cx| {
+                form.update(cx, |form, cx| {
+                    form.step_panel(nexus_desktop_new_session::panel_state::PanelEvent::Escape, cx)
+                })
+            });
+            return true;
+        }
+        if std::mem::take(&mut self.pays.open) || self.open.take().is_some() {
             cx.notify();
+            return true;
+        }
+        if self.adding == Adding::Sheet && self.sheet.update(cx, |sheet, cx| sheet.close_select(cx)) {
             return true;
         }
         if self.adding == Adding::None {
@@ -242,7 +263,7 @@ impl NewBotForm {
 
     /// Whether a menu or the trigger form is open.
     pub fn panel_open(&self) -> bool {
-        self.adding != Adding::None || self.open.is_some()
+        self.adding != Adding::None || self.open.is_some() || self.models.open || self.pays.open
     }
 
     /// Opens the Add menu, as its button does.
@@ -265,6 +286,7 @@ impl NewBotForm {
 
     /// What the form would send.
     pub fn draft(&self, cx: &App) -> NewBot {
+        let (effort, fast) = self.picked_effort(cx);
         NewBot {
             name: self.name.read(cx).value().to_string(),
             job: self.job.read(cx).value().to_string(),
@@ -273,9 +295,12 @@ impl NewBotForm {
             } else {
                 BotOwnerKind::Person
             },
-            agent: self.agent.into(),
+            agent: model::agent_key(self.picked.agent).unwrap_or(AGENTS[0].0).into(),
             model: self.model.clone(),
+            effort,
+            fast,
             projects: self.projects.clone(),
+            pays: self.draft_pays(cx),
             avatar: Some(self.look.key().into()),
             audience: Some(if self.private {
                 BotAudience::Private
@@ -283,7 +308,7 @@ impl NewBotForm {
                 BotAudience::Projects
             }),
             triggers: {
-                let every = self.every_repo();
+                let every = self.repo_offer().every;
                 self.triggers
                     .iter()
                     .filter_map(|trigger| trigger.requests(&every).ok())
@@ -320,27 +345,20 @@ impl NewBotForm {
         cx.notify();
     }
 
-    /// "Every repository it works in": the repositories of the projects picked in Works in, each once.
-    fn every_repo(&self) -> Vec<String> {
-        let mut repos: Vec<String> = Vec::new();
-        for project in &self.setup.projects {
-            if self.projects.contains(&project.id) {
-                for repo in &project.repos {
-                    if !repos.contains(repo) {
-                        repos.push(repo.clone());
-                    }
-                }
-            }
-        }
-        repos
+    /// The GitHub trigger's repositories: those of the projects picked in Works in, else of every project.
+    fn repo_offer(&self) -> RepoOffer {
+        RepoOffer::new(&self.setup.projects, &self.projects, true)
     }
 
-    fn toggle_project(&mut self, id: &str) {
+    /// Pick project `id` in Works in, or take it back; the trigger form's repositories follow.
+    fn toggle_project(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(at) = self.projects.iter().position(|picked| picked == id) {
             self.projects.remove(at);
         } else {
             self.projects.push(id.to_string());
         }
+        let offer = self.repo_offer();
+        self.sheet.update(cx, |sheet, cx| sheet.set_offer(offer, cx));
     }
 
     fn render_looks(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -371,54 +389,6 @@ impl NewBotForm {
         }))
     }
 
-    fn render_agent_and_model(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let agent_label = AGENTS
-            .iter()
-            .find(|(key, _)| *key == self.agent)
-            .map_or(self.agent, |(_, label)| *label);
-        let agents = AGENTS
-            .into_iter()
-            .map(|(key, label)| Choice {
-                label: label.into(),
-                hint: None,
-                picked: key == self.agent,
-                pick: Box::new(move |this: &mut Self, _| {
-                    this.agent = key;
-                    let options = model_options(key, &this.setup.models);
-                    this.model = keep_model(this.model.take(), &options);
-                }),
-            })
-            .collect();
-        let options = model_options(self.agent, &self.setup.models);
-        let model = model_label(self.model.as_deref(), &options);
-        let models = options
-            .into_iter()
-            .map(|option| Choice {
-                label: option.label.into(),
-                hint: option.id.is_none().then(|| "The agent's own default".into()),
-                picked: option.id == self.model,
-                pick: Box::new(move |this: &mut Self, _| this.model = option.id.clone()),
-            })
-            .collect();
-        h_flex()
-            .items_start()
-            .gap(px(14.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .gap(px(4.))
-                    .child(ui::label("Coding agent", palette))
-                    .child(self.render_select(Select::Agent, agent_label, agents, false, palette, cx)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .gap(px(4.))
-                    .child(ui::label("Model", palette))
-                    .child(self.render_select(Select::Model, model, models, false, palette, cx)),
-            )
-    }
-
     fn render_works_in(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let choices = self
             .setup
@@ -430,7 +400,7 @@ impl NewBotForm {
                     label: project.name.clone().into(),
                     hint: None,
                     picked: self.projects.contains(&project.id),
-                    pick: Box::new(move |this: &mut Self, _| this.toggle_project(&id)),
+                    pick: Box::new(move |this: &mut Self, cx| this.toggle_project(&id, cx)),
                 }
             })
             .collect();
@@ -543,8 +513,6 @@ impl NewBotForm {
                     .children(error_under("job")),
             )
             .child(self.render_triggers(palette, cx))
-            .child(self.render_agent_and_model(palette, cx))
-            .children(error_under("agent"))
             .when(!self.setup.projects.is_empty(), |form| {
                 form.child(self.render_works_in(palette, cx))
             })
@@ -565,7 +533,7 @@ fn field_of(line: &str) -> &'static str {
 }
 
 impl Render for NewBotForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let creating = self.bots.read(cx).creating().clone();
         let busy = self.sent && creating == WriteState::Sending;
@@ -620,7 +588,9 @@ impl Render for NewBotForm {
             .py(px(12.))
             .border_t_1()
             .border_color(palette.border)
-            .child(div().flex_1().min_w(px(0.)).child(ui::footnote(limits_line(), palette)))
+            .child(self.render_model_chip(palette, window, cx))
+            .children(self.render_pays(palette, cx))
+            .child(div().flex_1().min_w(px(0.)))
             .child(
                 ui::button("new-bot-cancel", "Cancel", palette).on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
@@ -654,8 +624,8 @@ impl Render for NewBotForm {
             })
             .child(foot);
         // The column holds the height the dialog may take (a definite height, so the dialog's `max_h_full` resolves and
-        // its body scrolls).
-        let column = v_flex().h(relative(0.9)).items_center().child(dialog);
+        // its body scrolls), and centers a shorter dialog in it; the overlay centers the column in the window.
+        let column = v_flex().h(relative(0.9)).items_center().justify_center().child(dialog);
         div()
             .id("new-bot-overlay")
             .absolute()
@@ -665,9 +635,8 @@ impl Render for NewBotForm {
             .occlude()
             .bg(palette.scrim)
             .flex()
-            .items_start()
+            .items_center()
             .justify_center()
-            .pt(px(56.))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close(cx)))
             .child(column)
     }

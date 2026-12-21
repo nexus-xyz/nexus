@@ -625,7 +625,7 @@ mod tests {
     async fn start_worker_counts_open_workers_before_it_posts() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        let (url, server) = crate::agent_launch::tests::fake_gateway(move |path, body| {
+        let (url, server) = crate::agent_launch::test_gateway::fake_gateway(move |path, body| {
             log.lock().expect("log").push((path.to_string(), body.to_string()));
             match path {
                 "/v1/bots/bot_ci" => (
@@ -688,7 +688,7 @@ mod tests {
             (json!({"wiki": false, "apps": false}), false),
         ] {
             let me = json!({"tenant": {"id": "ten_1"}, "features": features});
-            let (url, server) = crate::agent_launch::tests::fake_gateway(move |path, _| match path {
+            let (url, server) = crate::agent_launch::test_gateway::fake_gateway(move |path, _| match path {
                 "/v1/tenants/me" => (200, me.clone()),
                 _ => (404, json!({"error": {"code": "not_found", "message": "No"}})),
             })
@@ -697,7 +697,7 @@ mod tests {
             assert_eq!(served(&client).await, wanted, "{features}");
             server.abort();
         }
-        let (url, server) = crate::agent_launch::tests::fake_gateway(|_, _| {
+        let (url, server) = crate::agent_launch::test_gateway::fake_gateway(|_, _| {
             (500, json!({"error": {"code": "internal", "message": "No"}}))
         })
         .await;
@@ -712,7 +712,7 @@ mod tests {
     async fn set_bots_policy_is_admin_only_and_sent_as_the_mcp_tools() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        let (url, server) = crate::agent_launch::tests::fake_gateway(move |path, body| {
+        let (url, server) = crate::agent_launch::test_gateway::fake_gateway(move |path, body| {
             log.lock().expect("log").push((path.to_string(), body.to_string()));
             match path {
                 "/v1/policies/bots" => (

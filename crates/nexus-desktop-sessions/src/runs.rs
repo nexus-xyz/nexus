@@ -3,6 +3,7 @@
 //! relayed through `machine_call`. What a server's command reports comes back to the window as the runner's events do, so a new
 //! session opens and a failure shows the same way.
 
+use nexus_task::SpawnBoxed;
 use std::{path::PathBuf, rc::Rc};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -84,7 +85,7 @@ fn settle<T: Send + 'static>(
             let _ = send.send(then(Settled::Lost));
         }
         Ok(None) => {
-            crate::code_run::runtime().spawn(async move {
+            crate::code_run::runtime().spawn_boxed(async move {
                 let answer = match limit {
                     Some(limit) => match tokio::time::timeout(limit, read).await {
                         Ok(Ok(answer)) => Settled::Answered(answer),
@@ -373,11 +374,11 @@ impl Runs {
     ) {
         let thread_id = route.thread().to_string();
         match self {
-            Runs::Here(runner) => runner.send(thread_id, text, attachments, queued),
+            Runs::Here(runner) => runner.send(thread_id, message_id, text, attachments, queued),
             Runs::There(relay) => {
                 let (relay, events) = (relay.clone(), relay.events.clone());
                 let mut place = crate::outbox::join(&thread_id);
-                crate::code_run::runtime().spawn(async move {
+                crate::code_run::runtime().spawn_boxed(async move {
                     place.wait().await;
                     let sent = async {
                         let session = relay
@@ -520,6 +521,28 @@ impl Runs {
         }
     }
 
+    pub fn approve_request(
+        &self,
+        thread: String,
+        request: String,
+        decision: Decision,
+        message: Option<String>,
+        suggestion: Option<usize>,
+    ) -> oneshot::Receiver<Result<Value, String>> {
+        if nexus_workbench::local_acp::is_custom_thread_id(&thread)
+            && let Runs::Here(runner) = self
+        {
+            return runner.approve_custom_request(thread, request, decision, message, suggestion);
+        }
+        self.call(
+            "wb_approve",
+            json!({
+                "threadId": thread, "requestId": request, "decision": decision,
+                "suggestion": suggestion, "message": message, "answers": null,
+            }),
+        )
+    }
+
     pub fn approve(
         &self,
         thread_id: String,
@@ -549,7 +572,7 @@ impl Runs {
             Runs::There(relay) => relay,
         };
         let (machines, machine, events) = (relay.machines.clone(), relay.machine.clone(), relay.events.clone());
-        crate::code_run::runtime().spawn(async move {
+        crate::code_run::runtime().spawn_boxed(async move {
             let lost = |_| "The server's answer was lost.".to_string();
             let approve = json!({ "threadId": thread_id, "requestId": request_id, "decision": Decision::Allow });
             let approved = machines
@@ -699,6 +722,36 @@ impl Runs {
         }
     }
 
+    /// The sidebar waits for the update before settling its row or offering Undo.
+    pub fn update_session_answer(&self, args: UpdateArgs) -> oneshot::Receiver<Result<Value, String>> {
+        if let Self::Here(runner) = self
+            && nexus_workbench::local_acp::is_custom_thread_id(&args.thread_id)
+        {
+            return runner.update_custom_session(args);
+        }
+        self.call("wb_thread_update", json!(args))
+    }
+
+    pub fn delete_session_answer(
+        &self,
+        id: &str,
+        discard_uncommitted: bool,
+    ) -> oneshot::Receiver<Result<Value, String>> {
+        if let Self::Here(runner) = self
+            && nexus_workbench::local_acp::is_custom_thread_id(id)
+        {
+            return runner.delete_custom_session(id.to_owned());
+        }
+        self.call(
+            "wb_thread_delete",
+            json!({
+                "threadId": id,
+                "discardUncommitted": discard_uncommitted,
+                "offerDiscardUncommitted": !discard_uncommitted,
+            }),
+        )
+    }
+
     pub fn remove_worktree(&self, thread_id: String) {
         match self {
             Runs::Here(runner) => runner.remove_worktree(thread_id),
@@ -777,11 +830,27 @@ impl Runs {
 
     /// Make a session and send its first message. On a server, a new worktree's branch takes this computer's branch
     /// prefix, which a host does not keep.
-    pub fn create(&self, draft: String, mut new: NewSession) {
+    pub fn create(&self, draft: String, new: NewSession) {
+        self.create_with_profile(draft, new, None);
+    }
+
+    pub fn create_with_profile(
+        &self,
+        draft: String,
+        mut new: NewSession,
+        profile: Option<nexus_workbench::acp_profile::ProfileId>,
+    ) {
         let relay = match self {
-            Runs::Here(runner) => return runner.create(draft, new),
+            Runs::Here(runner) => return runner.create_with_profile(draft, new, profile),
             Runs::There(relay) => relay,
         };
+        if profile.is_some() {
+            let _ = relay.events.unbounded_send(CodeEvent::StartFailed {
+                draft,
+                error: nexus_workbench::local_acp::LOCAL_ONLY.into(),
+            });
+            return;
+        }
         if new.provider.is_some() {
             let _ = relay.events.unbounded_send(CodeEvent::StartFailed {
                 draft,
@@ -791,7 +860,7 @@ impl Runs {
         }
         let (machines, machine, events) = (relay.machines.clone(), relay.machine.clone(), relay.events.clone());
         let prefix = crate::desktop_settings::load().branch_prefix;
-        crate::code_run::runtime().spawn(async move {
+        crate::code_run::runtime().spawn_boxed(async move {
             let created = async {
                 if new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = machines

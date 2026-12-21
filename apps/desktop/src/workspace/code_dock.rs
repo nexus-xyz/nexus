@@ -38,6 +38,22 @@ pub(super) use crate::ui::menu::menu_layer;
 use crate::ui::tooltip::Tip as _;
 
 pub(super) use crate::agents::agent_name;
+
+pub(super) fn code_model_chip_label(
+    session: &CodeSession,
+    model: Option<&str>,
+    catalog: &[nexus_workbench::agent_models::Model],
+) -> String {
+    let agent_label = || super::session_peek::session_agent_label(session, nexus_workbench::driver::label).to_owned();
+    if session.agent == SessionAgent::Acp {
+        return agent_label();
+    }
+    match model {
+        Some(id) => session_model_label(catalog, id),
+        // The model Default runs, else the agent while its models are read.
+        None => crate::code::default_model_name(catalog).unwrap_or_else(agent_label),
+    }
+}
 pub(super) use crate::models::agent_questions::{
     PLAN_TOOL, QUESTION_TOOL, Question, next_step, plan_of, question_answers, question_receipt, question_values,
     questions_of,
@@ -137,6 +153,21 @@ impl Workspace {
         });
     }
 
+    /// A Board or a different session can replace the dock between the request and the focus callback.
+    pub(super) fn defer_dock_focus(target: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let host = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let Some(host) = host.upgrade() else { return };
+            let workspace = host.read(cx);
+            if workspace.org_scope.active_board().is_none()
+                && let View::Code(view) = &workspace.view
+                && (target == view.dock.keys.card || target == view.dock.keys.allow)
+            {
+                window.focus(&target, cx);
+            }
+        });
+    }
+
     /// Clear before unmasking a reused field, so a previous private answer never flashes in another question.
     pub(super) fn prepare_question_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, request, tool, input)) = self.pending_request() else {
@@ -145,10 +176,11 @@ impl Workspace {
         if tool != QUESTION_TOOL {
             return;
         }
+        let visible = self.org_scope.active_board().is_none();
         let Some(dock) = self.dock_mut() else { return };
-        if std::mem::take(&mut dock.refocus) {
+        if visible && std::mem::take(&mut dock.refocus) {
             let card = dock.keys.card.clone();
-            window.defer(cx, move |window, cx| window.focus(&card, cx));
+            Self::defer_dock_focus(card, window, cx);
         }
         if dock.questions_for.as_deref() == Some(&request) {
             return;
@@ -224,6 +256,9 @@ impl Workspace {
     /// Put the keyboard in the dock's request: a question's own answer, a plan's change, a tool's reason to deny.
     /// With no request waiting, the composer.
     pub(super) fn focus_pending_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org_scope.active_board().is_some() {
+            return;
+        }
         let tool = self.pending_request().map(|(_, _, tool, _)| tool);
         let field = match (tool, self.dock_mut()) {
             // The card, not a field: only the step on screen has its field, and the card's keys pick and go on.
@@ -256,6 +291,9 @@ impl Workspace {
         answers: Option<Map<String, Value>>,
         cx: &mut Context<Self>,
     ) {
+        if self.org_scope.active_board().is_some() {
+            return;
+        }
         let Some((thread, request, ..)) = self.pending_request() else {
             return;
         };
@@ -382,6 +420,9 @@ impl Workspace {
 
     /// Enter on the question card: the next step once this one has an answer, and from the review it submits.
     fn question_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org_scope.active_board().is_some() {
+            return;
+        }
         let Some((_, _, _, input)) = self.pending_request() else {
             return;
         };
@@ -408,6 +449,9 @@ impl Workspace {
     /// A plain key while a question shows and no text field has it: a number picks that option (the one after the
     /// options writes your own), Enter goes on, Left and Right move between steps. True when the card took the key.
     pub(super) fn question_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.org_scope.active_board().is_some() {
+            return false;
+        }
         let Some((_, _, tool, input)) = self.pending_request() else {
             return false;
         };
@@ -696,6 +740,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A new session the person started with Speed Fast takes fast mode once it is made. Its first turn has started,
+    /// so the agent takes it at its next model call.
+    pub(super) fn start_fast(&self, id: &str) {
+        if let Some(runs) = self.runs(id) {
+            runs.update_session(UpdateArgs {
+                thread_id: id.to_string(),
+                fast: Some(true),
+                ..UpdateArgs::default()
+            });
+        }
+    }
+
     /// Whether the session's model has fast mode (`effort::has_fast`): the model picked, else the one the agent reported
     /// running, else the one Default runs.
     pub(super) fn session_has_fast(&self, session: &CodeSession) -> bool {
@@ -912,6 +968,7 @@ impl Workspace {
             })
             .collect();
         let thread = view.id.clone();
+        let can_steer = self.code_can_steer();
         // While one is rewritten in the composer (`queued_edit.rs`), it says so in its place and the others rest: dimmed,
         // their actions off, until Save or Cancel.
         let classic = !crate::paths::minimal_composer();
@@ -940,7 +997,11 @@ impl Workspace {
                     )
                     .child(
                         queue_actions(ON_QUEUE_LINE)
-                            .child(text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default())
+                            .when(can_steer, |actions| {
+                                actions.child(
+                                    text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default(),
+                                )
+                            })
                             .child(icon_button(("queued-edit", ix), Lucide::Pencil, palette).cursor_default())
                             .child(icon_button(("queued-take-back", ix), Lucide::X, palette).cursor_default()),
                     );
@@ -985,19 +1046,21 @@ impl Workspace {
                         .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| this.drop_queued(drag, seq, cx)))
                         .child(
                             queue_actions(ON_QUEUE_LINE)
-                                .child(
-                                    text_button(("queued-steer", ix), tr("Send now"), false, palette).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if !this.begin_queue_action(seq) {
-                                                return;
-                                            }
-                                            if let Some(runs) = this.runs(&steer) {
-                                                runs.queue_steer(steer.clone(), seq);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ),
-                                )
+                                .when(can_steer, |actions| {
+                                    actions.child(
+                                        text_button(("queued-steer", ix), tr("Send now"), false, palette).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if !this.begin_queue_action(seq) {
+                                                    return;
+                                                }
+                                                if let Some(runs) = this.runs(&steer) {
+                                                    runs.queue_steer(steer.clone(), seq);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .child(
                                     icon_button(("queued-edit", ix), Lucide::Pencil, palette)
                                         .tip_icon(tr("Edit"))
@@ -1155,7 +1218,7 @@ impl Workspace {
             .unwrap_or_default();
         let machine = self
             .cloud_ui
-            .outgoing
+            .held
             .held(&view.id)
             .map(|held| held.messages())
             .unwrap_or_default();
@@ -1171,13 +1234,7 @@ impl Workspace {
         };
         let shown = session.picker_values();
         let catalog = self.agent_catalog(session.agent);
-        let model_label: SharedString = match &shown.model {
-            Some(id) => session_model_label(&catalog, id).into(),
-            // The model Default runs, else the agent while its models are read: never a bare "Default model".
-            None => crate::code::default_model_name(&catalog)
-                .unwrap_or_else(|| nexus_workbench::driver::label(session.agent).to_string())
-                .into(),
-        };
+        let model_label: SharedString = code_model_chip_label(session, shown.model.as_deref(), &catalog).into();
         let efforts = self.session_efforts(session);
         let fast = self.session_has_fast(session);
         let effort_label: SharedString = match shown.effort {
@@ -1307,7 +1364,11 @@ impl Workspace {
         let complete = !questions.is_empty() && answered == questions.len();
         let name: SharedString = self
             .code_session()
-            .map(|session| agent_name(session.agent).into())
+            .map(|session| {
+                super::session_peek::session_agent_label(session, agent_name)
+                    .to_owned()
+                    .into()
+            })
             .unwrap_or_else(|| tr("The agent"));
         let blocks = input.get("isBlocking").and_then(Value::as_bool) != Some(false);
         let stepped = questions.len() > 1;
@@ -1552,7 +1613,11 @@ impl Workspace {
     ) -> AnyElement {
         let name: SharedString = self
             .code_session()
-            .map(|session| agent_name(session.agent).into())
+            .map(|session| {
+                super::session_peek::session_agent_label(session, agent_name)
+                    .to_owned()
+                    .into()
+            })
             .unwrap_or_else(|| tr("The agent"));
         let plan = plan_of(input);
         let title = plan_title(plan);

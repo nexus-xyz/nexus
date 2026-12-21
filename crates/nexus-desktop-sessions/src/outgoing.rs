@@ -1,14 +1,18 @@
-//! The outbox: messages sent to a session on a cloud machine, by the id their sends carry
-//! ([`crate::send_once::new_id`]). A send to a machine that is asleep, starting or reconnecting waits for it (up to the
-//! wake's deadline), and the composer is already empty: without the outbox the message would show nowhere meanwhile.
+//! The outbox: messages sent to a Code session, here or on another machine, by the id their sends carry
+//! ([`crate::send_once::new_id`]). Most draw in the transcript until the log shows them (the app's `pending_sends.rs`).
+//! A send to a machine that is asleep, starting or reconnecting waits for it (up to the wake's deadline), and the
+//! composer is already empty: without the outbox the message would show nowhere meanwhile.
 //!
 //! The cloud sessions' model (`session_model.rs`) owns the outbox and is the only one that changes it. Each message
 //! goes through two steps:
-//! - [`Delivery::Sending`]: the machine has not answered it. The queue shows it, in order, under the messages the agent
-//!   has, until the machine takes it (`CodeEvent::Sent`) or refuses it (`CodeEvent::Unsent`, which puts it back in the
-//!   composer and ends it here).
-//! - [`Delivery::Taken`]: the machine took it, and the session works until its own state shows the message: a list
-//!   read has the session, or the machine sleeps again.
+//! - [`Delivery::Sending`]: the session has not answered it. It shows, in order, until the session takes it
+//!   (`CodeEvent::Sent`) or refuses it (`CodeEvent::Unsent`, which ends it here: in its open session it stays at the
+//!   transcript's end with "Not sent", `held_back.rs`; elsewhere it goes back to the session's draft).
+//!   [`Delivery::Stopped`] is the same once its cloud machine failed: the answer still comes, and the session no longer
+//!   works for it.
+//! - [`Delivery::Taken`]: its cloud machine took it, and the session works until its own state shows the message: a
+//!   list read has the session, or the machine sleeps again. A message to this computer or a server leaves with its
+//!   answer.
 //!
 //! An answer names its message's id, so it ends that message only, whatever else went to the session meanwhile: a
 //! Continue button's send, or another window's.
@@ -26,23 +30,29 @@
 //!
 //! Messages sent behind one on its way stay on this computer until nothing is on its way (`held_back.rs`).
 
+use std::collections::HashMap;
+
+use nexus_workbench::send_step::Step;
+
 use crate::code::Block;
 
-/// The messages sent to cloud sessions that their sessions do not show yet, in the order they went.
+/// The messages sent to sessions that their own state does not show yet, in the order they went.
 #[derive(Default)]
 pub struct Outgoing {
     messages: Vec<Message>,
+    /// What the message going out to each session waits on, as the workbench last told it (`wb:send_step`).
+    steps: HashMap<String, Step>,
 }
 
-/// One message sent to a cloud session.
+/// One message sent to a session.
 #[derive(Debug, Clone)]
 pub(crate) struct Message {
     /// The id its sends carry, which the machine's answer names.
     pub id: String,
     /// The id the message was sent with.
     pub session: String,
-    /// The cloud machine the session runs on.
-    pub machine: String,
+    /// The cloud machine the session runs on. None: this computer or a server.
+    pub machine: Option<String>,
     pub text: String,
     /// The log's last message when this one went out. None: the log had not loaded, so nothing in it can be told
     /// from an older message with the same words.
@@ -51,11 +61,20 @@ pub(crate) struct Message {
     pub delivery: Delivery,
 }
 
+impl Message {
+    /// Whether its session shows as working for it: on its way to a cloud machine, or taken there and not shown yet.
+    fn delivering(&self) -> bool {
+        self.machine.is_some() && self.delivery != Delivery::Stopped
+    }
+}
+
 /// Where a message to a session is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Delivery {
     /// On its way: the machine has not taken it. It may be waking or connecting.
     Sending,
+    /// Its cloud machine failed or is gone. Its answer has not come yet, and it can only be a refusal.
+    Stopped,
     /// The machine took it. The session's own state shows it once a list read has the session.
     Taken,
 }
@@ -91,16 +110,38 @@ impl Outgoing {
         self.messages.push(message);
     }
 
-    /// The machine took message `id`. An answer to a message that never went through the outbox changes nothing.
+    /// The session took message `id`. One that makes its session work stays until the session's state shows it; any
+    /// other leaves now. An answer to a message that never went through the outbox changes nothing.
     pub(crate) fn taken(&mut self, id: &str) {
-        if let Some(message) = self.messages.iter_mut().find(|message| message.id == id) {
+        self.messages.retain_mut(|message| {
+            if message.id != id {
+                return true;
+            }
+            let works = message.delivering();
             message.delivery = Delivery::Taken;
-        }
+            works
+        });
+    }
+
+    /// The messages to a cloud machine that cannot take them (`can_arrive` returns false): one on its way waits for its
+    /// answer without keeping its session working, and one taken leaves.
+    pub(crate) fn stop(&mut self, can_arrive: impl Fn(&str) -> bool) {
+        self.messages.retain_mut(|message| {
+            if message.machine.as_deref().is_none_or(&can_arrive) {
+                return true;
+            }
+            let waits = message.delivery != Delivery::Taken;
+            message.delivery = Delivery::Stopped;
+            waits
+        });
     }
 
     /// Keep only the messages `keep` returns true for.
     pub(crate) fn retain(&mut self, keep: impl FnMut(&Message) -> bool) {
         self.messages.retain(keep);
+        let messages = &self.messages;
+        self.steps
+            .retain(|session, _| messages.iter().any(|message| message.session == *session));
     }
 
     /// Where a message to `session` sent now shows: in the transcript when no turn runs (`running`) and no other
@@ -113,20 +154,51 @@ impl Outgoing {
         }
     }
 
-    /// Whether a message to `session` is on its way, or taken and not shown in its state yet: it works meanwhile.
+    /// Whether a message to cloud session `session` is on its way, or taken and not shown in its state yet: it works meanwhile.
     pub fn delivering(&self, session: &str) -> bool {
-        self.messages.iter().any(|message| message.session == session)
+        self.messages
+            .iter()
+            .any(|message| message.session == session && message.delivering())
+    }
+
+    /// The message going out to `session` waits on `step`. Sends go out in order, so the step is the oldest's. A step
+    /// for a session with nothing on its way here (another window's send) is dropped.
+    pub(crate) fn step(&mut self, session: &str, step: Step) {
+        if self.on_its_way(session).next().is_some() {
+            self.steps.insert(session.to_string(), step);
+        }
+    }
+
+    /// The send that was going out to `session` is over, so its step goes: sends to one session go out in order, and
+    /// the next one has not waited on anything yet.
+    pub(crate) fn step_over(&mut self, session: &str) {
+        self.steps.remove(session);
+    }
+
+    /// What the message going out to `session` waits on, if the workbench said.
+    pub fn step_of(&self, session: &str) -> Option<&Step> {
+        self.steps.get(session)
+    }
+
+    /// Whether message `id` is on its way: sent, and not answered yet.
+    pub fn waits(&self, id: &str) -> bool {
+        self.messages
+            .iter()
+            .any(|message| message.id == id && message.delivery != Delivery::Taken)
     }
 
     /// The sessions of [`Self::delivering`], by the id each message was sent with.
     pub fn sessions(&self) -> impl Iterator<Item = &str> {
-        self.messages.iter().map(|message| message.session.as_str())
+        self.messages
+            .iter()
+            .filter(|message| message.delivering())
+            .map(|message| message.session.as_str())
     }
 
     fn on_its_way<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a Message> {
         self.messages
             .iter()
-            .filter(move |message| message.session == session && message.delivery == Delivery::Sending)
+            .filter(move |message| message.session == session && message.delivery != Delivery::Taken)
     }
 
     /// The messages still on their way to `session`, oldest first.
@@ -169,12 +241,51 @@ mod tests {
         outgoing.push(Message {
             id: id.into(),
             session: "s1".into(),
-            machine: "cm_1".into(),
+            machine: Some("cm_1".into()),
             text: text.into(),
             after,
             place,
             delivery: Delivery::Sending,
         });
+    }
+
+    #[test]
+    fn a_step_lasts_until_its_message_is_answered() {
+        let mut outgoing = Outgoing::default();
+        outgoing.step("s1", Step::Stopping);
+        assert_eq!(outgoing.step_of("s1"), None, "nothing of this window's is on its way");
+        sent(&mut outgoing, "m_1", "first", None, Place::Transcript);
+        sent(&mut outgoing, "m_2", "second", None, Q);
+        outgoing.step("s1", Step::Stopping);
+        assert_eq!(outgoing.step_of("s1"), Some(&Step::Stopping));
+        outgoing.taken("m_1");
+        outgoing.step_over("s1");
+        assert_eq!(
+            outgoing.step_of("s1"),
+            None,
+            "the next message has not waited on anything yet"
+        );
+    }
+
+    /// The outbox keeps every send, but only one to a cloud machine makes its session work until a list shows it.
+    #[test]
+    fn a_message_to_this_computer_leaves_with_its_answer() {
+        let mut outgoing = Outgoing::default();
+        outgoing.push(Message {
+            id: "m_1".into(),
+            session: "s1".into(),
+            machine: None,
+            text: "first".into(),
+            after: None,
+            place: Place::Transcript,
+            delivery: Delivery::Sending,
+        });
+        assert!(outgoing.waits("m_1"));
+        assert!(!outgoing.delivering("s1"));
+        assert_eq!(outgoing.sessions().count(), 0);
+        outgoing.taken("m_1");
+        assert!(!outgoing.waits("m_1"));
+        assert!(outgoing.messages.is_empty());
     }
 
     fn user(seq: i64, text: &str) -> Block {

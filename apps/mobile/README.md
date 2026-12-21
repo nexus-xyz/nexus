@@ -180,8 +180,12 @@ TestFlight ("TestFlight" below).
     (`GET /v1/cloud/machines`). A Gateway session goes under its repository's name. A desktop session has no project
     that Gateway names, so it sits in Recent.
   - A row reads the latest event of a live session's history. An open request is "Needs you".
-  - A working session opens on its transcript, from Gateway's history of its machine, read again every 5 s while it is on
-    screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+  - When Gateway's session server names a cloud machine among the person's computers (`kind: "cloud"`), it serves
+    every cloud session. The sessions are then in the one session list, and open on the same screen as a computer's.
+    Send, Stop and the answers go to Gateway as `command` messages. The cloud list is not read
+    (`src/use-cloud-list.ts`). The served screen links to the cloud screen for files, changes and the machine.
+  - Otherwise, a working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
+    while it is on screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
     - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
@@ -315,6 +319,26 @@ Choose **Settings → Connections → Computers → Connect a computer** and sca
 Manual device-code pairing remains available as a fallback. A new session with
 sync enabled appears in the list. A development copy of an older session must be explicitly bound to the local
 Gateway's verified person; continuing it as a native fork preserves the original transcript.
+
+### Test project memory
+
+Project memory is off in every build by default. Turn it on with a build switch, in a debug build only.
+
+1. Get a debug build: the `android-debug-apk` artifact of the mobile CI run, or a local `npx expo run:android`.
+2. Start Metro with the switch and your development Gateway. Give the Gateway's host in
+   `NEXUS_MOBILE_DEV_GATEWAY_HOST` too. Without it, the next launch moves a `*.nexus.xyz` sign-in to production.
+   The sign-in then ends. Replace the example host with your Gateway's:
+
+   ```sh
+   NEXUS_MOBILE_DEV_GATEWAY_HOST=gateway.dev.example.com EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on \
+     EXPO_PUBLIC_NEXUS_DEV_GATEWAY=https://gateway.dev.example.com npx expo start
+   ```
+
+3. Sign in with a device grant: open `nexus://dev/connect?code=<device_code>` on the phone.
+4. Open **Settings → Projects**, then a project. The Gateway must have project memory on for that project.
+
+Edits made offline show as waiting and go when the network returns. A change that meets a newer change goes to
+**To review**. Without the switch, no project memory route or row shows.
 
 `npm install` applies `patches/` (patch-package). The one patch gives the sidebar's drawer
 (react-native-drawer-layout) a faster spring; a comment in it says why. When you upgrade a patched package, redo the
@@ -794,6 +818,13 @@ its SDKs, enabled server features and the live policy. Change the form when thos
 
 ## Computer sessions
 
+The phone shows no computer sessions now. It lists, opens and steers cloud sessions and chats only.
+One switch turns the rest off: `COMPUTER_SESSIONS_ON_PHONE` in `src/phone-sessions.ts`.
+With it off, the phone does not use Gateway's session server and never asks to enable Remote control.
+Pairing, approval, device recovery and the sealed reader are not reachable.
+Cloud sessions use their own list and screen, as described above.
+The rest of this section describes the code behind the switch until a later change removes it.
+
 The sidebar, Sessions history and new-session suggestions mix Chat with encrypted computer sessions. A session row,
 header and composer retain its origin. Search queries Chat messages through Gateway and matches computer titles
 already opened on this phone. It does not send decrypted computer titles to server search or the ordinary Chat cache.
@@ -828,8 +859,12 @@ Its Phone control switch is `nexus devices control`. When Gateway trusts every d
 When your organization approves new devices, run `nexus devices phone` on the computer, scan its QR code with
 **Connect a computer**, and approve the phone in the terminal by its code: only phones connected this way reach it.
 The phone starts sessions only in the folders added there with `nexus devices folders add`.
-`nexus devices serve --install` starts it at login on macOS and Linux. It waits while the desktop app answers the
-phone on that computer.
+On macOS and Linux, a yes to "Enable Remote control on this computer?" starts it and starts it at each login.
+The question comes after `nexus auth login`, or with `nexus devices control on`.
+`nexus devices control off` and `nexus auth logout` stop it and remove it.
+On Windows, run `nexus devices serve` by hand.
+It waits while the desktop app answers the phone on that computer.
+Where the desktop app runs, a yes installs nothing: the desktop app answers the phone.
 
 Use **Copy connection link** if the phone cannot scan the QR code.
 For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.

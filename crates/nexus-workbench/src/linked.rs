@@ -28,6 +28,7 @@ pub mod spend;
 pub(crate) mod start_account;
 pub(crate) mod steer;
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::sync::MutexGuard;
 
@@ -288,6 +289,9 @@ pub enum OrchCode {
     OrgMismatch,
     /// The host has no list prices at all, so the tree's spend can't be counted.
     UnpricedModel,
+    /// The session is archived or settled: it takes no message until the app action `session.restore` brings it
+    /// back (`snooze.rs`).
+    Dormant,
     UnknownModel,
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
     /// the agent off for subsessions ([`SubsessionAgents`]).
@@ -462,8 +466,11 @@ fn mode_label(mode: PermissionMode) -> &'static str {
 
 /// Inherit only when no effort was selected. A different agent can have a different range.
 fn child_effort(agent: SessionAgent, selected: Option<Effort>, parent: &ThreadSummary) -> Option<Effort> {
+    // A child can use a different model. Persistent needs an explicit choice on a supported model.
     selected.or_else(|| {
-        if agent == parent.agent {
+        if parent.effort == Some(Effort::Persistent) {
+            None
+        } else if agent == parent.agent {
             parent.effort
         } else {
             effort_across(agent, None, parent.effort)
@@ -620,7 +627,7 @@ impl Workbench {
             self.emit_tree(&root);
             if unpaused && let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 let this = self.clone();
-                runtime.spawn_blocking(move || this.offer_tree(&root));
+                runtime.spawn_blocking_boxed(move || this.offer_tree(&root));
             }
         }
     }
@@ -713,7 +720,7 @@ impl Workbench {
 
     /// Starts a subsession of `parent_id` that the person asked for from the app ("Run in a subsession" on their
     /// message), with `prompt` as its first message ([`SPAWNED_BY_PERSON`], which says what changed from design
-    /// decision D4). It runs the parent's agent, model and effort, with permissions bounded by
+    /// decision D4). It inherits the parent's agent, model and non-Persistent effort, with permissions bounded by
     /// every ancestor, in a worktree of its own made from the repository the parent works in. It passes the same
     /// admission as [`Workbench::start_child`] and is refused for the same reasons, with the same codes; it asks no
     /// consent (the person asked), joins no group, and its first message is the person's.
@@ -731,7 +738,7 @@ impl Workbench {
             prompt: prompt.to_string(),
             title: None,
             model: p.model.clone(),
-            effort: p.effort,
+            effort: None,
             permission_mode: None,
             key: None,
             project: None,
@@ -760,7 +767,7 @@ impl Workbench {
             return Ok(None);
         };
         let worktree = parent.worktree.as_ref().map(|worktree| worktree.path.clone());
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let project = std::path::Path::new(&project.path);
             if let Some(worktree) = worktree {
                 let repo = crate::worktree_repo(project, std::path::Path::new(&worktree));
@@ -889,7 +896,7 @@ impl Workbench {
         }
         let this = self.clone();
         let id = record.summary.id;
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             this.set_up_child(id, native_id, checkout, prompt, from, setup_authority)
                 .await
         });
@@ -1153,6 +1160,7 @@ impl Workbench {
                 pinned: false,
                 worktree: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -1287,7 +1295,7 @@ impl Workbench {
                         std::path::Path::new(&project.path),
                         std::path::Path::new(&worktree.path),
                     );
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let _ = nexus_task::spawn_blocking(move || {
                         git::discard_worktree(&repo, std::path::Path::new(&worktree.path), &worktree.branch)
                     })
                     .await;
@@ -1808,6 +1816,9 @@ mod tests {
         assert_eq!(effort_under(Some(Low), Some(High)), Some(Low));
         // Under an explicit effort, the model's default is that effort.
         assert_eq!(effort_under(None, Some(Low)), Some(Low));
+        assert_eq!(effort_under(None, Some(Persistent)), None);
+        assert_eq!(effort_under(Some(Persistent), Some(Persistent)), Some(Persistent));
+        assert_eq!(effort_under(Some(Persistent), Some(Ultra)), Some(Ultra));
         // Under the model's default, a lower effort only.
         assert_eq!(effort_under(Some(Low), None), Some(Low));
         assert_eq!(effort_under(Some(Medium), None), Some(Medium));
@@ -1834,6 +1845,7 @@ mod tests {
         assert_eq!(effort_across(Claude, Some(Max), Some(Minimal)), Some(Low));
         // Codex's ultra is above it: no ceiling, and the default stays the default.
         assert_eq!(effort_across(Claude, None, Some(Ultra)), None);
+        assert_eq!(effort_across(Claude, None, Some(Persistent)), None);
         assert_eq!(effort_across(Claude, Some(Max), Some(Ultra)), Some(Max));
         // Under an ancestor on its default, as for the same agent.
         assert_eq!(effort_across(Codex, Some(High), None), None);
@@ -1852,7 +1864,7 @@ mod tests {
         }
         assert_eq!(effort_across(Grok, None, Some(Disabled)), Some(Low));
         assert_eq!(effort_across(Grok, Some(High), Some(Minimal)), Some(Low));
-        for above in [Max, Ultra] {
+        for above in [Max, Ultra, Persistent] {
             assert_eq!(effort_across(Grok, None, Some(above)), None);
             assert_eq!(effort_across(Grok, Some(High), Some(above)), Some(High));
             assert_eq!(effort_across(Grok, Some(Xhigh), Some(above)), Some(Xhigh));
@@ -1870,7 +1882,7 @@ mod tests {
         }
         assert_eq!(effort_across(Antigravity, None, Some(Disabled)), Some(Low));
         assert_eq!(effort_across(Antigravity, Some(High), Some(Minimal)), Some(Low));
-        for above in [Max, Ultra] {
+        for above in [Max, Ultra, Persistent] {
             assert_eq!(effort_across(Antigravity, None, Some(above)), None);
             assert_eq!(effort_across(Antigravity, Some(High), Some(above)), Some(High));
         }

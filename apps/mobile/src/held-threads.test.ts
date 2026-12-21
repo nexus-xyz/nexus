@@ -32,8 +32,8 @@ const thread = (threadId: string) => ({ threadId, keyVersion: 1, lastSeq: 3 }) a
 let host: HTMLDivElement;
 let root: Root;
 let held: Set<string> | undefined;
-function Probe({ core, threads }: { core: object; threads: SyncedThread[] }) {
-  held = useHeldThreads(core as never, { deviceId: "dev_phone" } as never, threads);
+function Probe({ core, threads, keysMove = true }: { core: object; threads: SyncedThread[]; keysMove?: boolean }) {
+  held = useHeldThreads(core as never, { deviceId: "dev_phone" } as never, threads, keysMove);
   return null;
 }
 
@@ -109,6 +109,19 @@ it("keeps asking at a slow rate after the fast rounds while a thread stays locke
   await act(async () => root.render(null));
   await ticks((LOCKED_SLOW_POLL_MS / LOCKED_POLL_MS) * 3);
   expect(deviceThreadKeys).toHaveBeenCalledTimes(slowed + 3);
+});
+
+it("reads the copies held once, and asks no more, in an organization that is not end-to-end", async () => {
+  const deviceThreadKeys = vi.fn().mockResolvedValue({ keys: [{ threadId: "old" }], nextAfter: null });
+  const threads = [thread("old"), thread("t1")];
+  await act(async () => root.render(createElement(Probe, { core: { deviceThreadKeys }, threads, keysMove: false })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  // A session sealed before still opens with the copy this phone holds.
+  expect(held?.has("old")).toBe(true);
+  const read = deviceThreadKeys.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(LOCKED_POLL_MS * 5); });
+  await act(async () => { for (const listener of app.listeners) listener("active"); await vi.advanceTimersByTimeAsync(0); });
+  expect(deviceThreadKeys).toHaveBeenCalledTimes(read);
 });
 
 it("does not ask again when the list is read again", async () => {

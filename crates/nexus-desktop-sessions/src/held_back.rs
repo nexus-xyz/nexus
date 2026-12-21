@@ -2,16 +2,30 @@
 //! (`cloud/waiting.rs`) the person can rewrite, take back or send now. The next goes once nothing is on its way
 //! ([`HeldBack::next`]). A message whose files go in pieces is not held: it goes at once.
 //!
-//! They have not been sent, so the cloud sessions' model does not hold them: they are still the person's to change.
+//! The messages a session's machine refused are here too ([`Refused`]): each stays at the transcript's end with "Not
+//! sent", Try again and Edit.
+//!
+//! No machine has any of them, so the cloud sessions' model does not hold them: they are the person's to change.
 
 use std::collections::HashMap;
 
+use crate::attachments::Draft;
 use crate::cloud::waiting::{self, Push, Waiting};
 
 /// The messages held here, by session.
 #[derive(Default)]
 pub struct HeldBack {
     by_session: HashMap<String, Waiting>,
+    /// The messages the machine refused, by session, oldest first, until Try again or Edit takes each
+    /// ([`HeldBack::take_refused`]).
+    refused: HashMap<String, Vec<Refused>>,
+}
+
+/// A message the session's machine refused (`CodeEvent::Unsent`), with all it held and why.
+pub struct Refused {
+    pub text: String,
+    pub attachments: Draft,
+    pub error: String,
 }
 
 impl HeldBack {
@@ -53,8 +67,29 @@ impl HeldBack {
         next
     }
 
+    /// The machine refused `message` to `session`: it stays in the transcript until sent again or edited.
+    pub fn refuse(&mut self, session: &str, message: Refused) {
+        self.refused.entry(session.to_string()).or_default().push(message);
+    }
+
+    /// The messages to `session` its machine refused, oldest first.
+    pub fn refused(&self, session: &str) -> &[Refused] {
+        self.refused.get(session).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Takes refused message `ix` of `session` back, for Try again or Edit.
+    pub fn take_refused(&mut self, session: &str, ix: usize) -> Option<Refused> {
+        let refused = self.refused.get_mut(session)?;
+        let message = (ix < refused.len()).then(|| refused.remove(ix));
+        if refused.is_empty() {
+            self.refused.remove(session);
+        }
+        message
+    }
+
     /// `session` is gone: nothing waits for it here.
     pub fn forget(&mut self, session: &str) {
+        self.refused.remove(session);
         if let Some(held) = self.by_session.remove(session) {
             held.end();
         }
@@ -70,6 +105,37 @@ mod tests {
             text: text.into(),
             ..waiting::Message::default()
         }
+    }
+
+    /// A refused message stays, by session and in order, until Try again or Edit takes it, or the session goes.
+    #[test]
+    fn a_refused_message_stays_until_taken() {
+        let mut held_back = HeldBack::default();
+        for text in ["first", "second"] {
+            let refused = Refused {
+                text: text.into(),
+                attachments: Draft::default(),
+                error: "No session s1.".into(),
+            };
+            held_back.refuse("s1", refused);
+        }
+        let texts = |held_back: &HeldBack| -> Vec<String> {
+            held_back
+                .refused("s1")
+                .iter()
+                .map(|message| message.text.clone())
+                .collect()
+        };
+        assert_eq!(texts(&held_back), ["first", "second"]);
+        assert!(held_back.refused("s2").is_empty(), "each session on its own");
+        assert!(held_back.take_refused("s1", 2).is_none());
+        assert_eq!(
+            held_back.take_refused("s1", 1).map(|message| message.text).as_deref(),
+            Some("second")
+        );
+        assert_eq!(texts(&held_back), ["first"]);
+        held_back.forget("s1");
+        assert!(held_back.refused("s1").is_empty());
     }
 
     /// Messages held here go one at a time, in order, once nothing is on its way. One being rewritten holds those

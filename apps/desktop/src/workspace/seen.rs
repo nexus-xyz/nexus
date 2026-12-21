@@ -1,5 +1,6 @@
 //! A Code session's attention mark in the sidebar: a filled dot when a turn ended that the person has not seen ("Finished, unread"), or when the
-//! plan's usage limit stopped the turn and nothing runs ("Limited", `CodeSession::limited`).
+//! plan's usage limit stopped the turn and nothing runs ("Limited", `CodeSession::limited`) and the person has not seen it since: the limit bar
+//! over the composer already says so then, so the dot does not ask until the reset.
 //!
 //! The rule is `nexus_workbench::attention`'s. Looking at a session reads it:
 //! the open session is marked seen at each refresh, and its row never shows "Finished, unread". The first read counts
@@ -115,6 +116,18 @@ pub(super) fn status_of(mark: Mark) -> Status {
 }
 
 impl Workspace {
+    fn pending_review(&self, session: &CodeSession, cx: &App) -> bool {
+        session.machine.is_none() && crate::windows::acp_review::needs_review(self, &session.id, cx)
+    }
+
+    pub(super) fn session_status(&self, session: &CodeSession, cx: &App) -> Status {
+        if self.pending_review(session, cx) {
+            Status::of(ThreadStatus::Approval)
+        } else {
+            session.status
+        }
+    }
+
     /// A Code session row's mark: what it needs from the person first, else how it stands. The open session is read as
     /// it happens, so it is never unread. A pull request that needs the person fills the dot of any other session
     /// (`pr_watch::needs_you`), as the Nexus app's sidebar does. Work its agent left running shows over an unread
@@ -122,13 +135,16 @@ impl Workspace {
     /// wake-up its agent set does too, under that work (`attention::with_wake`). A cloud session also shows what the
     /// person sent it as work while its machine wakes, connects or starts it (`cloud_row_state.rs`).
     pub(super) fn session_mark(&self, session: &CodeSession, cx: &App) -> Status {
-        let activity = &session.activity;
+        let mut activity = session.activity;
+        if self.pending_review(session, cx) {
+            activity.status = ThreadStatus::Approval;
+        }
         let open = self.session_open(session);
         let attention = if open && activity.status == ThreadStatus::Idle {
             None
         } else {
             let pull_needs_you = !open && crate::pr_watch::needs_you(&session.id);
-            attention::attention_of(activity, session.limited, seen_at(&session.id, cx), pull_needs_you)
+            attention::attention_of(&activity, session.limited, seen_at(&session.id, cx), pull_needs_you)
         };
         let mark = attention::mark_of(Some(activity.status), attention);
         let mark = attention::with_background(mark, attention, session.background_busy);
@@ -293,6 +309,7 @@ mod tests {
             resets_at: None,
             scheduled: false,
         });
-        assert_eq!(mark(&finished, stop, Some(20)), Status::NeedsYou);
+        assert_eq!(mark(&finished, stop, Some(10)), Status::NeedsYou);
+        assert_eq!(mark(&finished, stop, Some(20)), Status::Idle);
     }
 }

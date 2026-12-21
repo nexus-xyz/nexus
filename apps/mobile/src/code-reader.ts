@@ -19,6 +19,7 @@ import { findLinkComputer } from "./link-owner";
 import { latestTitle, mergeEvents, readerState, waitsOnYou, type ReaderState, type TitleState } from "./code-sessions";
 import { createDeviceKey, forgetDeviceKey, loadDeviceKey } from "./device-key";
 import { ensureGatewayDevice, needsGatewayRegistration, type PhoneDevice } from "./gateway-device";
+import { COMPUTER_SESSIONS_ON_PHONE } from "./phone-sessions";
 import { connectionSignal } from "./reconnect";
 import { cachedDevicesClient, forgetDevices, keepDevices } from "./remote-cache";
 import { phoneTrustMode } from "./trust-pin";
@@ -56,11 +57,12 @@ export function ensurePhoneDevice(core: Pick<CoreClient, "e2eDevices" | "registe
 
 /**
  * Registers this phone right after sign-in, and after an organization switch, when the list's `trust` is `gateway`
- * . Nothing shows: a failure waits for a screen that needs the device, which tries again.
+ * . Nothing shows: a failure waits for a screen that needs the device, which tries again. Nothing to register while
+ * the phone shows no computer sessions (`phone-sessions.ts`): only their keys and controls need the device.
  */
 export function useGatewayDevice(core: Pick<CoreClient, "e2eDevices" | "registerE2eDevice"> | null | undefined): void {
   useEffect(() => {
-    if (core) ensurePhoneDevice(core).catch(() => undefined);
+    if (core && COMPUTER_SESSIONS_ON_PHONE) ensurePhoneDevice(core).catch(() => undefined);
   }, [core]);
 }
 
@@ -210,15 +212,16 @@ function threadKeys(core: Core, ready: Ready, threadId: string): ThreadKeys {
  * copies later (after approval, or as it syncs), so while a listed thread is still locked it reads again on focus, back
  * in the foreground, and every {@link LOCKED_POLL_MS}, slowing to {@link LOCKED_SLOW_POLL_MS} after
  * {@link LOCKED_POLL_ROUNDS} reads found nothing new; one read at a time, none in the background or off screen, and
- * none while every thread opens.
+ * none while every thread opens. When keys do not move (`end-to-end-org.ts`), no copy will come: the copies held are
+ * read once, and the timer reads none.
  */
-export function useHeldThreads(core: Core, reader: SyncedReader | undefined, threads: readonly SyncedThread[]): Set<string> | undefined {
+export function useHeldThreads(core: Core, reader: SyncedReader | undefined, threads: readonly SyncedThread[], keysMove = true): Set<string> | undefined {
   const [state, setState] = useState<{ core: Core; deviceId: string; held: Set<string>; asked: Set<string> }>();
   const [round, setRound] = useState(0);
   const deviceId = reader?.deviceId;
   const current = state?.core === core && state.deviceId === deviceId ? state : undefined;
   const unasked = threads.filter((thread) => thread.keyVersion !== null && !current?.held.has(thread.threadId) && !current?.asked.has(thread.threadId));
-  const locked = !!current && threads.some((thread) => thread.keyVersion !== null && thread.lastSeq !== null && !current.held.has(thread.threadId));
+  const locked = keysMove && !!current && threads.some((thread) => thread.keyVersion !== null && thread.lastSeq !== null && !current.held.has(thread.threadId));
   const pending = current ? unasked.map((thread) => thread.threadId).join(",") : "first";
   const lockedNow = useRef(locked);
   lockedNow.current = locked;
@@ -269,20 +272,21 @@ export function useHeldThreads(core: Core, reader: SyncedReader | undefined, thr
 
 /**
  * The device that approved this phone while the person has not confirmed it here (`unconfirmedApprover`): Gateway lists
- * the phone as trusted, yet it opens no key copy. Checked again with each new directory read.
+ * the phone as trusted, yet it opens no key copy. Checked again with each new directory read. None when keys do not
+ * move (`end-to-end-org.ts`): no copy waits for the approver.
  */
-export function useUnconfirmedApprover(ready: Ready | undefined): E2eDevice | undefined {
+export function useUnconfirmedApprover(ready: Ready | undefined, keysMove = true): E2eDevice | undefined {
   const [found, setFound] = useState<{ ready: Ready; approver?: E2eDevice }>();
   useEffect(() => {
-    if (!ready || ready.reader.trust === "gateway") return;
+    if (!ready || !keysMove || ready.reader.trust === "gateway") return;
     let live = true;
     const { deviceId, holder } = ready.reader;
     unconfirmedApprover(ready.devices, { deviceId, ...holder, holder }).then((approver) => { if (live) setFound({ ready, approver }); }, () => undefined);
     return () => {
       live = false;
     };
-  }, [ready]);
-  return found && found.ready === ready ? found.approver : undefined;
+  }, [ready, keysMove]);
+  return keysMove && found && found.ready === ready ? found.approver : undefined;
 }
 
 /** Titles opened this launch, by thread and the last event they were read from: memory only. */
@@ -403,9 +407,10 @@ export interface ThreadView {
  * device link to its computer is live, the computer sends the events on it (no Gateway stream); otherwise Gateway's
  * stream follows, reopened after a drop. The follow restarts at once when the app returns to the foreground, so it
  * never waits out the follow's backoff. A phone with no copy of the session's key finds its computer over the links,
- * and that computer's link sends the session readable.
+ * and that computer's link sends the session readable. When keys do not move (`end-to-end-org.ts`), it waits for no
+ * key copy.
  */
-export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: string): ThreadView {
+export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: string, keysMove = true): ThreadView {
   const [thread, setThread] = useState<SyncedThread>();
   const [events, setEvents] = useState<OpenedEvent[]>([]);
   const [more, setMore] = useState(false);
@@ -674,7 +679,7 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
 
   // No copy for this phone yet: a computer may give it one (after approval, or as it syncs). Ask now and then, and
   // load the session again when one is there.
-  const waitsForCopy = known === false && !!keyHeld?.missing && !!ready && !!thread?.keyVersion;
+  const waitsForCopy = keysMove && known === false && !!keyHeld?.missing && !!ready && !!thread?.keyVersion;
   const version = thread?.keyVersion;
   const readerId = ready?.reader.deviceId;
   useEffect(() => {
