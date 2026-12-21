@@ -1474,9 +1474,9 @@ _version: 2
 "New design":
   es: "Nuevo diseño"
   pt-BR: "Novo design"
-"Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts.":
-  es: "Divide la barra lateral en una columna de pestañas y la lista de la pestaña elegida: Trabajo, Chat, Bandeja de entrada, Tablero y Artefactos."
-  pt-BR: "Divide a barra lateral em uma coluna de abas e a lista da aba escolhida: Trabalho, Chat, Caixa de entrada, Quadro e Artefatos."
+"Show a column of tabs beside the selected list in the sidebar.":
+  es: "Muestra una columna de pestañas junto a la lista seleccionada en la barra lateral."
+  pt-BR: "Mostra uma coluna de abas ao lado da lista selecionada na barra lateral."
 "New":
   es: "Nuevo"
   pt-BR: "Novo"
@@ -1495,9 +1495,6 @@ _version: 2
 "Sign in to chat.":
   es: "Inicia sesión para chatear."
   pt-BR: "Entre para conversar."
-"No boards yet.":
-  es: "Aún no hay tableros."
-  pt-BR: "Ainda não há quadros."
 "New bot":
   es: "Nuevo bot"
   pt-BR: "Novo bot"

@@ -1,8 +1,8 @@
 //! The sidebar's new design (Settings › Appearance › New design, `paths::new_design`). The card keeps its place and
 //! its glass; inside it a rail of tabs runs down the left edge, with a hairline between it and the list of the tab
 //! picked. Work holds the projects and sections (`sidebar_rail_work.rs`); Chat holds the chats; Inbox and Artifacts
-//! list their pages' views and open them; Board lists workspace channels. The tabs and their rules are the sidebar
-//! crate's (`rail.rs`). With the setting off, none of this draws: `render_sidebar_panel` keeps today's sidebar.
+//! open their pages. Board opens the current workspace and lists its channels and direct messages. The sidebar
+//! crate owns the tab rules (`rail.rs`). With the setting off, `render_sidebar_panel` keeps today's sidebar.
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -15,6 +15,7 @@ use crate::inbox::Filter;
 use crate::library::Tab;
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
+use crate::workspace::channels::ChannelsOpen;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use crate::workspace::{View, Workspace, glyph, initials};
 
@@ -35,12 +36,13 @@ pub(super) fn panel(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let account = ws.account_gateway().is_some();
-    let showing = rail::showing(sb.rail, account);
+    let board = ChannelsOpen::available(ws, cx);
+    let showing = rail::showing(sb.rail, account, board);
     let list = match showing {
         RailTab::Work => super::rail_work::list(ws, sb, palette, window, cx),
         RailTab::Chat => chat_list(ws, sb, palette, cx),
         RailTab::Inbox => inbox_list(ws, palette, cx),
-        RailTab::Board => board_list(ws, sb, palette, cx),
+        RailTab::Board => board_list(ws),
         RailTab::Artifacts => artifacts_list(ws, palette, cx),
     };
     let selecting = ws.selecting(sb);
@@ -50,7 +52,7 @@ pub(super) fn panel(
         .w(px(ws.sidebar_width()))
         .h_full()
         .items_stretch()
-        .child(rail_column(ws, sb, showing, account, palette, cx))
+        .child(rail_column(ws, sb, showing, rail::shown(account, board), palette, cx))
         .child(
             v_flex()
                 .flex_1()
@@ -86,7 +88,7 @@ fn rail_column(
     ws: &Workspace,
     sb: &Sidebar,
     showing: RailTab,
-    account: bool,
+    tabs: Vec<RailTab>,
     palette: Palette,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -98,7 +100,7 @@ fn rail_column(
     )
     .tip_icon_keys(tr("New session"), super::NEW_HINT)
     .on_click(sb.ask(SidebarEvent::NewSession));
-    let tabs = rail::shown(account).into_iter().map(|tab| {
+    let tabs = tabs.into_iter().map(|tab| {
         let id = SharedString::from(format!("rail-{}", tab.label().to_lowercase()));
         let dot = tab == RailTab::Inbox && ws.inbox_state.unread > 0;
         rail_button(id, tab.icon(), tab == showing, palette)
@@ -307,25 +309,11 @@ fn inbox_list(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> 
         .into_any_element()
 }
 
-/// The workspace's Board and its channels share their account and view with the regular sidebar.
-fn board_list(ws: &Workspace, sb: &Sidebar, palette: Palette, cx: &Context<Workspace>) -> AnyElement {
-    let list = column("rail-board-list");
-    if !crate::workspace::channels::ChannelsOpen::available(ws, cx) {
-        return list
-            .child(list_head(tr("Board")))
-            .child(empty(tr("No boards yet."), palette))
-            .into_any_element();
-    }
-    let open = place_row(
-        "rail-open-board",
-        RailTab::Board.icon(),
-        tr("Board"),
-        ws.org_scope.active_board().is_some(),
-        palette,
-    )
-    .on_click(sb.ask(SidebarEvent::OpenChannels));
-    list.child(open)
-        .children(ws.org_scope.board.as_ref().map(|board| board.navigation()))
+/// Both sidebar layouts share the same account's navigation, channel groups and drafts.
+fn board_list(ws: &Workspace) -> AnyElement {
+    column("rail-board-list")
+        .child(list_head(tr("Board")))
+        .children(ws.org_scope.board.iter().map(ChannelsOpen::navigation))
         .into_any_element()
 }
 
@@ -355,5 +343,9 @@ fn artifacts_list(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>)
 /// Whether a rail tab's list shows now; for tests.
 #[cfg(test)]
 pub(super) fn showing(ws: &Workspace, cx: &App) -> RailTab {
-    rail::showing(ws.sidebar.state(cx).rail, ws.account_gateway().is_some())
+    rail::showing(
+        ws.sidebar.state(cx).rail,
+        ws.account_gateway().is_some(),
+        ChannelsOpen::available(ws, cx),
+    )
 }
