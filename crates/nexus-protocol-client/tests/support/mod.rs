@@ -46,6 +46,8 @@ struct Subscription {
     watch: Watch<SessionPush>,
 }
 
+type Answer = Result<Map<String, Value>, CallError>;
+
 /// One client, from the scenario's hello to its reconnect.
 struct Running {
     client: Client,
@@ -58,7 +60,8 @@ struct Running {
     status: Status,
     /// The client's frames that the scenario did not send yet.
     held: Vec<Value>,
-    calls: Vec<(Value, BoxFuture<Result<Map<String, Value>, CallError>>)>,
+    /// By the id the scenario gave the call.
+    calls: Vec<(Value, BoxFuture<Answer>)>,
     subscriptions: Vec<Subscription>,
 }
 
