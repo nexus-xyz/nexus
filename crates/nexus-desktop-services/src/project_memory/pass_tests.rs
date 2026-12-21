@@ -296,6 +296,42 @@ fn a_revocation_found_while_memory_is_off_drops_the_notes() {
     assert!(!cache.memory_off().expect("off"), "the off mark ends");
     drop(cache);
     assert!(held_text(&path).is_empty(), "the notes left");
+    // #2060 delta item 1: the same off state again keeps the revocation; the off mark doesn't come back.
+    assert_eq!(pass(&path, &gateway), Status::NoAccess);
+    let cache = ProjectCache::open(&path).expect("open");
+    assert!(!cache.memory_off().expect("off"), "still no off mark");
+    drop(cache);
+    // Access back and memory on: the notes sync again.
+    gateway.with(|state| {
+        state.read = true;
+        state.enabled = true;
+    });
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    assert_eq!(shown(&path).len(), 1);
+}
+
+/// #2060 delta item 2: a state that says memory is on but has no access booleans changes nothing, and a state with
+/// no `enabled` doesn't apply its generation: neither drops the notes or voids a draft.
+#[test]
+fn a_state_missing_its_fields_changes_nothing() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Kept.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    for answer in [
+        serde_json::json!({"enabled": true, "generation": 1}),
+        serde_json::json!({"enabled": true, "generation": 1, "access": {"read": true}}),
+        serde_json::json!({"generation": 9, "access": {"read": true, "write": true}}),
+    ] {
+        gateway.with(|state| state.state_answer = Some(answer.clone()));
+        assert_eq!(pass(&path, &gateway), Status::Retry, "{answer}");
+        let cache = ProjectCache::open(&path).expect("open");
+        assert_eq!(cache.memory_generation().expect("generation"), Some(1), "{answer}");
+        assert!(!cache.memory_off().expect("off"));
+        drop(cache);
+        assert_eq!(shown(&path).len(), 1, "the notes still show: {answer}");
+    }
 }
 
 /// Judge item 5: a state that doesn't say whether memory is on is asked again; it never marks the cache off.
