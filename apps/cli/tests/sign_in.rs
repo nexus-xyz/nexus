@@ -275,8 +275,8 @@ fn under_gateway_trust_signing_in_registers_this_computer_and_waits_for_the_opt_
     let (code, out, _) = login(&home, &url);
     assert_eq!(code, 0);
     assert!(out.contains("This computer is a trusted device."), "{out}");
-    // One line suggests the phone's way in. Nothing is installed.
-    assert!(out.contains("run `nexus devices serve --install`"), "{out}");
+    // Off a terminal nobody is asked, so nothing is installed and no line tells the person to run the service.
+    assert!(!out.contains("nexus devices serve"), "{out}");
     assert_eq!(fake.registrations(), 1);
 
     // Phone control stays off until the person turns it on, and an explicit off sticks.

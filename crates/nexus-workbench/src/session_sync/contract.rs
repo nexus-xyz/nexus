@@ -97,6 +97,12 @@ pub trait Backend: Send + Sync {
     fn set_archived(&self, _thread: &str, _archived: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_ARCHIVES.to_string()) })
     }
+    /// Whether a synced thread is a team session, which its person's teammates read sealed: team sharing is on, and the
+    /// thread is not private. Only a team session keeps sealed content in an organization that is not end-to-end
+    /// (`Workbench::sealed_policy`). A backend without team sharing has none.
+    fn team_session(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
     /// Keep a synced thread from the person's teammates. Gateway takes it before the first event once this person's
     /// keys for the thread are stored, and then makes the thread private. A backend that cannot refuses, so a thread
     /// that must stay private is never uploaded.
@@ -254,6 +260,11 @@ pub trait Backend: Send + Sync {
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
     /// elsewhere is dropped within a minute.
     fn link_peers(&self, _linked: bool) {}
+    /// Whether the organization lets its people open sessions in a browser: `webSessionViewer` of `GET
+    /// /v1/orgs/settings`, on unless it says false. An error when the settings cannot be read: a browser is then refused.
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Forwarding's plan (README, Forwarding): the synced threads (ids) whose keys this device holds only as its copies
     /// in Gateway, and that a device it trusts lacks, the newest first. Empty while forwarding is off.
     fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
@@ -304,13 +315,9 @@ pub struct ConsentRecord {
     /// When Gateway recorded a yes, in Unix ms. Never an answer here: only the person's answer here is.
     #[serde(default)]
     pub accepted_at: Option<i64>,
-    /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked.
-    #[serde(default)]
+    /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked. Required:
+    /// an answer without it is no answer, so the sealed path stays (`Workbench::end_to_end_org` is None).
     pub end_to_end: bool,
-    /// Every phone on the account reads the session server, so a served session's sealed copy may go. Absent reads
-    /// as false.
-    #[serde(default)]
-    pub viewers_ready: bool,
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].

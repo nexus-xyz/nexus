@@ -59,6 +59,7 @@ mod codex_computer_use;
 pub mod default_setup;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
+pub mod code_skills;
 mod commands;
 pub mod composer_drafts;
 pub mod computer;
@@ -133,6 +134,7 @@ pub mod project_env;
 pub mod project_files;
 pub mod project_links;
 pub mod project_lookup;
+pub mod project_memory_launch;
 mod project_place;
 pub mod prompt_cache;
 pub mod prompt_stash;
@@ -152,6 +154,7 @@ mod receipt;
 mod reply_show;
 pub mod reply_stream;
 mod resource_actions;
+mod rest;
 pub mod restack;
 mod restart_resume;
 pub mod resume_recovery;
@@ -209,6 +212,7 @@ pub mod wake;
 pub mod work_folds;
 
 use crate::session_scope::SessionScope;
+use nexus_task::SpawnBoxed;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -317,6 +321,12 @@ pub trait Host: Send + Sync + 'static {
     fn tool_path(&self) -> String {
         std::env::var("PATH").unwrap_or_default()
     }
+    /// The environment a metadata probe inherits on this execution host.
+    fn skill_environment(&self) -> HashMap<String, String> {
+        let mut env: HashMap<_, _> = std::env::vars().collect();
+        env.insert("PATH".into(), self.tool_path());
+        env
+    }
     /// Configuration search roots on the machine that launches OpenCode.
     fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
         opencode_config::Roots::installed(env)
@@ -381,10 +391,6 @@ pub trait Host: Send + Sync + 'static {
     /// Publish local ACP events while the trusted account is stable. The callback only sends events.
     fn with_local_acp_publication(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
-    }
-    /// Select the required process protection for a validated local ACP declaration.
-    fn protect_local_acp(&self, _spawn: &Spawn) -> Result<Spawn> {
-        Err(local_acp::UNAVAILABLE.into())
     }
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
     fn update_recovery_identity(&self) -> Option<String> {
@@ -501,6 +507,10 @@ pub trait Host: Send + Sync + 'static {
     fn acp_setup(&self) -> Option<Arc<dyn app_actions::acp_setup::Review>> {
         None
     }
+    fn local_acp_profiles(&self) -> Result<serde_json::Value> {
+        Err(local_acp::LOCAL_ONLY.into())
+    }
+
     fn mcp_setup(&self) -> Option<Arc<dyn app_actions::mcp::Store>> {
         None
     }
@@ -707,6 +717,10 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
+    /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
+    /// and by default.
+    pub desktop_link: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -744,6 +758,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            desktop_link: None,
         }
     }
 }
@@ -763,6 +778,26 @@ pub(crate) struct CreationGuard {
     pub generation: i64,
     pub sender: String,
     pub selection: Option<(SessionAgent, computer::Selection)>,
+    /// The desktop app's computer the request was for ([`computer::RequestTarget::desktop`]).
+    pub desktop: Option<device_link::consent_snapshot::Desktop>,
+}
+
+impl CreationGuard {
+    /// The guard of a phone's request to `target`, from `identity`'s account.
+    pub(crate) fn of_request(
+        identity: &session_sync::Identity,
+        target: &computer::RequestTarget,
+        selection: Option<(SessionAgent, computer::Selection)>,
+    ) -> CreationGuard {
+        CreationGuard {
+            identity: identity.clone(),
+            expires_at: target.expires_at,
+            generation: target.generation,
+            sender: target.sender.clone(),
+            selection,
+            desktop: target.desktop.clone(),
+        }
+    }
 }
 
 /// The execution choice checked at admission, carried with the first message.
@@ -1540,6 +1575,7 @@ struct Inner {
     config: Mutex<Config>,
     custom_recovery: Option<Mutex<local_acp::Recovery>>,
     custom_processes: local_acp::Processes,
+    custom_history_revision: watch::Sender<u64>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     shutdown: std::sync::atomic::AtomicU8,
     inbox_admissions: watch::Sender<HashMap<(String, i64), usize>>,
@@ -2436,6 +2472,7 @@ impl Workbench {
                 config: Mutex::new(config),
                 custom_recovery: owner.then(Mutex::default),
                 custom_processes: Default::default(),
+                custom_history_revision: watch::channel(0).0,
                 live: Mutex::new(HashMap::new()),
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
                 inbox_admissions: watch::channel(HashMap::new()).0,
@@ -2565,14 +2602,33 @@ impl Workbench {
     }
 
     pub fn set_scope(&self, scope: &str) {
+        self.apply_scope_context(Some(scope));
+    }
+
+    /// Refresh credentials and saved-provider admission within the current scope.
+    pub fn refresh_scope_context(&self) {
+        self.apply_scope_context(None);
+    }
+
+    fn apply_scope_context(&self, updated_scope: Option<&str>) {
+        let current;
+        let scope = match updated_scope {
+            Some(scope) => scope,
+            None => {
+                current = self.config().scope;
+                &current
+            }
+        };
         self.inner
             .terminals
             .context(scope, self.inner.host.session_choice_identity());
-        self.inner
-            .config
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .scope = scope.to_string();
+        if let Some(scope) = updated_scope {
+            self.inner
+                .config
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .scope = scope.to_string();
+        }
         if !SessionScope::decode(scope).is_local() {
             for (_, live) in self.all_live().into_iter().filter(|(_, live)| live.saved_provider) {
                 self.stop_live(&live, StopReason::Stop, None);
@@ -2807,7 +2863,7 @@ impl Workbench {
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn_blocking(link);
+                runtime.spawn_blocking_boxed(link);
             }
             Err(_) => {
                 std::thread::spawn(link);
@@ -2933,9 +2989,14 @@ impl Workbench {
                 if snooze::settles(&record.summary, number) {
                     record.summary.aside.settled_at = Some(now);
                     record.summary.aside.settled_by = Some(number);
+                    record.summary.limited = None;
                 }
             })
             .map(|summary| summary.aside.settled_at.is_some().then_some(summary))?;
+        if let Some(summary) = &settled {
+            // Settled while idle: what is left of it, an idle agent or a command it left running, stops (`rest`).
+            self.put_to_rest(summary);
+        }
         // Keyed by when it settled: a settle seen again runs nothing (`hooks::Fire`'s claim).
         if let Some(at) = settled.as_ref().and_then(|summary| summary.aside.settled_at) {
             self.fire_hooks(hooks::Fire::settled(thread_id, at));
@@ -3000,14 +3061,21 @@ impl Workbench {
 
     /// Saves `url`, a pull request the session's agent opened from its shell (created_pulls.rs), as the session's
     /// latest: on its worktree, or on the session when it works in its project's folder. The command printed it, so
-    /// no branch is guessed. None when nothing changed: a review, or a pull request it has already. Not activity.
+    /// no branch is guessed. It is marked as one the session created (`created_pull_requests`), even when the watch
+    /// found it first. None when nothing changed: a review, or a pull request it has and created already. Not activity.
     pub fn link_created_pull_request(&self, thread_id: &str, url: &str) -> Result<Option<ThreadSummary>> {
+        self.link_shell_pull(thread_id, url, true)
+    }
+
+    /// Saves `url` as [`Workbench::link_created_pull_request`] does; marked as created only when `created`.
+    fn link_shell_pull(&self, thread_id: &str, url: &str, created: bool) -> Result<Option<ThreadSummary>> {
         let unlinked = |summary: &ThreadSummary| {
             summary
                 .worktree
                 .as_ref()
                 .is_none_or(|worktree| worktree.review.is_none())
-                && !summary.pulls().contains(&url)
+                && (!summary.pulls().contains(&url)
+                    || created && !summary.created_pulls().iter().any(|known| known == url))
         };
         if !unlinked(&self.record(thread_id)?.summary) {
             return Ok(None);
@@ -3015,9 +3083,14 @@ impl Workbench {
         let mut linked = false;
         let summary = self.change_at(thread_id, false, |record| {
             if unlinked(&record.summary) {
-                record.summary.add_pull(url);
-                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
-                record.summary.aside.settled_at = None;
+                if !record.summary.pulls().contains(&url) {
+                    record.summary.add_pull(url);
+                    // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                    record.summary.aside.settled_at = None;
+                }
+                if created {
+                    record.summary.mark_created(url);
+                }
                 linked = true;
             }
         })?;
@@ -3025,8 +3098,8 @@ impl Workbench {
     }
 
     /// Saves a pull request the session's agent merged, checked out, readied or reviewed (created_pulls_worked.rs),
-    /// as [`Workbench::link_created_pull_request`] does. A bare number is resolved with `gh pr view` in the folder the
-    /// command ran in, under a deadline. None when nothing changed.
+    /// as [`Workbench::link_created_pull_request`] does, but not as one it created. A bare number is resolved with
+    /// `gh pr view` in the folder the command ran in, under a deadline. None when nothing changed.
     pub fn link_worked_pull_request(
         &self,
         thread_id: &str,
@@ -3052,7 +3125,7 @@ impl Workbench {
                 }
             }
         };
-        self.link_created_pull_request(thread_id, &url)
+        self.link_shell_pull(thread_id, &url, false)
     }
 
     /// Saves the branches the session's agent pushed (pushed_branches.rs): the pull request watch looks up the pull
@@ -3528,8 +3601,9 @@ impl Workbench {
     /// too ([`rotate::Accounts::saw`]), so the moves end when no account has room.
     fn continue_elsewhere(&self, thread_id: &str) {
         let (this, id) = (self.clone(), thread_id.to_string());
-        tokio::spawn(async move {
-            if this.shutting_down() {
+        nexus_task::spawn(async move {
+            // Archived or settled meanwhile: it never continues by itself (`snooze.rs`).
+            if this.shutting_down() || this.is_dormant(&id) {
                 return;
             }
             if let Err(error) = this.resume(&id).await {
@@ -3564,7 +3638,8 @@ impl Workbench {
             let cleared = self.change_at(&thread_id, false, |record| {
                 if record.summary.limited.is_some_and(|stop| stop.scheduled) {
                     record.summary.limited = None;
-                    taken = true;
+                    // A dormant session never continues by itself (`snooze.rs`): its stop just goes.
+                    taken = !record.summary.dormant();
                 }
             });
             if cleared.is_err() || !taken {
@@ -3754,21 +3829,50 @@ impl Workbench {
                 .host
                 .session_sync()
                 .map_or(session_sync::DeviceTrust::Approvals, |backend| backend.device_trust());
+            let desktop = guard.desktop.as_ref();
             let current = self.config().scope == guard.identity.scope
                 && crate::now_ms() < guard.expires_at
                 && self.session_sync_identity(&guard.identity.scope).as_ref() == Some(&guard.identity)
-                && self.store().control_allows_in(&guard.identity, trust, &guard.sender)?
-                && self
-                    .store()
-                    .computer_info(&guard.identity.scope, &guard.identity.user)?
-                    .generation
-                    == guard.generation;
+                && self.request_sender_allowed(&guard.identity, trust, &guard.sender, desktop)?
+                && self.request_generation(&guard.identity, desktop)? == Some(guard.generation);
             if !current {
                 return Err("Computer request expired, was disabled, or its account changed.".into());
             }
         }
         Ok(())
     }
+    /// Whether `sender` may control the computer a request is for: this one by its store, or the desktop app's by the
+    /// consent it wrote (`device_link/consent_snapshot.rs`).
+    pub(crate) fn request_sender_allowed(
+        &self,
+        identity: &session_sync::Identity,
+        trust: session_sync::DeviceTrust,
+        sender: &str,
+        desktop: Option<&device_link::consent_snapshot::Desktop>,
+    ) -> Result<bool> {
+        match desktop {
+            Some(desktop) => Ok(desktop
+                .consent(identity)
+                .is_some_and(|consent| consent.allows(sender, now_ms()))),
+            None => self.store().control_allows_in(identity, trust, sender),
+        }
+    }
+
+    /// The generation of the computer a request is for, as [`Self::request_sender_allowed`] reads it. None: the
+    /// desktop's consent cannot be read.
+    fn request_generation(
+        &self,
+        identity: &session_sync::Identity,
+        desktop: Option<&device_link::consent_snapshot::Desktop>,
+    ) -> Result<Option<i64>> {
+        match desktop {
+            Some(desktop) => Ok(desktop.consent(identity).map(|consent| consent.generation)),
+            None => Ok(Some(
+                self.store().computer_info(&identity.scope, &identity.user)?.generation,
+            )),
+        }
+    }
+
     async fn check_creation_admission(&self, guard: Option<&CreationGuard>) -> Result<Option<AdmittedExecution>> {
         self.check_creation_guard(guard)?;
         let Some(guard) = guard else { return Ok(None) };
@@ -3846,7 +3950,7 @@ impl Workbench {
         Ok(())
     }
 
-    pub(crate) fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
+    pub fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
         if self.in_scope(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
             Ok(())
         } else {
@@ -3946,6 +4050,7 @@ impl Workbench {
                 pinned: false,
                 worktree,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -4057,7 +4162,7 @@ impl Workbench {
             .map(|branch| branch.trim().to_string())
             .filter(|branch| !branch.is_empty())
             .unwrap_or_else(|| branch_for(&prefix, text, id));
-        let worktree = tokio::task::spawn_blocking(move || {
+        let worktree = nexus_task::spawn_blocking(move || {
             let repo = worktree_source(
                 &repo,
                 wanted.repo.as_deref().map(str::trim).filter(|name| !name.is_empty()),
@@ -4081,6 +4186,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: None,
                 changes: None,
             })
@@ -4101,7 +4207,7 @@ impl Workbench {
         let gate = self.creation_gate(&format!("review:{}", project.path));
         let guard = gate.lock_owned().await;
         let repo = PathBuf::from(&project.path);
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let _guard = guard;
             let (path, branch) = review_place(&root, &repo, review.number);
             git::add_review_worktree(
@@ -4120,6 +4226,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review: Some(crate::event::Review {
                     number: review.number,
                     url: review.url,
@@ -4153,7 +4260,7 @@ impl Workbench {
             .ok_or_else(|| "This session's project is no longer open.".to_string())?;
         let path = worktree.path.clone();
         let prefix = checkpoint_prefix(thread_id);
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let repo = &worktree_repo(Path::new(&project.path), Path::new(&path));
             git::remove_worktree(repo, Path::new(&path))?;
             // The worktree's checkpoints went with it.
@@ -4192,7 +4299,7 @@ impl Workbench {
         let mut left = self.delete_thread_with_options(thread_id, discard_uncommitted).await?;
         let id = thread_id.to_string();
         let attached = match attachments {
-            Ok(root) => tokio::task::spawn_blocking(move || attachments::remove(&root, &id))
+            Ok(root) => nexus_task::spawn_blocking(move || attachments::remove(&root, &id))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|removed| removed),
@@ -4222,7 +4329,7 @@ impl Workbench {
             .map(|worktree| PathBuf::from(&worktree.path));
         // A folder git no longer reads as a worktree has nothing to check: an earlier delete removed what it could.
         if !discard_uncommitted && let Some(dir) = known_worktree.clone().filter(|dir| git::is_worktree(dir)) {
-            tokio::task::spawn_blocking(move || git::would_lose_work(&dir))
+            nexus_task::spawn_blocking(move || git::would_lose_work(&dir))
                 .await
                 .map_err(|error| error.to_string())??;
         }
@@ -4242,7 +4349,7 @@ impl Workbench {
         let mut left = Vec::new();
         if let Some(project) = project {
             let prefix = checkpoint_prefix(thread_id);
-            left = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+            left = nexus_task::spawn_blocking(move || -> Result<Vec<String>> {
                 let repo = &match &worktree {
                     Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
                     None => PathBuf::from(&project.path),
@@ -4369,7 +4476,7 @@ impl Workbench {
         let prefix = checkpoint_prefix(source_id);
         let names = {
             let (dir, prefix) = (dir.clone(), prefix.clone());
-            tokio::task::spawn_blocking(move || git::refs(&dir, &prefix))
+            nexus_task::spawn_blocking(move || git::refs(&dir, &prefix))
                 .await
                 .map_err(|error| error.to_string())?
                 .unwrap_or_default()
@@ -4418,7 +4525,7 @@ impl Workbench {
             .as_ref()
             .and_then(|worktree| worktree.review.clone());
         let refname = format!("{prefix}{at:010}");
-        let worktree = tokio::task::spawn_blocking(move || {
+        let worktree = nexus_task::spawn_blocking(move || {
             let base = base
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
@@ -4436,6 +4543,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 review,
                 changes: None,
             })
@@ -4486,6 +4594,7 @@ impl Workbench {
                 pinned: false,
                 worktree: Some(worktree),
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -4548,7 +4657,7 @@ impl Workbench {
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
                 let repo = worktree_repo(Path::new(&project.path), Path::new(&worktree.path));
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = nexus_task::spawn_blocking(move || {
                     git::discard_worktree(&repo, Path::new(&worktree.path), &worktree.branch)
                 })
                 .await;
@@ -4558,7 +4667,7 @@ impl Workbench {
         // The folder the fork starts from, for its first turn's diff.
         if let Some(dir) = self.workdir(&record) {
             let prefix = checkpoint_prefix(&id);
-            let _ = tokio::task::spawn_blocking(move || git::checkpoint(&dir, &format!("{prefix}{:010}", 0))).await;
+            let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &format!("{prefix}{:010}", 0))).await;
         }
         if self.emits_scope(&record.scope) {
             self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
@@ -4701,7 +4810,7 @@ impl Workbench {
         // Only git runs off the runtime: saving the changes and telling the parent go back on it, where every other
         // save and offer runs, so their locks are never taken from two threads at once.
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let mut checkpointed = false;
             if git::in_repo(&dir) {
                 match git::checkpoint(&dir, &refname) {
@@ -4718,7 +4827,7 @@ impl Workbench {
                     }
                 }
             });
-            runtime.spawn(async move {
+            runtime.spawn_boxed(async move {
                 if let Some(changes) = changes {
                     let saved = this.change_at(&id, false, |record| {
                         if let Some(worktree) = record.summary.worktree.as_mut()
@@ -4769,7 +4878,7 @@ impl Workbench {
         }
         let (body, path, footer) = (body.to_string(), path.to_string(), footer.cloned());
         let marked = self.inner.host.marks_commits().await;
-        let url = tokio::task::spawn_blocking(move || {
+        let url = nexus_task::spawn_blocking(move || {
             let dir = Path::new(&worktree.path);
             git::commit_all(dir, &title, marked)?;
             git::push(dir, &worktree.branch)?;
@@ -4818,7 +4927,7 @@ impl Workbench {
         let record = self.record(thread_id)?;
         let dir = self.git_folder(thread_id, repo)?;
         let own = repo.is_none() && record.summary.worktree.is_some();
-        tokio::task::spawn_blocking(move || read_git(&dir, own))
+        nexus_task::spawn_blocking(move || read_git(&dir, own))
             .await
             .map_err(|error| error.to_string())
     }
@@ -4841,7 +4950,7 @@ impl Workbench {
             return Err(REVIEW_NO_PUSH.into());
         }
         let marked = self.inner.host.marks_commits().await;
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             if !message.is_empty() && !git::commit_all(&dir, &message, marked)? && !push {
                 return Err("Nothing to commit.".to_string());
             }
@@ -4879,7 +4988,7 @@ impl Workbench {
         };
         // What the worktree was made from, for a pull request whose base was never recorded (`open_pull_request`).
         let made_from = record.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
-        tokio::task::spawn_blocking(move || draft_context_in(&dir, kind, made_from))
+        nexus_task::spawn_blocking(move || draft_context_in(&dir, kind, made_from))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -4910,7 +5019,7 @@ impl Workbench {
             return Err("Wait for the agents in this folder to finish their turns.".into());
         }
         let name = name.to_string();
-        let state = tokio::task::spawn_blocking(move || {
+        let state = nexus_task::spawn_blocking(move || {
             git::switch(&dir, &name)?;
             Ok::<_, String>(read_git(&dir, false))
         })
@@ -4927,7 +5036,7 @@ impl Workbench {
             return Ok(vec![]);
         };
         let thread_id = thread_id.to_string();
-        tokio::task::spawn_blocking(move || changes_source::changed_turns(&dir, &thread_id))
+        nexus_task::spawn_blocking(move || changes_source::changed_turns(&dir, &thread_id))
             .await
             .map_err(|error| error.to_string())
     }
@@ -4943,7 +5052,7 @@ impl Workbench {
             .ok_or_else(|| "This session's folder is gone.".to_string())?;
         let base = record.summary.worktree.map(|worktree| worktree.base);
         let thread_id = thread_id.to_string();
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let (diff, truncated) = changes_source::session_diff(&dir, &thread_id, base.as_deref(), turn)?;
             Ok(Changes { diff, truncated })
         })
@@ -4959,7 +5068,7 @@ impl Workbench {
             .workdir(&record)
             .ok_or_else(|| "This session's folder is gone.".to_string())?;
         let thread_id = thread_id.to_string();
-        tokio::task::spawn_blocking(move || turn_files::turn_files(&dir, &thread_id, turn))
+        nexus_task::spawn_blocking(move || turn_files::turn_files(&dir, &thread_id, turn))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -4969,7 +5078,7 @@ impl Workbench {
     pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32> {
         self.checkpoint_written(thread_id).await;
         let (dir, target) = self.revert_target(thread_id, turn)?;
-        let plan = tokio::task::spawn_blocking(move || git::revert_plan(&dir, &target))
+        let plan = nexus_task::spawn_blocking(move || git::revert_plan(&dir, &target))
             .await
             .map_err(|error| error.to_string())??;
         Ok(plan.len() as u32)
@@ -5014,7 +5123,7 @@ impl Workbench {
         if busy(self)? {
             return Err("The agent started working again. Wait for the turn to end, then revert.".into());
         }
-        let files = tokio::task::spawn_blocking(move || git::revert_files(&dir, &target))
+        let files = nexus_task::spawn_blocking(move || git::revert_files(&dir, &target))
             .await
             .map_err(|error| error.to_string())??;
         let files = files as u32;
@@ -5028,7 +5137,7 @@ impl Workbench {
         // Named apart from turn ends (a letter after the number), so it is never listed as a turn of its own.
         if let Some(dir) = self.workdir(&self.record(thread_id)?) {
             let refname = format!("{}{:010}r", checkpoint_prefix(thread_id), logged.seq);
-            let _ = tokio::task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
+            let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
         }
         Ok(files)
     }
@@ -5310,6 +5419,13 @@ impl Workbench {
         }
         self.settle(thread_id).await?;
         let record = self.record(thread_id)?;
+        // A dormant session (archived or settled) takes only the person's own message, which brings it back below.
+        // Anything else is refused before it is logged: an agent brings the session back first (`session.restore`).
+        if !(person && from.is_none())
+            && let Some(refusal) = snooze::dormant_refusal(&record.summary)
+        {
+            return Err(refusal.into());
+        }
         if self
             .worktree_of(&record)
             .as_ref()
@@ -5413,8 +5529,12 @@ impl Workbench {
         if typed_by_person || from_parent {
             self.inner.terminals.reset_watch_budget(thread_id);
         }
-        if record.summary.archived {
-            self.change(thread_id, |record| record.summary.archived = false)?;
+        // The person's own message brings a dormant session back to the active list (`snooze.rs`).
+        if owed && record.summary.dormant() {
+            self.change(thread_id, |record| {
+                record.summary.archived = false;
+                record.summary.aside.settled_at = None;
+            })?;
         }
         if person && let Some(live) = self.live(thread_id) {
             self.arm_live_result_resume(thread_id, &live);
@@ -5440,7 +5560,7 @@ impl Workbench {
             } else {
                 format!("{prefix}{:010}", 0)
             };
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = nexus_task::spawn_blocking(move || {
                 // In a repository at all: a folder below its top, or a detached HEAD, has turns to show too.
                 if git::in_repo(&dir) && git::refs(&dir, &prefix).is_ok_and(|names| names.is_empty()) {
                     let _ = git::checkpoint(&dir, &refname);
@@ -6035,7 +6155,7 @@ impl Workbench {
             return;
         };
         let (this, thread_id) = (self.clone(), thread_id.to_string());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             // A dropped sender (the checkpoint task panicked) also ends the wait.
             let _ = checkpoint.wait_for(|written| *written).await;
             if let Err(error) = this.send_lined_up(&thread_id, &live) {
@@ -6318,6 +6438,11 @@ impl Workbench {
         if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
             return Err(linked::inbox::QUIT.into());
         }
+        // Read now, not from `record`: the person's message brought the session back after its caller read it, and an
+        // archive or a settle may have come since. A dormant session starts nothing (`snooze.rs`); a result waits.
+        if let Some(refusal) = snooze::dormant_refusal(&self.record(&thread_id)?.summary) {
+            return if idle_result { Ok(false) } else { Err(refusal.into()) };
+        }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
         if let Some(existing) = self.live(&thread_id) {
@@ -6417,9 +6542,18 @@ impl Workbench {
         let review = self
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
-        let trust = self.claude_trust_launch(record.summary.agent, &project, &cwd, review, &events);
+        let trust = self.claude_trust_launch(
+            record.summary.agent,
+            &project,
+            &cwd,
+            review,
+            &events,
+            &record.summary.id,
+        );
         // Shared memory follows the project's Memory choice, and a review keeps to its repository.
         let memory_sharing = self.memory_sharing_launch(&project, review);
+        // The project's synced memory as it stands now (project_memory_launch.rs). A review keeps to its repository.
+        project_memory_launch::bind_session(&thread_id, if review { "" } else { &project.id });
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
         let instruction_channel = harness::harness(record.summary.agent).instructions();
@@ -6440,7 +6574,7 @@ impl Workbench {
         let footer = match instruction_channel {
             harness::Instructions::All { .. } => {
                 let (dir, path) = (cwd.clone(), self.inner.host.tool_path());
-                tokio::task::spawn_blocking(move || attribution::agent_instruction_for(&dir, &path))
+                nexus_task::spawn_blocking(move || attribution::agent_instruction_for(&dir, &path))
                     .await
                     .ok()
                     .flatten()
@@ -7211,7 +7345,7 @@ impl Workbench {
         if !stopped {
             self.arm_live_result_resume(&thread_id, &live);
             let owner = live.saved_provider.then(|| self.inner.host.clone());
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 while let Some(input) = rx.recv().await {
                     match input {
                         Input::Line(line) => {
@@ -7232,7 +7366,7 @@ impl Workbench {
             });
         }
         let stderr_live = live.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let mut buffer = [0u8; 4096];
             while let Ok(read) = stderr.read(&mut buffer).await {
                 if read == 0 {
@@ -7251,7 +7385,7 @@ impl Workbench {
             }
         });
         let this = self.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let pid = child.id();
             let mut exit = Box::pin(async move { child.wait().await.ok() });
             let mut status = None;
@@ -7420,6 +7554,9 @@ impl Workbench {
                         && let Some(capabilities) = &mut live.state().capabilities
                     {
                         native.apply(capabilities, commands);
+                    }
+                    if let Err(error) = self.save_mcp_commands(thread_id, commands) {
+                        eprintln!("nexus-workbench: saving the session's MCP prompts: {error}");
                     }
                     self.change(thread_id, |_| {})?;
                 }
@@ -8546,8 +8683,13 @@ impl Workbench {
                     self.cancel_result_resume(thread_id, seq);
                 }
             }
-            let offer_after_idle = live.state().stop == Some(StopReason::Idle);
-            self.run_ended(thread_id, live, retry_result, offer_after_idle);
+            let stop = live.state().stop;
+            self.run_ended(thread_id, live, retry_result, stop == Some(StopReason::Idle));
+            // A message that came while the agent stopped waited in the inbox: a session restored meanwhile takes it
+            // now. A halted or dormant one does not (`inbox_open`).
+            if stop == Some(StopReason::Stop) {
+                self.poke_inbox(thread_id);
+            }
         }
         if let Some(session) = nexus_session {
             if let Err(error) = self.store().close_session(&session) {
@@ -8621,7 +8763,7 @@ impl Workbench {
         self.queue_denial_reason(thread_id, request_id, decision, message.as_deref())
             .await?;
         let (this, thread_id, request_id) = (self.clone(), thread_id.to_string(), request_id.to_string());
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             this.approve(&thread_id, &request_id, decision, message, suggestion, answers)
         })
         .await
@@ -9141,7 +9283,7 @@ impl Workbench {
         let _ = live.tx.send(Input::Close);
         let mut exited = live.exited.clone();
         let live = live.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             // `exited` also waits for Gateway to hear the session ended; `reaped` is the process alone, and a reaped
             // pid is never signalled.
             if tokio::time::timeout(process::GRACE, exited.wait_for(|done| *done))
@@ -9363,6 +9505,8 @@ impl Workbench {
                 Some(true) if record.summary.aside.settled_at.is_none() => {
                     record.summary.aside.settled_at = Some(now_ms());
                     record.summary.aside.keep_listed = false;
+                    // Settled, it never continues by itself either.
+                    record.summary.limited = None;
                 }
                 Some(false) => record.summary.aside.settled_at = None,
                 _ => {}
@@ -9385,6 +9529,10 @@ impl Workbench {
         self.mark_mode(thread_id, mode_was, &summary)?;
         if archiving {
             self.on_archived(&summary);
+        }
+        // Dormant now: nothing of it runs on (`rest`).
+        if (archiving || settling) && summary.dormant() {
+            self.put_to_rest(&summary);
         }
         // Keyed by when it settled, as a merge's settle (`settle_merged_at`).
         if let Some(at) = summary.aside.settled_at.filter(|_| settling) {
@@ -9539,11 +9687,23 @@ impl Workbench {
         // The machine's lease says which sessions work, as it says for the machine's sleep ([`lease`]).
         let lease = self.lease();
         for (id, live) in self.all_live() {
+            // Backstop: an idle agent still running for a dormant session (archived on another device and synced, or a
+            // turn that slipped past the gate) stops now, whatever it holds. One in a turn stops once the turn ends.
+            if live.state().turns.is_empty() && self.record(&id).is_ok_and(|record| record.summary.dormant()) {
+                self.stop_live(&live, StopReason::Stop, None);
+                continue;
+            }
             // The rule lives in `idle_hold`, so the Resources page's "stops in" reads the same one.
             if idle_hold::hold(self.facts(&id, &live, &lease), idle_after).stops_now() {
                 self.stop_live(&live, StopReason::Idle, None);
             }
         }
+    }
+
+    /// Whether the session is archived or settled ([`ThreadSummary::dormant`]). Nexus sends a dormant session nothing on
+    /// the person's behalf (Continue at reset, a pull request's news); a session it can't read counts as dormant.
+    pub fn is_dormant(&self, thread_id: &str) -> bool {
+        self.record(thread_id).map_or(true, |record| record.summary.dormant())
     }
 
     /// Whether an agent process is running for the session.
@@ -9566,6 +9726,7 @@ impl Workbench {
         let _lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         self.inner.update_restart.store(false, SeqCst);
         if self.inner.shutdown.load(SeqCst) == Shutdown::Update as u8 {
+            self.inner.custom_processes.reopen_after_cancelled_update();
             self.inner.shutdown.store(Shutdown::None as u8, SeqCst);
         }
     }

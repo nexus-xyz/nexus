@@ -1,6 +1,6 @@
 # Patched GPUI crates
 
-These are copies of six of GPUI's crates from crates.io, at the version gpui-kit 0.9.0 pins (0.3.11), and of
+These are copies of eight of GPUI's crates from crates.io, at the version gpui-kit 0.9.0 pins (0.3.11), and of
 `global-hotkey` 0.8.0. `Cargo.toml` uses them in place of the published ones (`[patch.crates-io]`). They add eight
 things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
@@ -33,6 +33,12 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   cached view around it draws again. Upstream draws every view inside a redrawn one again. `window.rs` keeps
   `refreshing_frame`, so a frame after `refresh` still draws it. A chat's settled messages use it
   (`apps/desktop/src/workspace/transcript/settled_row.rs`): a streamed token draws the transcript, not them.
+  A cached view saves where its output sits in the frame's lists, and the frame those places belong to
+  (`frame_serial`). It reuses them only in the next frame. When a parent view reuses its frame whole, its output
+  moves in the lists, so `reuse_prepaint` and `reuse_paint` move the saved places of the views inside it too
+  (`move_reused_prepaints`). Without that, a view that reused its frame inside the redrawn parent next copied
+  another element's output, or indexed past the end of a list and panicked. `nexus-desktop-ui`'s
+  `gpui_view_reuse_tests.rs` tests it.
 - `gpui-pre/src/window.rs`: `Window::is_refreshing()`, whether this frame draws every view again. `Workspace::render`
   reads it to skip its bookkeeping on frames where only a view inside it changed.
 - `gpui-pre/src/elements/div.rs`: `TooltipTiming`, the app's tooltip delay and handoff, read when the pointer enters
@@ -185,6 +191,13 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   - `gpui-pre-apple/src/metal_renderer.rs`, `shaders.metal` and `build.rs`: the same on Metal, with two MSL passes
     in place of zui's `MPSImageGaussianBlur`. A blit needs a drawable that is not framebuffer-only. The layer turns
     `framebufferOnly` off when a frame blurs. It turns it back on after 30 frames without a blur.
+
+- GPUI's browser platform for `apps/web`. `gpui-pre-web` and `gpui-pre-platform` are copies too, only to turn off
+  their default `multithreaded` feature (their `Cargo.toml`, a comment that starts with "Nexus"). It needs
+  `wasm_thread`, which builds only on nightly Rust; single-threaded WebAssembly builds on the pinned stable one and
+  needs no cross-origin isolation headers. Their code is unchanged.
+- `gpui-pre-wgpu/src/shared_texture.rs`: in WebAssembly, wgpu's device and queue are not `Send` or `Sync`, so the
+  published device lives in a `thread_local` there in place of the `static Mutex`. Nothing on the web publishes one yet.
 
 To update GPUI or global-hotkey, copy the new versions from `~/.cargo/registry/src/*/` and apply the changes again.
 Remove this folder when gpui-kit's GPUI draws external textures itself, or move the changes to a fork.

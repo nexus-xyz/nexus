@@ -223,6 +223,8 @@ impl Workspace {
         // The new session form asked for this before the runner was here (`open_new_code_form`).
         self.refresh_auto_route(cx);
         self.update_code_blocker();
+        // Links found while read-only, such as Import's, reach the store now.
+        self.link_project_folders(cx);
         cx.notify();
     }
 
@@ -351,6 +353,10 @@ impl Workspace {
         self.held_send_check(cx);
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
+        // The open side chat reads its own store too, rather than waiting for its two-second read.
+        if let Some(chat) = self.open_side_chat() {
+            chat.read(cx).store_changed();
+        }
         super::session_result_body::discard_revoked(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
@@ -424,11 +430,25 @@ impl Workspace {
             self.sync_stream(cx);
             return;
         }
+        if events.iter().all(|event| {
+            matches!(
+                event,
+                CodeEvent::LocalAcpAdmissionChanged | CodeEvent::LocalAcpHistoryChanged
+            )
+        }) {
+            self.poll_custom_sidebar(
+                events
+                    .iter()
+                    .any(|event| matches!(event, CodeEvent::LocalAcpHistoryChanged)),
+                cx,
+            );
+            return;
+        }
         for event in events {
             match event {
                 // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
                 CodeEvent::Changed => self.queue_actions_answered(),
-                CodeEvent::Streamed => {}
+                CodeEvent::Streamed | CodeEvent::LocalAcpAdmissionChanged | CodeEvent::LocalAcpHistoryChanged => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
                 // (`outgoing.rs`). The next message held here behind it goes.
                 CodeEvent::Sent { thread_id, message_id } => {

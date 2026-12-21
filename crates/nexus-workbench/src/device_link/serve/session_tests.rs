@@ -190,12 +190,12 @@ struct Opened {
 }
 
 impl Opened {
-    /// Hello both ways, with Gateway holding nothing, and some phone that reads only sealed sync.
+    /// Hello both ways, with Gateway holding nothing.
     async fn hello(&mut self) {
         self.hello_with(false).await;
     }
 
-    /// Hello both ways, with Gateway holding nothing, and its word on whether every phone reads the session server.
+    /// Hello both ways, with Gateway holding nothing, and an older Gateway's `viewersReady`, which this side ignores.
     async fn hello_with(&mut self, viewers_ready: bool) {
         assert!(matches!(self.gateway.next(|_| true).await, Up::Hello { .. }));
         self.gateway.send(Down::Hello {
@@ -276,7 +276,7 @@ fn open() -> Opened {
     let (down, inbox) = mpsc::unbounded_channel();
     let full = Arc::new(AtomicUsize::new(0));
     let told = full.clone();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         computer,
         state,
         Link { outbox, inbox },
@@ -353,6 +353,13 @@ fn a_phone_request_from_the_session_server_reads_as_a_request() {
     }
 }
 
+/// The person allowed `dev_phone` on this computer: a command from a device without that grant is `not_allowed`.
+fn allow_the_phone(wb: &Workbench, identity: &Identity) {
+    wb.store()
+        .control_grant(identity, crate::session_sync::DeviceTrust::Approvals, "dev_phone")
+        .expect("granted");
+}
+
 fn command(id: &str, session: &str, action: serde_json::Value, issued_at: i64) -> Down {
     Down::Command {
         id: id.into(),
@@ -375,63 +382,17 @@ async fn ended(gateway: &mut Gateway, id: &str) -> (String, Option<String>) {
 }
 
 #[tokio::test]
-async fn the_sealed_copy_stays_while_some_phone_reads_only_sealed_sync() {
+async fn the_session_server_deletes_no_sealed_copy() {
     let mut opened = open();
-    opened.hello().await;
+    // An older Gateway still says every phone reads the session server: the sealed copy stays all the same.
+    opened.hello_with(true).await;
     opened.held_whole().await;
+    opened.gateway.send(Down::Viewers { ready: true });
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let kept = opened.wb.store().kept(&identity()).expect("kept");
-    assert!(kept[0].confirmed && !kept[0].sealed_deleted);
-    assert!(
-        opened.deleted().is_empty(),
-        "phones that read only sealed sync keep the session"
-    );
-    opened.close();
-}
-
-#[tokio::test]
-async fn the_sealed_copy_goes_once_every_phone_reads_the_session_server() {
-    let mut opened = open();
-    opened.hello_with(true).await;
-    // A sealed upload holds the session's sync lock: the sealed copy waits for it.
-    let lock = opened.wb.session_sync_lock("local-a");
-    let sealing = lock.lock().await;
-    opened.held_whole().await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(opened.deleted().is_empty(), "not beside a sealed upload");
-    drop(sealing);
-    let kept = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let kept = opened.wb.store().kept(&identity()).expect("kept");
-            if kept.iter().any(|kept| kept.sealed_deleted) {
-                return kept;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("in time");
     assert_eq!(kept[0].sync_id, opened.sync_id);
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(opened.deleted(), [opened.sync_id.clone()], "deleted once");
-    opened.close();
-}
-
-#[tokio::test]
-async fn the_sealed_copy_stays_when_gateway_takes_back_its_word_before_the_delete() {
-    let mut opened = open();
-    opened.hello_with(true).await;
-    let lock = opened.wb.session_sync_lock("local-a");
-    let sealing = lock.lock().await;
-    opened.held_whole().await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    // A released phone signed in: Gateway turns `viewersReady` off while the delete waits for the lock.
-    opened.gateway.send(Down::Viewers { ready: false });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    drop(sealing);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!kept[0].sealed_deleted);
     assert!(opened.deleted().is_empty());
-    assert!(!opened.wb.viewers_ready(&identity()));
     opened.close();
 }
 
@@ -444,6 +405,7 @@ async fn a_queued_send_runs_when_the_computer_wakes_and_an_old_stop_does_not() {
         .store()
         .set_control_enabled(&identity, true)
         .expect("Remote control on");
+    allow_the_phone(&opened.wb, &identity);
     opened.hello().await;
     let sync_id = opened.sync_id.clone();
     assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
@@ -607,6 +569,7 @@ fn a_run(
     wb.store()
         .set_control_enabled(&identity(), true)
         .expect("Remote control on");
+    allow_the_phone(&wb, &identity());
     let sync_id = wb
         .store()
         .sync_target("local-r")
@@ -655,7 +618,7 @@ async fn a_host(
     let hub = Arc::new(nexus_link::local::Hub::default());
     let (_stop, stop) = tokio::sync::watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let runs = tokio::spawn({
+    let runs = nexus_task::spawn({
         let (hub, dir) = (hub.clone(), dir.to_path_buf());
         async move {
             let _stop = _stop;
@@ -664,7 +627,7 @@ async fn a_host(
     });
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         computer,
         state(account),
         Link { outbox, inbox },
@@ -699,7 +662,7 @@ async fn attach(
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         wb.serve_attachment(
             attachment,
             account,
@@ -889,7 +852,7 @@ async fn the_runners_host_offers_its_computer_and_sends_a_runs_vouch_to_gateway(
     let hub = Arc::new(nexus_link::local::Hub::default());
     let (_stop, stop) = tokio::sync::watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let runs = tokio::spawn({
+    let runs = nexus_task::spawn({
         let (hub, dir) = (hub.clone(), dir.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
@@ -901,7 +864,7 @@ async fn the_runners_host_offers_its_computer_and_sends_a_runs_vouch_to_gateway(
     };
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         runner.clone(),
         state,
         Link { outbox, inbox },

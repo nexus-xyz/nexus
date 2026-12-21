@@ -53,10 +53,30 @@ fn mcp_config(servers: &[McpServer], launcher: Option<&str>) -> Vec<String> {
     }
     // With "=" after the variadic option, it never consumes the next argument.
     if config.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!("--mcp-config={}", json!({ "mcpServers": config }))]
+        return Vec::new();
     }
+    let mut args = vec![format!("--mcp-config={}", json!({ "mcpServers": config }))];
+    args.extend(builtin_reads_allowed(servers));
+    args
+}
+
+/// Claude Code asks the person before each MCP tool call. The built-in server's reads, the docs tools among them, run
+/// without asking, as they do under OpenCode and Antigravity ([`mcp_servers::nexus_tools_safe_without_approval`]).
+/// Claude Code adds up its `--allowedTools` options, so this one joins any other.
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+fn builtin_reads_allowed(servers: &[McpServer]) -> Option<String> {
+    let builtin = mcp_servers::enabled(servers)
+        .any(|(_, server)| server.name == mcp_servers::BUILTIN && server.args == [mcp_servers::SERVE_ARG]);
+    let tools: Vec<String> = mcp_servers::nexus_tools_safe_without_approval()
+        .into_iter()
+        .map(|name| format!("mcp__{}__{name}", mcp_servers::BUILTIN))
+        .collect();
+    (builtin && !tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))
+}
+
+#[cfg(not(any(feature = "opencode", feature = "memory-mcp")))]
+fn builtin_reads_allowed(_servers: &[McpServer]) -> Option<String> {
+    None
 }
 
 async fn read_tier(probe: PlanProbe) -> PlanUsage {
@@ -71,7 +91,7 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     if let Some(dir) = dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
     }
-    let result = tokio::task::spawn_blocking(move || claude_login_with(&program, &env, &cwd)).await;
+    let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd)).await;
     let mut usage = PlanUsage::signed_out(SessionAgent::Claude, account);
     match result {
         Ok(Some(ClaudeLogin {
@@ -187,7 +207,10 @@ impl Harness for Claude {
             compact_instructions_refusal: None,
             live_rename: true,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: Some(super::SkillProbe::Claude),
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
             cursor_starts_turn: false,
             local_only: false,
@@ -234,6 +257,14 @@ impl Harness for Claude {
 
     fn native_model(&self, id: &str) -> String {
         self.provider_model_id(id)
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -384,6 +415,10 @@ impl Harness for Claude {
             auto_rotate_by_default: true,
             moves_running_session: true,
         })
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

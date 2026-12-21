@@ -74,6 +74,8 @@ pub fn reach(event: &CodeEvent) -> Reach {
     match event {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
+        | CodeEvent::LocalAcpAdmissionChanged
+        | CodeEvent::LocalAcpHistoryChanged
         | CodeEvent::Sent { .. }
         | CodeEvent::SendStep(_)
         | CodeEvent::Agents(_)
@@ -1192,6 +1194,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                     let was_signed_in = std::mem::take(&mut signed_in);
                     if gateway.marker().is_none() {
                         crate::workspace::gateway_access::clear_workspace_services();
+                        cx.update(crate::services::project_memory::linked::sign_out);
                         let machines = crate::machines::get();
                         if local_providers_opt_in.enabled() {
                             machines.sync(&Default::default());

@@ -20,6 +20,7 @@ mod nudge;
 pub mod pull;
 mod steer_claim;
 
+use nexus_task::SpawnBoxed;
 use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
@@ -336,7 +337,7 @@ impl Workbench {
             return;
         };
         let (this, id) = (self.clone(), thread_id.to_string());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             if let Err(error) = this.pump_inbox(&id).await {
                 eprintln!("nexus-workbench: {id}: {error}");
             }
@@ -429,7 +430,8 @@ impl Workbench {
         Ok(Vec::new())
     }
 
-    /// Whether the session may take its inbox now: not halted, archived, stopping or starting, and idle.
+    /// Whether the session may take its inbox now: not halted, dormant (archived or settled), stopping or starting, and
+    /// idle.
     fn inbox_open(&self, thread_id: &str) -> crate::Result<bool> {
         if self.shutting_down() {
             return Ok(false);
@@ -437,7 +439,7 @@ impl Workbench {
         let Some(record) = self.reader().thread(thread_id)? else {
             return Ok(false);
         };
-        if record.summary.archived || Halt::of(&record).is_some() {
+        if record.summary.dormant() || Halt::of(&record).is_some() {
             return Ok(false);
         }
         Ok(match self.live(thread_id) {

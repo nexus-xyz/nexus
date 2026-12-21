@@ -95,7 +95,7 @@ impl Workbench {
         let old = caller_id.to_string();
         let native_id = record.native_id;
         let prompt = hand_off.prompt.trim().to_string();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let _account_lock = account_lock;
             let start = async {
                 this.finish_archived_run(&old).await?;
@@ -238,7 +238,6 @@ impl Workbench {
                 listed_at: Some(now),
                 archived: false,
                 pinned: c.pinned,
-                pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -264,7 +263,8 @@ impl Workbench {
                     title: c.title.clone(),
                     agent: c.agent,
                 }),
-                // Its place: the same project, parent, depth and orchestration, the name and the worktree.
+                // Its place: the same project, parent, depth and orchestration, the name and the worktree. Its pull
+                // requests and the ones it created come too, so it owns them; the archived session keeps its copy.
                 ..c.clone()
             },
             native_id: uuid::Uuid::new_v4().to_string(),
@@ -355,7 +355,7 @@ impl Workbench {
         )?;
         if id == caller_id && running {
             let this = self.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.finish_archived_run(&id).await {
                     eprintln!("nexus-workbench: {id}: {error}");
                 }

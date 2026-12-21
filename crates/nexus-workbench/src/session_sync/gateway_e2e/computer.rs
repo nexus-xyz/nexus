@@ -377,6 +377,7 @@ async fn phones_and_desktops_pair_through_gateway_and_a_new_generation_refuses_a
             generation,
             sender: phone.clone(),
             selection: None,
+            desktop: None,
         };
         let mut blocked =
             Box::pin(wb.create_thread_once_mentioning_guarded(new, &creation, String::new(), Some(guard)));
@@ -484,7 +485,7 @@ async fn phones_and_desktops_pair_through_gateway_and_a_new_generation_refuses_a
         let polling = api.clone();
         let invite_id = delayed.invite_id.clone();
         let device_id = pending_id.clone();
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             polling
                 .phone_invitation_approve(invite_id, device_id, candidate.code.expect("match code"))
                 .await

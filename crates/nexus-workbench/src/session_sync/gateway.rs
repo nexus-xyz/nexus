@@ -194,6 +194,11 @@ pub(crate) fn content_policy(settings: &Value) -> std::result::Result<ContentPol
     }
 }
 
+/// `webSessionViewer` of `GET /v1/orgs/settings`: "Open sessions in a browser". Absent or null is the default, on.
+pub(crate) fn web_sessions_allowed(settings: &Value) -> bool {
+    settings.get("webSessionViewer").and_then(Value::as_bool) != Some(false)
+}
+
 /// A thread id as it goes in a path: the engine's lowercase UUID, nothing else.
 fn thread_path(thread: &str) -> std::result::Result<&str, &'static str> {
     match uuid::Uuid::try_parse(thread) {
@@ -974,6 +979,10 @@ impl Backend for GatewayBackend {
         self.cache.linked(linked);
     }
 
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async move { Ok(web_sessions_allowed(&self.org_settings().await?)) })
+    }
+
     fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
         Box::pin(async move { self.plan_forwarding().await })
     }
@@ -1111,6 +1120,11 @@ impl Backend for GatewayBackend {
                 .map_err(|error| refusal(&error))?;
             Ok(())
         })
+    }
+
+    fn team_session(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let thread = thread_path(thread).map(str::to_string);
+        Box::pin(async move { GatewayBackend::team_session(self, &thread?).await })
     }
 
     fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {

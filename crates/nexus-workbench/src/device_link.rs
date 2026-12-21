@@ -23,8 +23,11 @@ use tokio::sync::mpsc;
 
 use crate::Workbench;
 
+mod away;
 pub mod consent;
 pub mod consent_answer;
+pub(crate) mod consent_snapshot;
+mod desktop_sessions;
 mod host;
 mod leasing;
 mod machine;
@@ -50,7 +53,7 @@ where
     Fut: Future<Output = bool> + Send + 'static,
 {
     let (queue, mut queued) = mpsc::unbounded_channel::<Message>();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Some(message) = queued.recv().await {
             if !send(message).await {
                 break;

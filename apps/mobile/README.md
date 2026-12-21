@@ -320,6 +320,23 @@ Manual device-code pairing remains available as a fallback. A new session with
 sync enabled appears in the list. A development copy of an older session must be explicitly bound to the local
 Gateway's verified person; continuing it as a native fork preserves the original transcript.
 
+### Test project memory
+
+Project memory is off in every build by default. Turn it on with a build switch, in a debug build only.
+
+1. Get a debug build: the `android-debug-apk` artifact of the mobile CI run, or a local `npx expo run:android`.
+2. Start Metro with the switch and your development Gateway:
+
+   ```sh
+   EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on EXPO_PUBLIC_NEXUS_DEV_GATEWAY=<dev gateway url> npx expo start
+   ```
+
+3. Sign in with a device grant: open `nexus://dev/connect?code=<device_code>` on the phone.
+4. Open **Settings → Projects**, then a project. The Gateway must have project memory on for that project.
+
+Edits made offline show as waiting and go when the network returns. A change that meets a newer change goes to
+**To review**. Without the switch, no project memory route or row shows.
+
 `npm install` applies `patches/` (patch-package). The one patch gives the sidebar's drawer
 (react-native-drawer-layout) a faster spring; a comment in it says why. When you upgrade a patched package, redo the
 patch or delete it.
@@ -832,8 +849,12 @@ Its Phone control switch is `nexus devices control`. When Gateway trusts every d
 When your organization approves new devices, run `nexus devices phone` on the computer, scan its QR code with
 **Connect a computer**, and approve the phone in the terminal by its code: only phones connected this way reach it.
 The phone starts sessions only in the folders added there with `nexus devices folders add`.
-`nexus devices serve --install` starts it at login on macOS and Linux. It waits while the desktop app answers the
-phone on that computer.
+On macOS and Linux, a yes to "Enable Remote control on this computer?" starts it and starts it at each login.
+The question comes after `nexus auth login`, or with `nexus devices control on`.
+`nexus devices control off` and `nexus auth logout` stop it and remove it.
+On Windows, run `nexus devices serve` by hand.
+It waits while the desktop app answers the phone on that computer.
+Where the desktop app runs, a yes installs nothing: the desktop app answers the phone.
 
 Use **Copy connection link** if the phone cannot scan the QR code.
 For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.

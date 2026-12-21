@@ -10,6 +10,7 @@
 //! the parent read it, cancelled when its way is cut.
 
 mod setup;
+use nexus_task::SpawnBoxed;
 use setup::PendingResult;
 
 mod notes;
@@ -1529,7 +1530,8 @@ impl Workbench {
     fn deliver(&self, parent: &ThreadRecord, results: Vec<PendingResult>) -> crate::Result<()> {
         let id = &parent.summary.id;
         let live = self.live(id);
-        if parent.summary.archived || parent.halt.is_some() || !self.in_scope(&parent.scope) {
+        // A dormant parent (archived or settled) keeps its results until it comes back.
+        if parent.summary.dormant() || parent.halt.is_some() || !self.in_scope(&parent.scope) {
             return Ok(());
         }
         if let Some(live) = live {
@@ -1548,14 +1550,14 @@ impl Workbench {
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
             && let Some(resume) = ResultResume::try_start(self, id)
         {
-            runtime.spawn(resume.run());
+            runtime.spawn_boxed(resume.run());
         }
         Ok(())
     }
 
     pub(crate) fn can_resume_results(&self, parent: &ThreadRecord) -> crate::Result<bool> {
         Ok(!self.shutting_down()
-            && !parent.summary.archived
+            && !parent.summary.dormant()
             && parent.halt.is_none()
             && self.in_scope(&parent.scope)
             && self.reader().result_resume_armed(&parent.summary.id)?)
@@ -1945,7 +1947,7 @@ impl Workbench {
             return;
         };
         let (this, id) = (self.clone(), thread_id.to_string());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep(OWED_GRACE).await;
             let Some(live) = this.live(&id) else {
                 return;
@@ -2511,17 +2513,12 @@ impl Workbench {
             .await
     }
 
-    /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
-    /// child answers with that message, sending and counting nothing ([`SentMessage::repeat`]).
-    pub(crate) async fn message_child_keyed(
+    /// The parent and its direct child a message goes between: the parent in this organization, the child its own.
+    pub(super) fn child_pair(
         &self,
         parent_id: &str,
         child_id: &str,
-        text: &str,
-        key: Option<&str>,
-        timing: super::MessageTiming,
-        origin: Option<&crate::app_actions::setup_rights::Origin>,
-    ) -> Result<SentMessage, OrchError> {
+    ) -> Result<(ThreadRecord, ThreadRecord), OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2529,10 +2526,12 @@ impl Workbench {
             );
         };
         let child = self.direct_child(parent_id, child_id)?;
-        // A retry is answered before the checks: the first send passed them.
-        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
-            return Ok(SentMessage::repeat(&row));
-        }
+        Ok((parent, child))
+    }
+
+    /// A message to a direct child's checks before its text: the child in this organization, the parent's
+    /// orchestration on and not in Plan only, and neither halted.
+    pub(super) fn child_reach(&self, parent: &ThreadRecord, child: &ThreadRecord) -> Result<(), OrchError> {
         if !self.in_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2546,31 +2545,46 @@ impl Workbench {
             );
         }
         let mut chain = vec![parent.clone()];
-        chain.extend(self.ancestors(&parent)?);
+        chain.extend(self.ancestors(parent)?);
         if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
             return refuse(
                 OrchCode::PlanMode,
                 "A session in Plan only can't message other sessions.",
             );
         }
-        if let Some(halt) = Halt::of(&parent) {
+        if let Some(halt) = Halt::of(parent) {
             return refuse(OrchCode::Halted, super::halts::refusal(halt));
         }
-        match Halt::of(&child) {
-            Some(Halt::Parent) => {
-                return refuse(
-                    OrchCode::Halted,
-                    "The person stopped a session above that one. Only they can start it again.",
-                );
-            }
-            Some(Halt::Person | Halt::Fault) => {
-                return refuse(
-                    OrchCode::Halted,
-                    "The person stopped that session. Only they can start it again.",
-                );
-            }
-            None => {}
+        match Halt::of(child) {
+            Some(Halt::Parent) => refuse(
+                OrchCode::Halted,
+                "The person stopped a session above that one. Only they can start it again.",
+            ),
+            Some(Halt::Person | Halt::Fault) => refuse(
+                OrchCode::Halted,
+                "The person stopped that session. Only they can start it again.",
+            ),
+            None => Ok(()),
         }
+    }
+
+    /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
+    /// child answers with that message, sending and counting nothing ([`SentMessage::repeat`]).
+    pub(crate) async fn message_child_keyed(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        text: &str,
+        key: Option<&str>,
+        timing: super::MessageTiming,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
+    ) -> Result<SentMessage, OrchError> {
+        let (parent, child) = self.child_pair(parent_id, child_id)?;
+        // A retry is answered before the checks: the first send passed them.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
+        self.child_reach(&parent, &child)?;
         let text = text.trim();
         if text.is_empty() || text.chars().count() > super::MAX_PROMPT {
             return refuse(
@@ -2610,6 +2624,11 @@ impl Workbench {
         if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
+        // An archived or settled child takes no message, its parent's either: the parent brings it back first with
+        // the app action `session.restore` (`snooze.rs`).
+        if let Some(refusal) = crate::snooze::dormant_refusal(&child.summary) {
+            return refuse(OrchCode::Dormant, refusal);
+        }
         let check_children_limit = || -> Result<(), OrchError> {
             if let Some(max) = self.config().orchestration.max_live_children {
                 let children = self.store().children(parent_id)?;
@@ -2642,9 +2661,6 @@ impl Workbench {
                 }
             };
             let delivery = self.child_delivery(&child)?;
-            if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
-                return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
-            }
             if !limit_checked && matches!(delivery, super::steer::ChildDelivery::Idle) {
                 drop(trees);
                 check_children_limit()?;
@@ -2654,12 +2670,6 @@ impl Workbench {
             trees.entry(root.clone()).or_default().auto_turns += 1;
             break (delivery, self.paused_in(&trees, &root), interrupt);
         };
-        // The pump only delivers to unarchived sessions. Restore the archive when the inbox refuses the message.
-        let unarchived = child.summary.archived;
-        if unarchived && let Err(error) = self.change(child_id, |record| record.summary.archived = false) {
-            self.give_back_turn(&root);
-            return Err(error.into());
-        }
         let interrupt = interrupt.filter(|_| super::child_interrupt::next_turn(timing, &delivery));
         let setup_authority = origin.and_then(|origin| origin.current_authority(self, parent_id));
         let id = match self.inbox_accept(
@@ -2678,9 +2688,6 @@ impl Workbench {
             Ok(id) => id,
             Err(error) => {
                 self.give_back_turn(&root);
-                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
-                    eprintln!("nexus-workbench: {child_id}: {failed}");
-                }
                 return Err(error);
             }
         };

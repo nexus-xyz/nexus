@@ -174,6 +174,14 @@ pub trait Targets {
 /// Every action, in the order `find_app_action` lists them.
 pub const CATALOG: &[Action] = &[
     Action {
+        id: acp_setup::LIST_PROFILES,
+        summary: "List approved custom ACP profiles and show which can launch.",
+        args: store::no_args,
+        tier: Tier::Read,
+        runs: Runs::Store(acp_setup::list_profiles),
+        ui: None,
+    },
+    Action {
         id: acp_setup::HELP,
         summary: "Help set up a custom ACP agent in Desktop. Show configuration examples and review steps.",
         args: store::no_args,
@@ -255,7 +263,7 @@ pub const CATALOG: &[Action] = &[
     },
     Action {
         id: "session.restore",
-        summary: "Bring archived sessions back.",
+        summary: "Bring archived or settled sessions back. Do it before messaging one: they take no messages.",
         args: store::session_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_restore),
@@ -320,6 +328,22 @@ pub const CATALOG: &[Action] = &[
         args: window::project_create_args,
         tier: Tier::Reversible,
         runs: Runs::Window(window::project_create),
+        ui: None,
+    },
+    Action {
+        id: "project.link_folder",
+        summary: "Put a project folder on this computer in a Gateway project, as Import's Link does.",
+        args: window::project_link_folder_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::project_link_folder),
+        ui: None,
+    },
+    Action {
+        id: "project.unlink_folder",
+        summary: "Take a project folder on this computer out of the Gateway project it is in.",
+        args: window::project_unlink_folder_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::project_unlink_folder),
         ui: None,
     },
     Action {
