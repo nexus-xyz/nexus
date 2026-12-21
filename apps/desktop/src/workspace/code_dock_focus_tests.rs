@@ -15,8 +15,8 @@ impl Render for Empty {
     }
 }
 
-/// A Workspace, never drawn, on a session whose agent asks one question.
-fn fixture(cx: &mut TestAppContext) -> Entity<Workspace> {
+/// Build the request before the permission queue and the dock select it.
+fn fixture(cx: &mut TestAppContext, tool: &'static str) -> Entity<Workspace> {
     cx.update(gpui_kit::init);
     let (gateway, _events) = crate::gateway::Gateway::start();
     let (_, events) = futures::channel::mpsc::unbounded();
@@ -38,10 +38,19 @@ fn fixture(cx: &mut TestAppContext) -> Entity<Workspace> {
             let mut view = crate::workspace::code_view::new_code_view("s1".into(), window, cx);
             view.blocks = vec![Block::Approval {
                 request_id: "q1".into(),
-                tool: QUESTION_TOOL.into(),
-                summary: "Which branch?".into(),
+                tool: tool.into(),
+                summary: if tool == QUESTION_TOOL {
+                    "Which branch?"
+                } else {
+                    "Read the file"
+                }
+                .into(),
                 description: None,
-                input: json!({"questions": [{"question": "Which branch?", "options": []}]}),
+                input: if tool == QUESTION_TOOL {
+                    json!({"questions": [{"question": "Which branch?", "options": []}]})
+                } else {
+                    json!({"file_path": "README.md"})
+                },
                 suggestions: vec![],
                 answer: None,
                 moved: false,
@@ -69,7 +78,7 @@ fn dock(workspace: &Workspace) -> &super::Dock {
 /// The transcript landing with a question waiting prepares its fields and gives the card the keys, with no frame.
 #[gpui_kit::test]
 fn the_transcript_landing_prepares_the_question(cx: &mut TestAppContext) {
-    let workspace = fixture(cx);
+    let workspace = fixture(cx, QUESTION_TOOL);
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(dock(workspace).questions_for, None, "nothing ran yet");
         assert!(dock(workspace).refocus, "the card waits for the keys");
@@ -85,7 +94,7 @@ fn the_transcript_landing_prepares_the_question(cx: &mut TestAppContext) {
 /// A question's next step gives the card the keys again, with no frame.
 #[gpui_kit::test]
 fn a_question_step_gives_the_card_the_keys(cx: &mut TestAppContext) {
-    let workspace = fixture(cx);
+    let workspace = fixture(cx, QUESTION_TOOL);
     workspace.update(cx, |workspace, cx| workspace.land_code_transcript(None, false, cx));
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| {
@@ -119,7 +128,7 @@ fn show_board(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 
 #[gpui_kit::test]
 fn board_keys_cannot_answer_a_hidden_question_or_use_session_shortcuts(cx: &mut TestAppContext) {
-    let workspace = fixture(cx);
+    let workspace = fixture(cx, QUESTION_TOOL);
     on_window(&workspace, cx, |ws, window, cx| {
         show_board(ws, window, cx);
         assert!(!ws.on_code_screen());
@@ -142,7 +151,7 @@ fn board_keys_cannot_answer_a_hidden_question_or_use_session_shortcuts(cx: &mut 
 
 #[gpui_kit::test]
 fn a_tool_request_cannot_take_focus_or_accept_board_input(cx: &mut TestAppContext) {
-    let workspace = fixture(cx);
+    let workspace = fixture(cx, "Read");
     let data = tempfile::tempdir().expect("runner directory");
     let (runner, _events) = crate::code_run::test_runner(data.path().into(), "|");
     on_window(&workspace, cx, |ws, window, cx| {
@@ -150,11 +159,13 @@ fn a_tool_request_cannot_take_focus_or_accept_board_input(cx: &mut TestAppContex
         let View::Code(view) = &mut ws.view else {
             panic!("code fixture")
         };
-        let Block::Approval { tool, .. } = &mut view.blocks[0] else {
-            panic!("tool request")
-        };
-        *tool = "Read".into();
-        view.dock.keys.shown();
+        assert!(
+            matches!(
+                view.dock.permissions.current(&view.blocks),
+                Some(Block::Approval { tool, answer: None, .. }) if tool == "Read"
+            ),
+            "a real tool approval must be selected before opening Board"
+        );
         // The session may have scheduled focus just before Board opened.
         Workspace::defer_dock_focus(view.dock.keys.allow.clone(), window, cx);
         show_board(ws, window, cx);
