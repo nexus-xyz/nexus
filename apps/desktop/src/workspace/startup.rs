@@ -1,6 +1,6 @@
 //! Startup: the window opens on what this computer already knows, never on a sign-in page it then leaves.
 //!
-//! `main.rs` reads the saved sign-in before the first window (`Gateway::preload`). The window then starts signed in
+//! `lib.rs` reads the saved sign-in before the first window (`Gateway::preload`). The window then starts signed in
 //! (the workspace, whose Gateway parts show their own loading states) or signed out. Signed out, the workspace's
 //! sidebar collapses away and the sign-in card arrives, as it does at a sign-out. A keychain slower than the read's
 //! deadline leaves the window on the startup shell ([`Auth::Restoring`]) until its answer comes. A sign-in that is

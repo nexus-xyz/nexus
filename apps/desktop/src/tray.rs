@@ -139,7 +139,7 @@ fn item(id: &str, text: &str, accelerator: Option<&str>) -> Row {
     }
 }
 
-/// The menu's rows. Only keys this build binds are shown (`main.rs`).
+/// The menu's rows. Only keys this build binds are shown (`lib.rs`).
 fn rows(state: &MenuState) -> Vec<Row> {
     if state.recording {
         return vec![

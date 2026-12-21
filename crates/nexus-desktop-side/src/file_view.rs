@@ -38,7 +38,8 @@ mod language;
 mod merge;
 use editor::{Draft, LocalDocument, Resolve};
 
-// Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
+// Save the edited file (⌘S / Ctrl+S, the app's `lib.rs`): bound only while the open file can be saved, so Stash keeps
+// the keys.
 actions!(file_view, [SaveFile, FormatDocument]);
 
 pub fn init_highlighting() {

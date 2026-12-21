@@ -42,7 +42,7 @@ use retention::{Identity, IdentityEvent, Primary};
 pub(crate) use runner_start::test_start;
 pub(crate) use runner_start::{Runner, starting as runner_starting};
 
-// New Window and, on macOS, Help › Send Feedback… (`main.rs`).
+// New Window and, on macOS, Help › Send Feedback… (`lib.rs`).
 actions!(nexus, [NewWindow, SendFeedback, CheckForUpdates]);
 
 /// The open windows, the one focused last at the end: the routing model, apart from GPUI so tests can drive it.

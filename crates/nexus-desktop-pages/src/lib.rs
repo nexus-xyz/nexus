@@ -5,12 +5,12 @@
 //! A page's `build` returns `None` while it is not drawn here; the app then opens the page in the browser.
 //!
 //! Moved from `apps/desktop/src/pages/` (`apps/desktop/ARCHITECTURE.md`, step 8). The app keeps `crate::pages` through
-//! a re-export in `main.rs`. The crate's own `agent`, `agents`, `cloud`, `keep_awake`, `mcp` and `ui` modules shadow the
-//! app's names for those crates, so the code names those crates in full (`nexus_desktop_ui::...`).
+//! a re-export in the app's `lib.rs`. The crate's own `agent`, `agents`, `cloud`, `keep_awake`, `mcp` and `ui` modules
+//! shadow the app's names for those crates, so the code names those crates in full (`nexus_desktop_ui::...`).
 
 // A writing open of the Code sessions' store waits for a running session's write lock (clippy.toml).
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
-// Tests start git and write the store as a running session does, as the app's tests do (`apps/desktop/src/main.rs`).
+// Tests start git and write the store as a running session does, as the app's tests do (`apps/desktop/src/lib.rs`).
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 // Lints the moved code already had: the app's clippy run never denied them. Fix them in their own PRs.
 #![allow(

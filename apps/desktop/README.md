@@ -452,7 +452,7 @@ Before you add code, read the [code guide](docs/code-guide.md) for the rules and
 
 ## How it is built
 
-- `src/main.rs`: the app, the key bindings and the window.
+- `src/lib.rs`: the app, the key bindings and the window. `src/main.rs` only calls its `run`.
 - `../../crates/nexus-desktop-services/src/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
 - `src/helper.rs`: Chromium's helper processes on macOS, a separate small binary.
 - `../../crates/nexus-desktop-services/src/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
