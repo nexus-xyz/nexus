@@ -27,6 +27,8 @@ pub enum SidebarEvent {
     OpenInbox,
     /// The Artifacts row.
     OpenLibrary,
+    /// The Channels row.
+    OpenChannels,
     /// A bot's row (the app's `sidebar_bots.rs`), by the bot's id.
     OpenBot(String),
     /// The Bots group's "+", or its "Make a bot" row: the New bot dialog.
@@ -46,6 +48,8 @@ pub enum SidebarEvent {
     ReorderSections(Vec<String>),
     /// A dragged Gateway project landed: the Gateway projects' new order.
     ReorderGatewayProjects(Vec<String>),
+    /// A section or project dragged in the new design's one list landed: the list's new order, by keys.
+    ReorderMixed(Vec<String>),
     /// An action on the sidebar: a refused Gateway write's line goes (`ProjectsMode::clear_errors`).
     ClearProjectErrors,
     /// A project's head was clicked: a project just made or imported is no longer the one picked.
@@ -110,6 +114,8 @@ pub struct Sidebar {
     pub project_drag: crate::project_drag::ProjectDragState,
     /// Whether the "Archived" group is open.
     pub archived_open: bool,
+    /// Board's disclosure is independent of the active view and of the sidebar width.
+    pub board_folded: bool,
     /// The project whose Delete asks first, in its menu's place or its archived row's (`project_delete.rs`).
     pub project_delete: Option<String>,
     /// The "Archived" group's fold, drawn as a project's (`project_fold_motion`).
@@ -124,6 +130,8 @@ pub struct Sidebar {
     pub more: crate::more::MoreMenu,
     /// The folds as last kept for the next start (`folds.rs`).
     pub saved_folds: crate::folds::Folds,
+    /// The new design's rail tab whose list shows (`rail.rs`). Work at each start.
+    pub rail: crate::rail::RailTab,
 }
 
 impl Sidebar {
@@ -161,6 +169,7 @@ impl Sidebar {
             session_drag: Default::default(),
             project_drag: Default::default(),
             archived_open: false,
+            board_folded: false,
             project_delete: None,
             archived_fold_motion: Transition::settled(0.),
             open_aside: Default::default(),
@@ -168,6 +177,7 @@ impl Sidebar {
             history_hover_motion: Default::default(),
             more: Default::default(),
             saved_folds: Default::default(),
+            rail: Default::default(),
         };
         // The folds the person left at the last quit.
         sidebar.apply_folds(&saved_folds);

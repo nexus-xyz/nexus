@@ -4,7 +4,7 @@ use nexus_workbench::event::{Effort, SessionAgent, Via};
 use nexus_workbench::harness::harness;
 
 /// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.
-pub const EFFORTS: [(Effort, &str); 8] = [
+pub const EFFORTS: [(Effort, &str); 9] = [
     (Effort::Disabled, "None"),
     (Effort::Minimal, "Minimal"),
     (Effort::Low, "Low"),
@@ -13,6 +13,7 @@ pub const EFFORTS: [(Effort, &str); 8] = [
     (Effort::Xhigh, "XHigh"),
     (Effort::Max, "Max"),
     (Effort::Ultra, "Ultra"),
+    (Effort::Persistent, "Persistent"),
 ];
 
 /// A model id without its maker's prefix (`anthropic/claude-opus-5-5` as `claude-opus-5-5`).
@@ -62,7 +63,8 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
 }
 
 pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) -> Vec<(Effort, &'static str)> {
-    if selected.is_some_and(is_auto) || !harness(agent).session_features().effort_selection {
+    let features = harness(agent).session_features();
+    if selected.is_some_and(is_auto) || !features.effort_selection {
         return Vec::new();
     }
     let model = entry(models, selected);
@@ -70,7 +72,7 @@ pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) ->
         .iter()
         .copied()
         .filter(|(effort, _)| match model {
-            Some(model) => model.efforts.contains(effort),
+            Some(model) => features.accepts_advertised_effort(*effort) && model.efforts.contains(effort),
             None => harness(agent).usual_efforts().contains(effort),
         })
         .collect()

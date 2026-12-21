@@ -39,6 +39,8 @@ impl TestEnv {
 pub(super) struct NoSink;
 
 impl Sink for NoSink {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _push: &Pushed) {}
     fn status(&self, _status: &Status) {}
 }
@@ -85,7 +87,7 @@ impl CloudEnv for TestEnv {
 
     fn source(&self) -> Source {
         Source::Local {
-            path: self.data.join("unused"),
+            path: self.data.join("nexus-host"),
         }
     }
 
@@ -133,6 +135,8 @@ pub(super) async fn running() -> Rig {
     options.api_key = Some(TOKEN.into());
     let client = Client::new(options);
     let data = std::env::temp_dir().join(format!("nexus-reconnect-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&data).expect("host folder");
+    std::fs::write(data.join("nexus-host"), b"host for another OS").expect("readable host");
     let env = Arc::new(TestEnv {
         settings: Mutex::new(Settings::default()),
         vault: Vault::Memory(Default::default()),
@@ -159,6 +163,49 @@ pub(super) async fn running() -> Rig {
     }
 }
 
+#[tokio::test]
+async fn a_cloud_sink_forwards_draft_retirement_only_for_its_current_owner() {
+    use nexus_workbench::draft_boundary::DraftTarget;
+
+    #[derive(Default)]
+    struct Drafts(Mutex<Vec<String>>);
+
+    impl Sink for Drafts {
+        fn push(&self, _: &Pushed) {}
+        fn status(&self, _: &Status) {}
+        fn retire_draft(&self, thread: &str, target: DraftTarget<'_>) {
+            assert!(target.matches("answer", None));
+            assert!(!target.matches("successor", None));
+            self.0.lock().expect("retirements").push(thread.into());
+        }
+    }
+
+    let rig = running().await;
+    let owner = rig.cloud.inner.owner().expect("fixture owner");
+    let app = Arc::new(Drafts::default());
+    let sink = CloudSink {
+        inner: Arc::downgrade(&rig.cloud.inner),
+        id: rig.id,
+        owner,
+        app: app.clone(),
+    };
+    let answer = DraftTarget::Item {
+        id: "answer",
+        parent: None,
+    };
+    sink.retire_draft("owned", answer);
+    rig.cloud.inner.revoke(owner, Unavailable::SignedOut);
+    let replacement = rig.cloud.inner.owner().expect("new owner generation");
+    assert_ne!(owner, replacement);
+    sink.retire_draft("stale", answer);
+    let current = CloudSink {
+        owner: replacement,
+        ..sink
+    };
+    current.retire_draft("replacement", answer);
+    assert_eq!(*app.0.lock().expect("retirements"), ["owned", "replacement"]);
+}
+
 /// The steps said for `id` that are not failures and not the end: what titles the session "Starting a machine".
 fn start_steps(progress: &[CloudProgress], id: &str) -> Vec<CloudProgress> {
     progress
@@ -166,6 +213,32 @@ fn start_steps(progress: &[CloudProgress], id: &str) -> Vec<CloudProgress> {
         .filter(|p| p.machine == id && p.error.is_none() && p.step != CloudStep::Ready)
         .cloned()
         .collect()
+}
+
+#[tokio::test]
+async fn a_missing_local_host_stops_the_connect_before_ssh() {
+    let rig = running().await;
+    let owner = rig.cloud.inner.owner().expect("signed in");
+    let live = rig.cloud.inner.live_get(&rig.id).expect("live");
+    let gate = live.gate.lock().await;
+    std::fs::remove_file(rig.env.data.join("nexus-host")).expect("remove the host");
+    let accesses = || {
+        rig.gateway
+            .calls()
+            .iter()
+            .filter(|c| c.path.ends_with("/access"))
+            .count()
+    };
+    let before = accesses();
+    drop(gate);
+    let Err(error) = rig.cloud.inner.reach(owner, &rig.id).await else {
+        panic!("the host is missing");
+    };
+    assert!(!error.heals, "the connection must not repeat setup");
+    assert_eq!(accesses(), before);
+    assert!(error.message.contains("nexus-host"));
+    assert!(!error.message.contains(&*rig.env.data.to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&rig.env.data);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -244,4 +317,66 @@ fn a_call_wakes_only_a_machine_that_does_not_run() {
         connect_by(false, CloudState::Ready, &Status::Connecting { attempt: 1 }),
         ConnectBy::Wait
     );
+}
+
+#[tokio::test]
+async fn cloud_catch_up_reaches_only_the_current_relay_and_owner() {
+    #[derive(Default)]
+    struct CatchUps(Mutex<Vec<Remote>>);
+
+    impl Sink for CatchUps {
+        fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
+        fn push(&self, _push: &Pushed) {}
+        fn status(&self, _status: &Status) {}
+        fn caught_up(&self, remote: &Remote) {
+            self.0
+                .lock()
+                .expect("lock the captured cloud catch-ups")
+                .push(remote.clone());
+        }
+    }
+
+    let rig = running().await;
+    let inner = &rig.cloud.inner;
+    let owner = inner.owner().expect("get the initial cloud owner");
+    let live = inner.live_of(&rig.id);
+    let capture = Arc::new(CatchUps::default());
+    let sink = CloudSink {
+        inner: Arc::downgrade(inner),
+        id: rig.id.clone(),
+        owner,
+        app: capture.clone(),
+    };
+    let replace = || {
+        inner
+            .while_owner(owner, || inner.start_remote(owner, &rig.id, &live))
+            .expect("start a relay for the initial cloud owner");
+        live.remote().expect("get the relay for the initial cloud owner")
+    };
+    let original = replace();
+    sink.caught_up(&original);
+    let replacement = replace();
+    sink.caught_up(&original);
+    sink.caught_up(&replacement);
+    inner.revoke(owner, Unavailable::NotAllowed);
+    // Even if the machine is listed again, callbacks owned by the revoked sign-in cannot run.
+    let current_owner = inner.owner().expect("bind the cloud owner after revocation");
+    let new_live = inner.live_of(&rig.id);
+    inner
+        .while_owner(current_owner, || inner.start_remote(current_owner, &rig.id, &new_live))
+        .expect("start a relay for the current cloud owner");
+    let current = new_live.remote().expect("get the relay for the current cloud owner");
+    sink.caught_up(&current);
+    CloudSink {
+        owner: current_owner,
+        ..sink
+    }
+    .caught_up(&current);
+    let forwarded = capture.0.lock().expect("read the captured cloud catch-ups");
+    assert_eq!(forwarded.len(), 3);
+    assert!(forwarded[0].same_relay(&original));
+    assert!(forwarded[1].same_relay(&replacement));
+    assert!(forwarded[2].same_relay(&current));
+    current.close();
 }

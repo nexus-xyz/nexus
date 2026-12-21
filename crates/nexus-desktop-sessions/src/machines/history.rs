@@ -6,15 +6,17 @@
 //! - **Opening** reads Gateway's latest page. When it holds events, they show, and older pages come from Gateway too.
 //!   A machine connected now is read as well, for what it logged after Gateway's copy; one that connects later is
 //!   read then ([`Machines::connected`]).
-//! - **Nothing stored** (history turned off for the organization, or a session from before it was stored): the
-//!   session reads from its machine as before, which answers only while it is awake.
+//! - **Nothing stored**: the session reads from its machine, which answers only while awake. A later sleep lets
+//!   the next transcript read ask Gateway once more, unless the organization turned history off.
 //! - **Gateway failed**: the machine is asked as before; while it sleeps, the session says why and offers Try again
 //!   ([`Machines::read_history_again`]).
 //! - **An event over Gateway's per-event cap** keeps its place as a [`OMITTED`] notice, drawn as its own row.
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 
 use nexus_cloud::desktop::history::{HistoryPage, MAX_PAGE, Page};
+use nexus_desktop_core::settings::{CloudSetting, CloudState};
 use nexus_remote::machine::Status;
 use nexus_workbench::event::WbEvent;
 
@@ -89,6 +91,32 @@ impl Followed {
 }
 
 impl Followed {
+    /// Another device could have used the machine and uploaded events between two sleeps. A repeated list,
+    /// an older list or the first timestamp for an unknown sleep does not establish a new sleep.
+    pub(super) fn refresh_empty_history(&mut self, cloud: Option<&CloudSetting>) {
+        if self.loaded || self.history != Some(HistoryRead::Empty) {
+            return;
+        }
+        let Some(now) = cloud
+            .filter(|c| c.state == CloudState::Sleeping)
+            .and_then(|c| c.sleeping_since)
+        else {
+            return;
+        };
+        let last = self.history_sleep.get_or_insert(now);
+        if now > *last {
+            self.retry_history();
+        }
+    }
+
+    /// Let the next transcript read ask Gateway again. Ignore the old relay's failure if it arrives later.
+    fn retry_history(&mut self) {
+        self.history_attempt += 1;
+        self.history = None;
+        self.error = None;
+        self.loading = false;
+    }
+
     /// A late relay failure must not replace a loaded page or block Try again, even before the next transcript read.
     pub(super) fn relay_failed(&mut self, attempt: Option<u64>, error: String) {
         if self.loaded || attempt.is_some_and(|attempt| attempt != self.history_attempt) {
@@ -114,15 +142,15 @@ impl Followed {
 pub(super) async fn bridge(machines: &Arc<Machines>, remote: &Caller, machine: &str, thread: &str, first: i64) {
     let mut cursor = first;
     for _ in 0..BRIDGE_PAGES {
-        let Ok((events, more, _)) = remote_page(remote, thread, Some(cursor)).await else {
+        let Ok(page) = remote_page(remote, thread, Some(cursor)).await else {
             break;
         };
-        let lowest = events.first().map(|event| event.0);
+        let lowest = page.events.first().map(|event| event.0);
         let met = machines
             .with_server(machine, |server| {
                 let followed = server.followed.entry(thread.to_string()).or_default();
-                let met = lowest.is_none_or(|lowest| lowest <= followed.gateway_last + 1) || !more;
-                followed.take_page(events, more, false);
+                let met = lowest.is_none_or(|lowest| lowest <= followed.gateway_last + 1) || !page.more;
+                page.apply(thread, followed, false);
                 met
             })
             .unwrap_or(true);
@@ -160,10 +188,7 @@ impl Machines {
                 if !matches!(followed.history, Some(HistoryRead::Failed(_))) || followed.loaded {
                     return None;
                 }
-                followed.history_attempt += 1;
-                followed.history = None;
-                followed.error = None;
-                followed.loading = false;
+                followed.retry_history();
                 Some(())
             })
             .flatten();
@@ -189,6 +214,7 @@ impl Machines {
                 // Gateway said it holds none: the machine has it.
                 (None, Some(HistoryRead::Empty | HistoryRead::Off)) => false,
                 (None, _) => {
+                    followed.history_sleep = server.setting.cloud.as_ref().and_then(|cloud| cloud.sleeping_since);
                     followed.history = Some(HistoryRead::Reading);
                     true
                 }
@@ -198,7 +224,7 @@ impl Machines {
             return false;
         }
         let (machine, thread) = (machine.to_string(), thread.to_string());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             match before {
                 None => latest(machines, cloud, machine, thread).await,
                 Some(before) => older(machines, cloud, machine, thread, before).await,

@@ -250,10 +250,12 @@ mod tests {
             presence: None,
             pairing: None,
             controllers: Vec::new(),
+            asks: Vec::new(),
             link: None,
             consent,
             server: None,
             end_to_end: Some(false),
+            same_network: false,
         }
     }
 

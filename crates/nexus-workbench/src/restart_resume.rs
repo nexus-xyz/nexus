@@ -17,6 +17,7 @@
 //! ([`crate::lease::Work::Starting`]). A cloud machine's first heartbeat says busy, so Gateway does not sleep the
 //! machine that just woke to finish it.
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -191,7 +192,7 @@ fn still_owed(events: &[StoredEvent], owed: &[(i64, i64)]) -> Vec<(i64, i64)> {
 }
 
 /// Whether a restart sends the person's owed messages `owed` (seq, when logged) on by itself: as a cut turn resumes,
-/// only with `resume` on ([`Config::resume_cut_turns`](crate::Config)), in a top-level session that is not archived
+/// only with `resume` on ([`Config::resume_cut_turns`](crate::Config)), in a top-level session that is not dormant (archived or settled)
 /// or `halted`, and for messages younger than [`RESUME_WITHIN`].
 fn requeues_owed(
     record: &crate::store::ThreadRecord,
@@ -203,7 +204,7 @@ fn requeues_owed(
     let summary = &record.summary;
     resume
         && !halted
-        && !summary.archived
+        && !summary.dormant()
         && summary.parent_thread_id.is_none()
         && owed.iter().all(|(_, at)| now - at <= ms(RESUME_WITHIN))
 }
@@ -242,7 +243,7 @@ impl Workbench {
             let owed = owed.remove(&id).unwrap_or_default();
             let may_cut = config.resume_cut_turns
                 && summary.status == ThreadStatus::Interrupted
-                && !summary.archived
+                && !summary.dormant()
                 && summary.parent_thread_id.is_none()
                 && now - summary.updated_at <= ms(RESUME_WITHIN);
             if !may_cut && owed.is_empty() {
@@ -284,7 +285,7 @@ impl Workbench {
                 None
             };
             let this = self.clone();
-            runtime.spawn(async move {
+            runtime.spawn_boxed(async move {
                 let sent = match notice {
                     Some(notice) => this.continue_by_nexus(&id, ByNexus::Logged(notice)).await,
                     None => Ok(()),
@@ -322,12 +323,12 @@ impl Workbench {
     }
 
     /// Whether the top-level session whose agent just crashed mid-turn resumes by itself ([`should_resume_crash`]).
-    /// Not an archived session, nor one the person halted.
+    /// Not a dormant (archived or settled) session, nor one the person halted.
     pub(crate) fn crash_resume_due(&self, thread_id: &str) -> bool {
         let Ok(record) = self.record(thread_id) else {
             return false;
         };
-        if record.summary.archived || record.summary.parent_thread_id.is_some() {
+        if record.summary.dormant() || record.summary.parent_thread_id.is_some() {
             return false;
         }
         let Ok(events) = self.reader().events_after(thread_id, 0) else {
@@ -355,7 +356,7 @@ impl Workbench {
         };
         let this = self.clone();
         let id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             // The person's Stop can land between the crash and this send. Look again before and after the send.
             let halted = |this: &Workbench| {
                 this.record(&id)

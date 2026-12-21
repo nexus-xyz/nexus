@@ -59,6 +59,37 @@ pub fn render_empty(searching: bool, plain: bool, palette: Palette) -> AnyElemen
         .into_any_element()
 }
 
+/// The active profile owns its model selection.
+pub fn render_current_profile(name: &str, mark: AnyElement, palette: Palette) -> AnyElement {
+    use nexus_desktop_ui::model_panel_parts::{RowParts, model_row, reason_line};
+
+    let note = format!("{name} chooses its own model.");
+    let selector = note.clone();
+    gpui_kit::component::v_flex()
+        .child(
+            model_row(
+                "current-profile",
+                RowParts {
+                    name: name.to_owned(),
+                    runs_by: None,
+                    mark: Some(mark),
+                    badge: None,
+                    picked: true,
+                    cursor: true,
+                },
+                palette,
+            )
+            .cursor(CursorStyle::Arrow),
+        )
+        .child(
+            div()
+                .pl(px(8.))
+                .debug_selector(move || selector.clone())
+                .child(reason_line(note, palette)),
+        )
+        .into_any_element()
+}
+
 /// The note under Pinned while nothing is pinned.
 pub fn render_pinned_note(palette: Palette) -> AnyElement {
     div()
@@ -123,7 +154,7 @@ pub fn render_more_models_row<H: NewSessionHost>(
         .text_size(px(13.))
         .text_color(palette.muted)
         .when(cursor, |item| item.bg(palette.menu_hover))
-        .on_mouse_move(cx.listener(move |this: &mut H, _: &MouseMoveEvent, _, cx| this.hover_panel_row(rows, cx)))
+        .when(!cursor, |item| item.hover(|style| style.bg(palette.hover)))
         .on_click(cx.listener(|this: &mut H, _: &ClickEvent, _, cx| this.browse_all_models(cx)))
         .child(Icon::new(Lucide::LayoutGrid).size(px(13.)).text_color(palette.icon))
         .child(div().flex_1().child("More models"))

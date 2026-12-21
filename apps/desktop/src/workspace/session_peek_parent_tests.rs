@@ -10,15 +10,14 @@ struct Preview {
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         // A sidebar row truncates its text. The card must explicitly restore wrapping.
-        div().whitespace_nowrap().child(frame(
-            v_flex()
-                .w_full()
-                .p(px(12.))
-                .child(parent_line(self.text.clone(), self.palette)),
-            false,
-            self.palette,
-            window,
-        ))
+        let zones = Zones {
+            head: vec![title_row("Fix it".into(), None, self.palette).into_any_element()],
+            body: vec![parent_line(self.text.clone(), self.palette).into_any_element()],
+            foot: None,
+        };
+        div()
+            .whitespace_nowrap()
+            .child(frame(zones, false, &ScrollHandle::new(), false, self.palette, window))
     }
 }
 

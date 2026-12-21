@@ -1,9 +1,14 @@
 //! Stage local drafts while a background reader verifies their thread's scope.
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
+use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
 use nexus_workbench::event::{Delta, StoredEvent};
 use nexus_workbench::session_scope::SessionScope;
 use tokio::sync::Notify;
@@ -14,6 +19,7 @@ use crate::stream::{DraftPrefixRevision, DraftSource, DraftStore, Streams};
 pub(super) struct Admission {
     state: Mutex<AdmissionState>,
     wake: Arc<Notify>,
+    service_generation: AtomicU64,
 }
 
 enum AdmissionState {
@@ -32,6 +38,7 @@ impl Default for Admission {
         Self {
             state: Mutex::new(AdmissionState::Open(OpenAdmission::default())),
             wake: Arc::default(),
+            service_generation: AtomicU64::new(0),
         }
     }
 }
@@ -42,8 +49,33 @@ impl Drop for Admission {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ServiceDraftGeneration(u64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LocalDraftSource {
+    InProcess,
+    Service(ServiceDraftGeneration),
+}
+
+impl LocalDraftSource {
+    fn draft_source(self) -> DraftSource {
+        match self {
+            Self::InProcess => DraftSource::InProcess,
+            Self::Service(_) => DraftSource::BackgroundService,
+        }
+    }
+
+    pub(super) fn current(self, host: &GpuiHost) -> bool {
+        match self {
+            Self::InProcess => true,
+            Self::Service(generation) => generation == host.service_draft_generation(),
+        }
+    }
+}
+
 struct Lookup {
-    source: DraftSource,
+    source: LocalDraftSource,
     scope_generation: u64,
     thread: String,
     prefix_revision: DraftPrefixRevision,
@@ -51,7 +83,7 @@ struct Lookup {
 
 impl GpuiHost {
     pub(super) fn start_draft_admission(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
-        runtime.spawn(read_draft_scopes(
+        runtime.spawn_boxed(read_draft_scopes(
             Arc::downgrade(self),
             self.draft_admission.wake.clone(),
         ));
@@ -68,7 +100,11 @@ impl GpuiHost {
             .thread_sources(&DraftStore::Local)
             .find(|(thread, _)| !admission.scopes.contains_key(*thread))?;
         Some(Lookup {
-            source: source.clone(),
+            source: match source {
+                DraftSource::InProcess => LocalDraftSource::InProcess,
+                DraftSource::BackgroundService => LocalDraftSource::Service(self.service_draft_generation()),
+                DraftSource::Machine(_) => return None,
+            },
             scope_generation: self.draft_scope_generation(),
             thread: thread.to_owned(),
             prefix_revision: admission.staged.thread_prefix_revision(&DraftStore::Local, thread)?,
@@ -77,7 +113,7 @@ impl GpuiHost {
 
     fn finish_draft_scope(&self, lookup: Lookup, scope: Option<SessionScope>) {
         let Ok(active) = self.scope.read() else { return };
-        if lookup.scope_generation != self.draft_scope_generation() {
+        if lookup.scope_generation != self.draft_scope_generation() || !lookup.source.current(self) {
             return;
         }
         let Ok(mut state) = self.draft_admission.state.lock() else {
@@ -86,7 +122,8 @@ impl GpuiHost {
         let AdmissionState::Open(admission) = &mut *state else {
             return;
         };
-        if admission.staged.thread_source(&DraftStore::Local, &lookup.thread) != Some(&lookup.source) {
+        let producer = lookup.source.draft_source();
+        if admission.staged.thread_source(&DraftStore::Local, &lookup.thread) != Some(&producer) {
             return;
         }
         // A newer prefix still needs a lookup. A suffix alone cannot schedule a retry.
@@ -96,15 +133,18 @@ impl GpuiHost {
                 .discard_thread(&DraftStore::Local, &lookup.thread, lookup.prefix_revision);
             return;
         };
-        if self.draft_scope_visible(&active, &scope) && admission.staged.publish_thread(&lookup.source, &lookup.thread)
-        {
+        if self.draft_scope_visible(&active, &scope) && admission.staged.publish_thread(&producer, &lookup.thread) {
             self.stream_changed();
         }
         admission.scopes.insert(lookup.thread, scope);
     }
 
-    pub(super) fn admit_draft(&self, source: &DraftSource, delta: &Delta) -> bool {
+    pub(super) fn admit_draft(&self, source: LocalDraftSource, delta: &Delta) -> bool {
         let Ok(active) = self.scope.read() else { return false };
+        if !source.current(self) {
+            return false;
+        }
+        let source = &source.draft_source();
         let Ok(mut state) = self.draft_admission.state.lock() else {
             return false;
         };
@@ -122,30 +162,61 @@ impl GpuiHost {
         false
     }
 
-    pub(super) fn settle_draft(&self, source: &DraftSource, stored: &StoredEvent) {
-        let Ok(_active) = self.scope.read() else { return };
+    pub(super) fn settle_draft(&self, source: LocalDraftSource, stored: &StoredEvent) {
+        if let Some(boundary) = DraftBoundary::of(&stored.event) {
+            self.retire_draft_from(source, &stored.thread_id, boundary.target);
+        }
+    }
+
+    pub(super) fn retire_draft_from(&self, source: LocalDraftSource, thread: &str, target: DraftTarget<'_>) -> bool {
+        let Ok(_active) = self.scope.read() else { return false };
+        if !source.current(self) {
+            return false;
+        }
+        let producer = &source.draft_source();
         let Ok(mut state) = self.draft_admission.state.lock() else {
-            return;
+            return false;
         };
         let AdmissionState::Open(admission) = &mut *state else {
-            return;
+            return false;
         };
-        admission.staged.event_from(source, &stored.thread_id, &stored.event);
-        crate::stream::event_from(source, &stored.thread_id, &stored.event);
+        // Keep settlement ordered with a lookup publishing its staged drafts.
+        admission.staged.retire_from(producer, thread, target);
+        crate::stream::retire_from(producer, thread, target)
     }
 
     pub(super) fn draft_scope_generation(&self) -> u64 {
         self.source_generation.load(Ordering::SeqCst)
     }
 
-    pub(super) fn swap_draft_scope(&self, scope: &str) -> bool {
-        let Ok(mut active) = self.scope.write() else {
-            return false;
-        };
+    pub(super) fn service_draft_generation(&self) -> ServiceDraftGeneration {
+        ServiceDraftGeneration(self.draft_admission.service_generation.load(Ordering::SeqCst))
+    }
+
+    pub(super) fn disconnect_service_drafts(&self) {
+        let Ok(_active) = self.scope.write() else { return };
+        self.draft_admission.service_generation.fetch_add(1, Ordering::SeqCst);
+        let source = DraftSource::BackgroundService;
+        if let Ok(mut state) = self.draft_admission.state.lock()
+            && let AdmissionState::Open(admission) = &mut *state
+        {
+            admission.staged.clear_source(&source);
+        }
+        if crate::stream::clear_source(&source) {
+            self.stream_changed();
+        }
+    }
+
+    pub(super) fn swap_draft_scope(&self, scope: &str, clear_acp_account: impl FnOnce()) -> Option<bool> {
+        let mut active = self.scope.write().unwrap_or_else(|poisoned| {
+            self.scope.clear_poison();
+            poisoned.into_inner()
+        });
         if active.as_str() == scope {
-            return false;
+            return None;
         }
         self.source_generation.fetch_add(1, Ordering::SeqCst);
+        clear_acp_account();
         let hidden = if let Ok(mut state) = self.draft_admission.state.lock()
             && let AdmissionState::Open(admission) = &mut *state
         {
@@ -158,7 +229,7 @@ impl GpuiHost {
             crate::stream::clear_store(&DraftStore::Local)
         };
         *active = SessionScope::from(scope);
-        hidden
+        Some(hidden)
     }
 
     pub(super) fn stop_draft_admission(&self) {
@@ -198,7 +269,7 @@ async fn read_draft_scopes(host: Weak<GpuiHost>, wake: Arc<Notify>) {
             continue;
         };
         let thread = lookup.thread.clone();
-        let scope = match tokio::task::spawn_blocking(move || read_thread_scope(&data, &thread)).await {
+        let scope = match nexus_task::spawn_blocking(move || read_thread_scope(&data, &thread)).await {
             Ok(Ok(scope)) => scope,
             Ok(Err(error)) => {
                 log::debug!("could not read the draft's session scope: {error}");
@@ -220,6 +291,10 @@ pub(super) fn read_thread_scope(data: &Path, thread: &str) -> Result<Option<Sess
     };
     store.scope_of(thread).map(|scope| scope.map(SessionScope::from))
 }
+
+/// Serializes tests that clear the process-wide local draft store.
+#[cfg(test)]
+pub(super) static LOCAL_DRAFT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod tests;

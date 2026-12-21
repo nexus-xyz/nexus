@@ -30,7 +30,7 @@ impl Machine for Lists {
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         AgentInfo {
             agent,
-            path: None,
+            path: (agent == SessionAgent::Antigravity).then(|| "/bin/agy".into()),
             version: Some("1.5.23".into()),
             models: None,
             problem: None,
@@ -70,6 +70,26 @@ fn list(id: &str) -> Vec<Model> {
         resolved_id: None,
         fast: false,
     }]
+}
+
+#[tokio::test]
+async fn custom_acp_model_discovery_is_refused() {
+    let cache = Arc::new(Cache::new(Arc::new(probe_answers([]))));
+    assert!(
+        cache
+            .get(SessionAgent::Acp)
+            .await
+            .is_err_and(|error| error.contains("Model discovery"))
+    );
+    assert_eq!(
+        cache
+            .get(SessionAgent::Nexus)
+            .await
+            .expect("Nexus machine information")
+            .info
+            .agent,
+        SessionAgent::Nexus
+    );
 }
 
 #[tokio::test]
@@ -151,6 +171,32 @@ async fn unknown_model_refresh_reuses_the_catalog_a_concurrent_caller_refreshed(
     let (one, two) = tokio::join!(cache.refresh_unknown(agent, &old), cache.refresh_unknown(agent, &old));
     assert_eq!(one.expect("first refresh").info.models, Some(list("carbon")));
     assert_eq!(two.expect("shared refresh").info.models, Some(list("carbon")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tool_timeout_only_reuses_a_catalog_from_the_same_path() {
+    let agent = SessionAgent::Antigravity;
+    let delay = TOOL_DISCOVERY_TIMEOUT + Duration::from_secs(1);
+    for (path, expected) in [("/bin/agy", Some(list("neon"))), ("/old/agy", None)] {
+        let mut machine = probe_answers([Some(list("carbon"))]);
+        machine.delay = delay;
+        let mut info = machine.agent(agent);
+        info.path = Some(path.into());
+        info.models = Some(list("neon"));
+        let cache = Arc::new(Cache::new(Arc::new(machine)));
+        cache.entries.lock().expect("entries").insert(
+            agent,
+            Entry {
+                at: Instant::now() - TTL,
+                info,
+            },
+        );
+
+        let start = tokio::time::Instant::now();
+        let tool = cache.get(agent).await;
+        assert!((TOOL_DISCOVERY_TIMEOUT..delay).contains(&start.elapsed()));
+        assert_eq!(tool.ok().and_then(|entry| entry.info.models), expected);
+    }
 }
 
 #[tokio::test(start_paused = true)]

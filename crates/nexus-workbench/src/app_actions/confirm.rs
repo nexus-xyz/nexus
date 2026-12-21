@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{Action, Owned, run_store, store};
+use super::{Action, Owned, acp_setup, run_store, store};
 use crate::Workbench;
 use crate::event::WbEvent;
 use crate::linked::{OrchCode, OrchError};
@@ -35,9 +35,14 @@ struct Waiting {
     caller: String,
     scope: String,
     action: &'static Action,
-    args: Value,
+    operation: Operation,
     request: ActionRequest,
     order: u64,
+}
+
+enum Operation {
+    Store(Value),
+    Revoke(acp_setup::Revocation),
 }
 
 /// The requests waiting for the person, oldest first.
@@ -89,7 +94,7 @@ impl Requests {
         action: &'static Action,
         (question, detail): (String, String),
         now: Instant,
-        args: Value,
+        operation: Operation,
     ) -> Result<String, OrchError> {
         if self.full_for(caller, now) {
             return Err(OrchError::new(
@@ -103,7 +108,7 @@ impl Requests {
             caller: caller.into(),
             scope,
             action,
-            args,
+            operation,
             order,
             request: ActionRequest {
                 id: id.clone(),
@@ -129,14 +134,32 @@ impl Workbench {
         args: Value,
     ) -> Result<Value, OrchError> {
         let (question, detail) = card(self, caller, action, &args)?;
-        let id = self.app_requests().enqueue(
-            caller,
-            self.config().scope,
-            action,
-            (question, detail),
-            Instant::now(),
-            args,
-        )?;
+        self.queue_app_action(caller, action, (question, detail), Operation::Store(args))
+    }
+
+    pub(in crate::app_actions) fn ask_acp_profile_revoke(
+        &self,
+        caller: &str,
+        revocation: acp_setup::Revocation,
+    ) -> Result<Value, OrchError> {
+        let action = super::action(acp_setup::REVOKE_PROFILE).expect("registered revocation action");
+        self.queue_app_action(caller, action, revocation.card(), Operation::Revoke(revocation))
+    }
+
+    fn queue_app_action(
+        &self,
+        caller: &str,
+        action: &'static Action,
+        card: (String, String),
+        operation: Operation,
+    ) -> Result<Value, OrchError> {
+        let scope = match &operation {
+            Operation::Store(_) => self.config().scope,
+            Operation::Revoke(revocation) => revocation.scope().to_owned(),
+        };
+        let id = self
+            .app_requests()
+            .enqueue(caller, scope, action, card, Instant::now(), operation)?;
         self.emit_summary(caller);
         Ok(json!({
             "status": "pending",
@@ -164,7 +187,7 @@ impl Workbench {
             requests.waiting.remove(at)
         };
         self.emit_summary(thread_id);
-        let Waiting { action, args, .. } = waiting;
+        let Waiting { action, operation, .. } = waiting;
         if !approve {
             let refusal = OrchError::new(
                 OrchCode::Declined,
@@ -173,7 +196,11 @@ impl Workbench {
             self.tell_agent(thread_id, request, &json!({"status": "refused", "error": refusal}));
             return Ok(json!({"status": "declined"}));
         }
-        match run_store(self, &Owned::new(self), action, &args) {
+        let outcome = match operation {
+            Operation::Store(args) => run_store(self, &Owned::new(self), action, &args),
+            Operation::Revoke(revocation) => revocation.apply(self, thread_id),
+        };
+        match outcome {
             Ok(outcome) => {
                 let title = self.record(thread_id).map(|r| r.summary.title).unwrap_or_default();
                 self.tell_app_action(thread_id, &title, action, &outcome.result, None);

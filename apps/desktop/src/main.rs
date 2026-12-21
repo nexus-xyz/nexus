@@ -210,8 +210,9 @@ fn main() {
     measure::start();
     // Log lines on stderr at `NEXUS_LOG`'s level (`services/logging.rs`), in every process this binary runs.
     logging::install();
-    // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
-    services::ui_saved::install();
+    // The interface runs on a computer (`ui/platform.rs`): every capability, and its choices (zoom, theme, language,
+    // ...) in this app's settings files (`ui/saved.rs`).
+    services::ui_platform::install();
     // Code sessions reach the app's windows and plans through hooks, set before the service path below runs.
     code_run::app_hooks::install(
         windows::agent::run,
@@ -301,8 +302,6 @@ fn main() {
     services::server_notice::start();
     // The Gateway's notices for this build, read through the app's Gateway client (`services/client_notices.rs`).
     services::client_notices::start(gateway::current_client);
-    // Whether Nexus servers hold the organization's Remote control sessions (`services/held_sessions.rs`).
-    services::held_sessions::start(gateway::current_client);
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {
@@ -328,6 +327,8 @@ fn main() {
         gpui_kit::init(cx);
         // Tooltips wait about a second, then hand off to the next control at once (`ui/tooltip.rs`).
         ui::tooltip::install(cx);
+        // A sign-in's page opens through the system's opener, which says whether a browser came up (`external_link.rs`).
+        cx.set_global(external_link::Opener::system());
         local_providers_opt_in::start(cx);
         pages::local_providers::start(cx);
         side::file_view::init_highlighting();
@@ -381,6 +382,8 @@ fn main() {
         chat_width::start(cx);
         // "Show replies" (Settings › Appearance), read once.
         workspace::start_show_replies(cx);
+        // "Mark a found setting" (Settings › Appearance), read once.
+        workspace::start_found_mark(cx);
         // The UI-thread stall log, in debug builds or with NEXUS_UI_WATCHDOG=1 (`services/watchdog.rs`).
         watchdog::start(cx);
         // Started by the login item, or menu-bar only: just the tray item, the window when asked for. With no tray,
@@ -406,6 +409,8 @@ fn main() {
         // Sign-out revokes this computer's notification device and withdraws its Remote control yes first, while the
         // token still works.
         gateway::set_before_sign_out(|url, client| Box::pin(windows::sign_out::before(url, client)));
+        // Once sign-out dropped the token, before any sign-in can come: the project memory cleanup is pending (#2083).
+        gateway::set_signed_out(services::project_memory::linked::mark_sign_out);
         // The OS will-sleep notice: the device link says goodbye to its phones.
         services::will_sleep::start();
         // Whether the person is at this computer, so Gateway holds their phone pushes (`services/phone_presence.rs`).

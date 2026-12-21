@@ -123,6 +123,7 @@ fn a_big_folder_ranks_fast() {
 
 fn session(id: &str, title: &str, updated_at: i64, archived: bool) -> CodeSession {
     CodeSession {
+        profile_name: None,
         saved_provider: false,
         id: id.into(),
         linked: None,
@@ -174,6 +175,7 @@ fn session(id: &str, title: &str, updated_at: i64, archived: bool) -> CodeSessio
         pending: None,
         account: None,
         connection: None,
+        native_commands: None,
         via: nexus_workbench::event::Via::Nexus,
         activity: nexus_workbench::attention::Activity {
             status: nexus_workbench::event::ThreadStatus::Idle,

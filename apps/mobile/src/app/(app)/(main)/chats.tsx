@@ -12,8 +12,9 @@ import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, lockedSession, stateWord, type DrawerEntry } from "@/drawer-groups";
+import { COMPUTER_SESSIONS_ON_PHONE } from "@/phone-sessions";
 import { CONFIRM_FIRST } from "@/recovery-unlock";
-import { useCloud } from "@/cloud-store";
+import { useCloudList } from "@/use-cloud-list";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -64,13 +65,15 @@ export default function Sessions() {
   const pins = useSessionPins(core, focused, layout.load()?.pinned ?? []);
   const [scope, setScope] = useState<"all" | "mine">("all");
   const [agent, setAgent] = useState<string | null>(null);
-  // From the drawer's "N locked sessions" row: only the sessions this phone cannot open.
-  const locked = useLocalSearchParams<{ locked?: string }>().locked === "1";
+  // From the drawer's "N locked sessions" row: only the sessions this phone cannot open. None while the phone shows no
+  // computer sessions (`phone-sessions.ts`), whatever an old link says.
+  const locked = useLocalSearchParams<{ locked?: string }>().locked === "1" && COMPUTER_SESSIONS_ON_PHONE;
   const [options, setOptions] = useState(false);
   const history = useSessionHistory(core, 50, scope === "all");
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
-  const cloud = useCloud(core, focused);
+  // Cloud sessions the session server does not serve; the ones it serves are in `history`.
+  const cloud = useCloudList(core, focused);
   const cloudActions = useCloudRowActions(pins);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
   const agents = drawerAgents(history.sessions, cloud.rows);
@@ -243,6 +246,9 @@ export default function Sessions() {
           ) : locked && history.recoveryCode ? (
             <NavRow leading={<NavIcon name="keys" />} label="Recover history" accessibilityHint="Unlocks your sessions with your recovery code"
               onPress={() => { haptic("tap"); router.push("/recover-history"); }} />
+          ) : locked ? (
+            <NavRow leading={<NavIcon name="keys" />} label="Recover device access"
+              onPress={() => { haptic("tap"); router.push("/recover-device"); }} />
           ) : history.approver ? (
             <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"
               accessibilityLabel={`${UNCONFIRMED_TEXT} ${confirmLabel(history.approver.name)}`}>
@@ -261,7 +267,7 @@ export default function Sessions() {
           {history.loading || cloud.loadingMore ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
-      ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
+      ListEmptyComponent={history.loading || history.opening ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
           {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
         </Text>
