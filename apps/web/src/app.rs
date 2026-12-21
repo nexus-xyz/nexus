@@ -15,6 +15,7 @@ use gpui_kit::{
 
 #[cfg(target_family = "wasm")]
 use crate::browser;
+use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
@@ -931,7 +932,9 @@ fn message_row(index: usize, mine: bool, text: String, palette: Palette) -> gpui
             .child(chat_message::question_bubble(palette).child(text))
             .into_any_element()
     } else {
-        let view = external_link::message_markdown(("message", index), text.into()).selectable(true);
+        // A new fallback font changes the id, so the answer shapes again with it (fonts::loaded).
+        let id = gpui_kit::ElementId::NamedInteger(format!("message-{}", fonts::loaded()).into(), index as u64);
+        let view = external_link::message_markdown(id, text.into()).selectable(true);
         chat_message::answer(view, palette).into_any_element()
     }
 }

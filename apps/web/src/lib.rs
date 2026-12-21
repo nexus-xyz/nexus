@@ -7,12 +7,13 @@ pub mod a11y;
 pub mod app;
 #[cfg(target_family = "wasm")]
 mod browser;
+pub mod fonts;
 pub mod gateway;
 mod notice;
 mod preview;
 pub mod route;
 
-/// The fonts the app draws with. The browser exposes no system fonts to GPUI.
+/// The fonts the app draws with. The browser exposes no system fonts to GPUI; [`fonts`] fetches the rest on need.
 pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../../desktop/assets/fonts/DMSans-Regular.ttf"),
     include_bytes!("../../desktop/assets/fonts/DMSans-Medium.ttf"),
@@ -27,6 +28,8 @@ pub fn run(cx: &mut gpui_kit::App) {
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         log::error!("fonts: {error}");
     }
+    #[cfg(target_family = "wasm")]
+    fonts::watch(cx);
     app::open(cx);
 }
 
@@ -44,7 +47,10 @@ pub fn start() {
         gpui_kit::web::WebBackendPreference::Auto,
         gpui_kit::web::CanvasFontFallback::EmojiAndCjk,
     );
-    gpui_kit::Application::with_platform(std::rc::Rc::new(platform)).run(run);
+    // The icons GPUI Kit's components draw, built into the bundle. The app shows none of Desktop's marks or logos.
+    gpui_kit::Application::with_platform(std::rc::Rc::new(platform))
+        .with_assets(nexus_desktop_ui::assets::web_icons::WebIcons)
+        .run(run);
 }
 
 /// After a panic the app cannot go on. The page's boot.js shows a Reload panel; this hook asks it to, through

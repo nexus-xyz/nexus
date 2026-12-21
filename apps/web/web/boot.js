@@ -5,6 +5,8 @@
 // that policy allows, never through markup.
 const JS = new URL("__NEXUS_JS__", import.meta.url);
 const WASM = new URL("__NEXUS_WASM__", import.meta.url);
+// The fallback fonts for scripts the bundled fonts lack, fetched on first need (src/fonts.rs).
+globalThis.__nexusFonts = new URL("assets/fonts/", import.meta.url).href;
 
 // The WebAssembly downloads while the glue script loads: two requests at once, not one after the other.
 const wasm = fetch(WASM, { credentials: "same-origin" });

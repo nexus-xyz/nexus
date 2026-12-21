@@ -75,3 +75,29 @@ pub fn on_history(changed: impl FnMut() + 'static) {
 pub fn online() -> bool {
     web_sys::window().is_none_or(|window| window.navigator().on_line())
 }
+
+/// Where the bundle keeps its fallback fonts (`crate::fonts`): `globalThis.__nexusFonts`, which boot.js sets from its
+/// own address, so the fonts load from the bundle's host on any page.
+pub fn fonts_base() -> Option<String> {
+    js_sys::Reflect::get(&js_sys::global(), &"__nexusFonts".into())
+        .ok()?
+        .as_string()
+}
+
+/// The body of a GET of `url`, from the bundle's host. Fails on a network error or a status other than 2xx.
+pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    use wasm_bindgen_futures::JsFuture;
+    let window = web_sys::window().ok_or("no window")?;
+    let response = JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|error| format!("{error:?}"))?
+        .dyn_into::<web_sys::Response>()
+        .map_err(|error| format!("{error:?}"))?;
+    if !response.ok() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    let buffer = JsFuture::from(response.array_buffer().map_err(|error| format!("{error:?}"))?)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+}
