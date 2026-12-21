@@ -16,6 +16,7 @@ import { Composer } from "./conversation-composer";
 import { ComposerSend, composerControls, INPUT_PAD } from "./composer-controls";
 import { linesOf } from "./composer-text";
 import { ProviderMark } from "./provider-mark";
+import { chipModelName } from "./model-label";
 import { TextInput } from "./controls";
 import { HistorySuggestions } from "./history-suggestions";
 import { NativeSessionHeader, SessionDetails } from "./native-session-header";
@@ -138,7 +139,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
   useFocusOnOpen(input, state.loaded && !state.unreadable && !busy && picker === null && screenFocused, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
   const projectName = prefilling ? startProject : project?.name;
-  const modelName = selectedModel?.name ?? selection?.model ?? settings?.model ?? "Default model";
+  const modelName = chipModelName(selectedModel?.name ?? selection?.model ?? settings?.model ?? "Default model");
   return <ScreenKeyboardAvoidingView style={[styles.screen, { backgroundColor: theme.screen }]} behavior="padding">
     <NativeSessionHeader title="New session" origin={computer?.name ?? "Computer"} status={reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); chip("summary"); }} />
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
