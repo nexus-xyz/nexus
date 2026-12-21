@@ -4406,6 +4406,58 @@ export interface ReferredPerson {
    * email for them yet, and their reward needs one. Absent on older Gateways: read a null email as erased.
    */
   erased?: boolean;
+  /** How many of the program's missions the person finished. Absent on older Gateways. */
+  missionsDone?: number;
+  /** True once the person finished every mission. Absent on older Gateways. */
+  missionsComplete?: boolean;
+}
+
+/**
+ * The referral program for the signed-in person (`program` of `GET /v1/referrals`). The tier sets every amount. Absent
+ * on older Gateways: then the apps show no offer.
+ */
+export interface ReferralProgram {
+  tier: number;
+  foundingUser?: boolean;
+  /** How many missions a new person finishes to unlock their discount. */
+  missions: number;
+  /** What a new person gets: `discountPercent` off their first `interval` of `plan`. */
+  invitee: { plan: string; interval: string; discountPercent: number };
+  /**
+   * What you get: `creditUsdPerInvitee` of promotional credit for each person who finishes every mission, which
+   * expires after `creditExpiresDays`; and a free month of `plan` for each `freeMonthEvery` confirmed paying people.
+   */
+  referrer: { creditUsdPerInvitee: number; creditExpiresDays: number; plan: string; freeMonthEvery: number };
+  /** The credit you earned from missions, in dollars. */
+  creditEarnedUsd: number;
+  /** People who paid, not yet confirmed. */
+  pendingPayers: number;
+  /** People whose payment Nexus confirmed. */
+  confirmedPayers: number;
+  /** Confirmed paying people toward the next free month: 0 to `freeMonthEvery - 1`. */
+  towardNextFreeMonth: number;
+  freeMonthsEarned: number;
+}
+
+/** One of the signed-in person's missions (`GET /v1/missions`). */
+export interface Mission {
+  /** `real_task`, `five_sessions`, `cloud_session`, `assistant` or `outside_model`; a newer Gateway can add more. */
+  key: string;
+  done: boolean;
+  /** ISO time the person finished it. Absent while it is not done. */
+  achievedAt?: string;
+}
+
+/** `GET /v1/missions`: the signed-in person's missions. A Gateway without it answers 404. */
+export interface MissionList {
+  missions: Mission[];
+  done: number;
+  total: number;
+  /**
+   * The discount the missions unlock. Present only when the person signed up through a person's referral link.
+   * `unlocked`: every mission is done. `used`: their first plan subscription started.
+   */
+  referral?: { discountPercent: number; unlocked: boolean; used: boolean };
 }
 
 /** `GET /v1/referrals` (Rust gateway): your referral code and a page of the people who joined through it. */
@@ -4442,6 +4494,8 @@ export interface ReferralList {
    * on older Gateways: read it as false, and promise no money.
    */
   rewardsActive?: boolean;
+  /** The program and your progress in it. Absent on older Gateways: then the apps show no offer. */
+  program?: ReferralProgram;
 }
 
 /**
