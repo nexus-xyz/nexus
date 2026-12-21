@@ -24,7 +24,7 @@ use crate::sections::section_of;
 pub struct Input<'a> {
     /// The session list's rows, in any order.
     pub sessions: &'a [SessionRow],
-    /// The projects, in the order the server gives them.
+    /// The projects, in any order.
     pub projects: &'a [Project],
     pub arrangement: &'a Arrangement,
     /// The session on screen.
@@ -39,9 +39,11 @@ pub struct Input<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sidebar {
     pub groups: Vec<Group>,
-    /// Snoozed sessions, the latest activity first. Empty in a search.
+    /// Snoozed sessions, in the order a project lists them. Empty in a search.
     pub snoozed: Vec<Row>,
+    /// In the same order.
     pub settled: Vec<Row>,
+    /// The latest activity first.
     pub archived: Vec<Row>,
     /// How many sessions wait on the person, for a badge.
     pub needs_you: usize,
@@ -60,9 +62,9 @@ pub struct Group {
     pub folded: bool,
     /// While it is folded: the strongest state behind it.
     pub mark: Option<Mark>,
-    /// The rows in sight when the group is open, parents before their subsessions.
+    /// The rows in sight when the group is open: parents before their subsessions, then the chats.
     pub rows: Vec<Row>,
-    /// The families behind "Show N more".
+    /// The families and chats behind "Show N more".
     pub hidden: usize,
 }
 
@@ -106,7 +108,7 @@ pub fn project_key(id: &str) -> String {
 struct Reading<'a> {
     input: Input<'a>,
     searching: bool,
-    /// Every session but the archived ones, in place order.
+    /// Every session but the archived ones: pinned first, then the one the person last acted on.
     listed: Vec<&'a SessionRow>,
     projects: HashMap<&'a str, &'a Project>,
 }
@@ -114,8 +116,12 @@ struct Reading<'a> {
 impl<'a> Reading<'a> {
     fn new(input: Input<'a>) -> Reading<'a> {
         let mut listed: Vec<&SessionRow> = input.sessions.iter().filter(|row| !row.archived).collect();
-        // The newest first. What an agent does never moves a row, so its last activity does not count.
-        listed.sort_by_cached_key(|row| (std::cmp::Reverse(millis(&row.created_at)), &row.id));
+        // What an agent does never moves a row, so its last activity does not count.
+        listed.sort_by_cached_key(|row| {
+            let acted = row.acted_at.as_ref().unwrap_or(&row.created_at);
+            let pinned = input.arrangement.pinned_sessions.contains(&row.id);
+            (!pinned, std::cmp::Reverse(millis(acted)), &row.id)
+        });
         Reading {
             input,
             searching: !input.query.trim().is_empty(),
@@ -205,6 +211,8 @@ impl<'a> Reading<'a> {
                         && crate::find::matches(self.input.query, &[&project.name]))
             })
             .collect();
+        // By name, as Gateway lists them. The store puts a new project last, so the order is worked out here.
+        projects.sort_by_key(|project| (&project.name, &project.id));
         let order = &arrangement.group_order;
         lists::arrange(
             &mut projects,
@@ -236,24 +244,31 @@ impl<'a> Reading<'a> {
             .collect()
     }
 
-    fn group(&self, key: String, kind: GroupKind, id: &str, name: &str, mut rows: Vec<&'a SessionRow>) -> Group {
+    fn group(&self, key: String, kind: GroupKind, id: &str, name: &str, rows: Vec<&'a SessionRow>) -> Group {
         let arrangement = self.input.arrangement;
-        let order = arrangement.session_order.get(&key).map_or(&[][..], Vec::as_slice);
-        lists::arrange(
-            &mut rows,
-            order,
-            |row| arrangement.pinned_sessions.contains(&row.id),
-            |row| &row.id,
-        );
+        let (mut chats, mut rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.kind == SessionKind::Chat);
+        // A search lists what it found, not the dragged order.
+        if let Some(order) = arrangement.session_order.get(&key).filter(|_| !self.searching) {
+            let pinned = |row: &&SessionRow| arrangement.pinned_sessions.contains(&row.id);
+            lists::arrange(&mut rows, order, pinned, |row| &row.id);
+        }
+        // An answer moves a chat, as in Desktop.
+        chats.sort_by_cached_key(|row| latest_first(row));
         let tree = self.tree(&rows);
         let folded = !self.searching && arrangement.folded.contains(&key);
         let mark = folded
-            .then(|| attention::loudest(tree.iter().map(|(row, _)| self.state(row).1)))
+            .then(|| {
+                let marks = tree.iter().map(|(row, _)| row).chain(&chats);
+                attention::loudest(marks.map(|row| self.state(row).1))
+            })
             .flatten();
 
         let keep = lists::keep_families(tree.iter().map(|(row, depth)| (*depth, self.stays(row))));
         let all = self.searching || arrangement.show_all.contains(&key);
         let (shown, hidden) = lists::limited(&keep, all);
+        // The chats have five places of their own.
+        let keep: Vec<bool> = chats.iter().map(|row| self.is_open(row)).collect();
+        let (chats_shown, chats_hidden) = lists::limited(&keep, all);
         let in_sight = lists::in_shown_family(tree.iter().map(|(_, depth)| *depth), &shown);
 
         let facts: Vec<(usize, bool, bool)> = tree
@@ -261,13 +276,14 @@ impl<'a> Reading<'a> {
             .map(|(row, depth)| (*depth, row.open_prompts > 0, self.folds(row)))
             .collect();
         let (unfolded, families) = families::drawn(&facts);
-        let rows = tree
+        let sessions = tree
             .iter()
             .zip(families)
             .zip(in_sight.iter().zip(&unfolded))
             .filter(|(_, (in_sight, unfolded))| **in_sight && **unfolded)
-            .map(|(((row, depth), family), _)| self.row(row, *depth, family))
-            .collect();
+            .map(|(((row, depth), family), _)| self.row(row, *depth, family));
+        let chats = chats.iter().zip(chats_shown).filter(|(_, shown)| *shown);
+        let rows = sessions.chain(chats.map(|(row, _)| self.flat(row))).collect();
         Group {
             pinned: kind == GroupKind::Project && arrangement.pinned_projects.contains(id),
             key,
@@ -277,7 +293,7 @@ impl<'a> Reading<'a> {
             folded,
             mark,
             rows,
-            hidden,
+            hidden: hidden + chats_hidden,
         }
     }
 
@@ -332,19 +348,18 @@ impl<'a> Reading<'a> {
         if self.searching {
             return Vec::new();
         }
-        let mut rows: Vec<&&SessionRow> = self
-            .listed
+        self.listed
             .iter()
             .filter(|row| self.aside(row) == Some(group))
-            .collect();
-        rows.sort_by_cached_key(|row| latest_first(row));
-        rows.into_iter().map(|row| self.flat(row)).collect()
+            .map(|row| self.flat(row))
+            .collect()
     }
 
     /// Where the person put `row` aside. An open snoozed session stays in its place while it is on screen. A settled
-    /// one stays settled, so to open it does not undo that.
+    /// one stays settled, so to open it does not undo that. One that comes back by itself is not aside
+    /// ([`Arrangement::bring_back`]).
     fn aside(&self, row: &SessionRow) -> Option<Aside> {
-        let aside = self.input.arrangement.aside.get(&row.id)?;
+        let aside = self.input.arrangement.aside.get(&row.id)?.after(row);
         if aside.snoozed_until.is_some_and(|until| until > self.input.now) {
             (!self.is_open(row)).then_some(Aside::Snoozed)
         } else {

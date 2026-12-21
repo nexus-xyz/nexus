@@ -148,3 +148,28 @@ plays! {
     sessions_put_aside_leave_their_group: "aside.json",
     a_search_looks_everywhere: "search.json",
 }
+
+#[test]
+fn a_session_that_came_back_is_no_longer_put_aside() {
+    let row = |given: Value| session(given.as_object().expect("an object"));
+    let times = json!({ "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z" });
+    let with = |id: &str, field: &str, value: Value| {
+        let mut given = times.clone();
+        given["id"] = id.into();
+        given[field] = value;
+        row(given)
+    };
+    let mut arrangement: Arrangement = serde_json::from_value(json!({ "aside": {
+        "asked": { "snoozedUntil": 9 }, "works": { "settled": true }, "rests": { "settled": true },
+    } }))
+    .expect("an arrangement");
+    let rows = [
+        with("asked", "openPrompts", 1.into()),
+        with("works", "busy", true.into()),
+        with("rests", "busy", false.into()),
+        with("other", "busy", true.into()),
+    ];
+    assert!(arrangement.bring_back(&rows));
+    assert_eq!(arrangement.aside.keys().collect::<Vec<_>>(), ["rests"]);
+    assert!(!arrangement.bring_back(&rows));
+}

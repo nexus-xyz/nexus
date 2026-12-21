@@ -12,8 +12,8 @@
       "expect": {
         "groups": [
           {"key": "section:s", "rows": [{"id": "b"}, {"id": "a"}]},
-          {"key": "gw:p", "rows": [{"id": "c"}]},
-          {"key": "gw:q", "rows": []}
+          {"key": "gw:q", "rows": []},
+          {"key": "gw:p", "rows": [{"id": "c"}]}
         ]
       }
     },
@@ -129,6 +129,38 @@
       "expect": {
         "groups": [
           {"key": "gw:p", "rows": [{"id": "a", "mark": "failed", "state": "Error"}], "folded": true}
+        ]
+      }
+    },
+    {
+      "name": "chats are under the sessions, the latest activity first",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "chat1", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:40:00Z", "kind": "chat", "project": null},
+        {"id": "chat2", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:50:00Z", "kind": "chat", "project": null, "actedAt": "2026-12-01T00:03:00Z"},
+        {"id": "a", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:04:00Z", "actedAt": "2026-12-01T00:04:00Z", "project": null}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:default", "rows": [{"id": "a"}, {"id": "chat2", "kind": "chat"}, {"id": "chat1", "kind": "chat"}], "name": "General"},
+          {"key": "gw:p", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "a section goes by the person's last act, across projects",
+      "projects": [{"id": "p", "name": "Payments"}, {"id": "q", "name": "Nexus"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}], "inSection": {"a": "s", "b": "s", "c": "s"}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:20:00Z", "actedAt": "2026-12-01T00:20:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z", "actedAt": "2026-12-01T00:09:00Z", "project": "q"},
+        {"id": "c", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:08:00Z", "actedAt": "2026-12-01T00:08:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}]},
+          {"key": "gw:q", "rows": []},
+          {"key": "gw:p", "rows": []}
         ]
       }
     }

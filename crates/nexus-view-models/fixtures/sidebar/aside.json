@@ -50,12 +50,12 @@
       }
     },
     {
-      "name": "sessions put aside and archived go by their last activity",
+      "name": "sessions put aside keep a project's order, and archived ones go by their last activity",
       "projects": [{"id": "p", "name": "Payments"}],
       "arrangement": {"aside": {"a": {"settled": true}, "b": {"settled": true}, "c": {"settled": true}}},
       "sessions": [
         {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
-        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:03:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:07:00Z", "actedAt": "2026-12-01T00:07:00Z"},
         {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
         {"id": "d", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:20:00Z", "archived": true},
         {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:30:00Z", "archived": true}
@@ -64,7 +64,7 @@
         "groups": [
           {"key": "gw:p", "rows": []}
         ],
-        "settled": [{"id": "a"}, {"id": "c"}, {"id": "b"}],
+        "settled": [{"id": "b"}, {"id": "c"}, {"id": "a"}],
         "archived": [{"id": "e"}, {"id": "d"}]
       }
     },
@@ -81,6 +81,37 @@
           {"key": "gw:p", "rows": [{"id": "child"}]}
         ],
         "settled": [{"id": "lead"}]
+      }
+    },
+    {
+      "name": "a prompt wakes a snoozed session",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"a": {"snoozedUntil": 1796086800000}}},
+      "now": 1796085000000,
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "openPrompts": 1}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "mark": "you", "state": "Needs you"}]}
+        ],
+        "needsYou": 1
+      }
+    },
+    {
+      "name": "a new turn brings a settled session back, and leaves a snoozed one",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"a": {"settled": true}, "b": {"snoozedUntil": 1796086800000}}},
+      "now": 1796085000000,
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "busy": true},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "busy": true}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "mark": "running", "state": "Working"}]}
+        ],
+        "snoozed": [{"id": "b", "mark": "running", "state": "Working"}]
       }
     }
   ]
