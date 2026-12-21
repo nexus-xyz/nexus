@@ -121,21 +121,67 @@ struct Deferred {
 /// Held while a machine's own setup runs in these clones. Their history, which their clone left waiting, is fetched
 /// once this goes. The setup hands the clones to its own OS user for its run ([`crate::setup_user`]): a fetch as the
 /// host's user meanwhile fails on files it no longer owns.
-pub struct HistoryAfterSetup(pub Vec<PathBuf>);
+pub struct HistoryAfterSetup {
+    repos: Vec<PathBuf>,
+    /// git's `PATH`, for a clone with nothing waiting.
+    path: String,
+}
+
+impl HistoryAfterSetup {
+    pub fn new(repos: Vec<PathBuf>, path: &str) -> Self {
+        Self {
+            repos,
+            path: path.to_string(),
+        }
+    }
+}
 
 impl Drop for HistoryAfterSetup {
     fn drop(&mut self) {
-        let Ok(mut all) = AFTER_SETUP.lock() else {
-            return;
+        let mut mine: Vec<Deferred> = match AFTER_SETUP.lock() {
+            Ok(mut all) => {
+                let (mine, rest) = std::mem::take(&mut *all)
+                    .into_iter()
+                    .partition(|deferred| self.repos.contains(&deferred.dest));
+                *all = rest;
+                mine
+            }
+            Err(_) => Vec::new(),
         };
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
-            .into_iter()
-            .partition(|deferred| self.0.contains(&deferred.dest));
-        *all = rest;
-        drop(all);
-        for deferred in mine {
-            spawn_deepen(deferred.dest, deferred.path, deferred.github_https, deferred.auth);
+        for repo in &self.repos {
+            let deferred = mine
+                .iter()
+                .position(|deferred| &deferred.dest == repo)
+                .map(|at| mine.swap_remove(at));
+            // A clone the setup did not give back is still its user's: a fetch as the host's would fail on it.
+            if !owned_here(repo) {
+                eprintln!(
+                    "nexus-workbench: clone {}: its history waits: the setup did not give it back",
+                    repo.display()
+                );
+                continue;
+            }
+            match deferred {
+                Some(deferred) => spawn_deepen(deferred.dest, deferred.path, deferred.github_https, deferred.auth),
+                // Nothing waits (a setup resumed after a restart): a clone still shallow fetches with the person's
+                // GitHub CLI sign-in, as at the host's start.
+                None => resume_deepen_if_blobless(repo.clone(), self.path.clone()),
+            }
         }
+    }
+}
+
+/// Whether the host's own user owns `repo`'s git folder.
+fn owned_here(repo: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(repo.join(".git")).is_ok_and(|meta| meta.uid() == nix::unistd::geteuid().as_raw())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = repo;
+        true
     }
 }
 
@@ -1064,10 +1110,11 @@ fn run_setup(
     // not ended: a clone left the setup user's is never the agent's.
     #[cfg(target_os = "linux")]
     if separate
-        && let Some(error) = repos
-            .iter()
-            .filter_map(|repo| crate::setup_user::take_back(repo).err())
-            .next()
+        // Every clone is taken back, also after one that fails: the first failure is told.
+        && let Some(error) = repos.iter().fold(None, |first: Option<String>, repo| {
+            let failed = crate::setup_user::take_back(repo).err();
+            first.or(failed)
+        })
     {
         *failure_report = None;
         let why = format!("{name} ended, but its clone could not be taken back from its user: {error}");
@@ -2178,7 +2225,7 @@ mod tests {
         };
 
         let setups = shallow_clone("setups");
-        let setup = HistoryAfterSetup(vec![setups.clone()]);
+        let setup = HistoryAfterSetup::new(vec![setups.clone()], &path);
         deepen_in_background(setups.clone(), path.clone(), false, GithubAuth::new("token"));
         settled(&setups);
         assert!(shallow(&setups), "no fetch while the setup has the clone");

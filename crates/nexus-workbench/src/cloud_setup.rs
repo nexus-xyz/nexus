@@ -978,7 +978,10 @@ fn run_with(
         }
     };
     // The clones' history arrives once the setup gave them back to the host's user, when this goes.
-    let _history = clone::HistoryAfterSetup(std::iter::once(dest.clone()).chain(setup.sibling_folders()).collect());
+    let _history = clone::HistoryAfterSetup::new(
+        std::iter::once(dest.clone()).chain(setup.sibling_folders()).collect(),
+        path,
+    );
     setup.setting_up(&dest);
     // Written for each run: a script an earlier run left never runs in place of this one.
     let (script, name) = script_to_run(setup.script());
