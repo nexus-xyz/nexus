@@ -321,3 +321,95 @@ fn records_that_do_not_read_are_never_written_over() {
     let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
     assert_eq!(result(&retry), result(&first));
 }
+
+/// The queue at `root`, with its retry records on `disk` and its changes in `changes`.
+fn queue_on(root: &std::path::Path, changes: Box<dyn Changes>, disk: Arc<dyn Disk>) -> MemoryQueue {
+    MemoryQueue::on(
+        changes,
+        root.join("memory-queue.operations.json"),
+        disk,
+        root.join("memory-copy"),
+        Arc::new(|thread: &str| (thread == "t1").then(|| ("codex".to_string(), PathBuf::from("/nowhere")))),
+    )
+}
+
+#[test]
+fn a_crash_at_any_step_of_saving_the_retry_records_loses_no_kept_operation() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = || Box::new(ChangeQueue::new(tmp.path().join("memory-queue.json")));
+    let disk = Arc::new(fakes::CrashDisk::default());
+    let kept = queue_on(tmp.path(), changes(), disk.clone());
+    kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    let before = disk.steps();
+    let mut second = write("op-2", true);
+    second["params"]["arguments"]["text"] = json!("Use the proxy");
+    kept.answer("t1", &second, false).expect("kept here");
+    let after = disk.steps();
+    assert!(after > before, "the second save took steps");
+
+    // The machine stops after each step of the second save: the first record always survives, whole, and the second
+    // one has once the save returned, before its change was queued.
+    for step in before..=after {
+        let crashed = queue_on(tmp.path(), changes(), Arc::new(disk.crashed_after(step)));
+        let known = crashed
+            .operations()
+            .unwrap_or_else(|error| panic!("a crash after step {step} left records that do not read: {error}"));
+        assert!(known.contains_key("op-1"), "a crash after step {step} lost op-1");
+        if step == after {
+            assert!(
+                known.contains_key("op-2"),
+                "the saved record of op-2 did not outlive a crash"
+            );
+            let retry = crashed
+                .answer("t1", &write("op-1", false), false)
+                .expect("answered here");
+            assert!(!result(&retry).1, "{retry}");
+        }
+    }
+}
+
+#[test]
+fn a_change_whose_queue_does_not_read_back_is_kept_once_and_shows() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = Arc::new(fakes::FlakyChanges::new(tmp.path().join("memory-queue.json")));
+    let kept = queue_on(tmp.path(), Box::new(changes.clone()), Arc::new(Files));
+    changes.fail_after_push();
+
+    // The change is on disk once pushed: it is kept, and the copy shows it, so recall finds it and the agent does not
+    // make it again.
+    let first = kept.answer("t1", &write("op-1", true), false).expect("kept here");
+    assert!(!result(&first).1, "{first}");
+    assert_eq!(result(&first).0["kept"], tools::QUEUED);
+    assert_eq!(shown(&kept), ["Use the VPN"]);
+
+    // While the queue still does not read, a retry is refused as unknown and keeps nothing.
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry).0["message"], UNKNOWN_RETRY);
+    changes.read_again();
+    assert_eq!(changes.inner.changes().expect("read").len(), 1);
+
+    // Once it reads, the retry gets the first answer, and there is still one change.
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry), result(&first));
+    assert_eq!(changes.inner.changes().expect("read").len(), 1);
+}
+
+#[test]
+fn a_fresh_copy_that_arrives_while_the_queue_does_not_read_hides_no_kept_change() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = Arc::new(fakes::FlakyChanges::new(tmp.path().join("memory-queue.json")));
+    let kept = queue_on(tmp.path(), Box::new(changes.clone()), Arc::new(Files));
+    let (copy, _) = fresh(tmp.path());
+    kept.answer("t1", &message("remember", json!({"text": "Waits"})), false)
+        .expect("kept here");
+    changes.fail_after_push();
+    kept.answer("t1", &message("remember", json!({"text": "Also waits"})), false)
+        .expect("kept here");
+
+    // The app's copy can't be shown with what waits on top: it is refused, and the copy keeps showing both changes.
+    assert!(kept.install(copy.clone()).is_err());
+    assert_eq!(shown(&kept), ["Also waits", "Waits"]);
+    changes.read_again();
+    kept.install(copy).expect("installed");
+    assert_eq!(shown(&kept), ["Also waits", "From the app", "Waits"]);
+}
