@@ -23,6 +23,9 @@ nexus-desktop-services = { path = "../nexus-desktop-services" }
 # Pages render in CEF, Chromium's embedding framework, off screen: Chromium paints each frame into a buffer that GPUI
 # draws as an image. Prototype: no Chromium sandbox yet.
 cef = { version = "=156.3.0", default-features = false }
+# Not used in code: a direct dependency on the crate that downloads CEF runs this crate's build script after it, and
+# hands it CEF's folder (`DEP_CEF_DLL_WRAPPER_CEF_DIR`, read in `build/cef.rs`). The version `cef` uses.
+cef-dll-sys = "=156.3.0"
 # A page's frame as a GPUI image: GPUI's own versions.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }

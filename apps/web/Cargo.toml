@@ -32,9 +32,7 @@ wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
 web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "ReadableStream", "ReadableStreamDefaultReader", "UrlSearchParams", "Url"] }
 # Randomness in the browser comes from `crypto.getRandomValues`. Each getrandom line the graph holds needs its flag.
-getrandom02 = { package = "getrandom", version = "=0.2.17", features = ["js"] }
 getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
-getrandom04 = { package = "getrandom", version = "=0.4.3", features = ["wasm_js"] }
 uuid = { version = "=1.28.0", features = ["js"] }
 
 [lints]

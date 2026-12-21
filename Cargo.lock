@@ -6254,6 +6254,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "cef",
+ "cef-dll-sys",
  "chrono",
  "cpal",
  "dirs 6.0.0",
@@ -6799,6 +6800,7 @@ dependencies = [
  "ash",
  "base64 0.22.1",
  "cef",
+ "cef-dll-sys",
  "futures",
  "gpui",
  "gpui-kit",
@@ -7003,9 +7005,7 @@ name = "nexus-web-gpui"
 version = "0.1.0"
 dependencies = [
  "futures",
- "getrandom 0.2.17",
  "getrandom 0.3.4",
- "getrandom 0.4.3",
  "gpui-kit",
  "js-sys",
  "log",
