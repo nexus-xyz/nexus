@@ -119,7 +119,7 @@ mod tests {
         for red in 1..=IMAGE_CACHE_CAPACITY {
             let (_, evicted) = cache.get(&pixel(red as u8));
             if red == IMAGE_CACHE_CAPACITY {
-                assert_eq!(evicted.unwrap().id, first.id);
+                assert_eq!(evicted.expect("the oldest texture is evicted").id, first.id);
             } else {
                 assert!(evicted.is_none());
             }

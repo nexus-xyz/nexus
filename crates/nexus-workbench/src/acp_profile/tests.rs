@@ -20,13 +20,20 @@ fn request() -> serde_json::Value {
 #[test]
 fn profile_icon_accepts_only_absolute_svg_or_png_paths() {
     let mut profile = request();
-    assert!(Profile::parse(&profile.to_string()).unwrap().icon_path().is_none());
+    assert!(
+        Profile::parse(&profile.to_string())
+            .expect("parse the profile fixture")
+            .icon_path()
+            .is_none()
+    );
     let root = if cfg!(windows) { r"C:\art" } else { "/art" };
     for filename in ["icon.SVG", "icon.png"] {
         let path = Path::new(root).join(filename);
         profile["icon"] = json!(path);
         assert_eq!(
-            Profile::parse(&profile.to_string()).unwrap().icon_path(),
+            Profile::parse(&profile.to_string())
+                .expect("parse the profile fixture")
+                .icon_path(),
             Some(path.as_path())
         );
     }
