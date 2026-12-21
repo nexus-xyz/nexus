@@ -191,6 +191,7 @@ impl ResourcesPage {
             &self.sessions,
             &lines,
             u64::from(system.mem_total_mb),
+            u64::from(system.mem_available_mb),
             cpu.map(|cpu| cpu.computer),
             system.cpus,
         );
@@ -943,17 +944,9 @@ fn render_figures(figures: Figures, looks: Looks, palette: Palette) -> impl Into
             false,
             "Memory used by sessions",
             memory_value,
-            if live && figures.memory_total_mb > 0 {
-                format!(
-                    "{} of {}",
-                    percent(figures.memory_share()),
-                    memory(figures.memory_total_mb)
-                )
-            } else {
-                String::new()
-            },
+            if live { figures.memory_caption() } else { String::new() },
             if live {
-                vec![figures.memory_share() / 100.]
+                figures.memory_meter().to_vec()
             } else {
                 Vec::new()
             },

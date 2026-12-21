@@ -198,9 +198,13 @@ fn show_org_gives_an_owner_the_budget_this_period() {
         "{}",
         shown.out
     );
-    assert!(shown.out.contains("Spent     $12.00"), "{}", shown.out);
-    assert!(shown.out.contains("Left      $36.50"), "{}", shown.out);
-    assert!(shown.out.contains("Resets    2026-11-02 (UTC)"), "{}", shown.out);
+    assert!(shown.out.contains("Spent (budget counter)  $12.00"), "{}", shown.out);
+    assert!(shown.out.contains("Left                    $36.50"), "{}", shown.out);
+    assert!(
+        shown.out.contains("Resets                  2026-11-02 (UTC)"),
+        "{}",
+        shown.out
+    );
     let json = run(&["budget", "show", "org", "--json"]);
     // Printed as the TypeScript CLI prints it: whole numbers without a fraction.
     let printed: Value = serde_json::from_str(&json.out).expect("json");

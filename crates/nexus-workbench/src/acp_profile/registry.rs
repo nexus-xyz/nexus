@@ -12,6 +12,9 @@ use storage::{Storage, fingerprint};
 
 const STALE_REVIEW: &str = "Review this profile again for the current user and installation.";
 
+pub(super) mod conflict;
+pub use conflict::ProfileConflict;
+
 /// A single decision for the displayed declaration. Approval consumes the handle.
 pub struct Review {
     registry: Uuid,

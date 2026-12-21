@@ -183,6 +183,18 @@ The repository variable `NEXUS_DESKTOP_CLIENT_ID` is Nexus's OAuth client for th
 it is a repository variable, not an environment one. Without it, a build signs in as the shared client of builds
 from source, so the `plan` job refuses a beta or stable run while it is not set. A rehearsal goes on without it.
 
+Board is optional in beta. Set both Actions variables for the Desktop build to include one organization.
+The app reads the organization ID from the signed-in account.
+
+- Set `NEXUS_DESKTOP_BETA_BOARD_ORIGIN` to the HTTPS origin of the production Board API, without a trailing slash.
+  Use a production service under `prod.factory.nexus.xyz`. Omit the workspace path.
+- Set `NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256` to the hexadecimal SHA-256 of the permanent organization ID, without a newline.
+
+The origin and the digest are public build inputs. Never put a token or the raw ID in either variable.
+The service authorizes each request. Remove either variable to disable Board in subsequent betas.
+Restrict access at the service to stop installed versions immediately.
+Stable and rehearsal builds ignore both settings.
+
 The `release` job installs minisign 0.12 from its GitHub release and checks the archive's SHA-256 before it runs it.
 
 ## The build cache

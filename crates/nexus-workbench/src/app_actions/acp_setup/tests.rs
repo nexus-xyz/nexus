@@ -118,7 +118,7 @@ impl Review for ReviewQueue {
                     && draft.owner.run_id() == owner.run_id()
                     && draft.owner.authority().same_epoch(owner.authority())
             })
-            .map_or(Outcome::Unavailable, |draft| draft.status)
+            .map_or(Outcome::Unavailable, |draft| draft.status.clone())
     }
 }
 
