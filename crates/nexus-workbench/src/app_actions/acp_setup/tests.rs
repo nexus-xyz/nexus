@@ -25,6 +25,7 @@ struct Draft {
 
 struct ReviewQueue {
     authority: Mutex<Option<Authority>>,
+    surface: AtomicBool,
     draft: Mutex<Option<Draft>>,
     before_admission: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     profiles: Mutex<BTreeMap<String, Profiles>>,
@@ -66,8 +67,17 @@ impl ReviewQueue {
 }
 
 impl Review for ReviewQueue {
-    fn authority(&self) -> Option<Authority> {
-        self.authority.lock().expect("authority").clone()
+    fn authority(&self) -> std::result::Result<Authority, Unavailable> {
+        let authority = self
+            .authority
+            .lock()
+            .expect("authority")
+            .clone()
+            .ok_or(Unavailable::Account)?;
+        self.surface
+            .load(Ordering::SeqCst)
+            .then_some(authority)
+            .ok_or(Unavailable::ReviewSurface)
     }
 
     fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>> {
@@ -89,7 +99,7 @@ impl Review for ReviewQueue {
     }
 
     fn propose(&self, submission: Submission, _proposal: Proposal) -> Outcome {
-        let Some(authority) = self.authority() else {
+        let Ok(authority) = self.authority() else {
             return Outcome::Unavailable;
         };
         if let Some(before_admission) = self.before_admission.lock().expect("admission callback").take() {
@@ -119,7 +129,7 @@ impl Review for ReviewQueue {
     }
 
     fn status(&self, owner: Owner) -> Outcome {
-        let Some(authority) = self.authority() else {
+        let Ok(authority) = self.authority() else {
             return Outcome::Unavailable;
         };
         if !owner.is_current(&authority) {
@@ -144,14 +154,17 @@ impl Review for ReviewQueue {
 
 struct Desktop {
     queue: Arc<ReviewQueue>,
-    surface: AtomicBool,
+    setup_blocker: Mutex<Option<Unavailable>>,
     remote: AtomicBool,
     choice_identity: Mutex<String>,
 }
 
 impl Host for Desktop {
-    fn acp_setup(&self) -> Option<Arc<dyn Review>> {
-        self.surface.load(Ordering::SeqCst).then(|| self.queue.clone() as _)
+    fn acp_setup(&self) -> std::result::Result<Arc<dyn Review>, Unavailable> {
+        if let Some(reason) = *self.setup_blocker.lock().expect("setup blocker") {
+            return Err(reason);
+        }
+        Ok(self.queue.clone())
     }
 
     fn local_acp_profiles(&self) -> Result<Value> {
@@ -236,11 +249,12 @@ impl Fixture {
                     epoch: Uuid::new_v4(),
                     composer_authority: Some(COMPOSER.into()),
                 })),
+                surface: AtomicBool::new(true),
                 draft: Mutex::new(None),
                 before_admission: Mutex::new(None),
                 profiles: Mutex::new(BTreeMap::new()),
             }),
-            surface: AtomicBool::new(true),
+            setup_blocker: Mutex::new(None),
             remote: AtomicBool::new(false),
             choice_identity: Mutex::new("fixture-account".into()),
         });
@@ -554,7 +568,7 @@ async fn acp_setup_refuses_profiles_that_exceed_the_limit_after_normalization() 
     assert!(fixture.host.queue.draft.lock().expect("queue").is_none());
 }
 
-async fn assert_hidden(client: &Client) {
+async fn assert_unavailable(client: &Client, message: &str) {
     let init = client.rpc("initialize", json!({})).await;
     assert!(
         !init["result"]["instructions"]
@@ -563,14 +577,21 @@ async fn assert_hidden(client: &Client) {
             .contains(HELP)
     );
     let result = client.find(QUERY).await;
+    let actions = result["actions"].as_array().expect("actions");
+    let help = actions
+        .iter()
+        .find(|action| action["id"] == HELP)
+        .expect("help is discoverable");
+    assert_eq!(help["tier"], "read");
     assert!(
-        result["actions"]
-            .as_array()
-            .expect("actions")
+        actions
             .iter()
-            .all(|action| !matches!(action["id"].as_str(), Some(HELP | PROPOSE | STATUS)))
+            .all(|action| !matches!(action["id"].as_str(), Some(PROPOSE | STATUS)))
     );
-    assert_status(client.action(HELP, json!({})).await, "unavailable");
+    assert_eq!(
+        client.action(HELP, json!({})).await,
+        json!({"status": "unavailable", "message": message})
+    );
     assert_status(client.action(PROPOSE, json!({"profile": EXAMPLE})).await, "unavailable");
     assert_status(client.action(STATUS, json!({})).await, "unavailable");
     let actions = client.find(REVOKE_PROFILE).await;
@@ -582,6 +603,19 @@ async fn assert_hidden(client: &Client) {
             .all(|action| action["id"] != REVOKE_PROFILE)
     );
     assert_status(client.action(REVOKE_PROFILE, json!({})).await, "unavailable");
+}
+
+#[tokio::test]
+async fn acp_setup_explains_flag_off_over_mcp() {
+    let fixture = Fixture::new();
+    *fixture.host.setup_blocker.lock().expect("setup blocker") = Some(Unavailable::FlagOff);
+    fixture.host.queue.surface.store(false, Ordering::SeqCst);
+    let client = fixture.arm().await;
+    assert_unavailable(
+        &client,
+        "Custom agents are off in this Desktop. On Linux, start Desktop with NEXUS_DESKTOP_LOCAL_ACP=1.",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -679,28 +713,26 @@ async fn revocation_refuses_unknown_and_other_scope_profiles() {
 async fn acp_setup_refuses_unavailable_and_policy_blocked_origins() {
     let fixture = Fixture::new();
     let client = fixture.arm().await;
-    fixture.host.surface.store(false, Ordering::SeqCst);
-    assert_hidden(&client).await;
-    fixture.host.surface.store(true, Ordering::SeqCst);
+    fixture.host.queue.surface.store(false, Ordering::SeqCst);
+    assert_unavailable(&client, "Open the Nexus Desktop window and try again.").await;
     fixture.host.remote.store(true, Ordering::SeqCst);
-    assert_hidden(&client).await;
+    assert_unavailable(&client, "Ask in a top-level session in Desktop.").await;
     fixture.host.remote.store(false, Ordering::SeqCst);
     let authority = fixture.host.queue.authority.lock().expect("authority").take();
-    assert_hidden(&client).await;
+    assert_unavailable(&client, "Sign in to Nexus in Desktop first.").await;
     *fixture.host.queue.authority.lock().expect("authority") = authority;
 
     let mut record = fixture.wb.record(CALLER).expect("session");
     record.summary.permission_mode = PermissionMode::Plan;
     fixture.wb.store().save_thread(&record).expect("enter Plan mode");
-    assert_hidden(&client).await;
-    record.summary.permission_mode = PermissionMode::Default;
+    assert_unavailable(&client, "Leave plan mode to set up a custom agent.").await;
     record.summary.parent_thread_id = Some("parent".into());
     fixture
         .wb
         .store()
         .save_thread(&record)
         .expect("session now has a parent");
-    assert_hidden(&client).await;
+    assert_unavailable(&client, "Ask in a top-level session in Desktop.").await;
 
     record.summary.parent_thread_id = None;
     record.summary.agent = SessionAgent::Acp;

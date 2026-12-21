@@ -43,7 +43,7 @@ pub struct LocalSessions {
 
 impl CodeRunner {
     pub fn sidebar_sessions(&self) -> Option<LocalSessions> {
-        (self.host.acp_proposals.is_some() && self.commands_in_process()).then(|| self.local_sessions())
+        (self.host.acp_proposals.is_ok() && self.commands_in_process()).then(|| self.local_sessions())
     }
 
     pub fn local_sessions(&self) -> LocalSessions {

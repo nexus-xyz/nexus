@@ -2,7 +2,7 @@ use super::*;
 
 use std::sync::Mutex;
 
-use crate::agent_launch::tests::fake_gateway;
+use crate::agent_launch::test_gateway::fake_gateway;
 use nexus_client::ClientOptions;
 
 const AGY_ID: &str = "7c1e2f4a-93b5-4d06-8a1f-2b3c4d5e6f70";

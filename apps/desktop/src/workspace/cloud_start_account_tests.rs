@@ -234,6 +234,35 @@ fn set_up_allows_an_account_on_cloud_and_sends_nothing(cx: &mut TestAppContext) 
     });
 }
 
+/// The section picked on New session's chip goes with a cloud start in a project, though the start leaves New
+/// session (which forgets the pick) before it holds the section for the session it makes.
+#[gpui_kit::test]
+fn a_cloud_start_in_a_project_keeps_the_section_picked_for_it(cx: &mut TestAppContext) {
+    let (workspace, _started, cx) = empty_session(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.code_form.plain = false;
+        workspace.cloud_ui.repo = Some(crate::cloud::CloudRepo {
+            name: "acme/notes".into(),
+            url: "https://github.com/acme/notes".into(),
+            private: false,
+            pushed_at: None,
+        });
+        workspace.cloud_ui.account = Some(Ok(setup(true, &[Some("a_7")])));
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.pick_new_session_section(Some(week.clone()), cx);
+        assert!(workspace.start_cloud(TEXT.into(), window, cx), "sent");
+        let View::Code(view) = &workspace.view else {
+            panic!("the session view opens");
+        };
+        let start = workspace.groups.section_starts.get(&view.id);
+        assert_eq!(
+            start.map(|start| start.section.as_str()),
+            Some(week.as_str()),
+            "held for the section"
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn a_declined_approval_sends_nothing_and_can_be_tried_again_or_left(cx: &mut TestAppContext) {
     let (workspace, started, cx) = new_session(cx);

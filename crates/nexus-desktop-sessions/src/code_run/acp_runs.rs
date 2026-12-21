@@ -58,7 +58,7 @@ impl super::GpuiHost {
         let adapter = self
             .acp_proposals
             .as_ref()
-            .ok_or(nexus_workbench::local_acp::LOCAL_ONLY)?;
+            .map_err(|_| nexus_workbench::local_acp::LOCAL_ONLY)?;
         let entries = adapter.with_profile_read(profile_status)?;
         Ok(serde_json::json!({"profiles": entries.into_iter().map(|entry| {
             serde_json::json!({
@@ -122,7 +122,7 @@ impl AcpRunner {
         runtime: &Handle,
     ) -> Option<Self> {
         Some(Self {
-            adapter: host.acp_proposals.as_ref()?.clone(),
+            adapter: host.acp_proposals.as_ref().ok()?.clone(),
             wb: api.workbench().clone(),
             runtime: runtime.clone(),
         })
