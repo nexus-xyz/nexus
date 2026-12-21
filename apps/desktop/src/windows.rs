@@ -1198,6 +1198,9 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                             machines.sync(&Default::default());
                         }
                         crate::updates::session(gateway.url(), None);
+                    } else if crate::services::project_memory::linked::sign_out_pending() {
+                        // A new sign-in came before this sign-out was handled: its caches still go first (#2083).
+                        cx.update(crate::services::project_memory::linked::sign_out);
                     }
                     cx.update(|cx| {
                         crate::workspace::browser_detach::identity_changed(None, cx);

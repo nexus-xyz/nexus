@@ -178,6 +178,18 @@ pub fn sign_out(cx: &mut App) {
     cx.set_global(syncs);
 }
 
+/// A sign-out is under way: its cleanup is marked pending before the credential goes ([`cleanup::mark_sign_out`]).
+pub fn mark_sign_out() {
+    if let Some(root) = root() {
+        cleanup::mark_sign_out(root);
+    }
+}
+
+/// Whether a sign-out's cleanup is unfinished, so the app runs [`sign_out`] even when a new sign-in came first.
+pub fn sign_out_pending() -> bool {
+    root().is_some_and(|root| cleanup::sign_out_pending(&root))
+}
+
 /// Stop every sync and removal check. Their sign-in's epoch ends, so none of them opens a cache from now on.
 fn stop_all(syncs: &mut Syncs) {
     syncs.removing.clear();

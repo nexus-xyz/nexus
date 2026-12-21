@@ -111,6 +111,39 @@ fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
     );
 }
 
+/// #2083 item 2: a sign-out marks its cleanup before the credential goes. A sign-in that comes before the app handles
+/// the sign-out finds it pending: the old account's synced cache is never restored, and the first open removes it.
+#[test]
+fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path();
+    let leftover = ProjectCache::path(root, "gw|person|org", PROJECT);
+    {
+        let mut cache = ProjectCache::open(&leftover).expect("open");
+        let gateway = Fake::new();
+        assert_eq!(
+            block_on(sync_once(&mut cache, &gateway, PROJECT, now)).expect("pass"),
+            Status::Synced
+        );
+    }
+    super::super::cleanup::mark_sign_out(root.to_path_buf());
+    // The new sign-in's sync, before the app ran the cleanup.
+    let target = Target {
+        project_id: PROJECT.into(),
+        cache: leftover.clone(),
+        root: root.to_path_buf(),
+        sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
+        epoch: gate::advance(root, |epoch| epoch),
+    };
+    assert_eq!(restored(&target), None, "never restored");
+    assert!(
+        target.open().is_some_and(|opened| opened.is_ok()),
+        "a fresh cache opens"
+    );
+    assert_eq!(restored(&target), None, "the old cache went, unread");
+    assert!(!super::super::cleanup::sign_out_pending(root));
+}
+
 /// #2072 judge item 8: the populated cache itself won't go at sign-out. The same account signs in again before the
 /// background retry runs: nothing opens or restores it, and the retry, which outlives the sign-in, deletes it unread.
 #[test]
