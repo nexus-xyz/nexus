@@ -6687,6 +6687,7 @@ name = "nexus-view-models"
 version = "0.1.0"
 dependencies = [
  "nexus-protocol",
+ "nexus-session-store",
  "nexus-session-types",
  "serde",
  "serde_json",

@@ -3,6 +3,7 @@
 These files hold the rules of Nexus's view models as JSON.
 They are for anyone who writes the same view models in another language.
 The Rust tests in `../tests/` play every case.
+The TypeScript copy in `packages/kit/src/protocol/session.ts` plays `session/`.
 
 ## `sidebar/`
 
@@ -27,3 +28,22 @@ A session's defaults are a code session at rest, in project `p`, with its id as 
 - a row's `title` when it is the session's own title;
 - a group's `name`, except for the default section's;
 - an empty `snoozed`, `settled` or `archived` list, and `needsYou` when it is 0.
+
+## `session/`
+
+`streaming.json` holds the replies that stream.
+A case has the person's `mode` for "Show replies" and its `steps`.
+
+| Field | Meaning |
+| --- | --- |
+| `at` | The time of the step, in milliseconds. |
+| `partials` | The texts that stream now, each one whole. Absent: as they were. |
+| `events` | The events stored since the last step. |
+| `stop` | The person stopped the run. |
+| `expect.drafts` | What shows, in order. |
+| `expect.wakeAt` | When more shows with no new text. |
+
+The rules for one reply are in `crates/nexus-session-types/fixtures/reply-reveal.json`.
+
+`words.json` holds the words.
+`status` gives a session's state in its header, and `events` gives the note for an event that cannot show.
