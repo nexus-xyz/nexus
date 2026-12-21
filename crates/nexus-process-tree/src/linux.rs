@@ -25,3 +25,28 @@ pub fn term_on_parent_death(command: &mut std::process::Command) {
         });
     }
 }
+
+/// Keeps other processes of the same user from attaching to this one or reading its memory (`PR_SET_DUMPABLE` 0):
+/// only a process with `CAP_SYS_PTRACE` can then. It also turns off this process's core dumps.
+pub fn not_dumpable() -> std::io::Result<()> {
+    // SAFETY: prctl with these arguments only changes a flag of this process.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Prevent inherited descriptors other than stdio from reaching the executable.
+/// This fails the launch if the kernel cannot set the close-on-exec range.
+pub fn close_inherited_on_exec(command: &mut std::process::Command) {
+    // SAFETY: the hook calls only the raw syscall and reads errno on failure.
+    // CLOEXEC leaves Rust's exec error pipe open until exec, like other private descriptors.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}

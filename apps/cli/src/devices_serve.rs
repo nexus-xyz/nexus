@@ -11,6 +11,8 @@
 //! (`nexus devices control`). Under approvals it admits only the phones this computer granted with a connection code
 //! (`nexus devices phone`, the desktop's Connect phone and Approve phone), and under Gateway's trust any of the person's
 //! trusted devices, as the desktop does. When the desktop app answers the phone on this computer, the service waits.
+//! While the desktop app does not run and a run was vouched for on its computer, the service's link host carries its
+//! sessions under the desktop's computer, and starts none there (`device_link/away.rs`).
 
 mod host;
 pub mod install;
@@ -26,7 +28,6 @@ use std::time::Duration;
 use nexus_client::e2e::DeviceKey;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::api::Api;
-use nexus_workbench::computer::ClientTransport as _;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::session_sync::control_loop::{cli_control_in, set_granted_control};
 use nexus_workbench::session_sync::{Backend as _, GatewayBackend, KeyStore};
@@ -170,42 +171,12 @@ pub fn sign_in_hint(ctx: &crate::Context, style: &Style) -> Option<String> {
         .then(|| style.dim("To start sessions on this computer from your phone, run `nexus devices serve --install`."))
 }
 
-/// The desktop app's computer on this machine: the id its presence names, from its store.
-pub fn desktop_computer(store: &Path) -> Option<String> {
-    let db = rusqlite::Connection::open_with_flags(
-        store,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    db.query_row("select computer_id from computer_identity where id=1", [], |row| {
-        row.get(0)
-    })
-    .ok()
-}
-
-/// Whether Gateway's verified presences (`ClientTransport::computers`) show `desktop` awake with phone control on.
-pub fn desktop_serves(computers: &Value, desktop: &str, now: i64) -> bool {
-    computers["computers"].as_array().into_iter().flatten().any(|presence| {
-        presence["computerId"].as_str() == Some(desktop)
-            && presence["enabled"].as_bool() == Some(true)
-            && presence["expiresAt"].as_i64().is_some_and(|expires| expires > now)
-    })
-}
-
-/// Asks once whether the desktop app answers the phone here. None: Gateway did not say, so nothing changes.
-async fn desktop_check(host: &ServeHost, desktop: Option<&Path>) -> Option<bool> {
-    // Without the mailbox the desktop's record no longer expires: its link host's lock says whether it runs.
-    if !nexus_workbench::device_link::legacy_mailbox(&|name| std::env::var(name).ok()) {
-        return Some(desktop.is_some_and(nexus_workbench::device_link::host_running));
-    }
-    let Some(desktop) = desktop.and_then(desktop_computer) else {
-        return Some(false);
-    };
-    let computers = tokio::time::timeout(Duration::from_secs(10), host.backend().computers())
-        .await
-        .ok()?
-        .ok()?;
-    Some(desktop_serves(&computers, &desktop, nexus_workbench::now_ms()))
+/// Whether the desktop app answers the phone here: its link host's lock is held.
+fn desktop_check(places: &Places) -> bool {
+    places
+        .desktop
+        .as_deref()
+        .is_some_and(nexus_workbench::device_link::host_running)
 }
 
 /// What the service says when the desktop app starts or stops answering the phone.
@@ -220,6 +191,32 @@ pub struct Serving {
     reader: Reader,
 }
 
+fn client(gateway: &str, token: &str) -> Client {
+    Client::new(ClientOptions {
+        api_key: Some(token.to_string()),
+        client: Some(format!("cli/{}", crate::VERSION)),
+        ..ClientOptions::new(gateway)
+    })
+}
+
+/// This person's backend, as a `nexus claude` run connects it, with the session keys in `keys`.
+pub async fn backend(
+    gateway: &str,
+    token: &str,
+    device: DeviceKey,
+    keys: &Path,
+) -> std::result::Result<GatewayBackend, String> {
+    let client = client(gateway, token);
+    let whoami = client
+        .get("/v1/auth/whoami")
+        .await
+        .map_err(|_| "Nexus Gateway did not say who you are.".to_string())?;
+    let tenant = whoami.get("tenantId").and_then(Value::as_str).unwrap_or_default();
+    let scope = crate::session_log::scope(gateway, tenant);
+    let keys = Arc::new(KeyStore::open(keys)?);
+    GatewayBackend::connect(client, scope, device, keys, true).await
+}
+
 /// Connects this person's backend, as a `nexus claude` run does, and makes the service's host.
 async fn connect(
     gateway: &str,
@@ -228,19 +225,8 @@ async fn connect(
     places: &Places,
     ctx: &crate::Context,
 ) -> std::result::Result<ServeHost, String> {
-    let client = Client::new(ClientOptions {
-        api_key: Some(token.to_string()),
-        client: Some(format!("cli/{}", crate::VERSION)),
-        ..ClientOptions::new(gateway)
-    });
-    let whoami = client
-        .get("/v1/auth/whoami")
-        .await
-        .map_err(|_| "Nexus Gateway did not say who you are.".to_string())?;
-    let tenant = whoami.get("tenantId").and_then(Value::as_str).unwrap_or_default();
-    let scope = crate::session_log::scope(gateway, tenant);
-    let keys = Arc::new(KeyStore::open(&places.keys)?);
-    let backend = GatewayBackend::connect(client.clone(), scope, device, keys, true).await?;
+    let backend = backend(gateway, token, device, &places.keys).await?;
+    let client = client(gateway, token);
     Ok(ServeHost::new(
         Arc::new(backend),
         client,
@@ -261,6 +247,12 @@ fn config(host: &ServeHost, places: &Places) -> Config {
         subsessions: false,
         // A phone connects with a signed decision, and its approval grants it this computer (`phone.rs`).
         remote_pairing_preview: true,
+        // While the desktop app does not run, the service hosts its computer when a run was vouched for there.
+        desktop_link: places
+            .desktop
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|data| data.join(nexus_workbench::device_link::LINK_DIR)),
         ..Config::default()
     }
 }
@@ -302,11 +294,20 @@ pub fn attach(host: ServeHost, places: &Places) -> std::result::Result<Api, Stri
 }
 
 /// The service's Remote control follows the CLI's Phone control switch (`nexus devices control`), under the trust the
-/// engine follows. Under approvals it stays scoped to the phones this computer granted (`nexus devices phone`).
+/// engine follows. Under approvals it stays scoped to the phones this computer granted (`nexus devices phone`). It
+/// follows the person's answer to "Enable Remote control on this computer?" kept beside the switch too, and the
+/// same-network switch (`nexus devices control same-network`).
 fn follow_switch(places: &Places, host: &ServeHost, ours: &Store) -> std::result::Result<(), String> {
+    use nexus_workbench::device_link::{same_network_in, set_same_network_in};
     let backend = host.backend();
     let (identity, trust) = (backend.identity(), backend.device_trust());
-    let wanted = cli_control_in(&Store::open(&places.log)?, identity, trust)?;
+    let log = Store::open(&places.log)?;
+    nexus_workbench::device_link::consent_answer::follow(&log, ours, identity)?;
+    let same_network = same_network_in(&log);
+    if same_network_in(ours) != same_network {
+        set_same_network_in(ours, same_network)?;
+    }
+    let wanted = cli_control_in(&log, identity, trust)?;
     set_granted_control(ours, identity, trust, wanted)
 }
 
@@ -354,6 +355,11 @@ pub fn link_line(state: &nexus_workbench::device_link::LinkState) -> String {
     format!("Remote control link: {}.", state.describe())
 }
 
+/// The question for a device that asks to control this computer, and the command that answers yes.
+pub fn ask_line(ask: &nexus_workbench::session_sync::control::ControlAsk) -> String {
+    format!("{} Allow it: nexus devices phone grant {}", ask.title(), ask.device_id)
+}
+
 /// Runs the service until `stop` turns true, then stops its agents the way quitting the desktop app does.
 pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<bool>, say: &dyn Fn(&str)) {
     let (wb, host) = (&serving.workbench, &serving.host);
@@ -362,7 +368,7 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
         Err(error) => return say(&error),
     };
     let _ = follow_switch(places, host, &ours);
-    if desktop_check(host, places.desktop.as_deref()).await == Some(true) && host.set_serving(false) {
+    if desktop_check(places) && host.set_serving(false) {
         say(YIELDS);
     }
     wb.end_lost_sessions().await;
@@ -375,9 +381,8 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
     let desktop = async {
         loop {
             tokio::time::sleep(DESKTOP_CHECK).await;
-            if let Some(serves) = desktop_check(host, places.desktop.as_deref()).await
-                && host.set_serving(!serves)
-            {
+            let serves = desktop_check(places);
+            if host.set_serving(!serves) {
                 say(if serves { YIELDS } else { RESUMES });
             }
         }
@@ -418,6 +423,22 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             }
         }
     };
+    // "Allow … to control this computer?": each new request, once.
+    let asked = async {
+        let mut shown: HashSet<String> = HashSet::new();
+        loop {
+            tokio::time::sleep(LINK_CHECK).await;
+            // An unreadable state shows no request: asking is display only, and a grant needs the person's command.
+            let Ok(settings) = wb.code_control() else {
+                continue;
+            };
+            for ask in &settings.asks {
+                if shown.insert(format!("{}\n{}", ask.device_id, ask.asked_at)) {
+                    say(&ask_line(ask));
+                }
+            }
+        }
+    };
     let loops = async {
         tokio::join!(
             wb.run_session_sync_until_shutdown(),
@@ -426,7 +447,8 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             desktop,
             started,
             upkeep,
-            linked
+            linked,
+            asked
         )
     };
     tokio::select! {
@@ -506,7 +528,10 @@ fn ready(cmd: &Cmd) -> Result<(String, DeviceKey)> {
     let say = |line: &str| ctx.io.err(&cmd.style.dim(line));
     let device = match crate::device_key::stored(ctx, &cmd.config.url)? {
         Some(device) => Some(device),
-        None => crate::this_computer::for_run(ctx, &cmd.config.url, &token, &say),
+        None => match crate::this_computer::for_run(ctx, &cmd.config.url, &token, &say) {
+            Some(device) => Some(device),
+            None => offer_first_device(cmd)?,
+        },
     };
     let Some(device) = device else {
         return Err(CliError::hint(
@@ -516,6 +541,38 @@ fn ready(cmd: &Cmd) -> Result<(String, DeviceKey)> {
         .into());
     };
     Ok((token, device))
+}
+
+/// No key, under approvals, and the person has no trusted or revoked device: offer to make this computer their first
+/// device, as `nexus devices pair` would, instead of stopping. Only a person at the terminal is asked, and only a yes
+/// registers: end of input or a read error is a no. None when it is not the first device, or the answer is no.
+fn offer_first_device(cmd: &Cmd) -> Result<Option<DeviceKey>> {
+    let ctx = cmd.ctx;
+    if !ctx.interactive || cmd.json {
+        return Ok(None);
+    }
+    let directory = cmd.core.get("/v1/devices")?;
+    if !crate::this_computer::is_first_device(&directory) {
+        return Ok(None);
+    }
+    let question = "This computer is not paired, and you have no trusted device yet. Make it your first trusted device now? [Y/n] ";
+    if !ctx.io.write(question) {
+        cmd.out(question);
+    }
+    let answer = ctx.io.read_line().map(|line| line.trim().to_lowercase());
+    if !matches!(answer.as_deref(), Some("" | "y" | "yes")) {
+        return Ok(None);
+    }
+    let gateway = &cmd.config.url;
+    let outcome =
+        crate::this_computer::pair_first_device(&cmd.core, ctx, gateway, &crate::devices::device_name(ctx), &directory);
+    crate::this_computer::note(ctx, gateway, &outcome);
+    if outcome.is_ok()
+        && let Some(line) = crate::this_computer::sign_in_line(cmd.style, &outcome, false)
+    {
+        cmd.out(line);
+    }
+    Ok(outcome?.key)
 }
 
 fn serve(cmd: &Cmd) -> Result<i32> {
@@ -553,13 +610,21 @@ fn serve(cmd: &Cmd) -> Result<i32> {
             )
             .into());
         }
-        if ctx.interactive && desktop_check(&serving.host, places.desktop.as_deref()).await == Some(true) {
+        if ctx.interactive && desktop_check(&places) {
             serving.workbench.shutdown().await;
             return Err(CliError::hint(
                 "The Nexus desktop app answers your phone on this computer, so this service does not start.",
                 "Quit the desktop app or turn off its Remote control (Settings › Devices), then run it again.",
             )
             .into());
+        }
+        // "Enable Remote control on this computer?": asked here on a terminal, and only said how to answer elsewhere.
+        let log = Store::open(&places.log).map_err(CliError::new)?;
+        let how = crate::remote_control::How::of(ctx, cmd.json, false);
+        let note = |line: &str| cmd.out(style.dim(line));
+        let backend = serving.host.backend().as_ref();
+        if let Err(error) = crate::remote_control::settle(ctx, cmd.config, &log, backend, how, &note).await {
+            note(&error);
         }
         cmd.out(format!(
             "{} Your phone can start sessions on this computer, \"{}\", while this runs. Ctrl-C stops it.",
@@ -587,7 +652,8 @@ fn serve(cmd: &Cmd) -> Result<i32> {
     })
 }
 
-/// The service file's variables: the CLI's config file, so the service signs in as the person who installed it.
+/// The service file's variables: the CLI's config file, so the service signs in as the person who installed it, and
+/// the agents' empty-CLI-config switch when it is set.
 fn service_env(ctx: &crate::Context) -> Vec<(&'static str, String)> {
     let mut env = vec![(
         nexus_credentials::machine_key::CLI_CONFIG_ENV,
@@ -595,6 +661,11 @@ fn service_env(ctx: &crate::Context) -> Vec<(&'static str, String)> {
     )];
     if let Some(store) = ctx.var(crate::device_key::STORE_VARIABLE) {
         env.push((crate::device_key::STORE_VARIABLE, store));
+    }
+    // A switch set where the service is installed reaches the service too.
+    let flag = nexus_workbench::agent_cli_config::HOST_FLAG;
+    if let Some(on) = ctx.var(flag) {
+        env.push((flag, on));
     }
     env
 }

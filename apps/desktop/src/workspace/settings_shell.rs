@@ -18,20 +18,20 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::overlay::OverlaySlot;
 use super::settings_registry::{Dest, NavItem, Part, Visibility, layout, nav_items};
-use super::settings_results::{NARROW_WIDTH, page_title, settings_gutter};
+use super::settings_results::{NARROW_WIDTH, SETTINGS_TOP, page_title, settings_gutter};
 use super::settings_search::{Hit, search};
 use super::settings_view::SettingsSection;
 use super::{Place, View, Workspace, glyph, settings_registry};
 use crate::motion::{self, TweenExt as _};
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// How long "Saved" stays beside a control.
 const SAVED_FOR: Duration = Duration::from_secs(2);
@@ -340,6 +340,8 @@ impl Workspace {
             self.settings.copied = None;
             self.settings.shell.status.clear();
             self.settings.scroll.set_offset(point(px(0.), px(0.)));
+            // A theme picked on web since the app last read it.
+            self.load_colour_theme();
             if shown.contains(&SettingsSection::Notifications) {
                 self.settings.this_computer.load();
                 self.refresh_channels(cx);
@@ -741,7 +743,9 @@ impl Workspace {
     ) -> AnyElement {
         self.schedule_navigation_scroll(window, cx);
         if self.settings.shell.searching && !self.settings.shell.query.read(cx).value().trim().is_empty() {
-            return self.render_settings_results(palette, window, cx).into_any_element();
+            return self
+                .render_settings_results(section.content_width(), palette, window, cx)
+                .into_any_element();
         }
         // An Assistant view has its own frame: it fills the pane under its breadcrumb.
         if let SettingsSection::AssistantView(part) = section {
@@ -780,8 +784,8 @@ impl Workspace {
             (true, false) => row.title(),
             (false, _) => section.label(),
         };
-        // Header and page share one column, as wide as the open section, at the pane's left gutter: next to the nav,
-        // as in Amp and Claude desktop.
+        // Header and page share one column, as wide as the open section, centred in the pane as a session's
+        // conversation is. A narrow pane leaves only the gutters.
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
@@ -933,7 +937,7 @@ impl Workspace {
                     .min_w(px(0.))
                     .overflow_y_scroll()
                     .track_scroll(&self.settings.scroll)
-                    .on_scroll_wheel(cx.listener(|this, _, _, _| this.cancel_navigation_restore()))
+                    .on_scroll(cx.listener(|this, _, _, _| this.cancel_navigation_restore()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.cancel_navigation_restore()),
@@ -951,11 +955,14 @@ impl Workspace {
                         cx.notify();
                     }))
                     .px(settings_gutter(narrow))
+                    .pt(px(SETTINGS_TOP))
                     .pb(px(64.))
                     .child(
                         v_flex()
                             .w_full()
                             .max_w(width_cap)
+                            .mx_auto()
+                            .debug_selector(|| "settings-column".into())
                             .child(header)
                             .when(page.is_none() && account_loading, |body| {
                                 body.child(ui::skeleton(3, palette).pt(px(24.)))
@@ -969,6 +976,10 @@ impl Workspace {
     /// Computer's banner while the Nexus app owns the shared store: its local settings are read-only here. Take over
     /// waits for the Nexus app to quit and never takes the lock from it (`services/owner.rs`). Gateway settings stay usable.
     fn render_ownership_banner(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        // This build's own store still opens: no other app owns it, and nobody needs to quit anything.
+        if self.owner.is_opening() {
+            return None;
+        }
         let note = self.owner.note()?;
         let taking_over = self.owner.polling();
         let action: Option<AnyElement> = if self.owner.can_take_over() {
@@ -1094,7 +1105,7 @@ impl Workspace {
                         nav_row(
                             SharedString::from(format!("settings-nav-{}", dest.slug())),
                             dest_icon(dest),
-                            dest.title(),
+                            dest.row_title(),
                             open.row() == dest && !unfolded,
                             cursor,
                             palette,
@@ -1111,13 +1122,11 @@ impl Workspace {
                             row.opacity(0.65)
                                 .gap(px(4.))
                                 .child(ui::requires_sign_in(palette).text_size(px(11.)))
-                                .aria_label(reason)
-                                .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                                .tip_disabled(reason)
                         })
                         .when(!native && disabled.is_none(), |row| {
                             row.child(div().flex_1())
                                 .child(glyph(Lucide::ArrowUpRight, palette.faint))
-                                .tooltip(|window, cx| Tooltip::new("Opens in your browser").build(window, cx))
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.settings.shell.cursor = Some(NavItem::Row(dest));
@@ -1159,7 +1168,7 @@ impl Workspace {
                             .when_some(self.settings_account_status(each), |row, reason| {
                                 row.opacity(0.65)
                                     .child(ui::requires_sign_in(palette).text_size(px(11.)))
-                                    .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                                    .tip_disabled(reason)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.settings.shell.cursor = Some(NavItem::Section(each));
@@ -1357,8 +1366,9 @@ impl Workspace {
                     .into();
                 let initials = super::initials(&name);
                 // Nexus's own organization wears the app's icon, never a redrawn mark. It is
-                // matched by the tenant slug: a customer organization may be named "Nexus" too.
-                let is_nexus = account.is_some_and(|account| account.org == "nexus-xyz");
+                // matched by the tenant slug: a customer organization may be named "Nexus" too. The slug is
+                // `nexus`, or `nexus-xyz` before the rename; both are reserved, so no one else holds them.
+                let is_nexus = account.is_some_and(|account| matches!(account.org.as_str(), "nexus" | "nexus-xyz"));
                 let lead = match account.and_then(|account| account.org_logo.clone()) {
                     // On a white tile, like the account row: a logo made for a white ground stays visible. The
                     // initials show while it loads and when it fails to load.
@@ -1441,6 +1451,8 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Assistant => Lucide::BotMessageSquare,
         Dest::Preferences => Lucide::SlidersHorizontal,
         Dest::Computer => Lucide::Laptop,
+        Dest::CloudMachines | Dest::CloudPolicy => Lucide::Cloud,
+        Dest::Installed => Lucide::Blocks,
         Dest::KeepAwake => Lucide::Clock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,
@@ -1570,6 +1582,7 @@ impl Workspace {
         let this = cx.entity().downgrade();
         Some(crate::pages::Ctx {
             device: self.device_page_ctx(cx),
+            identity: self.current_identity(&account),
             gateway,
             org: account.org.clone(),
             org_name: account.org_name.clone(),
@@ -1579,6 +1592,21 @@ impl Workspace {
                 let this = this.clone();
                 move |window, cx| {
                     this.update(cx, |workspace, cx| {
+                        workspace.open_new_code(window, cx);
+                        workspace.pick_cloud(window, cx);
+                    })
+                    .ok();
+                }
+            }),
+            codex_team_api: std::rc::Rc::new({
+                let this = this.clone();
+                move |window, cx| {
+                    // Codex runs on Team API until the person picks the plan again in Who pays.
+                    this.update(cx, |workspace, cx| {
+                        workspace.code_form.save_via(
+                            nexus_workbench::event::SessionAgent::Codex,
+                            Some(nexus_workbench::event::Via::Nexus),
+                        );
                         workspace.open_new_code(window, cx);
                         workspace.pick_cloud(window, cx);
                     })
@@ -1607,7 +1635,9 @@ impl Workspace {
 
     pub(super) fn device_page_ctx(&self, cx: &mut Context<Self>) -> crate::pages::DeviceCtx {
         let this = cx.entity().downgrade();
+        let device_fixer = Some(self.fixer(cx));
         crate::pages::DeviceCtx {
+            device_fixer,
             local_workspace: self.is_local(),
             settings_fields: self.settings.shell.fields.clone(),
             gateway_url: self.gateway.url().into(),
@@ -1685,6 +1715,7 @@ impl Workspace {
                     outside: workspace.runner.as_ref().map(|runner| runner.outside()),
                     service: workspace.runner.as_ref().and_then(|runner| runner.service_status()),
                     device_key_changed: workspace.runner.as_ref().map(|runner| runner.device_key_changed()),
+                    approval_keys: workspace.runner.as_ref().map(|runner| runner.approval_keys()),
                 }
             }),
         }

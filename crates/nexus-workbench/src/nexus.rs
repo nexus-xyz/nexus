@@ -94,6 +94,7 @@ pub fn launch(
             cwd: request.cwd.clone(),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: None,
         local_provider: None,
         model: request.model.clone(),
@@ -453,7 +454,7 @@ impl Protocol for Driver {
         vec![Driver::approvals(self.mode)]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         let refuse = |request: String, what: &str| {
             vec![Out::Answered {
                 request_id: request,
@@ -461,13 +462,20 @@ impl Protocol for Driver {
             }]
         };
         match say {
-            Say::Steer { text, images, person } if self.running => {
+            Say::LinkedSteer { seq, .. } => vec![Out::LinkedSteer { seq, taken: false }],
+            Say::Steer {
+                text,
+                images,
+                person,
+                setup_authority,
+            } if self.running => {
+                let queued = crate::driver::QueuedTurn::steer(person, &text, setup_authority);
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued { person }]
+                vec![Out::TurnQueued(queued)]
             }
             Say::User { text, images } if self.running => {
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued { person: true }]
+                vec![Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
@@ -539,7 +547,7 @@ impl Protocol for Driver {
                 }];
                 for note in event.get("notes").and_then(Value::as_array).into_iter().flatten() {
                     if let Some(text) = note.as_str() {
-                        out.push(Out::Event(WbEvent::Notice { text: text.to_string() }));
+                        out.push(Out::Event(WbEvent::notice(text.to_string())));
                     }
                 }
                 out
@@ -622,6 +630,7 @@ mod tests {
             cwd: "/tmp",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,
@@ -766,7 +775,7 @@ mod tests {
                 text: "two".into(),
                 images: Vec::new()
             }),
-            [Out::TurnQueued { person: true }]
+            [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
         );
         let end = nexus.read(r#"{"type":"done","turn":1,"cost_usd":0.001,"stopped":false}"#);
         assert_eq!(reply(&end)[0]["text"], "two");
@@ -784,11 +793,15 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             person,
+            setup_authority: None,
         };
-        assert_eq!(nexus.say(steer("a notice", false)), [Out::TurnQueued { person: false }]);
+        assert_eq!(
+            nexus.say(steer("a notice", false)),
+            [Out::TurnQueued(crate::driver::QueuedTurn::Notice("a notice".into()))]
+        );
         assert_eq!(
             nexus.say(steer("the person's", true)),
-            [Out::TurnQueued { person: true }]
+            [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
         );
     }
 
@@ -796,7 +809,7 @@ mod tests {
     fn mcp_tools_show_by_their_own_names_and_ask_for_this_tool() {
         let mut nexus = Driver::new(&start(false));
         let ready = nexus.read(r#"{"type":"ready","notes":["The MCP server gone did not start: no such file"]}"#);
-        assert!(matches!(&ready[1], Out::Event(WbEvent::Notice { text }) if text.contains("gone")));
+        assert!(matches!(&ready[1], Out::Event(WbEvent::Notice { text, .. }) if text.contains("gone")));
         let ask = nexus.read(
             r#"{"type":"approve","turn":1,"ask":{"kind":"tool","name":"mcp__nexus_app__start_session","input":{"agent":"nexus"}}}"#,
         );

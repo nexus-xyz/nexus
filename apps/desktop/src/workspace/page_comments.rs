@@ -35,6 +35,7 @@ use crate::gateway::Verb;
 use crate::model::PageBlock;
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::tooltip::{ButtonTip as _, Tip as _};
 
 #[path = "page_comments_nexus.rs"]
 mod nexus;
@@ -179,16 +180,18 @@ impl PageCommentsRail {
     }
 
     /// What the page runs to draw the threads: a canvas's pins (with the one being placed and the one shown), and a
-    /// doc's marked passages. Places only, never a comment's text. Empty until the comments are read.
-    pub(crate) fn page_scripts(&self) -> Vec<String> {
+    /// doc's marked passages. Places only, never a comment's text. Empty until the comments are read. The pins show
+    /// only in comment mode (`mode`): out of it the page gets none, so it reads as the page.
+    pub(crate) fn page_scripts(&self, mode: bool) -> Vec<String> {
         let Load::Ready { threads, .. } = &self.load else {
             return Vec::new();
         };
         let draft = match &self.anchor {
-            Some(Anchor::Pin { pin, .. }) => Some(pin),
+            Some(Anchor::Pin { pin, .. }) if mode => Some(pin),
             _ => None,
         };
-        let pins = anchors::pins_message(threads, self.version, draft, self.active.as_deref());
+        let pinned: &[Thread] = if mode { threads } else { &[] };
+        let pins = anchors::pins_message(pinned, self.version, draft, self.active.as_deref());
         vec![
             page_canvas::to_page(&pins),
             page_canvas::mark_quotes(&anchors::quote_marks(threads)),
@@ -497,8 +500,7 @@ impl PageCommentsRail {
             .size(px(28.))
             .rounded(px(crate::tokens::ROW_RADIUS))
             .icon(Icon::new(Lucide::ListFilter).size(px(16.)).text_color(palette.icon))
-            .accessibility_label("Filter comments")
-            .tooltip("Filter")
+            .tip_icon("Filter comments")
             .debug_selector(|| "page-comments-filter".into())
             .dropdown_menu(move |menu, _, _| {
                 let list = list.clone();
@@ -621,6 +623,7 @@ impl PageCommentsRail {
                         "Resolve",
                         palette,
                     )
+                    .tip_icon("Resolve")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.resolve(resolve_id.clone(), true, cx);
@@ -674,6 +677,7 @@ impl PageCommentsRail {
                         "Comment on the whole page",
                         palette,
                     )
+                    .tip_icon("Comment on the whole page")
                     .size(px(20.))
                     .on_click(cx.listener(|this, _, _, cx| this.clear_anchor(cx))),
                 )
@@ -752,8 +756,7 @@ pub(super) fn thread_menu(
             .size(px(24.))
             .rounded(px(crate::tokens::ROW_RADIUS))
             .icon(Icon::new(Lucide::Ellipsis).size(px(14.)).text_color(palette.icon))
-            .accessibility_label("More")
-            .tooltip("More")
+            .tip_icon("More")
             .debug_selector(move || selector.to_string())
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.min_w(px(176.));
@@ -796,11 +799,12 @@ pub(super) fn thread_menu(
     )
 }
 
-/// A square icon button with its tooltip, as the list's head and rows and the card's author row use.
+/// A square icon button named `name`, as the list's head and rows and the card's author row use. Add
+/// `.tip_icon(name)` where the icon alone does not say what it does; ✕ needs none.
 pub(super) fn icon_button(
     id: impl Into<ElementId>,
     icon: Lucide,
-    tooltip: &'static str,
+    name: &'static str,
     palette: Palette,
 ) -> Stateful<Div> {
     div()
@@ -814,7 +818,7 @@ pub(super) fn icon_button(
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .child(glyph(icon, palette.icon).size(px(14.)))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx))
+        .aria_label(name)
 }
 
 /// A comment author's initials in a round badge.

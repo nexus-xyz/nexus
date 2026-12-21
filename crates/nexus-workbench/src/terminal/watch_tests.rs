@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal::tests::test_terminals;
 
 fn exit(name: &str, status: &str, exit_code: Option<u32>) -> WatchExit {
     WatchExit {
@@ -11,11 +12,8 @@ fn exit(name: &str, status: &str, exit_code: Option<u32>) -> WatchExit {
     }
 }
 
-/// A notice that never matches the texts other notice readers look for ([`Workbench::steer_notice`]), in sentences
-/// of 20 words or fewer. `crew_fold::PROCESS_ENDED` lists whole texts; these all carry an id, so none can equal one.
-fn assert_readable_and_unmatched(text: &str) {
-    assert!(!text.starts_with(crate::moving::MOVED), "{text}");
-    assert!(!text.contains("compacted the conversation"), "{text}");
+/// A notice in sentences of 20 words or fewer.
+fn assert_readable(text: &str) {
     for sentence in text.split(". ") {
         assert!(sentence.split_whitespace().count() <= 20, "{sentence}");
     }
@@ -80,34 +78,45 @@ fn the_notice_names_the_command_and_says_how_it_ended() {
     for (exit, expected) in cases {
         let text = format_notice(&exit);
         assert_eq!(text, expected);
-        assert_readable_and_unmatched(&text);
+        assert_readable(&text);
     }
 }
 
 #[test]
-fn undelivered_row_states_the_facts_and_matches_no_other_notice_reader() {
-    let text = undelivered_notice(&exit("cargo build", "failed", Some(2)));
+fn undelivered_row_states_the_facts_and_carries_them_in_its_kind() {
+    let row = |exit: &WatchExit| match undelivered_notice(exit) {
+        WbEvent::Notice {
+            text,
+            kind: Some(NoticeKind::Watch(notice)),
+        } => (text, notice),
+        row => panic!("not a watch row: {row:?}"),
+    };
+    let (text, notice) = row(&exit("cargo build", "failed", Some(2)));
     assert_eq!(
         text,
         "The watched command \"cargo build\" (cmd-1) exited with code 2. The agent was not told: the session was halted \
          or its agent was not running. Send a message to tell it."
     );
-    let private = undelivered_notice(&exit("Private terminal", "interrupted", Some(1)));
+    assert_eq!((notice.end, notice.delivered), (WatchEnd::Exited(2), false));
+    // The person's Stop ends it with code 1, which says nothing: it was stopped.
+    let (private, notice) = row(&exit("Private terminal", "interrupted", Some(1)));
     assert_eq!(
         private,
         "The watched command \"Private terminal\" (cmd-1) was stopped. The agent was not told: the session was halted \
          or its agent was not running. Send a message to tell it."
     );
-    let no_code = undelivered_notice(&exit("cargo build", "failed", None));
+    assert_eq!(notice.end, WatchEnd::Stopped);
+    let (no_code, notice) = row(&exit("cargo build", "failed", None));
     assert!(no_code.starts_with("The watched command \"cargo build\" (cmd-1) ended without an exit code. "));
+    assert_eq!(notice.end, WatchEnd::NoCode);
     for text in [&text, &private, &no_code, &BUDGET_SPENT.to_string()] {
-        assert_readable_and_unmatched(text);
+        assert_readable(text);
     }
 }
 
 #[test]
 fn the_notice_takes_the_name_the_agent_may_see() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t", "t2", "t3"]);
     let entry = staged(&terminals, "t");
     assert!(end(&entry));
     assert_eq!(entry.take_watch_exit().expect("due").name, "echo hi");
@@ -124,9 +133,9 @@ fn the_notice_takes_the_name_the_agent_may_see() {
 }
 
 #[test]
-fn budget_caps_at_ten_refunds_matching_epoch_and_resets() {
+fn budget_caps_at_a_set_number_refunds_matching_epoch_and_resets() {
     let mut budget = Budget::default();
-    let limit = WatchNoticeLimit::default();
+    let limit = WatchNoticeLimit::try_from(Some(10)).expect("valid cap");
     let mut last_epoch = 0;
     for _ in 0..10 {
         let Slot::Taken(epoch) = budget.try_take("t", limit) else {
@@ -163,6 +172,19 @@ fn a_drop_at_a_different_cap_is_noted_again() {
     assert_eq!(budget.try_take("t", cap(2)), Slot::Dropped);
 }
 
+/// No limit unless the person sets one: an agent that ends its turn to wait for a command is always woken by its exit.
+#[test]
+fn the_default_budget_has_no_cap() {
+    assert_eq!(WatchNoticeLimit::default(), WatchNoticeLimit::UNLIMITED);
+    let mut budget = Budget::default();
+    for _ in 0..=WatchNoticeLimit::MAX {
+        assert!(matches!(
+            budget.try_take("t", WatchNoticeLimit::default()),
+            Slot::Taken(_)
+        ));
+    }
+}
+
 #[test]
 fn unlimited_budget_keeps_sending_past_the_largest_configurable_cap() {
     let mut budget = Budget::default();
@@ -175,10 +197,7 @@ fn unlimited_budget_keeps_sending_past_the_largest_configurable_cap() {
 }
 
 #[test]
-fn the_budget_row_is_short_and_matches_no_other_notice_reader() {
-    assert!(!BUDGET_SPENT.starts_with("Watched ") && !BUDGET_SPENT.starts_with("The watched "));
-    assert!(!BUDGET_SPENT.starts_with(crate::moving::MOVED));
-    assert!(!BUDGET_SPENT.contains("compacted the conversation"));
+fn the_budget_row_is_short() {
     for sentence in BUDGET_SPENT.split(". ") {
         assert!(sentence.split_whitespace().count() <= 20, "{sentence}");
     }
@@ -186,13 +205,13 @@ fn the_budget_row_is_short_and_matches_no_other_notice_reader() {
 
 #[tokio::test]
 async fn exits_are_delivered_one_at_a_time_in_the_order_they_ended() {
-    let terminals = Terminals::default();
+    let threads = ["t1", "t2", "t3", "t4", "t5"];
+    let terminals = test_terminals("", &threads);
     let (sent, mut heard) = tokio::sync::mpsc::unbounded_channel();
     terminals.on_exit(Arc::new(move |entry: Arc<Execution>| {
         let _ = sent.send(entry.thread.clone());
     }));
     let runtime = tokio::runtime::Handle::current();
-    let threads = ["t1", "t2", "t3", "t4", "t5"];
     for thread in threads {
         let entry = staged(&terminals, thread);
         let mut state = entry.state();
@@ -216,7 +235,7 @@ fn exit_all(terminals: &Terminals, threads: &[&str], runtime: Option<&tokio::run
 
 #[tokio::test]
 async fn a_delivery_that_panics_is_skipped_and_the_rest_still_arrive_in_order() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["A", "B", "C", "D"]);
     let (sent, mut heard) = tokio::sync::mpsc::unbounded_channel();
     terminals.on_exit(Arc::new(move |entry: Arc<Execution>| {
         assert_ne!(entry.thread, "A", "delivery of A panics");
@@ -233,7 +252,7 @@ async fn a_delivery_that_panics_is_skipped_and_the_rest_still_arrive_in_order() 
 
 #[test]
 fn without_a_runtime_a_plain_thread_delivers_the_exit_outside_tokio() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let (sent, heard) = std::sync::mpsc::channel();
     terminals.on_exit(Arc::new(move |entry: Arc<Execution>| {
         let outside_tokio = tokio::runtime::Handle::try_current().is_err();
@@ -248,7 +267,13 @@ fn without_a_runtime_a_plain_thread_delivers_the_exit_outside_tokio() {
 fn unsupported_error_names_the_steering_agents() {
     let error = unsupported_error();
     assert!(error.starts_with("terminal_watch_unsupported:"));
-    assert!(error.contains("Claude Code and Codex"), "{error}");
+    for agent in ["Claude Code", "Codex"] {
+        assert!(error.contains(agent), "{error}");
+    }
+    #[cfg(feature = "opencode")]
+    assert!(error.contains("OpenCode"), "{error}");
+    assert!(!error.contains("Grok"), "{error}");
+    assert!(!error.contains("Antigravity"), "{error}");
     assert!(error.contains("terminal_read"), "{error}");
 }
 
@@ -274,7 +299,7 @@ fn end(entry: &Execution) -> bool {
 
 #[test]
 fn take_watch_exit_suppresses_when_already_read_or_reader_waiting() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t", "t2", "t3"]);
     let entry = staged(&terminals, "t");
     entry.state().watch.saw_end();
     assert!(!end(&entry));
@@ -296,7 +321,7 @@ fn take_watch_exit_suppresses_when_already_read_or_reader_waiting() {
 
 #[tokio::test]
 async fn a_dropped_reader_hands_back_a_notice_held_back_at_exit() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t", "t2", "t3"]);
     let (sent, mut heard) = tokio::sync::mpsc::unbounded_channel();
     terminals.on_exit(Arc::new(move |entry: Arc<Execution>| {
         let _ = sent.send(entry.take_watch_exit());
@@ -333,7 +358,7 @@ async fn a_dropped_reader_hands_back_a_notice_held_back_at_exit() {
 
 #[test]
 fn closing_a_session_cancels_its_notices_and_forgets_its_budget() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
     terminals.watch_budget(|budget| budget.try_take("t", WatchNoticeLimit::default()));
     terminals.close_thread("t");
@@ -351,7 +376,7 @@ fn pending(terminals: &Terminals, thread: &str) -> bool {
 
 #[test]
 fn a_notice_in_flight_is_pending_though_its_slot_is_taken() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
     entry.state().info.status = "running".into();
     let one = WatchNoticeLimit::try_from(Some(1)).expect("valid cap");
@@ -366,7 +391,7 @@ fn a_notice_in_flight_is_pending_though_its_slot_is_taken() {
 
 #[test]
 fn a_command_kept_running_is_not_waited_for_but_a_staged_one_is_named() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["kept", "staged"]);
     let kept = staged(&terminals, "kept");
     kept.state().info.status = "running".into();
     kept.state().keep_running = true;
@@ -383,8 +408,49 @@ fn a_command_kept_running_is_not_waited_for_but_a_staged_one_is_named() {
 }
 
 #[test]
+fn the_session_waits_on_its_most_recently_started_watch() {
+    let terminals = test_terminals("", &["t"]);
+    let start = |name: &str, started_at: i64| {
+        let entry = terminals
+            .stage(
+                "",
+                "t",
+                std::path::PathBuf::from("/unused"),
+                &serde_json::json!({"command": "echo hi", "request_id": name}),
+            )
+            .expect("stage");
+        let mut state = entry.state();
+        state.watch.requested = true;
+        state.info.name = name.into();
+        state.info.status = "running".into();
+        state.info.started_at = Some(started_at);
+        drop(state);
+        entry
+    };
+    let old = start("old build", 1_000);
+    let new = start("new build", 2_000);
+    assert_eq!(pending_name(&terminals), Some("new build".into()));
+
+    // An older command staged after the newer one started still loses to it.
+    let late = start("late stage", 500);
+    assert_eq!(pending_name(&terminals), Some("new build".into()));
+
+    // Once the newest is read, the next most recent is what the session waits on.
+    new.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), Some("old build".into()));
+    old.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), Some("late stage".into()));
+    late.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), None);
+}
+
+fn pending_name(terminals: &Terminals) -> Option<String> {
+    terminals.pending_watch("", "t", WatchNoticeLimit::default())
+}
+
+#[test]
 fn a_notice_is_pending_from_the_run_until_it_is_sent_or_can_not_come() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
     entry.state().info.status = "running".into();
     assert!(pending(&terminals, "t"));
@@ -401,7 +467,7 @@ fn a_notice_is_pending_from_the_run_until_it_is_sent_or_can_not_come() {
 
 #[test]
 fn no_notice_is_pending_when_none_can_come() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["read", "waiting", "declined", "denied", "plain", "closed"]);
     // The agent read the end, or a read waits on it.
     let read = staged(&terminals, "read");
     read.state().info.status = "running".into();
@@ -433,7 +499,7 @@ fn no_notice_is_pending_when_none_can_come() {
 
 #[test]
 fn no_notice_is_pending_once_the_session_budget_is_spent() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
     entry.state().info.status = "running".into();
     let one = WatchNoticeLimit::try_from(Some(1)).expect("valid cap");
@@ -444,49 +510,4 @@ fn no_notice_is_pending_once_the_session_budget_is_spent() {
     // The person's message gives the budget back.
     terminals.reset_watch_budget("t");
     assert!(terminals.pending_watch("", "t", one).is_some());
-}
-
-#[test]
-fn a_notice_reads_back_as_the_command_and_how_it_ended() {
-    let cases = [
-        (
-            exit("cd /tmp && (bash restack.sh", "completed", Some(0)),
-            WatchEnd::Exited(0),
-        ),
-        (exit("cargo test", "failed", Some(101)), WatchEnd::Exited(101)),
-        (exit("npm run dev", "interrupted", Some(1)), WatchEnd::Stopped),
-        (exit("make", "failed", None), WatchEnd::NoCode),
-        (exit("", "completed", Some(0)), WatchEnd::Exited(0)),
-        (exit("echo \"hi\" (x) ) y", "completed", Some(2)), WatchEnd::Exited(2)),
-        (exit(&"a".repeat(200), "completed", Some(0)), WatchEnd::Exited(0)),
-    ];
-    for (exit, end) in cases {
-        for (text, delivered) in [(format_notice(&exit), true), (undelivered_notice(&exit), false)] {
-            let read = watch_notice(&text).unwrap_or_else(|| panic!("reads {text}"));
-            assert_eq!(
-                read,
-                WatchNotice {
-                    id: exit.id.clone(),
-                    name: exit.name.clone(),
-                    end,
-                    delivered
-                },
-                "{text}"
-            );
-        }
-    }
-}
-
-#[test]
-fn other_notices_are_not_read_as_a_watched_command() {
-    for text in [
-        "",
-        "Compacted the conversation.",
-        BUDGET_SPENT,
-        "The watched command cmd-1 exited with code x. Read its output with terminal_read.",
-        "The watched command cmd-1 exited with code 0.",
-        "The watched command \"open (cmd-1) exited with code 0. Read its output with terminal_read.",
-    ] {
-        assert_eq!(watch_notice(text), None, "{text}");
-    }
 }

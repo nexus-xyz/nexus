@@ -12,6 +12,7 @@
 //!   ([`Machines::read_history_again`]).
 //! - **An event over Gateway's per-event cap** keeps its place as a [`OMITTED`] notice, drawn as its own row.
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 
 use nexus_cloud::desktop::history::{HistoryPage, MAX_PAGE, Page};
@@ -41,17 +42,19 @@ pub enum HistoryRead {
     Failed(String),
 }
 
-/// Gateway's events as the workbench's, in order: an event this build does not know is left out, as a pushed one
-/// would be, and one Gateway did not keep is an [`OMITTED`] notice at its number.
+/// Gateway's events as the workbench's, in order: one this build cannot read keeps its number as
+/// [`WbEvent::read_lenient`]'s notice, as a pushed one does, and one Gateway did not keep is an [`OMITTED`] notice.
 pub(super) fn events_of(page: &HistoryPage) -> Vec<(i64, i64, WbEvent)> {
     page.events
         .iter()
-        .filter_map(|event| {
+        .map(|event| {
             let read = match &event.body {
-                Some(body) => serde_json::from_str::<WbEvent>(body).ok()?,
-                None => WbEvent::Notice { text: OMITTED.into() },
+                Some(body) => {
+                    serde_json::from_str(body).unwrap_or_else(|_| WbEvent::notice(nexus_workbench::event::UNREADABLE))
+                }
+                None => nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED),
             };
-            Some((event.seq, event.at, read))
+            (event.seq, event.at, read)
         })
         .collect()
 }
@@ -87,6 +90,15 @@ impl Followed {
 }
 
 impl Followed {
+    /// A late relay failure must not replace a loaded page or block Try again, even before the next transcript read.
+    pub(super) fn relay_failed(&mut self, attempt: Option<u64>, error: String) {
+        if self.loaded || attempt.is_some_and(|attempt| attempt != self.history_attempt) {
+            return;
+        }
+        self.loading = false;
+        self.error = Some(error);
+    }
+
     /// Whether the machine's latest page, starting at `first`, leaves events between Gateway's last and it unread.
     pub(super) fn hole_before(&self, first: i64) -> bool {
         self.history == Some(HistoryRead::Kept)
@@ -103,15 +115,15 @@ impl Followed {
 pub(super) async fn bridge(machines: &Arc<Machines>, remote: &Caller, machine: &str, thread: &str, first: i64) {
     let mut cursor = first;
     for _ in 0..BRIDGE_PAGES {
-        let Ok((events, more, _)) = remote_page(remote, thread, Some(cursor)).await else {
+        let Ok(page) = remote_page(remote, thread, Some(cursor)).await else {
             break;
         };
-        let lowest = events.first().map(|event| event.0);
+        let lowest = page.events.first().map(|event| event.0);
         let met = machines
             .with_server(machine, |server| {
                 let followed = server.followed.entry(thread.to_string()).or_default();
-                let met = lowest.is_none_or(|lowest| lowest <= followed.gateway_last + 1) || !more;
-                followed.take_page(events, more, false);
+                let met = lowest.is_none_or(|lowest| lowest <= followed.gateway_last + 1) || !page.more;
+                page.apply(thread, followed, false);
                 met
             })
             .unwrap_or(true);
@@ -149,6 +161,7 @@ impl Machines {
                 if !matches!(followed.history, Some(HistoryRead::Failed(_))) || followed.loaded {
                     return None;
                 }
+                followed.history_attempt += 1;
                 followed.history = None;
                 followed.error = None;
                 followed.loading = false;
@@ -186,7 +199,7 @@ impl Machines {
             return false;
         }
         let (machine, thread) = (machine.to_string(), thread.to_string());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             match before {
                 None => latest(machines, cloud, machine, thread).await,
                 Some(before) => older(machines, cloud, machine, thread, before).await,
@@ -209,7 +222,7 @@ async fn latest(machines: Arc<Machines>, cloud: nexus_cloud::desktop::Cloud, mac
     let relay = machines
         .with_server(&machine, |server| {
             let followed = server.followed.entry(thread.clone()).or_default();
-            match page {
+            let relay = match page {
                 Ok(page) if page.enabled && !page.events.is_empty() => {
                     followed.history = Some(HistoryRead::Kept);
                     followed.gateway_last = last.unwrap_or(0);
@@ -228,12 +241,14 @@ async fn latest(machines: Arc<Machines>, cloud: nexus_cloud::desktop::Cloud, mac
                     followed.history = Some(HistoryRead::Failed(error));
                     true
                 }
-            }
+            };
+            // Capture the attempt under the same lock that makes the failure visible to Try again.
+            relay.then_some(followed.history_attempt)
         })
-        .unwrap_or(false);
+        .flatten();
     machines.changed(&machine);
-    if relay {
-        machines.relay_page(&machine, &thread, None);
+    if let Some(attempt) = relay {
+        machines.relay_page_for(&machine, &thread, None, Some(attempt));
     }
 }
 
@@ -263,7 +278,7 @@ mod tests {
     use nexus_cloud::desktop::history::HistoryEvent;
 
     fn notice(text: &str) -> WbEvent {
-        WbEvent::Notice { text: text.into() }
+        WbEvent::notice(text)
     }
 
     fn body(text: &str) -> Option<String> {
@@ -299,8 +314,12 @@ mod tests {
         };
         assert_eq!(
             events_of(&page),
-            vec![(2, 20, notice("two")), (3, 30, notice(OMITTED))],
-            "the unknown kind is left out, as a pushed one would be"
+            vec![
+                (2, 20, notice("two")),
+                (3, 30, nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED)),
+                (4, 40, notice(nexus_workbench::event::UNREADABLE)),
+            ],
+            "the unknown kind keeps its number, as a pushed one does"
         );
     }
 
@@ -345,6 +364,31 @@ mod tests {
         assert!(!followed.loading_older && !followed.more);
         assert_eq!(followed.events.len(), 14);
         assert_eq!(followed.events.keys().next(), Some(&1));
+    }
+
+    #[test]
+    fn a_late_relay_error_cannot_block_a_gateway_history_retry() {
+        // Try again cleared the failed read. Its machine fallback can still answer before the next transcript read.
+        let mut followed = Followed {
+            history_attempt: 1,
+            ..Default::default()
+        };
+        followed.relay_failed(Some(0), "asleep".into());
+        assert_eq!(followed.error, None, "the next transcript read must start");
+
+        // It can also answer while Gateway handles the retry.
+        followed.loading = true;
+        followed.history = Some(HistoryRead::Reading);
+        followed.relay_failed(Some(0), "asleep".into());
+        assert!(followed.loading && followed.error.is_none());
+
+        // After Gateway fails again, only this attempt's fallback can report its error.
+        followed.history = Some(HistoryRead::Failed("unavailable".into()));
+        followed.relay_failed(Some(0), "previous fallback".into());
+        followed.relay_failed(Some(1), "asleep".into());
+        followed.relay_failed(Some(0), "late fallback".into());
+        assert!(!followed.loading);
+        assert_eq!(followed.error.as_deref(), Some("asleep"));
     }
 
     #[test]

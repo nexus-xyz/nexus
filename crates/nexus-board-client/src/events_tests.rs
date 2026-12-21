@@ -85,3 +85,20 @@ async fn starts_from_a_cursor() {
     assert_eq!(requests[0].target, "/api/board/events");
     assert_eq!(requests[0].header("last-event-id"), Some("700"));
 }
+
+#[tokio::test]
+async fn an_empty_successful_response_waits_before_reconnecting() {
+    let empty = Answer::Stream {
+        chunks: vec![],
+        end: true,
+    };
+    let server = Server::start(vec![empty, unauthorized()]).await;
+    let board = Board::new(&server.url, "t0k").expect("board");
+    let mut feed = Box::pin(board.events(None, Some("700".into())));
+    let start = tokio::time::Instant::now();
+    assert!(matches!(feed.next().await, Some(Err(Error::Unauthorized(_)))));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(500));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].header("last-event-id"), Some("700"));
+}

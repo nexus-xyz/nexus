@@ -2,7 +2,7 @@
 //! changes go with it, the folder is left clean, the setup script runs there, and the agent resumes its own
 //! conversation in the new folder, told once that it moved. Refused while a turn runs; a failed move changes nothing.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 
@@ -132,7 +132,7 @@ async fn moves_a_claude_session_with_its_changes_and_resumes_it_in_the_new_folde
     assert!(
         events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.starts_with("Moved to a new worktree")))
+            .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.starts_with("Moved to a new worktree")))
     );
     // Moved once: a session with a worktree of its own stays in it.
     let again = s
@@ -283,7 +283,7 @@ async fn a_session_with_a_running_side_chat_waits_and_its_side_chats_follow_it()
     assert!(
         events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.starts_with("Moved to a new worktree")))
+            .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.starts_with("Moved to a new worktree")))
     );
 
     // Its next message resumes it in the new folder, told where it works now.

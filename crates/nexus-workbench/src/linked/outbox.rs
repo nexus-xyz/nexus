@@ -18,7 +18,7 @@ use crate::store::{InboxRow, ThreadRecord};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageProgress {
-    /// It waits in the recipient's inbox. It can still be edited or cancelled.
+    /// It waits in the recipient's inbox or for a steer to be confirmed.
     Queued,
     /// The recipient's agent has it.
     Delivered,
@@ -59,6 +59,17 @@ impl Workbench {
         message_id: i64,
         edit: MessageEdit,
     ) -> Result<(), OrchError> {
+        self.edit_message_with_setup(caller_id, target_id, message_id, edit, None)
+    }
+
+    pub(crate) fn edit_message_with_setup(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        message_id: i64,
+        edit: MessageEdit,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
+    ) -> Result<(), OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
         self.message_target(&caller, target_id)?;
         let row = self.sent_by(caller_id, target_id, message_id)?;
@@ -74,12 +85,18 @@ impl Workbench {
                 if text.starts_with(RESULTS_HEADER) {
                     return refuse(OrchCode::BadInput, FORGED);
                 }
-                self.inbox_rewrite(&row, text)?
+                let authority = origin.and_then(|origin| origin.current_authority(self, caller_id));
+                self.inbox_rewrite(&row, text, authority.as_ref())?
             }
             MessageEdit::Cancel => self.inbox_cancel(&row)?,
         };
         if changed {
             Ok(())
+        } else if steer_in_flight(&row) || self.reader().inbox_row(row.id)?.as_ref().is_some_and(steer_in_flight) {
+            refuse(
+                OrchCode::BadInput,
+                "A steer is in flight for this message. Wait for the agent to confirm it.",
+            )
         } else {
             refuse(
                 OrchCode::BadInput,
@@ -151,6 +168,10 @@ impl Workbench {
             ),
         }
     }
+}
+
+fn steer_in_flight(row: &InboxRow) -> bool {
+    row.state == InboxStatus::Pending && row.delivered_seq.is_some()
 }
 
 /// What `message_status` says for an inbox message in `state`; `read`: its agent confirmed the row that carried it.

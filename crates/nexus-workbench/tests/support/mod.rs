@@ -9,7 +9,7 @@ pub mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,11 +17,12 @@ use futures::future::BoxFuture;
 use nexus_workbench::event::{
     Effort, PermissionMode, Sender, SessionAgent, StoredEvent, ThreadSummary, TurnStatus, Usage, Via, WbEvent,
 };
+use nexus_workbench::plans::PlanUsage;
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, Limits, NewThread, OrchCode, OrchError, ProcessEnd, StartChild,
-    SubsessionAgents, ThreadPatch, Workbench,
+    ThreadPatch, Workbench,
 };
 
 /// The model the host has no list price for.
@@ -36,7 +37,12 @@ pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
     /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
+    /// Gateway's session routes for cloud children, as a fake gives them (`tests/orchestra/session_place.rs`).
+    pub cloud: Mutex<Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
+    pub plan_reads: AtomicUsize,
+    pub plan_usage: Mutex<Vec<PlanUsage>>,
+    pub plan_read_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub refuse_next_launch: AtomicBool,
     pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub choice_identity: Mutex<Option<String>>,
@@ -62,6 +68,12 @@ pub struct TestHost {
     pub opencode_allow_mcp_reads: AtomicBool,
     pub opencode_mcp_reads_fixed: AtomicBool,
     pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
+    /// What the host answers when the workbench brings the person's agent context before a launch.
+    pub agent_context_notice: Mutex<Option<String>>,
+    /// The agents the workbench brought agent context for, in order.
+    pub agent_context_calls: Mutex<Vec<SessionAgent>>,
+    /// The host reads its agents' choices for a phone: none to offer, and no error (`tests/device_link/away.rs`).
+    pub computer_choices: AtomicBool,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
@@ -81,6 +93,23 @@ impl Host for TestHost {
         self.grok_billing.load(Ordering::SeqCst)
     }
 
+    fn computer_choices(
+        &self,
+        _agents: Vec<SessionAgent>,
+        _claude_account: Option<PathBuf>,
+    ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
+        let answers = self.computer_choices.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if !answers {
+                return Err("Execution settings are not available on this computer.".into());
+            }
+            Ok(nexus_workbench::computer::settings::NativeChoices {
+                agents: vec![],
+                logins: vec![],
+            })
+        })
+    }
+
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
         self.sync.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -90,11 +119,26 @@ impl Host for TestHost {
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+    fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
     }
     fn opencode_mcp_reads_configurable(&self) -> bool {
         !self.opencode_mcp_reads_fixed.load(Ordering::SeqCst)
+    }
+    fn agent_context(&self, agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
+        self.agent_context_calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(agent);
+        let notice = self
+            .agent_context_notice
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move { notice })
     }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
@@ -121,6 +165,7 @@ impl Host for TestHost {
                 env!("CARGO_BIN_EXE_fake-codex"),
                 [("FAKE_CODEX_DIR".to_string(), memory)],
             ),
+            SessionAgent::Acp => return Box::pin(async { Err("custom ACP protocol is unavailable".into()) }),
             SessionAgent::Nexus => (
                 env!("CARGO_BIN_EXE_fake-nexus"),
                 [("FAKE_NEXUS_DIR".to_string(), memory)],
@@ -172,10 +217,23 @@ impl Host for TestHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model: None,
             })
+        })
+    }
+
+    fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
+        self.plan_reads.fetch_add(1, Ordering::SeqCst);
+        let plans = self.plan_usage.lock().expect("fixture plan usage").clone();
+        let gate = self.plan_read_gate.lock().expect("fixture plan gate").clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.expect("plan read gate").forget();
+            }
+            plans
         })
     }
 
@@ -267,14 +325,6 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
-/// [`setup`] with every agent on for subsessions, Antigravity too: it is off by default ([`SubsessionAgents`]).
-pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
-    setup_with(name, limits, true, |config| Config {
-        subsession_agents: SubsessionAgents::all(),
-        ..config
-    })
-}
-
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
     setup_with_workbench(name, limits, repository, config, open)
 }
@@ -362,6 +412,7 @@ pub fn new_root(project: &str, text: &str) -> NewThread {
         worktree: None,
         parent: None,
         orchestration: true,
+        fast: false,
     }
 }
 

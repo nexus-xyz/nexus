@@ -84,14 +84,14 @@ impl Workbench {
         self.checkpoint_written(child_id).await;
         let child = self.record(child_id)?;
         let target = self.merge_target(&child)?;
-        let outcome = tokio::task::spawn_blocking(move || merge_into(&target))
+        let outcome = nexus_task::spawn_blocking(move || merge_into(&target))
             .await
             .map_err(|error| error.to_string())??;
         if let MergeOutcome::Merged { branch, into, .. } = &outcome
             && let Some(parent) = child.summary.parent_thread_id.as_deref()
         {
             let text = merged_notice(&child.summary.title, branch, into);
-            if let Err(error) = self.append(parent, WbEvent::Notice { text }) {
+            if let Err(error) = self.append(parent, WbEvent::notice(text)) {
                 eprintln!("nexus-workbench: {parent}: {error}");
             }
         }

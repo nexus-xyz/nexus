@@ -20,13 +20,15 @@ use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
 
+pub use nexus_client_core::Exchange;
 pub use reqwest::{Method, StatusCode};
 
-use crate::error::{Error, Result, failed_answer, failed_answer_after, parse_answer, retryable, transport};
-use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path};
+use crate::error::{Error, Result, failed_answer_after, parse_answer, retryable, transport};
+use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path, reads_first};
 use crate::rate_limit::{Hold, LIMITED_RETRIES};
 use crate::shared_read::SharedReads;
-use crate::sse::{ChatOutcome, ChatStream, Decoder};
+use crate::sse::ChatOutcome;
+pub(crate) use nexus_client_core::http::retry_after;
 
 /// Waits before the first and second retry of a write or a read.
 pub(crate) const RETRY_DELAYS_MS: [u64; 2] = [250, 1_000];
@@ -75,14 +77,6 @@ pub(crate) fn retry_answer(read: bool, status: u16, text: &str) -> bool {
         .ok()
         .and_then(|body| body.pointer("/error/code").and_then(Value::as_str).map(String::from));
     !(read && code.is_some_and(|code| NOT_RETRIED.contains(&code.as_str())))
-}
-
-/// An answer's `Retry-After`, whatever the case of the header's name.
-pub(crate) fn retry_after(headers: &[(String, String)]) -> Option<&str> {
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
-        .map(|(_, value)| value.as_str())
 }
 
 /// The wait before retry `attempt`: for a read, the answer's `Retry-After` in seconds (an HTTP date is ignored) (at most
@@ -135,14 +129,6 @@ impl ClientOptions {
             user_agent: None,
         }
     }
-}
-
-/// A raw answer, for a caller that reads Gateway's answer itself (its status, headers and bytes) instead of as JSON.
-#[derive(Debug, Clone)]
-pub struct Exchange {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Bytes,
 }
 
 /// One answer as a client gets it, before it is read as a result: its status, its headers, and its body when it was read
@@ -323,6 +309,9 @@ impl Client {
         if let Some(client) = &self.options.client {
             request = request.header(crate::CLIENT_HEADER, client);
         }
+        if method == Method::GET && crate::profile::is_catalog_install(path) {
+            request = request.header("cache-control", "no-store");
+        }
         if path == "/v1/agents/access" {
             request = request.header(
                 nexus_agents::AGENT_LAUNCHERS_HEADER,
@@ -361,7 +350,8 @@ impl Client {
             return Ok(answer);
         }
         let mut headers = extra.to_vec();
-        if needs_if_match(&method, path) && !has_if_match(extra) {
+        // A path its caller reads elsewhere (`etag::CALLER_READS`) gets only the caller's own `If-Match`.
+        if needs_if_match(&method, path) && !has_if_match(extra) && reads_first(path) {
             if self.etags.get(path).is_none()
                 && let Ok(read) = self.send(Method::GET, read_path(path), &[], None).await
             {
@@ -472,13 +462,20 @@ impl Client {
         body: Option<Value>,
     ) -> Result<Value> {
         let body = body.map(|body| Bytes::from(serde_json::to_vec(&body).unwrap_or_default()));
+        let install = crate::profile::is_catalog_install(path).then(|| method.clone());
         let exchange = self.exchange(method, path, extra, body).await?;
         let text = String::from_utf8_lossy(&exchange.body);
         if !(200..300).contains(&exchange.status) {
             return Err(failed_answer_after(exchange.status, &text, retry_after(&exchange.headers)).into());
         }
         let headers: Vec<(String, String)> = self.options.headers.iter().chain(extra).cloned().collect();
-        parse_answer(exchange.status, &text, &headers)
+        let answer = parse_answer(exchange.status, &text, &headers)?;
+        if let Some(method) = install
+            && !crate::profile::install_status(&method, exchange.status, &answer)
+        {
+            return Err(crate::Transport::Other("Unexpected catalog install response.".into()).into());
+        }
+        Ok(answer)
     }
 
     pub async fn get(&self, path: &str) -> Result<Value> {
@@ -559,44 +556,9 @@ impl Client {
         id: &str,
         body: Value,
         key: Option<&str>,
-        mut on_chunk: impl FnMut(&Value),
+        on_chunk: impl FnMut(&Value),
     ) -> Result<ChatOutcome> {
-        let mut body = body;
-        if let Value::Object(map) = &mut body {
-            map.insert("stream".into(), Value::Bool(true));
-        }
-        let path = crate::chat::messages(id);
-        let bytes = Bytes::from(serde_json::to_vec(&body).unwrap_or_default());
-        let mut extra = vec![("accept".to_string(), "text/event-stream".to_string())];
-        if let Some(key) = key {
-            extra.push(("idempotency-key".to_string(), key.to_string()));
-        }
-        let (status, headers, mut stream) = self.stream(Method::POST, &path, &extra, Some(bytes)).await?;
-        let event_stream = headers
-            .iter()
-            .any(|(name, value)| name == "content-type" && value.contains("text/event-stream"));
-        if !(200..300).contains(&status) || !event_stream {
-            let mut text = Vec::new();
-            while let Some(chunk) = stream.next().await {
-                text.extend_from_slice(&chunk?);
-            }
-            let mut error = failed_answer(status, &String::from_utf8_lossy(&text));
-            error.interval = matches!(status, 429 | 529)
-                .then(|| retry_after(&headers)?.trim().parse::<u64>().ok())
-                .flatten()
-                .map(|seconds| seconds as f64);
-            return Err(error.into());
-        }
-        let mut decoder = Decoder::new();
-        let mut outcome = ChatStream::new();
-        while let Some(chunk) = stream.next().await {
-            for event in decoder.push(&chunk?) {
-                let event = event?;
-                outcome.observe(&event);
-                on_chunk(&event);
-            }
-        }
-        outcome.finish()
+        crate::chat::send_message(self, id, body, key, on_chunk).await
     }
 
     /// Open a connection to Gateway ahead of the first real call (`GET /healthz`); answers how long it took.
@@ -621,9 +583,34 @@ fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-impl From<reqwest::Error> for Error {
-    fn from(error: reqwest::Error) -> Error {
-        transport(&error)
+/// The portable core's calls ([`crate::chat`]) on this client: its retries, rate-limit hold, `If-Match` and observer
+/// included.
+impl nexus_client_core::Http for Client {
+    type Body = std::pin::Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
+
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        extra: &[(String, String)],
+        body: Option<Bytes>,
+    ) -> Result<Exchange> {
+        Client::exchange(self, method, path, extra, body).await
+    }
+
+    async fn stream(
+        &self,
+        method: Method,
+        path: &str,
+        extra: &[(String, String)],
+        body: Option<Bytes>,
+    ) -> Result<nexus_client_core::Streamed<Self::Body>> {
+        let (status, headers, body) = Client::stream(self, method, path, extra, body).await?;
+        Ok(nexus_client_core::Streamed {
+            status,
+            headers,
+            body: Box::pin(body),
+        })
     }
 }
 
@@ -643,6 +630,19 @@ mod tests {
         let (key, rest) = take_key(&[("idempotency-key".into(), " ".into())]);
         assert_eq!(key, None, "an empty key is no key");
         assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn catalog_install_preview_uses_the_account_without_caching() {
+        let mut options = ClientOptions::new("https://gateway.example.test");
+        options.api_key = Some("fixture".into());
+        let path = crate::profile::catalog_install("maya", "kit");
+        let request = Client::new(options)
+            .request(&Method::GET, &path, &[], None, None)
+            .build()
+            .expect("build install preview");
+        assert_eq!(request.headers()["authorization"], "Bearer fixture");
+        assert_eq!(request.headers()["cache-control"], "no-store");
     }
 
     /// The header names every agent this client sets up, OpenCode included: Gateway answers only the rows it names.

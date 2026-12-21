@@ -35,7 +35,7 @@ impl Workbench {
             let at = now_ms();
             let mut taken = Vec::new();
             let mut events = Vec::new();
-            for row in store.inbox_pending(caller_id, limit)? {
+            for row in store.inbox_pullable(caller_id, limit)? {
                 if !store.inbox_set_state(row.id, InboxStatus::Pending, InboxStatus::Delivered, Some(PULLED), None)? {
                     continue;
                 }
@@ -53,6 +53,14 @@ impl Workbench {
             }
             Ok((taken, events))
         })?;
+        if !taken.is_empty() {
+            let authority = self.inbox_setup_authority(&taken);
+            self.restrict_setup_input(caller_id, None, authority.as_ref());
+            let mut provenance = self.setup_provenance();
+            for row in &taken {
+                provenance.remove(&super::Evidence::Inbox(row.id));
+            }
+        }
         for row in &taken {
             self.inbox_refund(row);
         }

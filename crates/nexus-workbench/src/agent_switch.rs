@@ -42,6 +42,16 @@ impl Workbench {
     /// The next message starts a fresh provider conversation with a bounded, visible-text handoff, or goes on from the
     /// agent's own earlier conversation in this session ([`way_back`]) with only what happened since.
     pub async fn switch_agent(&self, thread_id: &str, target: AgentSwitch) -> Result<ThreadSummary> {
+        self.switch_agent_checked(thread_id, target, |_| None).await
+    }
+
+    /// Check machine-specific launch requirements only for a new, valid choice, never for a completed retry.
+    pub(crate) async fn switch_agent_checked(
+        &self,
+        thread_id: &str,
+        target: AgentSwitch,
+        refusal: impl FnOnce(&AgentSwitch) -> Option<String>,
+    ) -> Result<ThreadSummary> {
         let _activity = UpdateActivity::begin(self)?;
         let _changing = Reverting::hold(self, thread_id)?;
         let before = self.record(thread_id)?;
@@ -76,6 +86,9 @@ impl Workbench {
         }
         if before.summary.agent != target.expected_agent {
             return Err("The session's agent changed. Choose the model again.".into());
+        }
+        if let Some(reason) = refusal(&target) {
+            return Err(reason);
         }
         // This also revokes old tool grants and resolves queued messages before collecting context.
         self.stop_tree_and_wait(thread_id).await?;
@@ -182,7 +195,7 @@ fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String
     let undone = events.iter().filter(|e| e.seq > last_turn).any(|e| match &e.event {
         WbEvent::Revert { turn, .. } => *turn < last_turn,
         WbEvent::Rewind { before, .. } => *before < at,
-        WbEvent::Notice { text } => text.starts_with(crate::moving::MOVED),
+        event @ WbEvent::Notice { .. } => event.notice_kind() == Some(crate::event::NoticeKind::Moved),
         _ => false,
     });
     (!undone).then(|| (at, left.native_id.clone()))
@@ -631,8 +644,7 @@ mod tests {
             }),
             None
         );
-        let moved = format!("{} at /tmp/x", crate::moving::MOVED);
-        assert_eq!(with(WbEvent::Notice { text: moved }), None);
+        assert_eq!(with(crate::event::NoticeKind::Moved.notice("Now in /tmp/x.")), None);
         // A revert or rewind after Claude's last turn but before the switch never reached its conversation.
         let before_switch = |event: WbEvent| {
             let events = vec![

@@ -1,7 +1,8 @@
 //! A Code session's git panel, opened from its project and branch in the top bar, as the Nexus app has it
 //! (`workbench/git-panel.tsx`, `git-panel-logic.ts`): the folder, the branch with how far ahead and behind it is, Commit
 //! & push (with Commit only, Push and the pull request form beside it), and what isn't committed yet, which opens the
-//! Workbench's Changes. It reads and writes through `nexus-workbench`, as the Nexus app does.
+//! Workbench's Changes. It reads and writes through `nexus-workbench`, as the Nexus app does: this computer's runner,
+//! or for a session on a server or a cloud machine, the machine's workbench (`git_relay.rs`).
 //!
 //! The commit form's "Write it" drafts the message (`write_it.rs`).
 //!
@@ -10,11 +11,11 @@
 //!
 //! Not here yet: a folder of clones' repositories (listed, but not picked).
 
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -27,6 +28,7 @@ use crate::code::{CodeSession, Status};
 use crate::code_run::CodeRunner;
 use crate::palette::Palette;
 use crate::workspace::code_dock::menu_box;
+use crate::workspace::runs::Runs;
 use crate::workspace::side_pane::Tool;
 use crate::workspace::write_it::write_button;
 use crate::workspace::{Workspace, glyph};
@@ -205,6 +207,10 @@ fn busy(session: &CodeSession) -> bool {
 
 const WAIT: &str = "Wait for the agent to finish its turn";
 
+#[cfg(test)]
+#[path = "git_panel_tests.rs"]
+mod machine_tests;
+
 impl Workspace {
     /// Open the git panel for session `id`, or close it when it is open.
     pub(super) fn toggle_git_panel(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -230,11 +236,11 @@ impl Workspace {
             _subscriptions: Vec::new(),
         })));
         self.load_editors(cx);
-        match self.runner.clone() {
+        match self.git_runs(id) {
             // What is on disk at once, then again once the remote is fetched.
-            Some(runner) => {
-                self.git_call(&runner, id, GitCall::State, cx);
-                self.git_call(&runner, id, GitCall::Fetch, cx);
+            Some(runs) => {
+                self.git_call(&runs, id, GitCall::State, cx);
+                self.git_call(&runs, id, GitCall::Fetch, cx);
             }
             None => {
                 let note = self.read_only_note();
@@ -246,14 +252,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ask the core, and show its answer only while the panel still shows session `id`.
-    fn git_call(&mut self, runner: &CodeRunner, id: &str, call: GitCall, cx: &mut Context<Self>) {
+    /// Ask where the session runs, and show the answer only while the panel still shows session `id`.
+    fn git_call(&mut self, runs: &Runs, id: &str, call: GitCall, cx: &mut Context<Self>) {
         let writes = call.writes();
         let repo = match self.overlay.code_top() {
             Some(TopPanel::Git(panel)) => panel.repo.clone(),
             _ => None,
         };
-        let answer = call.send(runner, id.to_string(), repo.clone());
+        let answer = call.send_on(runs, id.to_string(), repo.clone());
         if writes && let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() {
             panel.working = true;
             panel.problem = None;
@@ -262,7 +268,7 @@ impl Workspace {
         }
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
-            let answer = answer.await.unwrap_or_else(|_| Err("It was cancelled.".into()));
+            let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(TopPanel::Git(panel)) = this.overlay.code_top_mut() else {
                     return;
@@ -310,9 +316,9 @@ impl Workspace {
         panel.new_branch = None;
         panel.problem = None;
         let id = panel.id.clone();
-        if let Some(runner) = self.runner.clone() {
-            self.git_call(&runner, &id, GitCall::State, cx);
-            self.git_call(&runner, &id, GitCall::Fetch, cx);
+        if let Some(runs) = self.git_runs(&id) {
+            self.git_call(&runs, &id, GitCall::State, cx);
+            self.git_call(&runs, &id, GitCall::Fetch, cx);
         }
         cx.notify();
     }
@@ -352,8 +358,8 @@ impl Workspace {
         if blocked {
             return;
         }
-        if let Some(runner) = self.runner.clone() {
-            self.git_call(&runner, &id, call, cx);
+        if let Some(runs) = self.git_runs(&id) {
+            self.git_call(&runs, &id, call, cx);
         }
     }
 
@@ -415,8 +421,8 @@ impl Workspace {
         if panel.working || self.session_by_id(&id).is_none_or(busy) {
             return;
         }
-        if let Some(runner) = self.runner.clone() {
-            self.git_call(&runner, &id, call, cx);
+        if let Some(runs) = self.git_runs(&id) {
+            self.git_call(&runs, &id, call, cx);
         }
     }
 
@@ -457,8 +463,8 @@ impl Workspace {
             return;
         };
         let id = panel.id.clone();
-        if let Some(runner) = self.runner.clone() {
-            self.git_call(&runner, &id, push_call(), cx);
+        if let Some(runs) = self.git_runs(&id) {
+            self.git_call(&runs, &id, push_call(), cx);
         }
     }
 
@@ -476,7 +482,7 @@ impl Workspace {
             return None;
         }
         let busy = busy(session);
-        let ready = self.runner.is_some() && !busy && !panel.working;
+        let ready = self.git_runs(&session.id).is_some() && !busy && !panel.working;
         let git = panel.git.as_ref();
         let branch = git.and_then(|git| git.branch.clone());
         let row = |key: &'static str, icon: Lucide, label: SharedString, enabled: bool| {
@@ -516,14 +522,7 @@ impl Workspace {
             );
         }
         let folder: SharedString = git.map_or("…".into(), |git| folder_name(&git.path).to_string().into());
-        let path: Option<SharedString> = git.map(|git| git.path.clone().into());
-        body = body.child(
-            row("git-folder", Lucide::Folder, folder, false)
-                .text_color(palette.foreground)
-                .when_some(path, |row, path| {
-                    row.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-                }),
-        );
+        body = body.child(row("git-folder", Lucide::Folder, folder, false).text_color(palette.foreground));
         body = body.child(gap());
 
         let listing = git.is_some_and(|git| git.repos.is_some());
@@ -597,7 +596,7 @@ impl Workspace {
                             .font_family("monospace")
                             .text_size(px(12.))
                             .text_color(palette.muted)
-                            .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+                            .tip_status(words)
                             .child(text)
                     }))
                     .when(pickable, |row| {
@@ -611,9 +610,8 @@ impl Workspace {
                                 .justify_center()
                                 .rounded(px(6.))
                                 .when(panel.branches, |button| button.bg(palette.selected))
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(if busy { WAIT } else { "Switch branch" }).build(window, cx)
-                                })
+                                .aria_label("Switch branch")
+                                .when(busy, |button| button.tip_disabled(WAIT))
                                 .when(can_pick, |button| {
                                     button
                                         .cursor_pointer()
@@ -656,14 +654,7 @@ impl Workspace {
                         .child(
                             h_flex().justify_end().child(
                                 submit_button("git-branch-create", "Create and switch", can, palette)
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(if busy {
-                                            WAIT
-                                        } else {
-                                            "Made at the current commit and switched to; uncommitted changes come along"
-                                        })
-                                        .build(window, cx)
-                                    })
+                                    .when(busy, |button| button.tip_disabled(WAIT))
                                     .when(can, |button| {
                                         button.on_click(cx.listener(|this, _, _, cx| this.submit_new_branch(cx)))
                                     }),
@@ -673,10 +664,9 @@ impl Workspace {
             }
             if let Some(offer) = git.and_then(sync::pull_offer) {
                 let rebase = offer.rebase;
-                let title: SharedString = if busy { WAIT.into() } else { offer.title.into() };
                 body = body.child(
                     row("git-pull", Lucide::ArrowDown, offer.label.into(), ready)
-                        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                        .when(busy, |row| row.tip_disabled(WAIT))
                         .when(ready, |row| {
                             row.on_click(
                                 cx.listener(move |this, _, _, cx| this.git_write(GitCall::Pull { rebase }, cx)),
@@ -727,9 +717,7 @@ impl Workspace {
                                             can,
                                             palette,
                                         )
-                                        .when(busy, |button| {
-                                            button.tooltip(|window, cx| Tooltip::new(WAIT).build(window, cx))
-                                        })
+                                        .when(busy, |button| button.tip_disabled(WAIT))
                                         .when(can, |button| {
                                             button.on_click(cx.listener(|this, _, _, cx| this.submit_commit(cx)))
                                         }),
@@ -744,9 +732,7 @@ impl Workspace {
                         "Commit".into(),
                         ready && branch.is_some(),
                     )
-                    .when(busy, |row| {
-                        row.tooltip(|window, cx| Tooltip::new(WAIT).build(window, cx))
-                    })
+                    .when(busy, |row| row.tip_disabled(WAIT))
                     .when(ready && branch.is_some(), |row| {
                         row.on_click(cx.listener(|this, _, window, cx| this.open_commit_form(false, window, cx)))
                     }),
@@ -759,9 +745,7 @@ impl Workspace {
                             .child(
                                 row("git-commit-push", Lucide::ArrowUp, "Commit & push".into(), can)
                                     .flex_1()
-                                    .when(busy, |row| {
-                                        row.tooltip(|window, cx| Tooltip::new(WAIT).build(window, cx))
-                                    })
+                                    .when(busy, |row| row.tip_disabled(WAIT))
                                     .when(can, |row| {
                                         row.on_click(
                                             cx.listener(|this, _, window, cx| this.open_commit_form(true, window, cx)),
@@ -782,7 +766,7 @@ impl Workspace {
                                         button
                                             .cursor_pointer()
                                             .hover(|style| menu_item_hover(style, palette))
-                                            .tooltip(|window, cx| Tooltip::new("More git actions").build(window, cx))
+                                            .tip_icon("More git actions")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(TopPanel::Git(panel)) = this.overlay.code_top_mut() {
                                                     panel.more = !panel.more;
@@ -815,7 +799,7 @@ impl Workspace {
                     }),
             );
         }
-        body = body.child(self.render_editor_picker(session, panel, palette, cx));
+        body = body.children(self.render_editor_picker(session, panel, palette, cx));
         body = body.when_some(panel.problem.clone(), |body, problem| {
             body.child(
                 div()

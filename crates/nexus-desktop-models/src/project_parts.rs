@@ -30,7 +30,8 @@ pub struct Part<T> {
     pub error: Option<String>,
     /// The last read could not reach the Gateway.
     pub offline: bool,
-    task: Option<Task<()>>,
+    /// The read on its way. Dropping it stops the read: its answer never lands.
+    pub(super) task: Option<Task<()>>,
 }
 
 impl<T> Default for Part<T> {
@@ -55,7 +56,8 @@ impl<T> Part<T> {
         self.task.is_some()
     }
 
-    fn take(&mut self, answer: nexus_client::Result<T>) {
+    /// Take a read's answer: a good one replaces the value, a failure keeps it and says why.
+    pub(super) fn take(&mut self, answer: nexus_client::Result<T>) {
         self.task = None;
         match answer {
             Ok(value) => {
@@ -72,7 +74,8 @@ impl<T> Part<T> {
     }
 }
 
-fn read_error(error: &nexus_client::Error) -> String {
+/// Why a read failed, as a tab says it.
+pub(super) fn read_error(error: &nexus_client::Error) -> String {
     if offline(error) {
         "Nexus Gateway didn't answer.".into()
     } else {
@@ -80,6 +83,22 @@ fn read_error(error: &nexus_client::Error) -> String {
             nexus_client::Error::Core(core) if core.status == 403 => "You can't see this part of the project.".into(),
             _ => "Nexus Gateway couldn't send it. Try again.".into(),
         }
+    }
+}
+
+/// A project's instructions from its read. A Gateway without them answers as for a path it has no route for (404, or
+/// 405 where another route's pattern matches): `None`, so the tab says they are not on rather than failing.
+fn instructions_of(answer: nexus_client::Result<Value>) -> nexus_client::Result<Option<String>> {
+    match answer {
+        Ok(value) => Ok(Some(
+            value
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        )),
+        Err(nexus_client::Error::Core(core)) if core.status == 404 || core.status == 405 => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -96,6 +115,14 @@ pub struct Page {
     pub members: Part<Vec<MemberRow>>,
     pub secrets: Part<Vec<SecretRow>>,
     pub setup: Part<SetupRead>,
+    /// The project's instructions: what every agent session in it reads (`CLAUDE.md`, `AGENTS.md`). `None` when the
+    /// Gateway keeps none for any project: the routes are not on there.
+    pub instructions: Part<Option<String>>,
+    /// The project's shared memory settings (`project_memory_settings.rs`), read only with `NEXUS_UI_PROJECT_MEMORY`.
+    pub memory: super::project_memory_settings::MemoryPart,
+    pub memory_writes: super::project_memory_settings::MemoryWrites,
+    /// The bots' grants on the project's memory (`project_memory_grants.rs`), read only for a project admin.
+    pub grants: super::project_memory_grants::MemoryGrants,
     pub writes: PageWrites,
 }
 
@@ -118,6 +145,11 @@ pub enum Which {
     Members,
     Secrets,
     Setup,
+    Instructions,
+    Memory,
+    /// The bots' grants on the project's memory. Read only once a Memory read says the person is a project admin
+    /// (`project_memory_grants.rs`).
+    Grants,
 }
 
 impl ProjectsMode {
@@ -181,6 +213,11 @@ impl ProjectsMode {
         if !self.mode.gateway() {
             return;
         }
+        // The grants have their own rule: read only for an admin, each read superseding the last.
+        if which == Which::Grants {
+            self.load_grants(id, cx);
+            return;
+        }
         let (Some(gateway), Some(scope)) = (self.gateway.clone(), self.scope.clone()) else {
             return;
         };
@@ -189,10 +226,16 @@ impl ProjectsMode {
             Which::Members => page.members.reading(),
             Which::Secrets => page.secrets.reading(),
             Which::Setup => page.setup.reading(),
+            Which::Instructions => page.instructions.reading(),
+            Which::Memory => page.memory.reading(),
+            // Read above, by `load_grants`.
+            Which::Grants => true,
         };
         if busy {
             return;
         }
+        // The authorization epoch the Memory read starts in: an answer from an older one is dropped.
+        let epoch = page.grants.epoch();
         let project = id.to_string();
         let task = match which {
             Which::Members => {
@@ -232,12 +275,35 @@ impl ProjectsMode {
                     let _ = this.update(cx, |this, cx| this.setup_read(&scope, &project, answer, cx));
                 })
             }
+            Which::Instructions => {
+                let request = gateway.read(&nexus_client::projects::instructions(id));
+                cx.spawn(async move |this, cx| {
+                    let answer = instructions_of(request.await);
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(page) = this.page_for(&scope, &project) {
+                            page.instructions.take(answer);
+                            cx.notify();
+                        }
+                    });
+                })
+            }
+            Which::Memory => {
+                let request = gateway.read(&nexus_client::project_memory::memory(id));
+                cx.spawn(async move |this, cx| {
+                    let answer = super::project_memory_settings::memory_of(request.await);
+                    let _ = this.update(cx, |this, cx| this.memory_read(&scope, &project, epoch, answer, cx));
+                })
+            }
+            Which::Grants => return,
         };
         let page = self.store.parts.pages.entry(id.to_string()).or_default();
         match which {
             Which::Members => page.members.task = Some(task),
             Which::Secrets => page.secrets.task = Some(task),
             Which::Setup => page.setup.task = Some(task),
+            Which::Instructions => page.instructions.task = Some(task),
+            Which::Memory => page.memory.task = Some(task),
+            Which::Grants => {}
         }
         cx.notify();
     }
@@ -349,6 +415,9 @@ impl ProjectsMode {
                 }
                 this.store.parts.status_reads.remove(&project);
                 let Ok(value) = answer else {
+                    // A failed read keeps the last status: a check still running is read again at the next poll.
+                    // Returning without the poll left the chip on Verifying until the app restarted.
+                    this.schedule_poll(cx);
                     return;
                 };
                 let setup = parse_setup(&value);
@@ -379,14 +448,17 @@ impl ProjectsMode {
             cx.background_executor()
                 .timer(nexus_desktop_services::wakeups::pace(VERIFY_POLL, cx))
                 .await;
-            let _ = this.update(cx, |this, cx| {
-                this.store.parts.poll = None;
-                let running: Vec<String> = this.verifying().cloned().collect();
-                for id in running {
-                    this.read_status(&id, cx);
-                }
-            });
+            let _ = this.update(cx, |this, cx| this.poll_now(cx));
         }));
+    }
+
+    /// The poll's turn: read each running check's status again. Each answer schedules the next turn.
+    fn poll_now(&mut self, cx: &mut Context<Self>) {
+        self.store.parts.poll = None;
+        let running: Vec<String> = self.verifying().cloned().collect();
+        for id in running {
+            self.read_status(&id, cx);
+        }
     }
 
     /// The setup status a write's answer gives (`POST .../setup/versions` and `.../check` answer the setup).
@@ -400,5 +472,44 @@ impl ProjectsMode {
     /// A chip's status without a read, for the view tests.
     pub fn set_setup_for_test(&mut self, id: &str, setup: Setup) {
         self.store.parts.statuses.insert(id.to_string(), setup);
+    }
+
+    /// Run the poll's turn now, as its timer does.
+    pub fn poll_now_for_test(&mut self, cx: &mut Context<Self>) {
+        self.poll_now(cx);
+    }
+
+    /// Whether a later poll turn is scheduled.
+    pub fn polling_for_test(&self) -> bool {
+        self.store.parts.poll.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instructions_of;
+    use serde_json::json;
+
+    fn refused(status: u16) -> nexus_client::Error {
+        nexus_client::Error::Core(Box::new(nexus_client::CoreError {
+            status,
+            code: None,
+            message: "no".into(),
+            interval: None,
+            details: None,
+        }))
+    }
+
+    #[test]
+    fn a_gateway_without_project_instructions_is_not_a_failure() {
+        assert_eq!(
+            instructions_of(Ok(json!({ "text": "Use pnpm." }))).ok(),
+            Some(Some("Use pnpm.".to_string()))
+        );
+        assert_eq!(instructions_of(Ok(json!({}))).ok(), Some(Some(String::new())));
+        assert_eq!(instructions_of(Err(refused(404))).ok(), Some(None));
+        assert_eq!(instructions_of(Err(refused(405))).ok(), Some(None));
+        assert!(instructions_of(Err(refused(403))).is_err());
+        assert!(instructions_of(Err(refused(500))).is_err());
     }
 }

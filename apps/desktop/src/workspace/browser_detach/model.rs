@@ -3,6 +3,7 @@ use super::super::{
     drafts::BrowserDraft,
     runs::{Runs, Source},
 };
+use crate::workspace::gateway_access::AccountApp;
 use crate::{
     backend::ExecutionAuthority,
     side::browser::{Browser, RetainedBrowser},
@@ -105,9 +106,6 @@ impl Global for Registry {}
 impl Registry {
     pub fn key(&self, key: &Key) -> Option<&Entry> {
         self.entries.iter().find(|entry| &entry.origin.key == key)
-    }
-    pub fn key_mut(&mut self, key: &Key) -> Option<&mut Entry> {
-        self.entries.iter_mut().find(|entry| &entry.origin.key == key)
     }
     pub fn id(&self, id: u64) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.id == id)

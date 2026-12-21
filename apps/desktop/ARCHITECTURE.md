@@ -2,7 +2,7 @@
 
 This file describes how the desktop app is built today and where it must go.
 People and agents who change `apps/desktop` read it before they add a feature or move code.
-[AGENTS.md](AGENTS.md) holds the day-to-day rules. [README.md](README.md) covers install, run and package.
+[docs/code-guide.md](docs/code-guide.md) holds the day-to-day rules. [README.md](README.md) covers install, run and package.
 
 ## Today
 
@@ -30,7 +30,7 @@ One struct that owns everything causes four kinds of bugs.
 
 Some code already follows the target shape.
 
-- `src/pages/` and `src/side/` hold self-contained views. They never add fields to `Workspace`.
+- `crates/nexus-desktop-pages/` and `crates/nexus-desktop-side/` hold self-contained views. They never add fields to `Workspace`.
 - `src/workspace/overlay.rs` keeps the open menu or dialog in one `Option<Overlay>`.
   Esc closes every overlay through one path.
 
@@ -87,7 +87,7 @@ src/
 
 Each step ships on its own. The app builds and passes tests after every step.
 
-1. **Docs and guardrails.** Write this file and AGENTS.md. Add the check that stops the counts from growing.
+1. **Docs and guardrails.** Write this file and the code guide. Add the check that stops the counts from growing.
 2. **Moves that keep old paths.** A moved module stays reachable at its old path.
    A `pub(crate) use` re-export at the crate root does this, so open branches keep compiling.
 3. **One extraction at a time from `Workspace`.** Order:
@@ -192,12 +192,32 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      The budget and limit stops (`limit_stop.rs`) and the composer's paying words (`pay_notice.rs`) joined it later.
    - `nexus-desktop-gateway` (`crates/nexus-desktop-gateway`): done. The Gateway calls, their events and the
      `Backend` the views hold. `main.rs` names it `crate::gateway` and `crate::backend`. Sign-out first runs a hook the
-     app sets at start (`set_before_sign_out`): it revokes the notification device (`path_notices.rs`). The view-test
+     app sets at start (`set_before_sign_out`, `windows/sign_out.rs`): it revokes the notification device
+     (`path_notices.rs`) and withdraws the Remote control yes (`wb_remote_control_sign_out`). The view-test
      constructors sit behind its `test-support` feature. The `pages` and `side` crates wait on it.
    - `nexus-desktop-sessions` (`crates/nexus-desktop-sessions`): done. The Code session code: `code`, `code_run`,
      `machines`, `cloud`, `outside`, `pr_watch`, `pull_page`, `app_socket`, `service` and `code_media`. They import
      each other, so they move as one crate. `main.rs` re-exports each at its old path. The app reaches back only
      through function hooks it sets at start (`code_run::app_hooks`). It builds `NEXUS_HOST_VERSION` itself.
+   - `nexus-desktop-pages` (`crates/nexus-desktop-pages`): done. Settings, Overview, Usage and the pull request
+     page. `main.rs` names it `crate::pages`. Its own `agent`, `agents`, `cloud`, `keep_awake`, `mcp` and `ui` modules
+     shadow the app's names for those crates, so it names them in full. Settings › Privacy reads the Settings
+     navigation's resolver through a hook the app sets at start (`pages::install_settings_resolver`). Test helpers the
+     app's tests use sit behind its `test-support` feature.
+   - `nexus-desktop-side` (`crates/nexus-desktop-side`): done. Changes, Files, Terminal and Browser. `main.rs` names
+     it `crate::side`. The shell hands the browser its window finder at start (`browser::agent::install`). Test
+     helpers the app's tests use sit behind its `test-support` feature.
+   - `nexus-desktop-composer` (`crates/nexus-desktop-composer`): done. The prompt box's state, view and cached
+     drawing, its menus, and the transcript pieces the session view and the side chat share (tool rows, entries,
+     status marks). The app draws the box's contents through a hook (`Workspace::render_composer`).
+   - `nexus-desktop-side-chat` (`crates/nexus-desktop-side-chat`): done. The side chat beside a Code session. Its
+     window is its host (`host::SideHost`). The app keeps the window's side in `workspace/side_chat`: opening,
+     binding, creation, retention, dictation and budget. The fake Workbench (`fakes`) and a few test reads sit behind
+     its `test-support` feature.
+   - `nexus-desktop-sidebar` (`crates/nexus-desktop-sidebar`): done. The sidebar's view and state (`view::Sidebar`),
+     its rows, and the rules for its lists, drags, folds, find field and edge cue. Its window is its host
+     (`host::SidebarHost`). The app draws the panel from the window's data and keeps the window's side of each action
+     in `workspace/sidebar*.rs`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

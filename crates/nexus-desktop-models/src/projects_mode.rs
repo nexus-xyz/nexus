@@ -62,6 +62,9 @@ pub enum ProjectsEvent {
     /// New project saved Gateway project `id` with nothing missing (`project_writes.rs`): the dialog closes and the
     /// group opens.
     Made(String),
+    /// The Gateway deleted project `id`, as the person asked here (`gateway_project_delete.rs`): it left the list, and
+    /// its folders here go back to "On this computer".
+    Deleted(String),
 }
 
 impl EventEmitter<ProjectsEvent> for ProjectsMode {}
@@ -193,6 +196,11 @@ pub fn from_probe(answer: &nexus_client::Result<Value>) -> Option<Mode> {
 pub fn scope(gateway: &str, person_id: Option<&str>, user_id: Option<&str>, org: &str) -> Option<String> {
     let person = person_id.or(user_id)?;
     Some(format!("{}|{person}|{org}", gateway.trim_end_matches('/')))
+}
+
+/// The organization of a saved mode's key ([`scope`]): its last part.
+pub fn scope_org(scope: &str) -> &str {
+    scope.rsplit('|').next().unwrap_or(scope)
 }
 
 /// The one quiet line in Local mode. `org` is the organization's display name.

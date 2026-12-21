@@ -8,7 +8,6 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px};
 use crate::code::CodeProject;
 use crate::tokens::SIDEBAR;
 use crate::workspace::agents_tool::AgentsTool;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::session_keys::tests::session;
 use crate::workspace::{Auth, View, Workspace};
@@ -127,7 +126,7 @@ fn workspace_with<'a>(
         workspace.side.fixture_session(&open);
         workspace.side.agents = Some(AgentsTool::resting(open.clone(), cx));
         crate::project_commands::saved("project", Vec::new(), cx);
-        let mut view = CodeView::new(open, window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(open, window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace
@@ -322,4 +321,38 @@ fn the_hover_card_wraps_its_title_and_stays_open_under_its_pointer(cx: &mut Test
         cx.debug_bounds("session-peek-card").is_none(),
         "leaving the card dismisses it"
     );
+}
+
+#[gpui_kit::test]
+fn custom_agent_name_reaches_the_row_hover_card_and_meter(cx: &mut TestAppContext) {
+    use crate::workspace::{code_title::TopPanel, overlay::Overlay};
+    use gpui_kit::Modifiers;
+    use nexus_workbench::event::SessionAgent;
+    use std::time::Duration;
+
+    const PROFILE: &str = "Local review profile";
+    let mut row = session("custom");
+    row.agent = SessionAgent::Acp;
+    row.profile_name = Some(PROFILE.into());
+    let (workspace, cx) = workspace_with("custom", "Test session", vec![row], cx);
+    assert!(cx.debug_bounds("session-agent-custom=Local review profile").is_some());
+
+    let title = cx.debug_bounds("code-custom-title").unwrap();
+    cx.simulate_mouse_move(title.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(501));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("session-peek-agent=Local review profile").is_some());
+
+    workspace.update(cx, |workspace, cx| {
+        workspace.hover_session_row("custom", false, cx);
+        workspace.open_overlay(Overlay::CodeTop(TopPanel::Meter("custom".into())));
+        cx.notify();
+    });
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("code-meter-Agent=Local review profile").is_some());
+    assert!(cx.debug_bounds("code-meter-Who pays=Local agent").is_some());
 }

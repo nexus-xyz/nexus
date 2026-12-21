@@ -28,7 +28,10 @@ impl<'a> Owned<'a> {
         if !self.workbench.in_scope(&record.scope) || record.summary.side_chat {
             return Ok(false);
         }
-        Ok(match self.workbench.store().sync_target(&record.summary.id)? {
+        // Its own statement: a guard in a `match` scrutinee lives to the end of the match, and
+        // `session_sync_identity` takes the store again. std's Mutex does not re-enter: that hung the app.
+        let target = self.workbench.store().sync_target(&record.summary.id)?;
+        Ok(match target {
             Some(owner) => {
                 self.workbench.session_sync_identity(&owner.identity.scope).as_ref() == Some(&owner.identity)
             }
@@ -75,3 +78,7 @@ impl Targets for Owned<'_> {
         Ok(self.workbench.projects()?)
     }
 }
+
+#[cfg(test)]
+#[path = "owned_tests.rs"]
+mod tests;

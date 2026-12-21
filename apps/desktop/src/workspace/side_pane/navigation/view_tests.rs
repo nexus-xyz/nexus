@@ -1,6 +1,6 @@
 //! Headless tests of production GPUI pane paths. Settings use isolated test folders; agents never start.
 use super::*;
-use crate::workspace::{Auth, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{Auth, machine_source::MachineSource};
 use core::prelude::v1::test;
 use gpui_kit::{Focusable, TestAppContext, VisualTestContext};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, id: &str) -> (Entity<Workspace>, &'a 
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
-        let mut view = CodeView::new(id.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.scope = Some(Scope::Session(id.into()));
@@ -376,7 +376,7 @@ fn a_landed_edit_opens_in_the_workbench_without_a_frame(cx: &mut TestAppContext)
 }
 
 fn switch_session(this: &mut Workspace, id: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let mut view = CodeView::new(id.into(), window, cx);
+    let mut view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
     view.loaded = true;
     this.view = View::Code(view);
     this.sync_side(window, cx);
@@ -458,7 +458,7 @@ fn a_drawer_leaves_the_conversation_its_room_and_a_docked_pane_takes_its_width(c
 }
 
 #[gpui_kit::test]
-fn fresh_primary_activity_stays_in_the_background_until_explicitly_opened(cx: &mut TestAppContext) {
+fn fresh_primary_activity_stays_in_the_background(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, "navigation-starts-closed");
     workspace.update_in(cx, |this, window, cx| {
@@ -476,11 +476,7 @@ fn fresh_primary_activity_stays_in_the_background_until_explicitly_opened(cx: &m
         assert!(!this.side.open);
         assert!(!this.navigation("navigation-starts-closed").manual);
         let target = Target::Changes("src/edited.rs".into());
-        assert_eq!(this.navigation("navigation-starts-closed").unread, vec![target.clone()]);
-        this.view_workbench_once(target, window, cx);
-        assert!(this.side.open);
-        assert_eq!(this.side.tool, Tool::Changes);
-        assert!(this.navigation("navigation-starts-closed").manual);
+        assert_eq!(this.navigation("navigation-starts-closed").unread, vec![target]);
     });
 }
 
@@ -501,7 +497,7 @@ fn pending_automatic_pages_respect_a_sessions_default_closed_pane(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn navigation_controls_stay_inside_the_workbench_and_hidden_activity_stays_in_conversation(cx: &mut TestAppContext) {
+fn navigation_controls_stay_inside_the_workbench(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, "navigation-control-placement");
     workspace.update_in(cx, |this, _, cx| {
@@ -510,14 +506,24 @@ fn navigation_controls_stay_inside_the_workbench_and_hidden_activity_stays_in_co
             this.sidebar.open = sidebar_open;
             this.side.open = false;
             assert!(this.render_navigation(palette, cx).is_none());
-            assert!(this.render_background_workbench(palette, cx).is_none());
         }
         this.navigation("navigation-control-placement")
             .offer(Target::Changes("src/agent.rs".into()), true, 0);
         assert!(this.render_navigation(palette, cx).is_none());
-        assert!(this.render_background_workbench(palette, cx).is_some());
         this.side.open = true;
+        assert!(
+            this.render_navigation(palette, cx).is_none(),
+            "following the agent shows no control"
+        );
+        // A click inside the Workbench pauses it: the head offers Resume following.
+        this.manual_workbench();
         assert!(this.render_navigation(palette, cx).is_some());
-        assert!(this.render_background_workbench(palette, cx).is_none());
+        assert!(this.navigation_width() > 0.);
+        this.follow_workbench(cx);
+        assert!(
+            this.render_navigation(palette, cx).is_none(),
+            "resuming hides the pill again"
+        );
+        assert_eq!(this.navigation_width(), 0.);
     });
 }

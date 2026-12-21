@@ -11,7 +11,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::lenient::objects;
+use crate::bot_sessions::RunCard;
+use crate::lenient::{lenient, objects};
 use crate::url::{search, segment};
 
 /// `GET`: the bots this person sees in the organization ([`BotList`]). `POST`: make one ([`CreateBotRequest`]),
@@ -26,6 +27,27 @@ pub const NEXUS: &str = "nexus";
 pub const RUNS_MAX: u32 = 100;
 /// The most memory items one read returns.
 pub const MEMORY_MAX: u32 = 96;
+
+/// The client's bots switch: `nexus bots`, `nexus policy bots` and the bot tools in `nexus_app`. Its name is the one
+/// Gateway serves bots behind.
+pub const SWITCH: &str = "NEXUS_BOTS";
+
+/// What the switch says ([`SWITCH`]): `on`, `1` or `true` turn bots on, and `off`, `0` or `false` turn them off,
+/// whatever Gateway says. Unset (or any other value): None, follow Gateway ([`served`]).
+pub fn switch(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "on" | "1" | "true" => Some(true),
+        "off" | "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether Gateway serves bots, by its whoami answer (`GET /v1/auth/whoami`, or `GET /v1/tenants/me`, which has the
+/// same `features`): `features.bots` is `true`. Gateway sends it only with bots on; left out (bots off, or a Gateway
+/// older than it), no.
+pub fn served(whoami: &Value) -> bool {
+    whoami.pointer("/features/bots").and_then(Value::as_bool) == Some(true)
+}
 
 /// `GET`: one bot. `PATCH`: change it. `DELETE`: remove it.
 pub fn one(id: &str) -> String {
@@ -42,11 +64,13 @@ pub fn resume(id: &str) -> String {
     format!("{}/resume", one(id))
 }
 
-/// `GET`: one bot's runs, newest first ([`BotRunList`]). `limit` is clamped to 1..=[`RUNS_MAX`]; None takes
-/// Gateway's default (20).
-pub fn runs(id: &str, limit: Option<u32>) -> String {
+/// `GET`: one bot's runs, newest first ([`BotRunList`], or [`BotRunPage`] with the cards). `limit` is clamped to
+/// 1..=[`RUNS_MAX`]; None takes Gateway's default (20). `before` asks for the runs after that run, as an answer's
+/// `nextBefore` names it; a Gateway without cursors ignores it.
+pub fn runs(id: &str, limit: Option<u32>, before: Option<&str>) -> String {
     let limit = limit.map(|limit| limit.clamp(1, RUNS_MAX).to_string());
-    format!("{}/runs{}", one(id), search(&[("limit", limit)]))
+    let before = before.filter(|before| !before.is_empty()).map(String::from);
+    format!("{}/runs{}", one(id), search(&[("limit", limit), ("before", before)]))
 }
 
 /// `GET`: one bot's memory as a timeline of lines and summaries ([`BotMemoryView`]). `query` searches the log
@@ -55,6 +79,19 @@ pub fn memory(id: &str, limit: Option<u32>, query: Option<&str>) -> String {
     let limit = limit.map(|limit| limit.clamp(1, MEMORY_MAX).to_string());
     let query = query.map(str::trim).filter(|query| !query.is_empty()).map(String::from);
     format!("{}/memory{}", one(id), search(&[("limit", limit), ("q", query)]))
+}
+
+/// `GET`: the projects whose shared memory the bot may read or write, as grants
+/// ([`crate::project_memory::GrantList`]). Only grants on live projects the caller sees are listed.
+pub fn memory_grants(id: &str) -> String {
+    format!("{}/memory/grants", one(id))
+}
+
+/// Read `GET /v1/bots/{id}/memory/grants`. A grant without a project is dropped.
+pub fn read_memory_grants(answer: &Value) -> Vec<crate::project_memory::BotGrant> {
+    let mut grants = crate::lenient::read::<crate::project_memory::GrantList>(answer).grants;
+    grants.retain(|grant| !grant.project_id.is_empty());
+    grants
 }
 
 /// [`POLICY`] for the organization, or for one of its teams (by slug or id).
@@ -185,6 +222,33 @@ pub struct BotGrants {
     pub deploy: bool,
 }
 
+/// How hard a bot's runs reason, as a session's effort. A level this client does not know reads as `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BotEffort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    #[serde(other)]
+    Unknown,
+}
+
+impl BotEffort {
+    /// The level as Gateway names it; None for one this client does not know.
+    pub fn as_str(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+            Self::Unknown => return None,
+        })
+    }
+}
+
 /// One bot, as `GET /v1/bots` lists it. Times are RFC 3339 text, as Gateway sends them.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -200,6 +264,12 @@ pub struct Bot {
     /// The coding agent its sessions run.
     pub agent: String,
     pub model: Option<String>,
+    /// The reasoning its runs ask for; the agent's default when None. An older Gateway sends none.
+    #[serde(deserialize_with = "lenient")]
+    pub effort: Option<BotEffort>,
+    /// Whether its runs ask for the model's fast mode. An older Gateway sends none.
+    #[serde(deserialize_with = "lenient")]
+    pub fast: Option<bool>,
     pub pays: Option<BotPays>,
     pub runs_on: BotRunsOn,
     pub runner_id: Option<String>,
@@ -347,6 +417,11 @@ pub struct CreateBotRequest {
     pub avatar: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The agent's default when None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<BotEffort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     /// `Plan` for a personal bot and `Credits` for a company bot when None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pays: Option<BotPays>,
@@ -390,6 +465,37 @@ pub fn read_bot(answer: &Value) -> Option<Bot> {
 /// Read `GET /v1/bots/{id}/runs`.
 pub fn read_runs(answer: &Value) -> Vec<BotRun> {
     crate::lenient::read::<BotRunList>(answer).runs
+}
+
+/// `GET /v1/bots/{id}/runs` read as run cards: the runs with what woke each and the sessions it started.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BotRunPage {
+    /// Newest first. A card without an id is dropped.
+    pub runs: Vec<RunCard>,
+    /// The run to ask `before` for the next page; None when no more runs exist.
+    pub next_before: Option<String>,
+    /// Gateway sent `nextBefore` (even as null): it pages by cursor. An older Gateway leaves it out.
+    pub cursor: bool,
+}
+
+/// Read `GET /v1/bots/{id}/runs` with its cards and its cursor.
+pub fn read_run_page(answer: &Value) -> BotRunPage {
+    #[derive(Default, Deserialize)]
+    struct Cards {
+        #[serde(default, deserialize_with = "objects")]
+        runs: Vec<RunCard>,
+    }
+    let mut runs = crate::lenient::read::<Cards>(answer).runs;
+    runs.retain(|card| !card.run.id.is_empty());
+    let cursor = answer.get("nextBefore");
+    BotRunPage {
+        runs,
+        next_before: cursor
+            .and_then(Value::as_str)
+            .filter(|next| !next.is_empty())
+            .map(String::from),
+        cursor: cursor.is_some(),
+    }
 }
 
 /// Read `GET /v1/bots/{id}/memory`.

@@ -2,7 +2,7 @@
 //! discard it, or keep one attempt of a fan-out and discard the others (linked/merge.rs). On a real repository: the
 //! parent works in the project's folder on `main`, each subsession in a worktree on a branch of its own.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;
@@ -121,7 +121,7 @@ async fn a_finished_subsession_merges_into_the_parents_branch_once_both_are_clea
         .unwrap_or_default()
         .into_iter()
         .filter_map(|e| match e.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect();

@@ -1,7 +1,8 @@
 //! Menus: the trigger that opens and closes one, its box (scrolling, or on the floating glass), a section label and
 //! the hover of its items. Moved from the window's Code dock (`apps/desktop/src/workspace/code_dock.rs`).
 
-use gpui_kit::component::v_flex;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -83,7 +84,11 @@ pub fn menu_item_hover(style: StyleRefinement, palette: Palette) -> StyleRefinem
     style.bg(palette.menu_hover)
 }
 
-pub fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
+/// The opacity of a part that is drawn but unavailable, as other unavailable controls in the app.
+pub const UNAVAILABLE: f32 = 0.4;
+
+pub fn menu_label(label: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
+    let label: SharedString = label.into();
     div()
         .px(px(10.))
         .pt(px(6.))
@@ -92,4 +97,130 @@ pub fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.faint)
         .child(label)
+}
+
+/// A menu's row: its label, an optional hint under it, and a check when it is the picked one. Moved from the Code dock
+/// (`apps/desktop/src/workspace/code_dock.rs`).
+pub fn menu_row(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_marked(id, label, hint, picked, None, palette)
+}
+
+/// [`menu_row`] with a mark before its label (a model maker's logo).
+pub fn menu_row_marked(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    mark: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, mark, palette)
+        .cursor_pointer()
+        .hover(|style| menu_item_hover(style, palette))
+}
+
+/// [`menu_row`] with no pointer and no hover, for a row that is drawn but unavailable.
+pub fn menu_row_still(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, None, palette)
+}
+
+/// [`menu_row_still`] with a mark before its label, for an unavailable row in a menu whose rows have marks.
+pub fn menu_row_still_marked(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    mark: AnyElement,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, false, Some(mark), palette)
+}
+
+fn menu_row_content(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    mark: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .w_full()
+        .items_start()
+        .px(px(10.))
+        .py(px(6.))
+        .gap(px(8.))
+        .rounded(px(8.))
+        .when_some(mark, |row, mark| row.child(div().pt(px(2.)).child(mark)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .child(div().text_size(px(13.5)).child(label))
+                .when_some(hint, |column, hint| {
+                    column.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(palette.muted)
+                            .child(hint),
+                    )
+                }),
+        )
+        .when(picked, |row| {
+            row.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
+        })
+}
+
+/// A menu, above everything, from its button: its bottom 8px over the button's top.
+pub fn menu_layer(menu: AnyElement, anchor: Anchor) -> impl IntoElement {
+    let corner = div().absolute().top_0();
+    let corner = if anchor == Anchor::BottomRight {
+        corner.right_0()
+    } else {
+        corner.left_0()
+    };
+    corner.child(
+        deferred(
+            anchored()
+                .anchor(anchor)
+                .offset(point(px(0.), px(-8.)))
+                .snap_to_window_with_margin(px(12.))
+                .child(menu),
+        )
+        .with_priority(1),
+    )
+}
+
+/// A hairline between a menu's groups. Moved from the app's Code dock (`workspace/code_dock.rs`).
+pub fn menu_divider(palette: Palette) -> Div {
+    div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(palette.border)
+}
+
+/// A 16px fade into the menu's fill at the foot of a scrolling list, so a row the edge cuts reads as "more below"
+/// rather than as clipped.
+pub fn bottom_fade(color: Hsla) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(16.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(color.opacity(0.), 0.),
+            linear_color_stop(color, 1.),
+        ))
 }

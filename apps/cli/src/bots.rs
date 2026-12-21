@@ -3,33 +3,48 @@
 //! deleted or renamed. Bots are flat: no bot has a parent, and a bot another bot made belongs to its person or company.
 //! And `nexus policy bots`, the organization's Bots policy.
 //!
-//! Hidden unless `NEXUS_BOTS` is on, the same switch the Gateway serves `/v1/bots` behind. A Gateway with it off
-//! answers 404, and one whose bot routes are not built yet answers 501: either way the command says bots are not
-//! available yet.
+//! Shown when the Gateway serves bots: its whoami says so (`features.bots`), which it does only with its own
+//! `NEXUS_BOTS` on. The client's `NEXUS_BOTS` overrides it: on shows them whatever the Gateway says, off hides them, and
+//! unset follows the Gateway. A Gateway with bots off answers 404, and one whose bot routes are not built yet answers
+//! 501: either way the command says bots are not available yet.
+
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::Context;
-use crate::cli::Cmd;
+use crate::cli::{Cmd, cli_client_with_timeout};
 use crate::client::enc;
+use crate::config::Config;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::{js_string, s};
 use crate::service_accounts::asked;
 use crate::style::{Style, kv, pad_end, pairs};
 
 /// The switch, the Gateway's own name for it.
-pub const VARIABLE: &str = "NEXUS_BOTS";
+pub const VARIABLE: &str = nexus_client::bots::SWITCH;
 
-/// Whether the switch is on: `on`, `1` or `true`.
-pub fn enabled(ctx: &Context) -> bool {
-    ctx.var(VARIABLE)
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true"))
+/// Whether bots are on: the switch when it says on or off ([`nexus_client::bots::switch`]), else the Gateway's whoami
+/// with this sign-in ([`nexus_client::bots::served`]). Signed out, or with no answer from the Gateway: off. Only
+/// `nexus bots` and `nexus policy bots` ask, so no other command waits on the Gateway.
+pub fn enabled(ctx: &Context, config: &Config) -> bool {
+    if let Some(on) = nexus_client::bots::switch(ctx.var(VARIABLE).as_deref()) {
+        return on;
+    }
+    config.api_key.as_deref().is_some_and(|key| {
+        cli_client_with_timeout(&config.url, Some(key), WHOAMI_TIMEOUT)
+            .get(nexus_client::devices::WHOAMI)
+            .is_ok_and(|whoami| nexus_client::bots::served(&whoami))
+    })
 }
+
+/// How long `nexus bots` waits for the Gateway's whoami before it reads bots as off.
+const WHOAMI_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The stable `--json` code of a refusal that means the Gateway does not serve this yet.
 pub const UNAVAILABLE_CODE: &str = "bots_unavailable";
 
-const CREATE_USAGE: &str = "Usage: nexus bots create --name <name> --job <text> --agent <agent> [--owner person|company] [--model <model>] [--runs-on cloud|byoc] [--runner <id>] [--projects a,b] [--skills a,b] [--connectors a,b] [--private] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>] --yes";
+const CREATE_USAGE: &str = "Usage: nexus bots create --name <name> --job <text> [--agent <agent>] [--owner person|company] [--model <model>] [--runs-on cloud|byoc] [--runner <id>] [--projects a,b] [--skills a,b] [--connectors a,b] [--private] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>] --yes";
 const EDIT_USAGE: &str = "Usage: nexus bots edit <id> [--name <name>] [--job <text>] [--model <model>|none] [--projects a,b] [--skills a,b] [--connectors a,b] [--private|--audience projects] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>]";
 const POLICY_USAGE: &str = "Usage: nexus policy bots [show] [--team <slug>] | bots set [--enabled on|off] [--trust-cap <level>] [--cross-owner-messaging on|off] [--team <slug>]";
 const TRUST_LEVELS: [&str; 4] = ["never", "ask_first", "replies", "trusted"];
@@ -45,7 +60,7 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "A bot: its job, owner, agent, projects, trust, limits and state",
     ),
     (
-        "create --name <name> --job <text> --agent <agent> … --yes",
+        "create --name <name> --job <text> [--agent <agent>] … --yes",
         "Create a bot; without --yes it says what it would create and creates nothing",
     ),
     (
@@ -146,7 +161,7 @@ fn bot_path(id: &str, rest: &str) -> String {
 fn unavailable(status: u16, what: &str) -> Error {
     CliError::hint(
         format!("Bots are not available yet: this Gateway answered {status} to {what}."),
-        "The Gateway serves bots only with NEXUS_BOTS on, and some bot routes are not built yet.",
+        "The Gateway serves bots only with its NEXUS_BOTS on, and some bot routes are not built yet.",
     )
     .with_code(UNAVAILABLE_CODE)
     .into()
@@ -208,7 +223,7 @@ fn list(cmd: &Cmd) -> Result<i32> {
         cmd.out("No bots.");
         cmd.out(
             cmd.style
-                .dim("Create one: nexus bots create --name \"CI Doctor\" --job \"Keep CI green\" --agent claude-code"),
+                .dim("Create one: nexus bots create --name \"CI Doctor\" --job \"Keep CI green\""),
         );
         return Ok(0);
     }
@@ -367,13 +382,31 @@ fn shared_fields(cmd: &Cmd, body: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// The agent the person's Nexus bot runs, the Gateway's default for a new bot: `--agent` left out copies it.
+fn nexus_agent(cmd: &Cmd) -> Result<Option<String>> {
+    let answer = bot_call(cmd.core.get("/v1/bots"), None, "GET /v1/bots", cmd)?;
+    Ok(answer["bots"]
+        .as_array()
+        .and_then(|bots| bots.iter().find(|bot| s(bot, "kind") == Some("nexus")))
+        .and_then(|bot| s(bot, "agent"))
+        .map(str::to_string))
+}
+
 fn create(cmd: &Cmd) -> Result<i32> {
-    let (Some(name), Some(job), Some(agent)) = (
-        cmd.args.flag_set("name"),
-        cmd.args.flag_set("job"),
-        cmd.args.flag_set("agent"),
-    ) else {
-        return usage(CREATE_USAGE, Some("A bot needs --name, --job and --agent."));
+    let (Some(name), Some(job)) = (cmd.args.flag_set("name"), cmd.args.flag_set("job")) else {
+        return usage(CREATE_USAGE, Some("A bot needs --name and --job."));
+    };
+    let agent = match cmd.args.flag_set("agent") {
+        Some(agent) => agent.to_string(),
+        None => match nexus_agent(cmd)? {
+            Some(agent) => agent,
+            None => {
+                return usage(
+                    CREATE_USAGE,
+                    Some("Your Nexus bot wasn't found to copy its agent from: pass --agent."),
+                );
+            }
+        },
     };
     let owner = cmd.args.flag_set("owner").unwrap_or("person");
     if !matches!(owner, "person" | "company") {

@@ -1,10 +1,13 @@
 //! Mid-turn steers from a parent session to a running direct child through `message_session`.
 //!
-//! Only direct children whose agent supports `steers_mid_turn` (Claude Code or Codex) accept a steer mid-turn.
+//! Only direct children whose agent supports `steers_mid_turn` accept a steer mid-turn.
 //! Every other target in a turn, or starting or stopping, gets the message in its inbox, delivered at its next idle
 //! point (`linked::inbox`).
 
-mod support;
+#[cfg(feature = "opencode")]
+#[path = "linked_steer/acp.rs"]
+mod acp;
+use crate::support;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::{Config, Halt, Limits, MessageEdit, MessageStatus, NewThread, OrchCode, StartChild, ThreadPatch};
@@ -19,7 +22,7 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Notice { text } => Some(text.clone()),
+            WbEvent::Notice { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()
@@ -177,7 +180,7 @@ async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
 /// on the person's queue. Each counts one automatic turn.
 #[tokio::test]
 async fn non_steering_children_and_running_peers_get_the_message_in_their_inbox() {
-    let s = setup_all_agents(
+    let s = setup(
         "steer-busy-targets",
         Limits {
             max_auto_turns: Some(5),
@@ -274,6 +277,91 @@ async fn non_steering_children_and_running_peers_get_the_message_in_their_inbox(
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[cfg(feature = "grok")]
+#[tokio::test]
+async fn a_running_grok_child_takes_its_inbox_message_after_its_turn() {
+    queued_acp_message(SessionAgent::Grok, "grok").await;
+}
+
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn a_running_opencode_child_without_steering_takes_its_inbox_message_after_its_turn() {
+    queued_acp_message(SessionAgent::Opencode, "opencode").await;
+}
+
+#[cfg(any(feature = "grok", feature = "opencode"))]
+async fn queued_acp_message(agent: SessionAgent, name: &str) {
+    let s = setup(name, bounded());
+    s.host
+        .extra
+        .lock()
+        .expect("fixture environment")
+        .insert("FAKE_OPENCODE_NO_STEERING".into(), "1".into());
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let child = s
+        .workbench
+        .start_child(
+            &parent.id,
+            StartChild {
+                permission_mode: Some(PermissionMode::Default),
+                ..child(agent, "run ls")
+            },
+        )
+        .await
+        .expect("start ACP child");
+    let ask = approval(&s.workbench, &child.id).await;
+
+    let message = "Check the new branch";
+    let sent = s
+        .workbench
+        .message_session(&parent.id, &child.id, message)
+        .await
+        .expect("queue the message");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let message_id = sent.message_id.expect("inbox message id");
+    let events = s.workbench.events(&child.id, 0).expect("child events");
+    assert!(turn_ends(&events).is_empty());
+    assert_eq!(
+        users(&events),
+        [(
+            "run ls".into(),
+            Some(Sender::Session {
+                thread_id: parent.id.clone(),
+                title: parent.title.clone(),
+            }),
+        )]
+    );
+
+    s.workbench
+        .approve(
+            &child.id,
+            &ask,
+            nexus_workbench::event::Decision::Allow,
+            None,
+            None,
+            None,
+        )
+        .expect("let the first turn finish");
+    let events = answered(&s.workbench, &child.id, message).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
+    let first_end = events
+        .iter()
+        .position(|row| matches!(row.event, WbEvent::TurnEnd { .. }))
+        .expect("first turn ended");
+    assert!(events[first_end + 1..].iter().any(|row| matches!(
+        &row.event,
+        WbEvent::User { text, from: Some(Sender::Session { thread_id, .. }), inbox_ids, .. }
+            if text.contains(message) && thread_id == &parent.id && inbox_ids == &[message_id]
+    )));
+    assert!(events[first_end + 1..].iter().any(|row| matches!(
+        &row.event,
+        WbEvent::Text { text, .. } if text.starts_with("You said: Messages from other sessions.")
+    )));
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// Refusals on a running child: halted, stopped, stopping, archived, parent in Plan mode, and orchestration off.
 /// None clears a halt, writes a notice, or spends automatic turn budget.
 #[tokio::test]
@@ -351,7 +439,7 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
         .message_session(&lead.id, &c.id, "Redirect")
         .await
         .expect_err("archived child refuses");
-    assert_eq!(err.code, OrchCode::BadInput);
+    assert_eq!(err.code, OrchCode::Dormant);
     s.workbench
         .update(
             &c.id,
@@ -430,7 +518,12 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
 
     // None of the refusals spent budget or logged a steer notice.
     assert_eq!(turns_left(&s, &lead.id), Some(4));
-    assert!(notices(&s.workbench.events(&c.id, 0).expect("events")).is_empty());
+    // The archived child's only row says its agent stopped when it was archived (`rest`).
+    assert!(
+        notices(&s.workbench.events(&c.id, 0).expect("events"))
+            .iter()
+            .all(|row| row.starts_with("This session was archived, so Nexus stopped "))
+    );
     assert!(notices(&s.workbench.events(&stopped.id, 0).expect("events")).is_empty());
     assert!(notices(&s.workbench.events(&deaf.id, 0).expect("events")).is_empty());
     assert!(notices(&s.workbench.events(&active.id, 0).expect("events")).is_empty());
@@ -440,7 +533,8 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
 }
 
 /// An idle direct child still receives a normal `User` row with `from` and no steer `Notice` row,
-/// an archived idle child is unarchived and runs, and an archived parent with orchestration on can message its child.
+/// an archived child refuses the message until it is restored, and an archived parent with orchestration on can
+/// message its child.
 #[tokio::test]
 async fn an_idle_child_keeps_its_existing_user_row_delivery() {
     let s = setup("steer-idle-unchanged", bounded());
@@ -466,23 +560,29 @@ async fn an_idle_child_keeps_its_existing_user_row_delivery() {
     );
     assert!(notices(&events).is_empty());
 
-    // An archived idle child is unarchived and runs, matching the pre-existing idle path.
-    s.workbench
-        .update(
-            &c.id,
-            ThreadPatch {
-                archived: Some(true),
-                ..ThreadPatch::default()
-            },
-        )
-        .expect("archive idle child");
-    assert!(thread(&s.workbench, &c.id).archived);
+    // An archived child takes no message, its parent's either: the parent restores it first (`session.restore`).
+    let archive = |archived| ThreadPatch {
+        archived: Some(archived),
+        ..ThreadPatch::default()
+    };
+    s.workbench.update(&c.id, archive(true)).expect("archive idle child");
+    let refused = s
+        .workbench
+        .message_session(&lead.id, &c.id, "Wake up")
+        .await
+        .expect_err("an archived child takes no message");
+    assert_eq!(refused.code, nexus_workbench::OrchCode::Dormant, "{}", refused.message);
+    assert!(refused.message.contains("session.restore"), "{}", refused.message);
+    assert!(
+        thread(&s.workbench, &c.id).archived,
+        "the refused message brought it back"
+    );
+    s.workbench.update(&c.id, archive(false)).expect("restore the child");
     s.workbench
         .message_session(&lead.id, &c.id, "Wake up")
         .await
-        .expect("message archived idle child");
+        .expect("message the restored child");
     wait_for(&s.workbench, &c.id, |events| turn_ends(events).len() == 3).await;
-    assert!(!thread(&s.workbench, &c.id).archived);
 
     // An archived parent with orchestration on can still message its child (idle and running steer).
     s.workbench
@@ -604,13 +704,15 @@ async fn steering_counts_against_auto_turns_and_paused_tree_refuses() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A parent's steer never resets the child's person-only watch notice budget.
+/// With a limit of 10, a parent's message and its steer give the child its watch notices again, as the person's message
+/// does: a subsession never gets the person's message, so without them it would sleep through every later exit.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_parents_steer_does_not_reset_the_watch_notice_budget() {
+async fn a_parents_message_and_steer_reset_the_watch_notice_budget() {
     let s = setup_with("steer-watch-budget", Limits::default(), true, |config| Config {
         terminal: true,
         shell: nexus_workbench::process::Shell::sh(),
+        watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(10)).expect("valid limit"),
         ..config
     });
     let wb = &s.workbench;
@@ -641,8 +743,10 @@ async fn a_parents_steer_does_not_reset_the_watch_notice_budget() {
         })
         .await;
     }
-    run_watched(wb, &child.id, "w-11", "printf 'w-11'").await;
+    let eleventh = run_watched(wb, &child.id, "w-11", "printf 'w-11'").await;
     wait_for(wb, &child.id, |e| budget_rows(e) == 1).await;
+    // Refused, so unwatched: the reminder of a turn that ends while it runs would name it.
+    wait_command_ended(wb, &child.id, &eleventh).await;
 
     // Start a running turn on the child (non-person) and steer it from its parent.
     wb.message_session(&lead.id, &child.id, "slow Work")
@@ -661,21 +765,11 @@ async fn a_parents_steer_does_not_reset_the_watch_notice_budget() {
         .expect("steer running child");
     wait_for(wb, &child.id, |e| turn_ends(e).len() == 12).await;
 
-    // The 12th watched exit is still dropped: the parent's steer did not reset the budget.
-    let twelfth = run_watched(wb, &child.id, "w-12", "printf 'w-12'").await;
-    wait_command_ended(wb, &child.id, &twelfth).await;
+    // The parent's message and steer reset the budget: the next notice is the 11th.
+    let after = marker(wb, &child.id, "w-12").await;
+    assert_eq!(after.len(), 11, "{after:?}");
     marker(wb, &other.id, "settled-12").await;
-    let events = wb.events(&child.id, 0).expect("events");
-    assert_eq!(watch_notices(&events).len(), 10);
-    assert_eq!(budget_rows(&events), 1);
-
-    // A person message still resets it and delivers the next notice.
-    wb.send_message(&child.id, "Carry on", vec![])
-        .await
-        .expect("person message");
-    wait_for(wb, &child.id, |e| turn_ends(e).len() == 13).await;
-    let after = marker(wb, &child.id, "w-13").await;
-    assert_eq!(after.len(), 11);
+    assert_eq!(budget_rows(&wb.events(&child.id, 0).expect("events")), 1);
 
     wb.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

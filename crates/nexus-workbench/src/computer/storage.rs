@@ -1,6 +1,6 @@
 //! Durable metadata only. Prompts, project titles and replies are never written here in plaintext.
 use super::{Result, Store, sql};
-use crate::computer::{ExecutionIdentity, Info, InvitationRecord, Origin, Reply, RequestTarget};
+use crate::computer::{ExecutionIdentity, Info, InvitationRecord, Origin, RequestTarget};
 use rusqlite::{OptionalExtension, params};
 pub(super) const SCHEMA:&str="
 create table if not exists computer_outbox(id text not null,scope text not null,owner text not null,kind text not null,target text not null,digest text not null,body text not null,primary key(scope,owner,kind,id));
@@ -56,6 +56,13 @@ impl Store {
             .map_err(sql)?;
         self.db
             .query_row("select computer_id from computer_identity where id=1", [], |r| r.get(0))
+            .map_err(sql)
+    }
+    /// This computer's id, once the store's owner made it. A reader's store never makes it: None until then.
+    pub fn made_computer_id(&self) -> Result<Option<String>> {
+        self.db
+            .query_row("select computer_id from computer_identity where id=1", [], |r| r.get(0))
+            .optional()
             .map_err(sql)
     }
     pub(crate) fn computer_info(&self, scope: &str, owner: &str) -> Result<Info> {
@@ -197,29 +204,6 @@ impl Store {
         }
         Ok(())
     }
-    pub(crate) fn computer_reply(&self, scope: &str, owner: &str, target: &RequestTarget, reply: &Reply) -> Result<()> {
-        let changed=self.db.execute("update computer_requests set stage='replied',reply=?5 where id=?1 and scope=?2 and owner=?3 and request_hash=?4 and reply is null",params![target.id,scope,owner,target.hash,serde_json::to_string(reply).map_err(sql)?]).map_err(sql)?;
-        if changed != 1 {
-            return Err("Computer request changed.".into());
-        }
-        Ok(())
-    }
-    pub(crate) fn computer_pending(&self, scope: &str, owner: &str) -> Result<Vec<(RequestTarget, Option<Reply>)>> {
-        let mut stmt=self.db.prepare("select target,reply from computer_requests where scope=?1 and owner=?2 and acknowledged=0 order by rowid limit 20").map_err(sql)?;
-        let rows = stmt
-            .query_map(params![scope, owner], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-            })
-            .map_err(sql)?;
-        rows.map(|r| {
-            let (a, b) = r.map_err(sql)?;
-            Ok((
-                serde_json::from_str(&a).map_err(sql)?,
-                b.map(|s| serde_json::from_str(&s).map_err(sql)).transpose()?,
-            ))
-        })
-        .collect()
-    }
     pub(crate) fn computer_ack(&self, scope: &str, owner: &str, id: &str) -> Result<()> {
         self.db
             .execute(
@@ -244,7 +228,13 @@ impl Store {
                 Ok(ExecutionIdentity {
                     local_id: id.clone(),
                     sync_id: sync,
-                    origin: self.computer_origin(scope, owner)?,
+                    origin: self.session_origin(
+                        &crate::session_sync::Identity {
+                            scope: scope.into(),
+                            user: owner.into(),
+                        },
+                        id,
+                    )?,
                 })
             })
             .collect()
@@ -255,7 +245,7 @@ impl Store {
         owner: &str,
         project: &str,
     ) -> Result<Option<crate::store::ThreadRecord>> {
-        let id:Option<String>=self.db.query_row("select t.id from threads t join session_sync_threads s on s.thread_id=t.id where s.scope=?1 and s.owner=?2 and t.scope=s.scope and t.project_id=?3 and t.native_started=1 order by t.updated_at desc,t.id desc limit 1",params![scope,owner,project],|r|r.get(0)).optional().map_err(sql)?;
+        let id:Option<String>=self.db.query_row("select t.id from threads t join eligible_bindings s on s.thread_id=t.id where s.scope=?1 and s.owner=?2 and t.scope=s.scope and t.project_id=?3 and t.native_started=1 order by t.updated_at desc,t.id desc limit 1",params![scope,owner,project],|r|r.get(0)).optional().map_err(sql)?;
         id.map(|id| self.thread(&id)).transpose().map(Option::flatten)
     }
     pub(crate) fn phone_invitation_save(&self, scope: &str, owner: &str, record: &InvitationRecord) -> Result<()> {
@@ -356,7 +346,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<String>> {
         let (at, id) = before.unwrap_or((i64::MAX, String::new()));
-        let mut stmt=self.db.prepare("select id from threads where scope=?1 and (updated_at<?2 or (updated_at=?2 and id<?3)) order by updated_at desc,id desc limit ?4").map_err(sql)?;
+        let mut stmt=self.db.prepare("select id from known_threads where scope=?1 and (updated_at<?2 or (updated_at=?2 and id<?3)) order by updated_at desc,id desc limit ?4").map_err(sql)?;
         stmt.query_map(params![scope, at, id, limit as i64], |r| r.get(0))
             .map_err(sql)?
             .collect::<rusqlite::Result<_>>()

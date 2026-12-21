@@ -53,11 +53,17 @@ pub const FILE_LINK_GUIDANCE: &str = "Nexus opens each file your reply links or 
 /// Commands use the desktop's execution broker even when they need no approval.
 pub const TERMINAL_GUIDANCE: &str = include_str!("terminal/instructions.txt").trim_ascii_end();
 
-/// How an agent reaches another of the app's sessions by its name, and starts an independent one: the `nexus` CLI's
-/// `sessions` commands, through the app's Outside access. No tool of its own. Said to every agent whose prompt the
+/// How an agent finds another of the app's sessions (by its branch, its pull requests, or a pull request's owner) and
+/// reaches it by id, and starts an independent one: the `nexus` CLI's `sessions` commands, through the app's Outside
+/// access. No tool of its own, and no live list of sessions in the prompt. Said to every agent whose prompt the
 /// workbench builds, with or without the subsession tools; an agent with its own prompt (`Instructions::OwnPrompt`:
 /// Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
-pub const SESSIONS_GUIDANCE: &str = "To reach another session: `nexus sessions list`, then `nexus sessions send <name> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
+pub const SESSIONS_GUIDANCE: &str = "Your session's id is `$NEXUS_SESSION_ID`. `nexus sessions list --json` shows each session's id, branch, pull requests and whether you can reach it. `nexus sessions list --pr <url>` names a pull request's owner. Address a session by its id: `nexus sessions send <id> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
+
+/// Nexus changes every week, so an agent answers questions about Nexus itself from its docs, read with the built-in
+/// server's docs tools (`nexus_client::mcp_docs`), not from what its model remembers. An agent with its own prompt
+/// (`Instructions::OwnPrompt`: Nexus) does not get it.
+pub const SELF_KNOWLEDGE_GUIDANCE: &str = "You are running inside Nexus, the open-source coding agent for ambitious teams (https://nexus.inc). When the person asks about Nexus itself, such as its apps, sessions, cloud machines, Artifacts, connectors, plans or pricing, answer from the Nexus docs, not from memory, because Nexus changes every week. Call `search_nexus_docs` to find the page, then `read_nexus_docs` to read it. If the docs do not answer the question, say so and link https://nexus.inc/docs.";
 
 /// What the workbench adds to every agent's system prompt: Claude Code's `--append-system-prompt`, Codex's
 /// `developerInstructions`. The commit trailer's note holds with or without the hook (only some accounts get it), so every session gets it.
@@ -65,7 +71,7 @@ pub fn instructions() -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     let browser = crate::browser_routing::GUIDANCE;
     format!(
-        "{QUESTION_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{QUESTION_GUIDANCE}\n\n{SELF_KNOWLEDGE_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
     )
 }
 
@@ -122,12 +128,13 @@ fn qualify_app_tool_names(text: &str) -> String {
 
 fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
     use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME};
-    use nexus_client::mcp_catalog::{ASK_TOOL_NAME, tool_names};
+    use nexus_client::mcp_catalog::{ASK_TOOL_NAME, DOCS_TOOL_NAMES, tool_names};
 
     tool_names()
         .iter()
         .map(String::as_str)
-        .chain([ASK_TOOL_NAME, SECRET_TOOL_NAME])
+        .chain([ASK_TOOL_NAME, SECRET_TOOL_NAME, crate::app_tools::RELEASE_TOOL_NAME])
+        .chain(DOCS_TOOL_NAMES)
         .chain(PULL_WATCH_TOOL_NAMES)
         .chain(nexus_agent_memory::tools::NAMES)
 }
@@ -175,7 +182,7 @@ fn qualify_tool_names<'a>(spans: impl Iterator<Item = (&'a str, bool)>, server: 
 fn render_session_tool_instructions(browser: &str, pages: &str) -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     format!(
-        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
+        "{SELF_KNOWLEDGE_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
     )
 }
 
@@ -265,6 +272,14 @@ pub enum Say {
         text: String,
         images: Vec<Image>,
         person: bool,
+        /// Desktop settings authority attached to this exact message by Workbench.
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
+    },
+    /// A linked session's message or inbox nudge. Its refusal leaves the message in the inbox.
+    LinkedSteer {
+        seq: i64,
+        text: String,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     },
     Interrupt {
         request: String,
@@ -317,6 +332,37 @@ pub enum Say {
     },
 }
 
+/// Who supplied the input that must run in a reserved turn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueuedTurn {
+    /// A person's input already queued in the driver, with its own Desktop authority.
+    DriverInput(Option<crate::app_actions::setup_rights::Authority>),
+    Notice(String),
+}
+
+impl QueuedTurn {
+    pub(crate) fn steer(
+        person: bool,
+        text: &str,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
+    ) -> Self {
+        if person {
+            Self::DriverInput(setup_authority)
+        } else {
+            Self::Notice(text.into())
+        }
+    }
+}
+
+/// The source of input the agent confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputOrigin {
+    /// A person's or linked session's message, identified by its event sequence.
+    Message(i64),
+    /// A notice identified by the text Workbench sent.
+    Notice(String),
+}
+
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -338,6 +384,8 @@ pub enum Out {
         text: String,
         parent: Option<String>,
     },
+    /// Withdraw an exact draft. The producer must stop streaming the withdrawn item.
+    WithdrawDraft { id: String, parent: Option<String> },
     /// The conversation is live under this id, on this model, with this version of the agent.
     Init {
         native_id: String,
@@ -350,9 +398,15 @@ pub enum Out {
         usage: Usage,
         parent: Option<String>,
     },
-    /// A refused steer will run as another turn. Reserve its place before the active turn ends. `person`: the steer's
-    /// own (`Say::Steer`), so a notice's turn is never the person's.
-    TurnQueued { person: bool },
+    /// The input needs its own turn. Reserve it before the active turn ends.
+    TurnQueued(QueuedTurn),
+    /// The agent's admission decision for a linked steer. A read receipt can come later.
+    LinkedSteer { seq: i64, taken: bool },
+    /// The provider injected a notice into the running prompt.
+    NoticeInjected { text: String },
+    /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
+    /// itself. Comes right before its `Result`.
+    Busy(crate::provider_retry::Busy),
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,
@@ -401,6 +455,8 @@ pub enum Out {
     /// (`--replay-user-messages`), or Codex recorded it as a `userMessage` item. `texts`: its text parts (Codex joins a
     /// message sent before its turn was named into the one before, so one echo can hold two).
     Taken { texts: Vec<String> },
+    /// The agent confirmed inputs whose origins the protocol can identify.
+    InputConfirmed { origins: Vec<InputOrigin> },
     /// Antigravity: whether agy offers its `auto` mode on this sign-in, as its session's answer or its refusal of
     /// `auto` said. Its next start's arguments depend on it ([`crate::harness::antigravity::args`]).
     AutoOffered(bool),
@@ -421,6 +477,8 @@ pub trait Protocol: Send {
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
+    /// Instructions for the ACP session, resolved after the host grants its tools.
+    fn startup_instructions(&mut self, _instructions: crate::acp::StartupInstructions) {}
     /// The capability checked for the installed binary before configuring the app's HTTP server.
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
@@ -433,9 +491,22 @@ pub trait Protocol: Send {
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
     fn open(&mut self) -> Vec<Out>;
-    fn say(&mut self, say: Say) -> Vec<Out>;
+    /// This protocol can run a steer as a new prompt without reserving its own turn.
+    fn can_run_unreserved_steer(&self) -> bool {
+        false
+    }
+
+    /// Send input that has no stored event sequence.
+    fn say(&mut self, say: Say) -> Vec<Out> {
+        self.say_with_seq(say, None)
+    }
+
+    /// Send input with its stored event sequence, when the input has one.
+    fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out>;
     /// One line of the agent's stdout.
     fn read(&mut self, line: &str) -> Vec<Out>;
+    /// The stored inputs that the workbench matched to a text receipt.
+    fn text_receipt(&mut self, _seqs: &[i64]) {}
     /// Absolute deadline for the next billing request or reply timeout.
     fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
         None
@@ -448,7 +519,10 @@ pub trait Protocol: Send {
     fn plan_version(&self) -> Option<&str> {
         None
     }
-    /// How long the agent may say nothing before [`Protocol::quiet`] runs. None: its silence means nothing now.
+    /// The live protocol's steering capability when it negotiates or selects one.
+    fn live_steering(&self) -> Option<bool> {
+        None
+    }
     fn quiet_after(&self) -> Option<std::time::Duration> {
         None
     }
@@ -461,6 +535,8 @@ pub trait Protocol: Send {
 /// How a session's agent process starts.
 #[derive(Debug, Clone, Copy)]
 pub struct Start<'a> {
+    /// The run uses the person's own sign-in.
+    pub on_subscription: bool,
     pub mode: PermissionMode,
     pub model: Option<&'a str>,
     pub effort: Option<Effort>,
@@ -481,6 +557,7 @@ pub struct Start<'a> {
     /// [`instructions`] as a file ([`instructions_file`]), for Claude Code; None: they go inline on the command line,
     /// which a batch-file install on Windows can't be started with.
     pub instructions: Option<&'a Path>,
+    /// Inline launch instructions.
     pub prompt: Option<&'a str>,
     /// The session's name (session_name.rs), which Claude Code gets as `--name`; None: no name.
     pub name: Option<&'a str>,
@@ -558,11 +635,7 @@ pub(crate) fn auto_mode_refusal(
 }
 
 /// Refuse a mode the agent does not offer before it can start or change a session.
-pub(crate) fn check_mode(
-    agent: SessionAgent,
-    mode: PermissionMode,
-    ceiling: Option<PermissionMode>,
-) -> Result<(), String> {
+pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<PermissionMode>) -> Result<(), String> {
     let behavior = harness(agent);
     if behavior.offered_modes().contains(&mode) {
         return Ok(());
@@ -587,14 +660,8 @@ pub fn fast_allowed(agent: SessionAgent, via: Via) -> bool {
     }
 }
 
-/// Whether the workbench answers an ask about `tool` without the person. It answers only Nexus's own agent's
-/// permission asks, in Auto or Full access ([`PermissionMode::allows_unasked`]), as its harness says
-/// ([`crate::harness::Harness::answers_asks`]).
-///
-/// A coding agent ([`SessionAgent::coding`]) maps each mode to its own setting. Claude Code takes `--permission-mode`.
-/// Codex takes `approvalPolicy` and `approvalsReviewer`. Antigravity takes `toolPermission`. That setting decides what
-/// runs without asking. So an ask that still comes is for the person.
-///
+/// Whether the workbench answers an ask about `tool` without the person.
+/// Nexus answers its own agent's permission asks in Auto and Full access.
 /// A question ([`QUESTION_TOOL`]) or a plan ([`PLAN_TOOL`]) is the person's for every agent.
 pub fn answers_ask(agent: SessionAgent, mode: PermissionMode, tool: &str) -> bool {
     harness(agent).answers_asks() && mode.allows_unasked() && tool != QUESTION_TOOL && tool != PLAN_TOOL
@@ -604,8 +671,6 @@ pub fn answers_ask(agent: SessionAgent, mode: PermissionMode, tool: &str) -> boo
 mod tests {
     use super::*;
 
-    /// The workbench answers no coding agent's ask, in any mode. It answers Nexus's own agent's permission asks in
-    /// Auto and Full access. It never answers a question or a plan.
     #[test]
     fn workbench_answers_only_nexus_agents_permission_asks_in_auto_and_full_access() {
         let modes = [
@@ -649,6 +714,7 @@ mod tests {
                 cwd: "/work",
                 rewind: None,
                 rewind_required: false,
+                on_subscription: false,
                 instructions: None,
                 prompt: None,
                 name: None,
@@ -685,6 +751,7 @@ mod tests {
             cwd: "/work",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,
@@ -771,6 +838,8 @@ mod tests {
             "nexus__getDesignSystem",
             "nexus__getPage",
             "nexus__getPageSource",
+            "nexus__read_nexus_docs",
+            "nexus__search_nexus_docs",
             "nexus__writePageVersion",
             "nexus_browser__browser_bypass",
             "nexus_browser__browser_click",
@@ -853,11 +922,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Every agent is told how to reach another desktop session by its name, through the CLI.
+    /// Every agent is told how to find another desktop session and a pull request's owner, and to reach it by id,
+    /// through the CLI.
     #[test]
     fn every_agent_is_told_how_to_reach_another_session() {
         let text = instructions();
-        for command in ["nexus sessions list", "nexus sessions send"] {
+        for command in [
+            "`$NEXUS_SESSION_ID`",
+            "nexus sessions list --json",
+            "nexus sessions list --pr <url>",
+            "nexus sessions send <id>",
+        ] {
             assert!(text.contains(command), "the instructions lack `{command}`");
         }
     }
@@ -884,9 +959,24 @@ mod tests {
         for text in [instructions(), session_tool_instructions()] {
             assert!(text.contains(SESSIONS_GUIDANCE));
         }
-        // It is in many agents' prompts: keep it short.
+        // It is in many agents' prompts: keep it short. The finding sentences (id, list --json, --pr) cost about 30 words.
         let words = SESSIONS_GUIDANCE.split_whitespace().count();
-        assert!(words <= 100, "SESSIONS_GUIDANCE holds {words} words");
+        assert!(words <= 130, "SESSIONS_GUIDANCE holds {words} words");
+    }
+
+    /// Every prompt the workbench builds tells the agent to answer questions about Nexus from its docs, with the docs
+    /// tools the built-in server lists, qualified for an agent that needs the server's name.
+    #[test]
+    fn every_agent_is_told_to_answer_about_nexus_from_its_docs() {
+        for text in [instructions(), session_tool_instructions()] {
+            assert!(text.contains(SELF_KNOWLEDGE_GUIDANCE));
+        }
+        for name in nexus_client::mcp_catalog::DOCS_TOOL_NAMES {
+            assert!(SELF_KNOWLEDGE_GUIDANCE.contains(&format!("`{name}`")), "{name}");
+        }
+        let qualified = session_tool_instructions_with(ToolNames::ServerQualified);
+        assert!(qualified.contains("`nexus__search_nexus_docs`") && qualified.contains("`nexus__read_nexus_docs`"));
+        assert!(!SELF_KNOWLEDGE_GUIDANCE.contains('\u{2014}'), "no em dash");
     }
 
     #[test]
@@ -927,6 +1017,7 @@ mod tests {
                     cwd: "/work/repo",
                     rewind,
                     rewind_required: false,
+                    on_subscription: false,
                     instructions: Some(&file),
                     prompt: None,
                     name: Some("orchestrator"),

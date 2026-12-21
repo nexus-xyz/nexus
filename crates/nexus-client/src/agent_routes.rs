@@ -16,6 +16,11 @@ pub fn conversation_children(conversation: &str) -> String {
     format!("/v1/agents/conversations/{}/children", enc(conversation))
 }
 
+/// The OTLP logs endpoint for one subscription session.
+pub fn session_usage(session: &str) -> String {
+    format!("{SESSIONS}/{}/usage", enc(session))
+}
+
 /// `POST`: the coding agent's own key for one agent session, in place of the person's sign-in. Gateway answers
 /// `{ "token", "expiresAt", "chatCompletions"? }`. The key reaches only that session's model calls and usage report,
 /// and Gateway's OpenAI-compatible chat route too when `chatCompletions` is `true` ([`CHAT_COMPLETIONS`]).
@@ -120,10 +125,12 @@ pub enum Mint {
     NotReached,
     /// 403 [`MACHINE_TOKEN_SCOPE`]: a cloud machine's key may not mint one. The launch's own key (the machine's).
     MachineScope,
-    /// Any other 4xx: Gateway refused this key. The launch's own key.
+    /// Any other 4xx but 429: Gateway refused this key. The launch's own key.
     Refused { status: u16, code: Option<String> },
-    /// A 5xx, a transport failure (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_`
-    /// key: the launch stops, so the agent never starts on the launch's own key in place of a session key.
+    /// A 429 (Gateway's rate limit, still refused after the client's retries), a 5xx, a transport failure
+    /// (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_` key: the launch stops, so the
+    /// agent never starts on the launch's own key in place of a session key. A 429 would put its model calls on the
+    /// very key that is over the limit.
     Failed(String),
 }
 
@@ -159,6 +166,13 @@ pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Ag
         Err(Error::Core(error)) if error.status == 403 && error.code.as_deref() == Some(MACHINE_TOKEN_SCOPE) => {
             (Mint::MachineScope, AgentKey::SignIn)
         }
+        Err(Error::Core(error)) if error.status == 429 => (
+            Mint::Failed(format!(
+                "Nexus Gateway did not issue the agent's session key: {}",
+                error.rate_limited_message().unwrap_or_default()
+            )),
+            AgentKey::None,
+        ),
         Err(Error::Core(error)) if (400..500).contains(&error.status) => (
             Mint::Refused {
                 status: error.status,
@@ -225,11 +239,6 @@ pub fn session_link_of(answer: &serde_json::Value) -> Option<(String, String)> {
         answer["token"].as_str()?.to_string(),
     ))
 }
-
-/// Asks the app for the session's link labelled with this text, and answers `POST /v1/agent-links`'s `{ id, token }`:
-/// the app makes it with its own key, which this server never holds, when Gateway refuses the tools key the link
-/// (`mcp::SessionLink::made_by_app`).
-pub type AppLinkMaker = dyn Fn(&str) -> crate::Result<serde_json::Value> + Send + Sync;
 
 /// `POST`: the agent's tools key: what Nexus's own agent, the built-in `nexus` MCP server and a cloud machine's `nexus`
 /// CLI run on, in place of the launch's own key. Gateway answers `{ "token", "expiresAt", "tools": true, "routes" }`.

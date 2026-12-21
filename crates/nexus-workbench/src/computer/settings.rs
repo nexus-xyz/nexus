@@ -38,15 +38,16 @@ pub(crate) fn accepts(choices: &[AgentChoices], agent: SessionAgent, selection: 
         })
 }
 
-/// Whether the phone may start `agent` on this computer.
+/// Whether the phone may start `agent` on this computer. Every named agent runs through the workbench's own driver, so
+/// the phone starts, steers and stops each the same way. A custom ACP agent has no name or install the phone can offer.
 pub(super) fn phone_offers(agent: SessionAgent) -> bool {
     match agent {
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => true,
-        SessionAgent::Antigravity => false,
+        SessionAgent::Acp => false,
+        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Antigravity => true,
         #[cfg(feature = "grok")]
-        SessionAgent::Grok => false,
+        SessionAgent::Grok => true,
         #[cfg(feature = "opencode")]
-        SessionAgent::Opencode => false,
+        SessionAgent::Opencode => true,
     }
 }
 
@@ -189,13 +190,7 @@ impl Api {
         thread: &str,
     ) -> Result<Outcome> {
         let local = self.owned_session_target(backend, thread)?;
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: target.expires_at,
-            generation: target.generation,
-            sender: target.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), target, None);
         self.workbench().check_creation_admission(Some(&guard)).await?;
         let current = self.owned_session_target(backend, thread)?;
         if current.local != local.local {
@@ -224,13 +219,7 @@ impl Api {
         let record = self.workbench().record(&local.local)?;
         let profile = (record.summary.agent, record.summary.account);
         let choices = self.execution_choices(Some(profile.clone())).await?;
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: target.expires_at,
-            generation: target.generation,
-            sender: target.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), target, None);
         self.workbench().check_creation_admission(Some(&guard)).await?;
         let current = self.owned_session_target(backend, thread)?;
         if current.local != local.local {

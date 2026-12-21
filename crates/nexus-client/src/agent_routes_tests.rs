@@ -1,13 +1,6 @@
 use super::*;
 
 #[test]
-fn paths_name_each_route_once() {
-    assert_eq!(ACCESS, "/v1/agents/access");
-    assert_eq!(SESSIONS, "/v1/agents/sessions");
-    assert_eq!(CLOUD_SESSIONS, "/v1/sessions");
-}
-
-#[test]
 fn a_child_session_path_encodes_its_id() {
     assert_eq!(conversation_children("c_1"), "/v1/agents/conversations/c_1/children");
     assert_eq!(
@@ -120,6 +113,20 @@ fn only_a_5xx_a_transport_failure_or_a_malformed_answer_stops_the_launch() {
 }
 
 #[test]
+fn a_rate_limited_mint_stops_the_launch_and_never_falls_back_to_the_sign_in_key() {
+    let body = r#"{"error":{"message":"more than 600 requests a minute; slow down","code":"rate_limited"}}"#;
+    let limited = Err(crate::error::failed_answer_after(429, body, Some("12")).into());
+    let (mint, launch) = mint_result(limited);
+    assert_eq!(launch, AgentKey::None);
+    assert_eq!(mint.warning(), None);
+    let Mint::Failed(message) = mint else {
+        panic!("a 429 stops the launch: {mint:?}");
+    };
+    assert!(message.contains("600 requests a minute"), "{message}");
+    assert!(message.ends_with("Try again in 12 seconds."), "{message}");
+}
+
+#[test]
 fn an_agent_key_s_debug_names_only_its_kind() {
     assert_eq!(
         format!("{:?}", AgentKey::Session("nxa_abc.def".into())),
@@ -153,7 +160,6 @@ fn the_launch_key_is_the_session_s_the_sign_in_s_or_none() {
 #[test]
 fn a_tools_key_comes_only_from_an_answer_that_says_it_carries_the_tools_grant() {
     use serde_json::json;
-    assert_eq!(AGENT_TOOLS_TOKEN_PATH, "/v1/agents/tools-token");
     let answer =
         json!({ "token": "nxa_abc.def", "expiresAt": "2026-12-16T00:00:00.000Z", "tools": true, "routes": [] });
     assert_eq!(agent_tools_key(Some(&answer)).as_deref(), Some("nxa_abc.def"));

@@ -12,7 +12,6 @@ use crate::workspace::glyph;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -75,7 +74,6 @@ impl Render for ProjectDialog {
                             .border_1()
                             .border_color(transparent_black())
                             .focus(|style| style.border_color(palette.muted))
-                            .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
                             .when(!busy, |button| {
                                 button.on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                             }),
@@ -622,11 +620,12 @@ fn project_field(
 /// A dialog's footer button: filled when primary, greyed when off. New project's dialog uses it too.
 pub(in crate::workspace) fn project_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
     enabled: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .debug_selector(move || id.into())

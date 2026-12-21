@@ -23,6 +23,7 @@ pub(crate) struct Feed {
     /// The last `id` the board sent: where the next connection resumes.
     cursor: Option<String>,
     response: Option<Response>,
+    received_bytes: bool,
     parser: Parser,
     ready: VecDeque<Result<Event>>,
     /// Failures in a row: the next connection waits for them.
@@ -37,6 +38,7 @@ impl Feed {
             url,
             cursor,
             response: None,
+            received_bytes: false,
             parser: Parser::default(),
             ready: VecDeque::new(),
             failures: 0,
@@ -65,7 +67,7 @@ impl Feed {
                 }
                 match self.connect().await {
                     Ok(response) => {
-                        self.failures = 0;
+                        self.received_bytes = false;
                         self.parser = Parser::default();
                         self.response = Some(response);
                     }
@@ -79,12 +81,19 @@ impl Feed {
             };
             match response.chunk().await {
                 Ok(Some(bytes)) => {
+                    self.received_bytes = true;
+                    self.failures = 0;
                     for frame in self.parser.push(&bytes) {
                         self.read(frame);
                     }
                 }
-                // The board ended the stream, as it does every ~280 s.
-                Ok(None) => self.response = None,
+                // A normal close after data or pings reconnects immediately. An empty 200 must not spin.
+                Ok(None) => {
+                    self.response = None;
+                    if !self.received_bytes {
+                        self.failures += 1;
+                    }
+                }
                 // A drop, or 45 s without even a ping (the client's read timeout).
                 Err(error) => {
                     self.response = None;

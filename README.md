@@ -7,7 +7,7 @@
   </a>
 </p>
 
-<p align="center"><strong>The open-source AI IDE for ambitious teams.</strong></p>
+<p align="center"><strong>The open-source coding agent for ambitious teams.</strong></p>
 
 <p align="center">
   <picture>
@@ -45,6 +45,8 @@ The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs),
 
 ## Install
 
+You need a Nexus account to use the app. If you have none, the first sign-in in your browser creates it.
+
 **Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download),
 or install it with one command.
 
@@ -76,7 +78,7 @@ irm https://api.nexus.inc/install.ps1 | iex
 
 **Phone.** [The mobile app](#the-mobile-app) is in `apps/mobile`, and you can build it from this repository.
 
-You need a Nexus account to sign in. The app talks to the Nexus Gateway through the `nexus-client` crate.
+The app talks to the Nexus Gateway through the `nexus-client` crate.
 Point it at another Gateway with the `NEXUS_URL` environment variable.
 
 ## Features
@@ -110,6 +112,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 
 **Also in the box:**
 
+- **[Share secrets with coding agents](docs/guides/secrets.md).** Provide a credential outside chat and revoke access to its file.
 - **Follow from your phone.** The phone app lists the same sessions as the desktop, so you can answer an agent or allow a command from anywhere.
 - **Sign in once.** A browser-approved device flow, with the token kept in the operating system's credential store.
 - **Chat with models.** Answers stream as Markdown with code highlighting. Pick a model, or leave it on Auto.

@@ -339,7 +339,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn set_inbox_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+    pub(super) fn set_inbox_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         if self.inbox_state.filter == filter {
             return;
         }
@@ -388,10 +388,12 @@ impl Workspace {
                             .find(|server| server.id == id)
                             .map(|server| server.name.clone())
                             .or_else(|| {
-                                self.cloud_machines
+                                self.cloud_ui
+                                    .sessions
+                                    .machines()
                                     .iter()
                                     .find(|machine| machine.id == id)
-                                    .map(|machine| machine.name.clone())
+                                    .map(|machine| machine.label(crate::machines::Room::Compact))
                             })
                             .unwrap_or_else(|| "Remote machine".into())
                     })

@@ -3,7 +3,7 @@
 Nexus is the open-source coding agent. People run several coding agents in it side by side.
 The agents use models from several providers.
 Nexus Gateway is the controls and model access inside Nexus. An organization sets its model policies and budgets there.
-Read this page first when someone asks what Nexus is or what it can do.
+Read this page first when someone asks what Nexus is or what it can do. The `about-nexus` topic says more.
 
 ## What Gateway does
 
@@ -19,16 +19,24 @@ Read this page first when someone asks what Nexus is or what it can do.
 | The `nexus` CLI | A command for almost everything Nexus UI does, and the terminal session |
 | Nexus UI | The web app. Its home is a chat |
 | Nexus for desktop | The app for macOS, Windows and Linux: chat, pages and Code sessions for coding agents |
+| Nexus for iPhone and Android | The phone app: follow and message sessions, answer approvals, and talk to the Assistant |
 | Slack | The Nexus app, where people ask `@nexus` |
 | The API and the MCP server | For code and for other agents |
 
-The phone app for iPhone and Android is not released yet.
+## The phone app
+
+- It shows the same sessions as the desktop app, on the same account. It needs iOS 17 or Android 10, or later.
+- The person follows each session live, gets told when an agent needs them, and answers approvals.
+- It can run a session on a computer that the person connects to it. `auth` says how.
+- The Assistant is the drawer's first row. `assistant` says what it does on the phone.
+- It is not in the App Store or Google Play yet. Testers get it through TestFlight on iPhone.
+- Until then, a phone can open Nexus UI at <https://nexus.inc/app>.
 
 ## Three agents
 
 | Agent | What it is | Topic |
 | --- | --- | --- |
-| You, the Nexus agent | Nexus's own coding agent. You work in a folder with tools, on any model the organization allows | `agent` |
+| The Nexus agent | Nexus's own coding agent, in the `nexus` CLI and the desktop app's Code sessions. It works in a folder with tools, on any model the organization allows | `agent` |
 | {{agents}} | Coding agents. For CLI sessions, use {{launchers}}. | `coding-agents`, `plan-agents` |
 | The person's assistant | Nexus, the first row of the sidebar in the apps, `@nexus` in Slack. It answers as the person and keeps a memory | `assistant` |
 
@@ -36,6 +44,7 @@ The phone app for iPhone and Android is not released yet.
 
 | Area | Topic to read |
 | --- | --- |
+| Nexus the product: open source, its apps, its site and docs | `about-nexus` |
 | Models, `nexus/auto` and model policies | `models` |
 | Budgets, spend limits, usage and billing | `spend` |
 | Chat sessions and shared chats (artifacts) | `chat` |

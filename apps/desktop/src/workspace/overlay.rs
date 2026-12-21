@@ -19,9 +19,11 @@ use super::image_viewer::ImageViewer;
 use super::link_menu::LinkPopup;
 use super::new_code::LaunchMenu;
 use super::org_menu::OrgMenu;
+use super::org_scope::NewBotOpen;
 use super::page_card_menu::CardMenu;
 use super::search::PaletteOpen;
 use super::session_menu::SessionMenu;
+use super::sidebar_bot_menu::BotMenu;
 use gpui_kit::Context;
 
 // One per window, set on a click or a key, so its size is not worth a `Box` on the big variants.
@@ -44,6 +46,8 @@ pub(super) enum Overlay {
     ChatMenu(ChatMenu),
     /// A chat row's menu.
     RowMenu(RowMenu),
+    /// A bot row's menu (`sidebar_bot_menu.rs`).
+    BotMenu(BotMenu),
     /// A page card's More menu (`page_card_menu.rs`).
     CardMenu(CardMenu),
     /// One of the new session's menus (project, workspace, machine, model, background).
@@ -62,8 +66,8 @@ pub(super) enum Overlay {
     LocalHeadMenu,
     /// The prompt stash's menu (`stash.rs`).
     StashMenu,
-    /// The usage popover over the composer's usage gauge (`usage_meter.rs`).
-    UsageMeter,
+    /// The composer's gauge popover: who pays and what is left (`gauge.rs`).
+    Gauge,
     /// What teammates see, from the sidebar Team head's info icon (`team_presence.rs`).
     TeamSharing,
     /// The open Code session's top bar panel: its meter, commands, git panel, pull request card, Cloud. Opening one
@@ -75,6 +79,8 @@ pub(super) enum Overlay {
     ImageViewer(ImageViewer),
     /// Send Feedback…: its own view, which owns the form (`feedback_dialog.rs`).
     Feedback(FeedbackOpen),
+    /// New bot: its own view, which owns the form (`pages/bot_new.rs`, opened in `org_scope.rs`).
+    NewBot(NewBotOpen),
     /// The Assistant's ⋯ in the title bar: New conversation and its views (A24·c, `assistant_title.rs`).
     AssistantMenu,
     /// The Assistant's conversations, under the title over the thread (`assistant_conversations.rs`).
@@ -229,7 +235,7 @@ slots! {
         AddGroupMenu: add_group_menu, close_add_group_menu;
         LocalHeadMenu: local_head_menu, close_local_head_menu;
         StashMenu: stash_menu, close_stash_menu;
-        UsageMeter: usage_meter, close_usage_meter;
+        Gauge: gauge, close_gauge;
         TeamSharing: team_sharing, close_team_sharing;
         AssistantMenu: assistant_menu, close_assistant_menu;
         ConversationList: conversation_list, close_conversation_list;
@@ -244,12 +250,14 @@ slots! {
         SectionMenu(String): section_menu, section_menu_mut, close_section_menu;
         SessionMenu(SessionMenu): session_menu, session_menu_mut, close_session_menu;
         RowMenu(RowMenu): row_menu, row_menu_mut, close_row_menu;
+        BotMenu(BotMenu): bot_menu, bot_menu_mut, close_bot_menu;
         CardMenu(CardMenu): card_menu, card_menu_mut, close_card_menu;
         LinkPopup(LinkPopup): link_popup, link_popup_mut, close_link_popup;
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
         Palette(PaletteOpen): palette, palette_mut, close_palette;
         Feedback(FeedbackOpen): feedback, feedback_mut, close_feedback;
+        NewBot(NewBotOpen): new_bot, new_bot_mut, close_new_bot;
         SubsessionMenu(String): subsession_menu, subsession_menu_mut, close_subsession_menu;
     }
 }

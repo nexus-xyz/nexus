@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -23,22 +22,8 @@ use crate::palette::Palette;
 const MEDIA_WIDTH: f32 = 560.;
 const MEDIA_HEIGHT: f32 = 360.;
 
-/// Each message keeps its image handles across redraws and transcript refreshes.
-#[derive(Default)]
-pub(super) struct SentImages(std::collections::HashMap<i64, Arc<Vec<ToolImage>>>);
-
-impl SentImages {
-    pub(super) fn keep(&mut self, seq: i64, images: Arc<Vec<ToolImage>>) {
-        self.0.insert(seq, images);
-    }
-
-    fn get(&mut self, seq: i64, images: &[nexus_workbench::event::Image]) -> Arc<Vec<ToolImage>> {
-        self.0
-            .entry(seq)
-            .or_insert_with(|| Arc::new(code_media::tool_images(images.to_vec())))
-            .clone()
-    }
-}
+#[cfg(test)]
+pub(super) use nexus_desktop_code_view::sent_images::SentImages;
 
 impl Workspace {
     /// What block `ix` shows under itself: a tool's images, or the media its answer links to. None for the rest.
@@ -221,7 +206,7 @@ fn user_images(
                 .bg(palette.bubble)
                 .cursor_pointer()
                 .hover(|style| style.border_color(palette.faint))
-                .tooltip(|window, cx| Tooltip::new("Open full size").build(window, cx))
+                .aria_label("Open full size")
                 .child(
                     img(ImageSource::Image(image.image.clone()))
                         .size_full()

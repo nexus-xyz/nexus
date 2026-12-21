@@ -12,19 +12,36 @@ use super::{ProjectPage, Tab, Target};
 use crate::models::project_repo_base::shown_base;
 use crate::palette::Palette;
 
-/// The page's side padding and the gap between its column and its side.
+/// The head's and the tabs' side padding.
 const GUTTER: f32 = 28.;
-/// The main column's width; the side takes the rest.
-pub(super) const COLUMN: f32 = 600.;
+/// The main column's width: a settings form's (`SettingsWidth::Form`).
+pub(super) const COLUMN: f32 = crate::pages::ui::SETTINGS_COLUMN;
+/// The column and its side together: a settings table's width (`SettingsWidth::Table`).
+const WITH_SIDE: f32 = crate::pages::ui::PLACE_WIDTH - 2. * crate::pages::ui::PAGE_GUTTER;
 
 impl Render for ProjectPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::pages::palette(cx);
+        // A Gateway project deleted from here, or gone from the list, closes its settings.
+        if let Target::Gateway { id } = &self.target {
+            let mode = self.mode.read(cx);
+            let gone = mode.left_projects().iter().any(|left| &left.project.id == id)
+                && mode
+                    .gateway_projects()
+                    .is_some_and(|listed| listed.projects.iter().all(|project| &project.id != id));
+            if gone {
+                cx.defer_in(window, |this, window, cx| this.close(window, cx));
+            }
+        }
         let body = match self.tab {
+            Tab::General => self.render_general(palette, window, cx),
             Tab::Members => self.render_members(palette, cx),
             Tab::Setup => self.render_setup(palette, window, cx),
             Tab::Secrets => self.render_secrets(palette, cx),
+            Tab::Instructions => self.render_instructions(palette, window, cx),
+            Tab::Computer => self.render_computer(palette, cx),
         };
+        let narrow = window.viewport_size().width / px(1.) < super::super::settings_results::NARROW_WIDTH;
         v_flex()
             .id("project-page")
             .debug_selector(|| "project-page".into())
@@ -55,7 +72,15 @@ impl Render for ProjectPage {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(div().px(px(GUTTER)).pt(px(24.)).pb(px(40.)).child(body)),
+                    // Gutters and room as a settings page's; each tab centres its own column (`body`, `column`).
+                    .child(
+                        div()
+                            .w_full()
+                            .px(super::super::settings_results::settings_gutter(narrow))
+                            .pt(px(super::super::settings_results::SETTINGS_TOP))
+                            .pb(px(64.))
+                            .child(body),
+                    ),
             )
             .children(self.render_dialog(palette, window, cx))
     }
@@ -185,9 +210,24 @@ impl ProjectPage {
             .gap(px(4.))
             .border_b_1()
             .border_color(palette.border)
+            .child(tab("project-tab-general", Lucide::Settings, "General", Tab::General))
             .child(tab("project-tab-members", Lucide::Users, "Members", Tab::Members))
             .child(tab("project-tab-setup", Lucide::Wrench, "Setup", Tab::Setup))
             .child(tab("project-tab-secrets", Lucide::KeyRound, "Secrets", Tab::Secrets))
+            .child(tab(
+                "project-tab-instructions",
+                Lucide::FileText,
+                "Instructions",
+                Tab::Instructions,
+            ))
+            // This computer is the person's own, apart from the project's tabs.
+            .child(div().flex_1())
+            .child(tab(
+                "project-tab-computer",
+                Lucide::Laptop,
+                "This computer",
+                Tab::Computer,
+            ))
     }
 }
 
@@ -206,9 +246,23 @@ fn head_chip(icon: Lucide, text: SharedString, palette: Palette) -> Div {
         .child(text)
 }
 
-/// The body: the main column and, when given, the side.
+/// A tab's lone column, centred in the pane at a settings form's width.
+pub(super) fn column() -> Div {
+    centred(v_flex())
+}
+
+/// `element` at most a settings form wide, centred in its parent: a whole tab's column, or a box that can stand in
+/// for one (empty, failed, loading). Inside a column it only fills the column, as before.
+pub(super) fn centred<E: Styled>(element: E) -> E {
+    element.w_full().min_w(px(0.)).max_w(px(COLUMN)).mx_auto()
+}
+
+/// The body: the main column and, when given, the side, centred in the pane as a settings page is.
 pub(super) fn body(column: impl IntoElement, side: Option<AnyElement>) -> Div {
     h_flex()
+        .w_full()
+        .max_w(px(if side.is_some() { WITH_SIDE } else { COLUMN }))
+        .mx_auto()
         .items_start()
         .gap(px(32.))
         .child(
@@ -388,7 +442,7 @@ pub(super) fn info_line(
     actions: Option<AnyElement>,
     palette: Palette,
 ) -> Stateful<Div> {
-    h_flex()
+    centred(h_flex())
         .id(id)
         .debug_selector(move || id.into())
         .items_start()
@@ -534,7 +588,7 @@ pub(super) fn empty_box(
     actions: Option<AnyElement>,
     palette: Palette,
 ) -> Stateful<Div> {
-    v_flex()
+    centred(v_flex())
         .id(id)
         .debug_selector(move || id.into())
         .px(px(24.))
@@ -561,7 +615,7 @@ pub(super) fn empty_box(
 pub(super) fn skeleton_list(rows: usize, palette: Palette) -> Div {
     let widths = [0.38, 0.30, 0.44];
     let bar = |width: Length| div().h(px(10.)).w(width).rounded(px(5.)).bg(palette.hover);
-    v_flex()
+    centred(v_flex())
         .debug_selector(|| "project-page-loading".into())
         .child(h_flex().mb(px(12.)).h(px(20.)).child(bar(px(280.).into())))
         .child(list(

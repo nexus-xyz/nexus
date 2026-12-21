@@ -16,7 +16,10 @@
  */
 // A copied list, as the Rust client's: derive it from the published contract once it ships `x-if-match`.
 export const IF_MATCH_REQUIRED: readonly (readonly [method: string, path: string])[] = [
+  ["PUT", "/v1/agent-instructions"],
   ["PUT", "/v1/agents/access"],
+  ["PUT", "/v1/bots/{id}/memory/notes/{noteId}"],
+  ["DELETE", "/v1/bots/{id}/memory/notes/{noteId}"],
   ["PATCH", "/v1/chat/sessions/{id}"],
   ["DELETE", "/v1/chat/sessions/{id}"],
   ["PUT", "/v1/notifications/settings"],
@@ -29,6 +32,12 @@ export const IF_MATCH_REQUIRED: readonly (readonly [method: string, path: string
   ["PUT", "/v1/policies/review-events"],
   ["PUT", "/v1/policies/teams/{slug}"],
   ["PUT", "/v1/presence/settings"],
+  ["PUT", "/v1/projects/{id}/instructions"],
+  ["PUT", "/v1/projects/{id}/memory"],
+  ["DELETE", "/v1/projects/{id}/memory"],
+  ["PUT", "/v1/projects/{id}/memory/notes/{noteId}"],
+  ["DELETE", "/v1/projects/{id}/memory/notes/{noteId}"],
+  ["PUT", "/v1/theme"],
   ["PATCH", "/v1/teams/{slug}"],
   ["DELETE", "/v1/teams/{slug}"],
 ];
@@ -54,6 +63,15 @@ function fills(pattern: string, path: string): boolean {
   const have = resourceOf(path).split("/");
   return want.length === have.length && want.every((segment, i) => (segment.startsWith("{") ? have[i] !== "" : segment === have[i]));
 }
+
+/**
+ * The edits whose path has no `GET`, so the client neither reads it first nor sends a version it kept: only the
+ * caller's own `If-Match`, the revision it read elsewhere, goes. A bot's note is read at `/v1/bots/{id}/memory/entries/{entryId}`, and Gateway answers 428 without one.
+ */
+const CALLER_READS: readonly string[] = ["/v1/bots/{id}/memory/notes/{noteId}"];
+
+/** Whether the client may read `path` first to learn the `If-Match` its edit needs (`CALLER_READS`). */
+export const readsFirst = (path: string): boolean => !CALLER_READS.some((pattern) => fills(pattern, path));
 
 /** Whether this call edits an editable resource, so it needs `If-Match`. */
 export const needsIfMatch = (method: string, path: string): boolean =>

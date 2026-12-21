@@ -36,6 +36,11 @@ const USAGE: &str = "Usage: nexus-host <command>
                            the fingerprint computed from your vault on your
                            admin's own machine. Until then, this machine
                            locks nothing for that key.
+  remote-control [status | on [--yes] | off]
+                           \"Enable Remote control on this computer?\": whether Nexus
+                           servers hold this server's sessions for your other devices.
+                           on asks on a terminal; --yes is your answer where nobody
+                           can be asked. off takes a yes back. pair asks it too.
   status [--json]          Version, sign-in and running sessions.
   proxy                    Connect standard input and output to the running host's socket
                            (or port): how the desktop app reaches it over SSH.
@@ -84,6 +89,7 @@ fn main() {
         "serve" => runtime.block_on(serve(&args)),
         "login" => runtime.block_on(login(&args)),
         "pair" => runtime.block_on(pair(&args)),
+        "remote-control" => runtime.block_on(nexus_host::remote_control::command(&args)),
         "status" => runtime.block_on(status(&args)),
         "proxy" => runtime.block_on(proxy()),
         "stop" => runtime.block_on(stop()),
@@ -117,9 +123,19 @@ fn main() {
         }
         _ => fail(USAGE),
     };
+    end(runtime);
     if let Err(error) = result {
         fail(&error);
     }
+}
+
+/// How long the process waits for blocking work once its command is over.
+const LAST_WORK: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Ends the runtime. Dropping it would wait for every blocking task, and one that never ends (a read on a pipe nobody
+/// closes) would keep a stopped host's process beside the next host's.
+fn end(runtime: tokio::runtime::Runtime) {
+    runtime.shutdown_timeout(LAST_WORK);
 }
 
 fn fail(message: &str) -> ! {
@@ -138,7 +154,7 @@ async fn serve(args: &[String]) -> Result<(), String> {
         None => Listen::Socket,
     };
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};
         let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
             signal(SignalKind::terminate()),
@@ -206,6 +222,10 @@ async fn login(args: &[String]) -> Result<(), String> {
     let grant = nexus_client::device::wait(&client, &code, || false)
         .await
         .map_err(|e| e.to_string())?;
+    // Signing in again signs the last account out of Remote control, while its token still works.
+    if let Some(old) = &saved {
+        nexus_host::remote_control::sign_out(&paths, old).await;
+    }
     let credentials = Credentials {
         gateway,
         token: grant.token.clone(),
@@ -213,6 +233,7 @@ async fn login(args: &[String]) -> Result<(), String> {
         label,
     };
     credentials.save(&paths.credentials())?;
+    nexus_host::remote_control::mark_signed_in(&paths, nexus_workbench::now_ms())?;
     println!(
         "Signed in to {}.",
         credentials.org.as_deref().unwrap_or("your organization")
@@ -285,6 +306,7 @@ async fn pair(args: &[String]) -> Result<(), String> {
         &mut |line: &str| println!("{line}"),
     )
     .await?;
+    nexus_host::remote_control::after_pair(&paths).await;
     if !session_sync::enabled() {
         println!("Session sync starts when the host runs with {SWITCH}=1.");
     } else if Lock::held(&paths.lock()) {
@@ -493,5 +515,33 @@ async fn live_status(paths: &Paths) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
         let mut connection = nexus_host::client::connect(stream, token).await?;
         connection.call("host_status", Value::Null).await.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexus_task::SpawnBoxed;
+
+    #[test]
+    fn a_blocking_task_that_never_ends_does_not_keep_the_process() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let (started, running) = std::sync::mpsc::channel();
+        runtime.spawn_blocking_boxed(move || {
+            let _ = started.send(());
+            let _ = stuck.recv();
+        });
+        assert!(running.recv().is_ok());
+        let (ended, waited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            end(runtime);
+            let _ = ended.send(());
+        });
+        assert!(waited.recv_timeout(LAST_WORK * 3).is_ok(), "the process waits for it");
+        drop(release);
     }
 }

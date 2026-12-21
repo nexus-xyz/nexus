@@ -18,6 +18,10 @@ use crate::event::WbEvent;
 use crate::mcp_servers::BROWSER;
 use crate::{Live, Workbench};
 
+pub mod fields;
+pub mod machine;
+pub mod purchase;
+pub mod server;
 mod tools;
 pub use tools::tool_definitions;
 
@@ -206,7 +210,7 @@ impl Workbench {
                 return Ok(());
             }
         };
-        self.append(thread, WbEvent::Notice { text }).map(|_| ())
+        self.append(thread, WbEvent::notice(text)).map(|_| ())
     }
 }
 

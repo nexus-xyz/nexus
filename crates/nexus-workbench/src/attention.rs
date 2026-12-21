@@ -63,9 +63,10 @@ impl Activity {
 }
 
 /// The one state a row shows, or None when there is nothing to tell. `limited`: the person's plan stopped the last turn
-/// at its usage limit (`ThreadSummary::limited`); the row says so while nothing runs (`limit_stop::shown`). `seen_at`: None
-/// when never looked at. `pull_needs_you`: the session's pull request has a failed check, a review asking for changes
-/// or a conflict the person has not looked at yet.
+/// at its usage limit (`ThreadSummary::limited`); the row says so while nothing runs (`limit_stop::shown`) and the person
+/// has not seen the session since: once seen, the limit bar over its composer already says so, so the row rests instead of
+/// asking until the reset. `seen_at`: None when never looked at, which still asks. `pull_needs_you`: the session's pull
+/// request has a failed check, a review asking for changes or a conflict the person has not looked at yet.
 pub fn attention_of(
     activity: &Activity,
     limited: Option<LimitStop>,
@@ -76,7 +77,10 @@ pub fn attention_of(
         return Some(Attention::Needs);
     }
     if crate::limit_stop::shown(limited, activity.status).is_some() {
-        return Some(Attention::Limited);
+        let moved = activity.listed_at.unwrap_or(activity.updated_at);
+        if !seen_at.is_some_and(|seen| moved <= seen) {
+            return Some(Attention::Limited);
+        }
     }
     match activity.status {
         ThreadStatus::Approval => Some(Attention::Needs),
@@ -101,7 +105,7 @@ pub enum Mark {
     Failed,
     /// A hollow ring.
     Idle,
-    /// A faint ring with a dot going round it: the turn ended, and work its agent started still runs.
+    /// A faint ring with a dot going round it: the turn ended, and work its agent waits on still runs.
     Background,
     /// [`Mark::Background`] with a dot in its middle: also a reply the person has not read.
     BackgroundUnread,
@@ -112,10 +116,11 @@ pub enum Mark {
     ScheduledUnread,
 }
 
-/// Whether a session's agent left work running past its turn, from its summary: its listed background work, a
-/// background sub-agent or an owed turn (`in_background`, which older hosts also send), or linked sessions it waits on.
+/// Whether a session's agent waits on work past its turn, from its summary: listed background work whose end wakes it
+/// (`BackgroundWork::waits`), a background sub-agent or an owed turn (`in_background`, which older hosts also send), or
+/// linked sessions it waits on. A command that only runs, such as a dev server, does not count: the session is idle.
 pub fn busy_in_background(thread: &ThreadSummary) -> bool {
-    !thread.background.is_empty() || thread.in_background || !thread.waits_on.is_empty()
+    thread.background.iter().any(|work| work.waits) || thread.in_background || !thread.waits_on.is_empty()
 }
 
 /// The mark once background work counts (desktop design "Sessions working in the background"): it outranks an
@@ -374,14 +379,22 @@ mod tests {
     }
 
     #[test]
-    fn is_limited_while_the_plans_limit_holds_the_stopped_turn_read_or_not() {
+    fn is_limited_until_the_person_sees_the_stopped_turn() {
         assert_eq!(
             attention_of(&act(Idle, 20), STOP, Some(10), false),
             Some(Attention::Limited)
         );
+        // Never seen still asks.
         assert_eq!(
-            attention_of(&act(Idle, 20), STOP, Some(20), false),
+            attention_of(&act(Idle, 20), STOP, None, false),
             Some(Attention::Limited)
+        );
+        // Seen: the limit bar already says so, so the row rests until a new turn moves it.
+        assert_eq!(attention_of(&act(Idle, 20), STOP, Some(20), false), None);
+        assert_eq!(attention_of(&act(Interrupted, 20), STOP, Some(20), false), None);
+        assert_eq!(
+            attention_of(&act(Error, 20), STOP, Some(20), false),
+            Some(Attention::Error)
         );
         assert_eq!(
             attention_of(&act(Running, 20), STOP, Some(10), false),
@@ -497,6 +510,7 @@ mod tests {
             kind: crate::event::BackgroundKind::Shell,
             title: "cargo test".into(),
             started_at: None,
+            waits: true,
         }];
         assert!(busy_in_background(&thread));
     }

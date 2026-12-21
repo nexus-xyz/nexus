@@ -12,6 +12,7 @@
 //! - **The switch** is "Your organization" in Settings › Notifications (`pathNotifications` in `settings.json`): it mutes
 //!   this computer only. A click opens the notice's page: natively when this build draws it, else in the browser.
 
+use nexus_task::SpawnBoxed;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nexus_client::Client;
@@ -79,6 +80,14 @@ impl Host for GpuiHost {
     fn show(&self, notice: Notice) {
         crate::notify::nexus(notice);
     }
+
+    fn heard(&self, kind: &str, machine: &str, thread: &str) -> bool {
+        nexus_desktop_core::session_echo::heard().take(kind, machine, thread, std::time::Instant::now())
+    }
+
+    fn hears_any(&self) -> bool {
+        nexus_desktop_core::session_echo::heard().any(std::time::Instant::now())
+    }
 }
 
 static RUNNING: OnceLock<(Arc<PathNotices>, Arc<GpuiHost>)> = OnceLock::new();
@@ -94,7 +103,7 @@ pub fn start(client: Client) {
     host.set_client(Some(client));
     let shared = Arc::new(PathNotices::default());
     if RUNNING.set((shared.clone(), host.clone())).is_ok() {
-        crate::code_run::runtime().spawn(async move { shared.run(&*host).await });
+        crate::code_run::runtime().spawn_boxed(async move { shared.run(&*host).await });
     }
 }
 

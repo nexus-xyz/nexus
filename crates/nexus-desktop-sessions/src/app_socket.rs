@@ -10,9 +10,6 @@
 //!   JSON-RPC answer out. `tools` says where the call goes: `pull_request` to the pull request watch (`pr_watch.rs`),
 //!   `secret` to the run's `request_secret` (`code_run/secret_request.rs`), and none to the session's browser: the agent's
 //!   `nexus_browser` server (`nexus_desktop_mcp::browser`), which the windows answer (`side/browser/agent.rs`).
-//!   `agent_link` asks for the run's connector link: a built-in server on the agent's tools key makes its own, and asks
-//!   here only when Gateway refuses the tools key that link. This app then makes it with its own sign-in and answers
-//!   only the link ([`AppSocket::make_links_with`]).
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -22,8 +19,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use nexus_desktop_mcp::app_socket::{self, Checked, Grant, Grants, Launchables};
 use nexus_desktop_mcp::mcp::PULL_REQUEST_TOOLS;
-use nexus_workbench::app_socket::{AppLinks, LinkSend};
-use nexus_workbench::mcp_servers::AGENT_LINK_TOOLS;
 use serde_json::{Value, json};
 
 use crate::secret_request::GpuiSecrets;
@@ -40,7 +35,6 @@ pub struct AppSocket {
     grants: Arc<Mutex<Grants>>,
     stop: Arc<AtomicBool>,
     secrets: GpuiSecrets,
-    links: Arc<AppLinks>,
 }
 
 /// What a call needs besides its request: the credentials, what the app is signed in to, where the work runs.
@@ -52,7 +46,6 @@ struct Context {
     runtime: tokio::runtime::Handle,
     secrets: GpuiSecrets,
     browser: BrowserPost,
-    links: Arc<AppLinks>,
 }
 
 fn lock(grants: &Mutex<Grants>) -> MutexGuard<'_, Grants> {
@@ -72,7 +65,6 @@ impl AppSocket {
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let grants = Arc::new(Mutex::new(Grants::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let links = Arc::new(AppLinks::default());
         let context = Arc::new(Context {
             data,
             grants: grants.clone(),
@@ -80,7 +72,6 @@ impl AppSocket {
             runtime,
             secrets: secrets.clone(),
             browser,
-            links: links.clone(),
         });
         let stopped = stop.clone();
         std::thread::Builder::new()
@@ -96,14 +87,7 @@ impl AppSocket {
             grants,
             stop,
             secrets,
-            links,
         })
-    }
-
-    /// Makes the runs' connector links with `send`, this app's own sign-in, for a built-in server on the agent's tools key
-    /// that Gateway refused the link (`nexus_workbench::mcp_servers::with_app_links`).
-    pub fn make_links_with(&self, send: LinkSend) {
-        self.links.make_with(send);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -160,7 +144,6 @@ impl AppSocket {
     /// The run `run` ended: its credentials go, its open secret card closes and its files go.
     pub fn end_run(&self, run: &str) {
         lock(&self.grants).end_run(run);
-        self.links.end_run(run);
         self.secrets.end_run(run);
         crate::services::browser_calls::prune_invalid();
     }
@@ -171,10 +154,10 @@ impl AppSocket {
         if self.stop.swap(true, Ordering::SeqCst) {
             return;
         }
-        for run in lock(&self.grants).clear() {
+        let runs = lock(&self.grants).clear();
+        for run in runs {
             self.secrets.end_run(&run);
         }
-        self.links.clear();
         crate::services::browser_calls::prune_invalid();
         // Wake the accept loop so it sees the flag.
         let _ = TcpStream::connect(self.address);
@@ -204,8 +187,26 @@ fn answer(context: &Context, mut stream: TcpStream) -> Result<(), String> {
 /// A granted call on this build's socket, by the tools it names: the session's browser when it names none.
 fn answer_call(context: &Context, grant: &Grant, token: &str, input: &Value) -> Value {
     match input["tools"].as_str() {
+        Some(nexus_workbench::secret_files::OWNER_TOOLS) => {
+            use nexus_desktop_mcp::secret_request::{Shell, emit};
+            nexus_workbench::secret_files::owner_reply(
+                context.secrets.secrets().map(|s| s.grants()),
+                grant,
+                &input["message"],
+                || emit(&context.secrets),
+            )
+        }
+        Some(nexus_desktop_mcp::secret_request::TOOLS) => {
+            let (grants, current, token) = (context.grants.clone(), context.current.clone(), token.to_owned());
+            let valid = Box::new(move || {
+                let (scope, identity) = current();
+                lock(&grants).authorize(&token, &scope, &identity).is_some()
+            });
+            context
+                .runtime
+                .block_on(context.secrets.answer(grant, &input["message"], valid))
+        }
         None => browser_call(context, grant, token, &input["message"]),
-        Some(AGENT_LINK_TOOLS) => context.links.answer(&grant.run, &input["message"]),
         Some(_) => call(grant, input, &context.runtime, &context.secrets),
     }
 }
@@ -221,7 +222,7 @@ pub fn call(grant: &Grant, input: &Value, runtime: &tokio::runtime::Handle, secr
             message,
         )),
         Some(nexus_desktop_mcp::secret_request::TOOLS) => {
-            runtime.block_on(secrets.answer(&grant.thread, &grant.run, message))
+            runtime.block_on(secrets.answer(grant, message, Box::new(|| true)))
         }
         // The browser's calls go to [`browser`]: on this socket by `answer_call`, from the service by `code_run.rs`.
         None => json!({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000,

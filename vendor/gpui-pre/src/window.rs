@@ -1171,6 +1171,103 @@ pub(crate) struct PaintIndex {
     line_layout_index: LineLayoutIndex,
 }
 
+/// Nexus: where `index`, inside `from` of the rendered frame's list, lands in the next frame's list when a reuse copies
+/// `from` there to start at `to`.
+fn moved_index(index: usize, from: Range<usize>, to: usize) -> Option<usize> {
+    (from.start..=from.end)
+        .contains(&index)
+        .then(|| to + (index - from.start))
+}
+
+impl PrepaintStateIndex {
+    /// Nexus: see [`moved_index`]. `None` when `self` is not inside `from`.
+    pub(crate) fn moved(&self, from: &Range<Self>, to: &Self) -> Option<Self> {
+        let (start, end) = (&from.start, &from.end);
+        Some(Self {
+            hitboxes_index: moved_index(
+                self.hitboxes_index,
+                start.hitboxes_index..end.hitboxes_index,
+                to.hitboxes_index,
+            )?,
+            tooltips_index: moved_index(
+                self.tooltips_index,
+                start.tooltips_index..end.tooltips_index,
+                to.tooltips_index,
+            )?,
+            deferred_draws_index: moved_index(
+                self.deferred_draws_index,
+                start.deferred_draws_index..end.deferred_draws_index,
+                to.deferred_draws_index,
+            )?,
+            dispatch_tree_index: moved_index(
+                self.dispatch_tree_index,
+                start.dispatch_tree_index..end.dispatch_tree_index,
+                to.dispatch_tree_index,
+            )?,
+            accessed_element_states_index: moved_index(
+                self.accessed_element_states_index,
+                start.accessed_element_states_index..end.accessed_element_states_index,
+                to.accessed_element_states_index,
+            )?,
+            line_layout_index: self.line_layout_index.moved(
+                &start.line_layout_index,
+                &end.line_layout_index,
+                &to.line_layout_index,
+            )?,
+        })
+    }
+}
+
+impl PaintIndex {
+    /// Nexus: see [`moved_index`]. `None` when `self` is not inside `from`.
+    pub(crate) fn moved(&self, from: &Range<Self>, to: &Self) -> Option<Self> {
+        let (start, end) = (&from.start, &from.end);
+        Some(Self {
+            scene_index: moved_index(
+                self.scene_index,
+                start.scene_index..end.scene_index,
+                to.scene_index,
+            )?,
+            #[cfg(any(test, feature = "test-support"))]
+            debug_bounds_index: moved_index(
+                self.debug_bounds_index,
+                start.debug_bounds_index..end.debug_bounds_index,
+                to.debug_bounds_index,
+            )?,
+            mouse_listeners_index: moved_index(
+                self.mouse_listeners_index,
+                start.mouse_listeners_index..end.mouse_listeners_index,
+                to.mouse_listeners_index,
+            )?,
+            input_handlers_index: moved_index(
+                self.input_handlers_index,
+                start.input_handlers_index..end.input_handlers_index,
+                to.input_handlers_index,
+            )?,
+            cursor_styles_index: moved_index(
+                self.cursor_styles_index,
+                start.cursor_styles_index..end.cursor_styles_index,
+                to.cursor_styles_index,
+            )?,
+            accessed_element_states_index: moved_index(
+                self.accessed_element_states_index,
+                start.accessed_element_states_index..end.accessed_element_states_index,
+                to.accessed_element_states_index,
+            )?,
+            tab_handle_index: moved_index(
+                self.tab_handle_index,
+                start.tab_handle_index..end.tab_handle_index,
+                to.tab_handle_index,
+            )?,
+            line_layout_index: self.line_layout_index.moved(
+                &start.line_layout_index,
+                &end.line_layout_index,
+                &to.line_layout_index,
+            )?,
+        })
+    }
+}
+
 impl Frame {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_debug_bounds(&mut self, selector: String, bounds: Bounds<Pixels>) {
@@ -1341,6 +1438,8 @@ pub struct Window {
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+    // Nexus: the start of the first frame after one that showed a tooltip (`tooltip_hidden_for`).
+    last_tooltip_frame: Option<Instant>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     // Nexus: passive work before an already requested draw creates no frame demand.
     before_draw_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
@@ -1377,6 +1476,9 @@ pub struct Window {
     pub(crate) refreshing: bool,
     /// Nexus: this whole frame draws every view again (`refresh` before it began), unlike a redrawn view's subtree.
     pub(crate) refreshing_frame: bool,
+    /// Nexus: counts this window's draws. A cached view saves the frame its places in the frame's lists belong to
+    /// (`view.rs`), and reuses them only in the next frame.
+    pub(crate) frame_serial: u64,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -2021,15 +2123,22 @@ impl Window {
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
-                let power_state = handle
-                    .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
-                    .with_context(|| {
-                        format!(
-                            "reading power state for frame request for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                // Nexus: a request can also arrive while the app is updated but
+                // not drawing: Windows re-enters the window procedure from a
+                // nested message loop (a COM call, a modal loop) inside any
+                // update. Every update below would fail, and the next-frame and
+                // `before_next_native_draw` callbacks taken for this frame would
+                // drop unrun. A callback that re-arms itself then never runs
+                // again. Defer, as above: the window stays dirty, so the next
+                // request draws it.
+                let Ok((thermal_state, power_mode)) =
+                    handle.update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
+                else {
+                    log::debug!("deferring window frame request while the app is busy");
+                    deferred_force_render |= force_render;
+                    invalidator.wake_platform();
+                    return;
+                };
 
                 // Keep presenting briefly after high-rate input to prevent display
                 // underclocking, but subject to the same power limits as redraws.
@@ -2045,8 +2154,6 @@ impl Window {
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
                     should_throttle && !active.get() && !high_rate_input;
-                let (thermal_state, power_mode) =
-                    power_state.unwrap_or((ThermalState::Nominal, crate::PowerMode::Unknown));
                 let min_frame_interval = minimum_frame_interval(
                     should_throttle,
                     inactive_without_high_rate_input,
@@ -2493,6 +2600,7 @@ impl Window {
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
+            last_tooltip_frame: None,
             dirty_views: FxHashSet::default(),
             focus_listeners: SingleSubscriberSet::new(),
             focus_lost_listeners: SingleSubscriberSet::new(),
@@ -2526,6 +2634,7 @@ impl Window {
             long_press_capture: None,
             refreshing: false,
             refreshing_frame: false,
+            frame_serial: 0,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
             focus_enabled: true,
@@ -3802,6 +3911,7 @@ impl Window {
         }
         // Nexus: `reuse_in_parent_draw` tells this from a redrawn view's subtree.
         self.refreshing_frame = self.refreshing;
+        self.frame_serial += 1;
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -4033,9 +4143,21 @@ impl Window {
         self.refresh();
     }
 
+    /// Nexus: how long ago this window last showed a tooltip: zero while one shows, `None` if none ever did.
+    /// `TooltipTiming` hands off to the next trigger within its window.
+    pub fn tooltip_hidden_for(&self) -> Option<Duration> {
+        // An empty tooltip (a view that drew nothing) does not count.
+        if self.tooltip_bounds.as_ref().is_some_and(|tooltip| !tooltip.bounds.size.is_zero()) {
+            return Some(Duration::ZERO);
+        }
+        self.last_tooltip_frame.map(|at| at.elapsed())
+    }
+
     fn draw_roots(&mut self, cx: &mut App) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
-        self.tooltip_bounds.take();
+        if self.tooltip_bounds.take().is_some_and(|tooltip| !tooltip.bounds.size.is_zero()) {
+            self.last_tooltip_frame = Some(Instant::now());
+        }
 
         self.a11y.sync_active_flag();
         if self.a11y.is_active() {
@@ -4370,6 +4492,17 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        // Nexus: the cached views inside move with the range, so one that reuses its frame inside a redrawn parent
+        // next frame (`reuse_in_parent_draw`) finds its output where this frame puts it.
+        let to = self.prepaint_index();
+        crate::view::move_reused_prepaints(
+            &mut self.rendered_frame.element_states,
+            &self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
+                ..range.end.accessed_element_states_index],
+            &range,
+            &to,
+            self.frame_serial,
+        );
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -4435,6 +4568,16 @@ impl Window {
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+        // Nexus: as in `reuse_prepaint`, for the paint lists.
+        let to = self.paint_index();
+        crate::view::move_reused_paints(
+            &mut self.rendered_frame.element_states,
+            &self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
+                ..range.end.accessed_element_states_index],
+            &range,
+            &to,
+            self.frame_serial,
+        );
         // Cached elements still exist in the frame even when their paint methods don't run.
         #[cfg(any(test, feature = "test-support"))]
         for (selector, bounds) in &self.rendered_frame.debug_bounds_records

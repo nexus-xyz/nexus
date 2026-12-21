@@ -14,6 +14,15 @@ use crate::palette::Palette;
 use crate::setup::agent as agent_setup;
 use crate::setup::{self, SetupLine};
 
+/// Whether the launcher scan decides this agent's readiness. An agent on a provider the person configures (OpenCode)
+/// has no plan sign-in, and Desktop sets it up on its own page.
+fn uses_launcher_readiness(agent: SessionAgent) -> bool {
+    agent.coding().is_none_or(|agent| {
+        let entry = agent.entry();
+        entry.session.has_cli_launcher() && entry.billing.configured_provider.is_none()
+    })
+}
+
 #[derive(Clone)]
 enum Fix {
     Install,
@@ -23,7 +32,6 @@ enum Fix {
     Gateway,
     /// The organization's API for this one session: Auto found no room on the plan.
     ApiOnce,
-    Plan,
     Recheck,
     LocalProviders,
     Copy(String),
@@ -70,7 +78,7 @@ enum AgentStep {
     /// Nexus's own agent: Install puts the nexus CLI in place from Gateway.
     InstallNexus,
     /// An agent missing from `place`: its install command runs in the Workbench terminal, over ssh for a server.
-    /// `settings`: it is this computer's, so "Coding agents ›" shows.
+    /// `settings`: it is this computer's, so "Agents and plans ›" shows.
     Install {
         command: String,
         place: String,
@@ -80,6 +88,16 @@ enum AgentStep {
     SignIn { team_api: bool },
     /// A setting only the person can change in a file (agy's API key provider): Check again once changed.
     Change,
+}
+
+/// "Install Claude Code to send.", "Sign in to ChatGPT to send.": the setup step that stops the send.
+fn send_note(step: Option<&AgentStep>, agent: &str, plan: &str) -> String {
+    match step {
+        Some(AgentStep::Install { .. } | AgentStep::InstallNexus) => format!("Install {agent} to send."),
+        Some(AgentStep::SignIn { .. }) => format!("Sign in to {plan} to send."),
+        Some(AgentStep::Change) => format!("Finish {agent}'s setup to send."),
+        None => "Finish the setup step on this screen to send.".into(),
+    }
 }
 
 impl Item {
@@ -116,6 +134,18 @@ impl Workspace {
 
     pub(super) fn start_blocker_items(&self, cx: &App) -> Vec<Item> {
         if !matches!(self.view, View::NewCode) {
+            return Vec::new();
+        }
+        if self.code_form.agent == SessionAgent::Acp {
+            return vec![Item {
+                title: "Custom ACP unavailable".into(),
+                text: nexus_workbench::local_acp::UNAVAILABLE.into(),
+                command: None,
+                actions: Vec::new(),
+                step: None,
+            }];
+        }
+        if !super::acp_picker::uses_desktop_launch_setup(self, cx) {
             return Vec::new();
         }
         if self.is_local() && (self.code_form.provider_loading() || self.code_form.provider_validation.is_some()) {
@@ -190,9 +220,10 @@ impl Workspace {
             .and_then(|local| local.iter().find(|local| local.agent == agent.as_str()));
         // A signed-in extra account (Claude or Codex) is a plan login even when the agent's own folder is signed out.
         let another_account = matches!(self.plan_probe.plans(), Some(plans) if plans.iter().any(|plan| plan.agent == agent && plan.account.is_some() && plan.signed_in));
-        let checks_login = agent
-            .coding()
-            .is_none_or(|agent| agent.entry().sign_in.status_args.is_some());
+        let checks_login = uses_launcher_readiness(agent)
+            && agent
+                .coding()
+                .is_none_or(|agent| agent.entry().sign_in.status_args.is_some());
         let login_needed = via == Via::Subscription && checks_login && !remote && !self.cloud_ui.on;
         let login_blocks = session_readiness::plan_login_blocks(
             login_needed,
@@ -235,7 +266,7 @@ impl Workspace {
         let mut items: Vec<Item> = session_readiness::blockers(facts).into_iter().map(|kind| {
             match kind {
                 // Nexus's own agent (no coding agent) installs from Gateway with one press.
-                Blocker::Install if agent.coding().is_none() && !remote => Item {
+                Blocker::Install if agent == SessionAgent::Nexus && !remote => Item {
                     title: found.and_then(|agent| agent.problem.as_ref()).map_or_else(|| format!("{name} isn't installed on {where_}."), |_| "The nexus CLI here can't run Nexus's agent.".into()),
                     text: self.code_form.nexus_install_error.clone().or_else(|| found.and_then(|agent| agent.problem.clone()))
                         .unwrap_or_else(|| "Install puts the native nexus CLI in place from your Gateway.".into()),
@@ -246,12 +277,13 @@ impl Workspace {
                 // The Workbench runs the install where the person sees it, over ssh for a server.
                 Blocker::Install => {
                     let command = super::harness::install_command(agent, self.gateway.url(), server.map(|server| server.ssh.as_str()));
+                    let step = command.as_ref().map(|command| AgentStep::Install { command: command.clone(), place: where_.to_string(), settings: !remote });
                     Item {
                         title: format!("{name} isn't installed on {where_}."),
                         text: String::new(),
-                        command: Some(command.clone()),
+                        command,
                         actions: Vec::new(),
-                        step: Some(AgentStep::Install { command, place: where_.to_string(), settings: !remote }),
+                        step,
                     }
                 }
                 Blocker::Offline => {
@@ -406,11 +438,24 @@ impl Workspace {
         items
     }
 
+    /// What Enter says when setup stops the first send: the step to do, by name. It does not say where the step is.
+    pub(super) fn blocked_send_note(&self, cx: &App) -> String {
+        let agent = self.code_form.agent;
+        let items = self.start_blocker_items(cx);
+        let step = items.iter().find_map(|item| item.step.as_ref());
+        send_note(
+            step,
+            nexus_workbench::driver::label(agent),
+            crate::pages::subscriptions::vendor(agent),
+        )
+    }
+
     fn plan_login_waiting(&self) -> bool {
         matches!(self.view, View::NewCode)
             && !self.cloud_ui.on
             && self.harness_machine().is_none()
             && self.code_form.effective_via() == Via::Subscription
+            && uses_launcher_readiness(self.code_form.agent)
             && self.readiness.local.is_none()
             && self.readiness.local_checking.is_some()
             && !(crate::agents::ui(self.code_form.agent).extra_account_starts()
@@ -418,13 +463,15 @@ impl Workspace {
     }
 
     pub(super) fn start_blocked(&self, cx: &App) -> bool {
-        self.plan_login_waiting()
-            || self.auto_agent_pending()
-            || self.plans_off_stops_start()
+        (super::acp_picker::uses_desktop_launch_setup(self, cx)
+            && (self.plan_login_waiting() || self.auto_agent_pending() || self.plans_off_stops_start()))
             || !self.start_blocker_items(cx).is_empty()
     }
 
     pub(super) fn render_start_blockers(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !super::acp_picker::uses_desktop_launch_setup(self, cx) && self.code_form.agent != SessionAgent::Acp {
+            return None;
+        }
         let items = self.start_blocker_items(cx);
         if items.is_empty() {
             let waiting = if self.plan_login_waiting() {
@@ -540,7 +587,6 @@ impl Workspace {
                 .role(Role::Button)
                 .aria_label(label)
                 .cursor_pointer()
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx))
                 .child(glyph)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.code_form.blocker_index = to;
@@ -613,7 +659,7 @@ impl Workspace {
             AgentStep::Change => SetupLine::new(key, Lucide::KeyRound, item.title.clone())
                 .why(item.text.clone())
                 .fix("Check again", act(Fix::Recheck))
-                .fix("Coding agents ›", agent_setup::open_agent(agent)),
+                .fix(crate::setup::agent::SETTINGS_LINK, agent_setup::open_agent(agent)),
         };
         let recheck: super::agent_setup::Resume = Rc::new(move |window, cx| {
             if let Err(error) = this.update(cx, |workspace, cx| workspace.fix_start(Fix::Recheck, window, cx)) {
@@ -661,13 +707,12 @@ impl Workspace {
             }
             Fix::Retry(machine) => {
                 if let Err(error) = crate::machines::get().reconnect(&machine) {
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                    self.composer.pass_note(error, cx);
                 }
             }
             Fix::Here => self.run_on(None, window, cx),
             Fix::Gateway => self.code_form.set_via(Some(Via::Nexus)),
             Fix::ApiOnce => self.code_form.api_once = true,
-            Fix::Plan => self.code_form.set_via(Some(Via::Subscription)),
             Fix::LocalProviders => self.open_settings(super::SettingsSection::LocalProviders, window, cx),
             Fix::Recheck => {
                 self.plan_probe.forget();
@@ -676,14 +721,13 @@ impl Workspace {
             }
             Fix::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.composer
-                    .edit(cx, |composer, _| composer.note = Some("Copied".into()));
+                self.composer.pass_note("Copied", cx);
             }
             Fix::OtherAccount => {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
             }
             Fix::UseAccount(agent, account) => {
-                let saving = crate::pages::subscriptions::choose(agent, account);
+                let saving = crate::pages::subscriptions::choose(agent, account, cx.background_executor());
                 cx.spawn(async move |this, cx| {
                     let saved = saving.await;
                     let _ = this.update(cx, |this, cx| {
@@ -694,7 +738,7 @@ impl Workspace {
                                 this.probe_plans(cx);
                                 this.recheck_readiness(cx);
                             }
-                            Err(error) => this.composer.set_note(Some(error.into()), cx),
+                            Err(error) => this.composer.pass_note(error, cx),
                         }
                         cx.notify();
                     });
@@ -722,6 +766,24 @@ mod tests {
         event::{SessionAgent, Via},
     };
     use std::sync::Arc;
+
+    #[test]
+    fn enter_names_the_step_that_stops_the_send() {
+        let install = AgentStep::Install {
+            command: "curl x | bash".into(),
+            place: "this computer".into(),
+            settings: true,
+        };
+        assert_eq!(
+            super::send_note(Some(&install), "Claude Code", "Claude"),
+            "Install Claude Code to send."
+        );
+        assert_eq!(
+            super::send_note(Some(&AgentStep::SignIn { team_api: false }), "Codex", "ChatGPT"),
+            "Sign in to ChatGPT to send."
+        );
+        assert!(!super::send_note(None, "Codex", "ChatGPT").contains("above"));
+    }
 
     /// Auto on a plan with no room: the form asks before any paid run, and the organization's API applies to the next
     /// session only.
@@ -767,6 +829,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/claude".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::Plan),
                 plan: None,
             }]));
@@ -795,7 +858,7 @@ mod tests {
             assert!(!workspace.code_form.api_once);
             // Picking the plan again replaces the one-session API choice.
             workspace.fix_start(Fix::ApiOnce, window, cx);
-            workspace.fix_start(Fix::Plan, window, cx);
+            workspace.code_form.set_via(Some(Via::Subscription));
             assert!(!workspace.code_form.api_once);
             assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
             // Leaving the organization drops the old sign-in's preview.
@@ -855,11 +918,19 @@ mod tests {
                 models: None,
                 problem: None,
             }];
+            workspace.readiness.local_checking = Some(gpui_kit::Task::ready(()));
+            assert!(workspace.plan_login_waiting());
+            workspace.code_form.agent = SessionAgent::Opencode;
+            assert!(!workspace.plan_login_waiting());
+            workspace.code_form.agent = SessionAgent::Claude;
+            workspace.readiness.local_checking = None;
+
             let mut local = LocalAgent {
                 agent: "claude".into(),
                 installed: true,
                 path: Some("/fixture/claude".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
             };
@@ -873,16 +944,24 @@ mod tests {
             let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert!(items[0].title.contains("isn't signed in"));
-            // Claude signs in from Settings › Coding agents, and Team API stays on offer.
+            // Claude signs in from Settings › Agents and plans, and Team API stays on offer.
             assert_eq!(items[0].step, Some(AgentStep::SignIn { team_api: true }));
             let palette = Palette::for_choice(ThemeChoice::Dark, gpui_kit::WindowAppearance::Dark);
             assert!(workspace.render_start_blockers(palette, cx).is_some());
             assert!(!workspace.composer_send_enabled(cx));
             workspace.submit_code("keep this draft".into(), false, window, cx);
+            let plan = crate::pages::subscriptions::vendor(SessionAgent::Claude);
             assert_eq!(
                 workspace.composer.state(cx).note.as_deref(),
-                Some("Resolve the session setup item above before sending.")
+                Some(format!("Sign in to {plan} to send.").as_str())
             );
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
+            // The Enter that asked to send is not left in the draft as a blank line.
+            workspace
+                .composer
+                .text
+                .update(cx, |input, cx| input.set_value("keep this draft\n", window, cx));
+            workspace.submit_code("keep this draft".into(), false, window, cx);
             assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
 
             // A lost login: it names its account and offers its sign-in again, not another account.
@@ -974,6 +1053,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::ApiKey),
                 plan: None,
             };
@@ -996,6 +1076,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
             }]));
@@ -1047,6 +1128,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::Plan),
                 plan: None,
             }]));

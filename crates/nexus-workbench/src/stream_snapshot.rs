@@ -1,6 +1,7 @@
 //! Source-authorized full partial text, read together with its durable completion boundary.
-use crate::event::{StoredEvent, TaskStatus, ThreadSummary, WbEvent};
-use crate::{Live, Result, Workbench};
+use crate::draft_boundary::{DraftBoundary, DraftKey, DraftTarget, ReplyStop, Snapshot as SnapshotAction};
+use crate::event::{StoredEvent, ThreadSummary, WbEvent};
+use crate::{Result, Workbench};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -23,14 +24,17 @@ pub struct Snapshot {
     pub more: bool,
     pub messages: Vec<Message>,
 }
-/// Independent of LiveState: store -> live registry -> partial is the only nested lock order.
-/// In particular, reading a log must not erase logical text, unlike sent-suffix bookkeeping.
+/// Snapshot reads and durable writes take store, registry, then partial.
+/// Publication holds LiveState and releases the registry before taking partial.
+/// Withdrawal takes LiveState, then partial. A partial guard never takes another lock.
+/// Reading the durable log does not clear logical draft text.
 pub(crate) struct Partial {
     pub(crate) incarnation: String,
     revision: u64,
     messages: Vec<Message>,
-    finalized: HashSet<(String, Option<String>)>,
-    stopped: bool,
+    finalized: HashSet<DraftKey>,
+    /// A lead stop blocks lead deltas until a turn boundary. A run stop blocks all further deltas.
+    stopped: Option<ReplyStop>,
     overflow: bool,
 }
 impl Default for Partial {
@@ -40,31 +44,41 @@ impl Default for Partial {
             revision: 0,
             messages: vec![],
             finalized: HashSet::new(),
-            stopped: false,
+            stopped: None,
             overflow: false,
         }
     }
 }
 impl Partial {
-    pub(crate) fn delta(&mut self, id: &str, parent: Option<&str>, text: &str) {
-        if self.overflow || self.stopped || self.finalized.contains(&(id.into(), parent.map(str::to_string))) {
-            return;
+    fn allows_reply(&self, parent: Option<&str>) -> bool {
+        match self.stopped {
+            None => true,
+            Some(ReplyStop::Lead) => parent.is_some(),
+            Some(ReplyStop::Run) => false,
         }
+    }
+
+    /// Return whether publication can still accept input from this reply.
+    pub(crate) fn delta(&mut self, id: &str, parent: Option<&str>, text: &str) -> bool {
+        if !self.allows_reply(parent) {
+            return false;
+        }
+        if self.overflow || self.finalized.contains(&(id.into(), parent.map(str::to_string))) {
+            return true;
+        }
+        let item = DraftTarget::Item { id, parent };
+        let matches = |message: &Message| item.matches(&message.id, message.parent.as_deref());
         // An oversized partial waits for the durable Text rather than growing a second unbounded copy.
         let other: usize = self
             .messages
             .iter()
-            .filter(|m| m.id != id || m.parent.as_deref() != parent)
+            .filter(|message| !matches(message))
             .map(|m| m.text.len())
             .sum();
         if other.saturating_add(text.len()) > 1024 * 1024
-            || (self.messages.len() >= 64
-                && !self
-                    .messages
-                    .iter()
-                    .any(|m| m.id == id && m.parent.as_deref() == parent))
+            || (self.messages.len() >= 64 && !self.messages.iter().any(matches))
         {
-            self.messages.retain(|m| m.id != id || m.parent.as_deref() != parent);
+            self.messages.retain(|message| !matches(message));
             self.finalized.insert((id.into(), parent.map(str::to_string)));
             if self.finalized.len() > 4096 {
                 self.finalized.clear();
@@ -72,13 +86,9 @@ impl Partial {
                 self.overflow = true;
             }
             self.revision += 1;
-            return;
+            return true;
         }
-        if let Some(message) = self
-            .messages
-            .iter_mut()
-            .find(|m| m.id == id && m.parent.as_deref() == parent)
-        {
+        if let Some(message) = self.messages.iter_mut().find(|message| matches(message)) {
             message.text = text.into();
         } else {
             self.messages.push(Message {
@@ -88,50 +98,79 @@ impl Partial {
             });
         }
         self.revision += 1;
+        true
     }
     pub(crate) fn event(&mut self, event: &WbEvent) {
-        if self.overflow {
-            return;
+        if let Some(boundary) = DraftBoundary::of(event) {
+            self.settle(&boundary);
+        } else if !self.overflow {
+            self.revision += 1;
         }
-        if matches!(event, WbEvent::TurnStart { .. }) {
-            self.stopped = false;
+    }
+
+    pub(crate) fn settle(&mut self, boundary: &DraftBoundary<'_>) {
+        let advance_revision = !self.overflow || matches!(boundary.snapshot, SnapshotAction::Stop(_));
+        match boundary.snapshot {
+            SnapshotAction::Resume => self.resume_lead(),
+            SnapshotAction::Retire => self.retire(boundary.target),
+            SnapshotAction::EndLead => {
+                self.resume_lead();
+                self.retire(boundary.target);
+            }
+            SnapshotAction::Stop(stop) => {
+                if self.stopped.is_none() || matches!(stop, ReplyStop::Run) {
+                    self.stopped = Some(stop);
+                }
+                self.messages
+                    .retain(|message| !boundary.target.matches(&message.id, message.parent.as_deref()));
+            }
         }
 
-        let mut removed = vec![];
-        self.messages.retain(|m| {
-            let remove = match event {
-                WbEvent::Text { id, parent, .. } => m.id == *id && m.parent == *parent,
-                WbEvent::TurnEnd { .. } => m.parent.is_none(),
-                WbEvent::Task {
-                    tool_use_id: Some(call),
-                    status,
-                    ..
-                } if *status != TaskStatus::Running => m.parent.as_deref() == Some(call),
-                WbEvent::Session { .. } | WbEvent::Error { .. } => true,
-                _ => false,
-            };
-            if remove {
-                removed.push((m.id.clone(), m.parent.clone()));
-            }
-            !remove
-        });
-        // Even an unseen final message refuses an out-of-order delta with the same identity.
-        if let WbEvent::Text { id, parent, .. } = event {
-            removed.push((id.clone(), parent.clone()));
-        }
-        self.finalized.extend(removed);
         if self.finalized.len() > 4096 {
             self.finalized.clear();
             self.messages.clear();
             self.overflow = true;
         }
 
-        self.revision += 1;
+        if advance_revision {
+            self.revision += 1;
+        }
     }
-    pub(crate) fn stop(&mut self) {
-        self.messages.clear();
-        self.stopped = true;
-        self.revision += 1;
+
+    fn resume_lead(&mut self) {
+        if matches!(self.stopped, Some(ReplyStop::Lead)) {
+            self.stopped = None;
+        }
+    }
+
+    fn retire(&mut self, target: DraftTarget<'_>) {
+        if self.overflow {
+            return;
+        }
+        self.messages.retain(|message| {
+            if target.matches(&message.id, message.parent.as_deref()) {
+                self.finalized.insert((message.id.clone(), message.parent.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        // A final message also blocks late deltas when its draft never arrived.
+        match target {
+            DraftTarget::Item { id, parent } => {
+                self.finalized.insert((id.to_owned(), parent.map(str::to_owned)));
+            }
+            DraftTarget::Lead | DraftTarget::Child(_) | DraftTarget::All => {}
+        }
+    }
+
+    pub(crate) fn withdraw(&mut self, target: DraftTarget<'_>) {
+        let before = self.messages.len();
+        self.messages
+            .retain(|message| !target.matches(&message.id, message.parent.as_deref()));
+        if self.messages.len() != before {
+            self.revision += 1;
+        }
     }
 }
 impl Workbench {
@@ -194,20 +233,6 @@ impl Workbench {
             more,
             messages,
         })
-    }
-    /// Called before throttling/suffix conversion, and only for the exact registered producer.
-    pub(crate) fn partial_delta(&self, thread: &str, live: &Live, id: &str, parent: Option<&str>, text: &str) {
-        let _store = self.store();
-        let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        if lives
-            .get(thread)
-            .is_some_and(|current| std::ptr::eq(current.as_ref(), live))
-        {
-            live.partial
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .delta(id, parent, text);
-        }
     }
 }
 

@@ -10,13 +10,15 @@
 //! - [`link`]: [`link::CloudLink`], a `nexus_remote::machine::Link` that wakes the machine, re-registers the key and
 //!   pins the new host key (both change on every wake), prepares the machine (Claude's token file, git's name,
 //!   sleeping when idle), then installs and reaches `nexus-host` exactly as on a person's server.
-//! - [`desktop`]: a desktop app's cloud machines, one per Code session, through Gateway (`/v1/cloud/machines`): their
-//!   list, create, wake, sleep and delete, the relay to each one's host, its setup, and the Claude and GitHub
-//!   sign-ins it gets. Nexus GPUI runs it over its own [`desktop::CloudEnv`].
+//! - [`desktop`]: a desktop app's cloud machines, one for each Code session, through Gateway: a start
+//!   (`POST /v1/sessions`) makes the session's machine, and `/v1/cloud/machines` lists, wakes, sleeps and deletes them,
+//!   with the relay to each one's host, its setup, and the Claude and GitHub sign-ins it gets. Nexus GPUI runs it over
+//!   its own [`desktop::CloudEnv`].
 //! - `boat` (feature `fake`): [`Provider`] over boat.dev's API (`https://boat.dev/api/v1`). The app reaches cloud
 //!   machines through Gateway, so only the tests and the fake boat call a provider directly, and this does not ship.
 //! - `fake` (feature `fake`): boat's API in memory, for the tests and the `fake-boat` binary; `fake_gateway`: Gateway's
-//!   `/v1/cloud/machines` over it, as the app reaches cloud machines (Gateway holds Nexus's boat key).
+//!   `/v1/cloud/machines` and `/v1/sessions` over it, as the app reaches cloud machines (Gateway holds Nexus's boat
+//!   key).
 
 #[cfg(feature = "fake")]
 pub mod boat;
@@ -65,7 +67,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Api { message, code, .. } if message.is_empty() => write!(f, "The cloud provider refused: {code}."),
+            // No message of its own: the words for its code or status, never the bare code.
+            Error::Api { status, code, message } if message.is_empty() => f.write_str(
+                nexus_workbench::linked::cloud::words::refusal(*status, code)
+                    .unwrap_or("Can't reach the cloud machine right now. Try again in a moment."),
+            ),
             Error::Api { message, .. } => write!(f, "{message}"),
             Error::RateLimited {
                 next_start_at: Some(at),
@@ -115,7 +121,7 @@ impl Error {
                         | "sandbox_direct_failed"
                         | "idempotency_in_progress"
                 ) || *status == 502
-                    || (*status == 503 && code != "cloud_unavailable")
+                    || (*status == 503 && !UNUSABLE.contains(&code.as_str()))
             }
             Error::Network(_) => true,
             _ => false,
@@ -131,7 +137,7 @@ impl Error {
             Error::Api { status, code, .. } => {
                 self.is_retryable()
                     || matches!(status, 408 | 409 | 429)
-                    || (*status >= 500 && code != "cloud_unavailable")
+                    || (*status >= 500 && !UNUSABLE.contains(&code.as_str()))
             }
             Error::RateLimited { .. } | Error::Network(_) => true,
             Error::DataExpired | Error::OverBudget | Error::NotFound | Error::Unauthorized(_) => false,
@@ -139,6 +145,10 @@ impl Error {
         }
     }
 }
+
+/// Gateway's 503s that no wait fixes: it has no cloud provider account (`cloud_unavailable`), or the provider refuses
+/// its key (`cloud_misconfigured`). An operator must act, so nothing retries them.
+pub(crate) const UNUSABLE: [&str; 2] = ["cloud_unavailable", "cloud_misconfigured"];
 
 /// Gateway's refusals that last hours or until a person acts: a connect stops on them
 /// instead of asking again every 30 seconds, and each ask would count as a start.
@@ -385,6 +395,7 @@ mod tests {
             api(403, "cloud_not_enabled"),
             api(400, "bad_request"),
             api(503, "cloud_unavailable"),
+            api(503, "cloud_misconfigured"),
             api(429, "cloud_trial_limit"),
             api(429, "cloud_daily_starts"),
             api(429, "cloud_machine_limit"),
@@ -395,6 +406,29 @@ mod tests {
             Error::Other("The Nexus host 0.9.0 is not available: HTTP 404".into()),
         ] {
             assert!(!stopping.heals(), "{stopping:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_without_words_never_reads_as_its_bare_code() {
+        let api = |status: u16, code: &str| {
+            Error::Api {
+                status,
+                code: code.into(),
+                message: String::new(),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            api(502, "sandbox_unreachable"),
+            "Cloud machines are having trouble right now. Try again later."
+        );
+        assert_eq!(
+            api(418, "sandbox_odd"),
+            "Can't reach the cloud machine right now. Try again in a moment."
+        );
+        for words in [api(502, "sandbox_unreachable"), api(418, "sandbox_odd")] {
+            assert!(!words.contains("sandbox_"), "{words}");
         }
     }
 

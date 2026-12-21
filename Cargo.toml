@@ -1,7 +1,7 @@
 # The Nexus Desktop workspace: the app and its crates.
 [workspace]
 resolver = "3"
-members = ["apps/desktop", "apps/cli", "crates/*"]
+members = ["apps/desktop", "apps/cli", "apps/web", "crates/*"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -22,10 +22,12 @@ curve25519-dalek = { version = "=5.1.0", default-features = false, features = ["
 futures = "=0.3.34"
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 hex = "=0.4.3"
+http = "=1.5.0"
 hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x25519", "aes"] }
 nexus-agent-memory = { path = "crates/nexus-agent-memory", version = "0.1.0" }
 nexus-agents = { path = "crates/nexus-agents", version = "0.1.0" }
 nexus-client = { path = "crates/nexus-client" }
+nexus-client-core = { path = "crates/nexus-client-core", version = "0.1.0" }
 nexus-credentials = { path = "crates/nexus-credentials", version = "0.1.0" }
 nexus-local-agents = { path = "crates/nexus-local-agents", version = "0.1.0" }
 nexus-providers = { path = "crates/nexus-providers", version = "0.1.0" }
@@ -81,6 +83,20 @@ gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # GPUI's Windows platform: its D3D11 renderer draws a D3D11 texture made outside it as a surface (vendor/README.md).
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+# GPUI's browser platform and the crate that picks a platform: single-threaded by default, so the web build
+# (`apps/web`) compiles on stable Rust and needs no cross-origin isolation (vendor/README.md).
+gpui-pre-web = { path = "vendor/gpui-pre-web" }
+gpui-pre-platform = { path = "vendor/gpui-pre-platform" }
+
+# The theme rules for JavaScript (`packages/kit/scripts/build-theme-rules.mjs`): as small as the WebAssembly can be.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+# No `strip`: wasm-bindgen reads the module's target features from a section strip removes; wasm-opt shrinks it after.
+debug = false
+panic = "abort"
 
 # The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
 # for a shipped build.
@@ -97,16 +113,28 @@ incremental = true
 opt-level = 1
 codegen-units = 256
 
-# Shipped builds (`packaging/`): thin LTO across every crate, 16 codegen units, no debug info, symbols stripped.
-# Fat LTO with one codegen unit compiled the app crate on one core: 19.7 minutes of the 8-core Windows release
+# Shipped builds (`packaging/`): thin LTO across every crate, 16 codegen units, line tables and symbols kept. The
+# packaging scripts split them into a debug file per platform (Linux `.debug`, macOS `.dSYM`, Windows `.pdb`) keyed by
+# the binary's build id, publish it beside the packages, and strip the binary they ship. Debug info does not change
+# the generated code. Fat LTO with one codegen unit compiled the app crate on one core: 19.7 minutes of the 8-core Windows release
 # build, against 5.2 with these settings, for packages 1 to 2.5% larger. Panics still unwind: `abort`
 # would end the app on a panic in any background thread.
 [profile.dist]
 inherits = "release"
 lto = "thin"
 codegen-units = 16
+debug = "line-tables-only"
+strip = "none"
+
+# The web app's build (`apps/web/scripts/build.sh`): optimized for size, since the browser downloads it. No debug info.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
 debug = false
-strip = "symbols"
+strip = "debuginfo"
+panic = "abort"
 
 # nexus-host's release build (`cargo build --profile host -p nexus-host`, the release workflow): thin LTO, stripped, and a panic ends the process.
 [profile.host]

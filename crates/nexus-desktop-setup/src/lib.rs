@@ -12,11 +12,13 @@
 pub mod access;
 pub mod agent;
 pub mod compaction;
+pub mod failure;
 pub mod fix;
 pub mod github_cli;
 pub mod limit_stop;
 pub mod line;
 pub mod locked;
+pub mod nexus_sign_in;
 pub mod org_lock;
 pub mod pay_notice;
 pub mod plans_off;

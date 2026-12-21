@@ -21,7 +21,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nexus_workbench::event::ThreadStatus;
 use tokio::sync::watch;
 
 use crate::files::Paths;
@@ -68,6 +67,17 @@ pub fn set_subsessions_source(source: fn() -> nexus_workbench::Subsessions) {
 
 pub(crate) fn subsessions() -> Option<nexus_workbench::Subsessions> {
     std::sync::OnceLock::get(&SUBSESSIONS).map(|read| read())
+}
+
+static DESKTOP_SECRETS: std::sync::OnceLock<fn(&std::path::Path) -> PathBuf> = std::sync::OnceLock::new();
+
+/// The desktop binary supplies the same location its launch hook uses.
+pub fn set_desktop_secrets(source: fn(&std::path::Path) -> PathBuf) {
+    let _ = DESKTOP_SECRETS.set(source);
+}
+
+pub(crate) fn desktop_secrets(data: &std::path::Path) -> Option<PathBuf> {
+    DESKTOP_SECRETS.get().map(|read| read(data))
 }
 
 /// How long the service waits with no app and nothing busy before it stops, unless the app says otherwise.
@@ -146,16 +156,10 @@ impl Options {
     }
 }
 
-/// Whether a session's agent is working, or waiting for the person.
+/// Whether work holds the machine ([`nexus_workbench::lease`]): a turn, one that waits for the person too, or work
+/// left past it. The service's stop would end it.
 fn busy(server: &Server) -> bool {
-    server.api.workbench().threads().is_ok_and(|threads| {
-        threads.iter().any(|t| {
-            matches!(
-                t.status,
-                ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Approval
-            )
-        })
-    })
+    server.api.workbench().lease().held()
 }
 
 /// Sends `quit` once no client has been connected and no session busy for `limit`.
@@ -196,7 +200,7 @@ pub fn main(args: &[String]) -> i32 {
     };
     let served = runtime.block_on(async move {
         let (stop, stopped) = watch::channel(false);
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             use tokio::signal::unix::{SignalKind, signal};
             let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
                 signal(SignalKind::terminate()),

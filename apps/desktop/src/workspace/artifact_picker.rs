@@ -14,7 +14,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -27,23 +26,13 @@ use crate::library::{self, Kind, Row, Tab};
 use crate::motion::{self, Phase};
 use crate::pages::ui;
 use crate::palette::Palette;
+pub(super) use nexus_desktop_composer::attachment_chips::kind_icon;
 
 const WIDTH: f32 = 520.;
 /// The Library's tabs a picker offers: shared by you holds the same pages as your own.
 const TABS: [Tab; 3] = [Tab::All, Tab::Pages, Tab::With];
 /// Recent sessions listed under the two new ones.
 const RECENT: usize = 40;
-
-/// A Library kind's icon, as the Library's rows draw it (`ROW_ICON`).
-pub(super) fn kind_icon(kind: Kind) -> Lucide {
-    match kind {
-        Kind::Chat => Lucide::MessageSquare,
-        Kind::Doc => Lucide::FileText,
-        Kind::Sheet => Lucide::Table,
-        Kind::Board => Lucide::LayoutDashboard,
-        Kind::Site | Kind::All => Lucide::AppWindow,
-    }
-}
 
 enum Mode {
     /// Pick artifacts for the composer on screen.
@@ -390,6 +379,7 @@ impl Workspace {
                     },
                     cx,
                 );
+                this.held_send_attached(problem.is_some(), cx);
                 let unread = (!unread.is_empty()).then(|| {
                     format!(
                         "Nexus could not attach the source of {}, so the agent gets its reference only.",
@@ -765,7 +755,7 @@ impl Workspace {
             )
             .child(
                 super::share_ui::icon_button("artifact-picker-close", Lucide::X, palette)
-                    .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
+                    .aria_label("Close")
                     .on_click(cx.listener(|this, _, window, cx| this.close_artifact_picker(window, cx))),
             )
     }

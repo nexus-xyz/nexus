@@ -12,6 +12,7 @@
     clippy::needless_return
 )]
 
+pub mod agent_sandbox;
 pub mod app_id;
 pub mod artifact_refs;
 pub mod attachments;
@@ -39,6 +40,7 @@ pub mod gateway_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub mod guest;
 pub mod http;
+pub mod idle;
 pub mod keychain;
 pub mod launch;
 pub mod layout_dump;
@@ -48,18 +50,25 @@ pub mod debug_driver;
 pub mod library;
 pub mod links;
 pub mod live_fields;
+pub mod local_acp;
 pub mod local_providers_opt_in;
 pub mod local_store;
 pub mod logging;
 pub mod managed;
 pub mod mcp;
+pub mod mcp_setup;
 pub mod measure;
 pub mod microphones;
 pub mod model;
 pub mod notify;
+pub mod org_rename;
 pub mod outbox;
 pub mod owner;
 pub mod paths;
+pub mod phone_presence;
+pub mod prefs;
+pub mod project_memory;
+pub mod put_back;
 pub mod redact;
 pub mod resources;
 pub mod revoked;
@@ -71,6 +80,8 @@ pub mod sounds;
 #[cfg(unix)]
 pub mod stdio;
 pub mod stream;
+pub mod text_paste;
+pub mod theme_prefs;
 pub mod touch_id;
 pub mod ui_saved;
 pub mod ui_thread;

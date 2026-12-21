@@ -27,8 +27,9 @@ const STARTERS: [(Lucide, &str, &str); 3] = [
 ];
 
 impl Workspace {
-    pub(super) fn offer_setup_line(&self) -> bool {
-        matches!(self.view, View::NewCode)
+    pub(super) fn offer_setup_line(&self, cx: &App) -> bool {
+        super::acp_picker::uses_desktop_launch_setup(self, cx)
+            && matches!(self.view, View::NewCode)
             && !self.cloud_ui.on
             && self.code_form.starting.is_none()
             && self
@@ -41,15 +42,15 @@ impl Workspace {
             && self.code_form.setup_line.shown()
     }
 
-    pub(super) fn note_setup_start(&mut self) {
-        if self.offer_setup_line() {
+    pub(super) fn note_setup_start(&mut self, cx: &App) {
+        if self.offer_setup_line(cx) {
             self.code_form.setup_line.note_started();
             crate::paths::save_setup_line(self.code_form.setup_line);
         }
     }
 
     pub(super) fn render_setup_line(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.offer_setup_line() {
+        if !self.offer_setup_line(cx) {
             return None;
         }
         // One quiet centred line under the where line, for people with no plan linked yet.
@@ -87,9 +88,7 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(|style| style.bg(palette.hover))
                         .child(glyph(Lucide::X, palette.faint).size(px(14.)))
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Hide this for good").build(window, cx)
-                        })
+                        .aria_label("Hide this for good")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.code_form.setup_line.dismiss();
                             crate::paths::save_setup_line(this.code_form.setup_line);
@@ -162,7 +161,7 @@ mod tests {
     use core::prelude::v1::test;
     use std::sync::Arc;
 
-    use nexus_workbench::{api::AgentInfo, event::SessionAgent, plans::PlanUsage};
+    use nexus_workbench::{api::AgentInfo, plans::PlanUsage};
 
     use super::*;
     use crate::code_run::AgentAccess;
@@ -204,13 +203,13 @@ mod tests {
             workspace.plan_probe.clear_waiting();
             let mut grok = PlanUsage::signed_out(crate::agents::grok_for_test(), None);
             workspace.plan_probe.set_reading(Some(Ok(vec![grok.clone()])));
-            assert!(workspace.offer_setup_line());
+            assert!(workspace.offer_setup_line(cx));
             let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
             assert!(workspace.render_setup_line(palette, cx).is_some());
 
             grok.signed_in = true;
             workspace.plan_probe.set_reading(Some(Ok(vec![grok])));
-            assert!(!workspace.offer_setup_line());
+            assert!(!workspace.offer_setup_line(cx));
         });
     }
 }

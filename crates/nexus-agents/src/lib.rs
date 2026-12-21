@@ -86,10 +86,43 @@ impl Agent {
         self.install_command_on(Platform::current())
     }
 
+    /// The installer to show a person, to copy into their own terminal. The app runs [`Self::local_install_command`]
+    /// itself; on Windows that one is written for `cmd.exe` (`^|`), which PowerShell does not read. This one has the
+    /// vendor's quoted form, which works typed into either.
+    pub fn copy_install_command(self) -> &'static str {
+        self.copy_install_command_on(Platform::current())
+    }
+
+    fn copy_install_command_on(self, platform: Option<Platform>) -> &'static str {
+        match (self, platform) {
+            (Self::Claude, Some(Platform::Windows)) => {
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://claude.ai/install.ps1 | iex\""
+            }
+            (Self::Codex, Some(Platform::Windows)) => {
+                "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\""
+            }
+            _ => self.install_command_on(platform),
+        }
+    }
+
     fn install_command_on(self, platform: Option<Platform>) -> &'static str {
         match (self, platform) {
             // Grok 1.0.92, Getting Started, "Windows (PowerShell)": https://docs.x.ai/build/overview
             (Self::Grok, Some(Platform::Windows)) => "irm https://x.ai/cli/install.ps1 | iex",
+            // Windows runs a command in `cmd.exe` (`/C`), where `|` pipes to a program, not to PowerShell: each
+            // command below starts `powershell` itself and escapes the pipe (`^|`) for `cmd.exe`.
+            // Claude Code, "Install on native Windows", "Windows PowerShell": https://code.claude.com/docs/en/setup
+            (Self::Claude, Some(Platform::Windows)) => {
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command irm https://claude.ai/install.ps1 ^| iex"
+            }
+            // Codex's own installer: it needs no Node.js, unlike `npm install -g @openai/codex`, which stays the
+            // command for a server (`Install::command`). `CODEX_NON_INTERACTIVE` skips its "Start Codex now?" question.
+            // https://github.com/openai/codex, "Quickstart"
+            (Self::Codex, Some(Platform::Windows)) => concat!(
+                "set CODEX_NON_INTERACTIVE=true&& powershell -NoProfile -ExecutionPolicy Bypass -Command ",
+                "irm https://chatgpt.com/codex/install.ps1 ^| iex"
+            ),
+            (Self::Codex, _) => "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=true sh",
             _ => self.entry().install.command,
         }
     }
@@ -141,9 +174,8 @@ impl Agent {
     ///
     /// An agent counts when Nexus supports a local session on a platform ([`Session::platforms`]), and the client sets
     /// it up with a launcher ([`Session::has_cli_launcher`]) or through a provider the person configures in Nexus itself
-    /// ([`Billing::configured_provider`]). OpenCode is the second kind: Desktop sets it up on its own page, and no
-    /// `nexus opencode` launcher starts it. [`Agent::commands`] stays launchers only, for the CLI's help and
-    /// `nexus agents use`.
+    /// ([`Billing::configured_provider`]). OpenCode is both: `nexus opencode` launches it, and Desktop sets it up on
+    /// its own page. [`Agent::commands`] stays launchers only, for the CLI's help and `nexus agents use`.
     pub fn setup_commands(sep: &str) -> String {
         Agent::ALL
             .into_iter()
@@ -156,7 +188,7 @@ impl Agent {
 
 /// Whether a client sets this agent up on the person's machine: a local session it launches, or one it runs through a
 /// provider the person configures in Nexus. See [`Agent::setup_commands`].
-fn sets_up_locally(entry: &AgentEntry) -> bool {
+pub fn sets_up_locally(entry: &AgentEntry) -> bool {
     !entry.session.platforms.is_empty() && (entry.session.cli_launcher || entry.billing.configured_provider.is_some())
 }
 
@@ -195,6 +227,51 @@ mod tests {
                 Agent::Grok.install_command_on(Some(platform)),
                 "curl -fsSL https://x.ai/cli/install.sh | bash"
             );
+        }
+    }
+
+    #[test]
+    fn windows_installs_run_in_cmd_not_bash() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let windows = agent.install_command_on(Some(Platform::Windows));
+            assert_ne!(windows, agent.install_command_on(Some(Platform::MacOs)), "{agent}");
+            assert!(windows.contains("powershell "), "{windows}");
+            assert!(!windows.contains("curl") && !windows.contains("bash"), "{windows}");
+            // `cmd.exe` would pipe a bare `|` into a program named `iex`.
+            assert!(
+                windows.contains("^| iex") && !windows.replace("^|", "").contains('|'),
+                "{windows}"
+            );
+        }
+        assert_eq!(
+            Agent::Claude.install_command_on(Some(Platform::Linux)),
+            "curl -fsSL https://claude.ai/install.sh | bash"
+        );
+    }
+
+    #[test]
+    fn the_command_to_copy_has_no_cmd_escape_and_the_one_the_app_runs_is_unchanged() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let copy = agent.copy_install_command_on(Some(Platform::Windows));
+            // Typed into PowerShell or cmd, the pipe is inside the quotes.
+            assert!(
+                !copy.contains('^') && copy.contains("\"irm https://") && copy.ends_with("| iex\""),
+                "{copy}"
+            );
+            assert!(agent.install_command_on(Some(Platform::Windows)).contains("^| iex"));
+            for platform in [Platform::MacOs, Platform::Linux] {
+                assert_eq!(
+                    agent.copy_install_command_on(Some(platform)),
+                    agent.install_command_on(Some(platform))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn codex_installs_without_node_on_this_computer() {
+        for platform in [Platform::MacOs, Platform::Linux, Platform::Windows] {
+            assert!(!Agent::Codex.install_command_on(Some(platform)).contains("npm"));
         }
     }
 
@@ -245,20 +322,20 @@ mod tests {
         #[cfg(feature = "grok")]
         {
             assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode|grok");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|grok");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|opencode|grok");
         }
         #[cfg(not(feature = "grok"))]
         {
             assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|opencode");
             assert_eq!(Agent::setup_commands("|"), "claude|codex|agy|opencode");
             assert_eq!(Agent::parse("grok"), None);
             assert_eq!(Agent::from_command("grok"), None);
         }
     }
 
-    /// A client names every agent it sets up, so the header lists the launchers and OpenCode, which Desktop sets up
-    /// through a provider the person configures in Nexus. The CLI's help keeps the launchers alone.
+    /// A client names every agent it sets up, so the header lists the launchers and OpenCode, which Desktop also sets up
+    /// through a provider the person configures in Nexus.
     #[test]
     fn setup_commands_list_the_agents_a_client_sets_up() {
         let setup_text = Agent::setup_commands("|");
@@ -266,7 +343,6 @@ mod tests {
         let setup: Vec<&str> = setup_text.split('|').collect();
         let launchers: Vec<&str> = launcher_text.split('|').collect();
         assert!(setup.contains(&Agent::Opencode.command()));
-        assert!(!launchers.contains(&Agent::Opencode.command()));
         // Every launcher, then OpenCode, in the order the catalog lists them, each named once.
         let mut expected: Vec<&str> = Vec::new();
         for agent in Agent::ALL {

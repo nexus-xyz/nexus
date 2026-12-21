@@ -139,11 +139,72 @@ const SETTINGS: &[Setting] = &[
         locked: never,
     },
     Setting {
+        id: super::found_mark_setting::ANCHOR,
+        get: |_, cx| json!(nexus_desktop_ui::found_mark::current(cx).style.key()),
+        set: |workspace, value, _, cx| {
+            let style = value
+                .as_str()
+                .and_then(nexus_desktop_ui::found_mark::Style::parse)
+                .ok_or("It takes trace, edge, fill, step-back, rise or off.")?;
+            let mark = nexus_desktop_ui::found_mark::FoundMark {
+                style,
+                ..nexus_desktop_ui::found_mark::current(cx)
+            };
+            super::found_mark_setting::FoundTune::choose(workspace, mark, cx);
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
         id: "agent-logos",
         get: |_, _| json!(crate::paths::agent_logos()),
         set: |_, value, _, cx| {
             crate::paths::save_agent_logos(flag(value)?)?;
             // Every session row reads it while it draws, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "pin-prompt",
+        get: |_, _| json!(crate::paths::pin_prompt()),
+        set: |_, value, _, cx| {
+            crate::paths::save_pin_prompt(flag(value)?)?;
+            // The transcript draws in a view of its own, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "show-team",
+        get: |_, _| json!(crate::paths::sidebar_team()),
+        set: |_, value, _, cx| {
+            crate::paths::save_sidebar_team(flag(value)?)?;
+            // The sidebar draws in a view of its own, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "new-design",
+        get: |_, _| json!(crate::paths::new_design()),
+        set: |_, value, _, cx| {
+            crate::paths::save_new_design(flag(value)?)?;
+            // The sidebar draws in a view of its own, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "new-session-section",
+        get: |_, _| json!(crate::paths::new_session_section()),
+        set: |_, value, _, cx| {
+            crate::paths::save_new_session_section(flag(value)?)?;
+            // New session may be open in any window.
             cx.refresh_windows();
             Ok(())
         },
@@ -182,6 +243,26 @@ const SETTINGS: &[Setting] = &[
         set: |workspace, value, _, cx| {
             let on = flag(value)?;
             save_shared(workspace, |settings| settings.follow_edits = Some(on), cx)
+        },
+        locked: never,
+    },
+    Setting {
+        id: "watch-pull-requests",
+        get: |_, _| json!(shared().watches_pull_requests()),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.watch_pull_requests = Some(on), cx)?;
+            crate::pr_watch::settings_changed();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "settle-merged",
+        get: |_, _| json!(shared().settles_merged()),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.settle_merged = Some(on), cx)
         },
         locked: never,
     },

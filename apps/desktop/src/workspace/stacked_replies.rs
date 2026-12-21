@@ -6,25 +6,17 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::cite;
 use std::collections::HashMap;
 
 use super::cite_selection::{BoundsCell, bounds_probe};
 use super::glass::FloatingGround;
 use super::{View, Workspace};
+pub(super) use crate::models::stacked_replies::{Reply, chip_fill, chip_label, message};
 use crate::palette::Palette;
-
-/// A passage of an answer and the person's reply to it, waiting over the composer.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Reply {
-    pub id: u64,
-    pub quote: String,
-    pub text: String,
-}
+use crate::ui::tooltip::Tip as _;
 
 /// The reply box open over a passage: its session, the passage, and where it opened.
 struct Composing {
@@ -97,69 +89,6 @@ impl Replies {
         self.hovered = None;
         self.editing = None;
     }
-}
-
-/// A chip's fill: the person's own messages' (`bubble`), so a stacked reply reads as their words, apart from the
-/// composer's raised box in both themes. The hover fill read as the composer's own (#232325 on #212123 in dark).
-pub(super) fn chip_fill(palette: Palette) -> Hsla {
-    palette.bubble
-}
-
-/// A chip's words: the passage on one line, in curly quotes.
-pub(super) fn chip_label(quote: &str) -> String {
-    format!(
-        "\u{201c}{}\u{201d}",
-        quote.split_whitespace().collect::<Vec<_>>().join(" ")
-    )
-}
-
-/// The message the stack and the composer's text send: each passage as a Markdown quote with its reply under it, then
-/// the composer's text. Empty when there is nothing to send.
-pub(super) fn message(replies: &[Reply], draft: &str) -> String {
-    let mut parts: Vec<String> = replies
-        .iter()
-        .filter_map(|reply| {
-            let quote = cite::quote_block(&reply.quote);
-            let text = reply.text.trim();
-            match (quote.is_empty(), text.is_empty()) {
-                (true, true) => None,
-                (true, false) => Some(text.to_string()),
-                (false, true) => Some(quote),
-                (false, false) => Some(format!("{quote}\n\n{text}")),
-            }
-        })
-        .collect();
-    let draft = draft.trim();
-    if !draft.is_empty() {
-        parts.push(draft.to_string());
-    }
-    parts.join("\n\n")
-}
-
-/// A sent message cut into what it quotes and what it says, in order, for its bubble: runs of `>` lines are quotes
-/// (without their `>`), the rest is text. Blank lines between parts go; a fenced code block is never a quote. One
-/// text part when the message quotes nothing.
-pub(super) fn segments(text: &str) -> Vec<(bool, String)> {
-    let mut out: Vec<(bool, Vec<&str>)> = Vec::new();
-    let mut fenced = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
-        }
-        let (quote, body) = match trimmed.strip_prefix('>') {
-            Some(rest) if !fenced => (true, rest.strip_prefix(' ').unwrap_or(rest)),
-            _ => (false, line),
-        };
-        match out.last_mut() {
-            Some((kind, lines)) if *kind == quote => lines.push(body),
-            _ => out.push((quote, vec![body])),
-        }
-    }
-    out.into_iter()
-        .map(|(quote, lines)| (quote, lines.join("\n").trim_matches('\n').trim_end().to_string()))
-        .filter(|(_, text)| !text.trim().is_empty())
-        .collect()
 }
 
 impl Workspace {
@@ -365,9 +294,7 @@ impl Workspace {
                             if listening { Lucide::MicOff } else { Lucide::Mic },
                             if listening { palette.foreground } else { palette.muted },
                         )
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(if listening { "Stop dictating" } else { "Dictate" }).build(window, cx)
-                        })
+                        .tip_icon(if listening { "Stop dictating" } else { "Dictate" })
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.reply_dictating() {
                                 this.stop_dictation(cx);
@@ -378,7 +305,7 @@ impl Workspace {
                     )
                     .child(
                         icon("reply-add", Lucide::MessageCirclePlus, palette.muted)
-                            .tooltip(|window, cx| Tooltip::new("Add to message (Enter)").build(window, cx))
+                            .tip_icon_keys("Add to message", "enter")
                             .on_click(cx.listener(|this, _, window, cx| this.add_reply(window, cx))),
                     ),
             )

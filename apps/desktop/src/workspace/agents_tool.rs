@@ -3,6 +3,7 @@
 #[path = "agent_view.rs"]
 mod agent_view;
 mod context_fold;
+mod context_limit;
 mod detail;
 mod environment;
 mod fact_parts;
@@ -12,8 +13,6 @@ mod facts;
 mod session_fold;
 
 mod crew_status;
-mod crew_waiting;
-pub(super) use crew_waiting::CrewLine;
 
 mod commands;
 mod loading;
@@ -49,6 +48,9 @@ pub(super) struct AgentsTool {
     events: Arc<Vec<StoredEvent>>,
     folds: Arc<std::sync::Mutex<CrewFolder>>,
     pub(super) summary: Option<ThreadSummary>,
+    compaction: context_limit::Reports,
+    /// The current model's last confirmed command result, computed with the summary off the UI thread.
+    pub(super) autocompact: Option<u64>,
     facts_open: std::collections::HashSet<&'static str>,
     /// The sections the person folded or opened (`sections.rs`); the rest open by what they hold.
     sections: std::collections::HashMap<sections::Section, bool>,
@@ -114,6 +116,8 @@ impl AgentsTool {
             events: Arc::new(vec![]),
             folds: Arc::new(std::sync::Mutex::new(CrewFolder::new(provider))),
             summary: None,
+            compaction: Default::default(),
+            autocompact: None,
             facts_open: Default::default(),
             sections: Default::default(),
             show_map: false,
@@ -194,7 +198,7 @@ impl AgentsTool {
         self.next <= now || self.read_at.is_some_and(|at| at + every <= now)
     }
 
-    fn refresh_live(&mut self, cx: &mut App) {
+    fn refresh_live(&mut self, store: &crate::stream::DraftStore, cx: &mut App) {
         let text = self
             .selected
             .as_deref()
@@ -202,6 +206,7 @@ impl AgentsTool {
             .filter(|node| node.kind != AgentKind::Lead)
             .and_then(|node| {
                 crate::stream::agent_texts(
+                    store,
                     &self.id,
                     node.call_id.iter().chain(node.task_id.iter()).map(String::as_str),
                 )
@@ -288,7 +293,8 @@ impl Workspace {
         if self.side.agents.as_ref().is_none_or(|a| a.id != id) {
             self.side.agents = Some(AgentsTool::new(id.clone(), provider, cx));
         }
-        self.side.agents.as_mut().unwrap().refresh_live(cx);
+        let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&id));
+        self.side.agents.as_mut().unwrap().refresh_live(&store, cx);
         let state = self.side.agents.as_ref().unwrap();
         if state.loading || !state.due(every) {
             return;
@@ -320,6 +326,7 @@ impl Workspace {
         let state = self.side.agents.as_mut().unwrap();
         state.loading = true;
         let old = state.events.clone();
+        let mut compaction = state.compaction.clone();
         let folds = state.folds.clone();
         let selected = state.selected.clone();
         let generation = state.generation;
@@ -352,6 +359,10 @@ impl Workspace {
                     store.reader().agent_tree_events(&request_id, after)?
                 };
                 let summary = summaries.iter().find(|summary| summary.id == request_id).cloned();
+                compaction.push(&new);
+                let autocompact = summary
+                    .as_ref()
+                    .and_then(|s| compaction.limit(s.agent, s.model.as_deref()));
                 let side_chats = summaries
                     .iter()
                     .filter(|s| s.side_chat && s.source_thread_id.as_deref() == Some(request_id.as_str()))
@@ -392,7 +403,7 @@ impl Workspace {
                     ),
                     None => None,
                 };
-                Ok::<_, String>((events, crew, summary, side_chats, output, asks))
+                Ok::<_, String>((events, crew, summary, side_chats, output, asks, compaction, autocompact))
             };
             read.await
         });
@@ -406,7 +417,9 @@ impl Workspace {
                 state.read_at = Some(Instant::now());
                 state.next = Instant::now() + every;
                 match result {
-                    Ok((events, crew, summary, side_chats, output, asks)) => {
+                    Ok((events, crew, summary, side_chats, output, asks, compaction, autocompact)) => {
+                        state.compaction = compaction;
+                        state.autocompact = autocompact;
                         let changed = !Arc::ptr_eq(&state.events, &events);
                         state.events = events;
                         state.linked_asks = asks;
@@ -451,7 +464,6 @@ impl Workspace {
                     }
                     Err(error) => state.error = Some(error),
                 }
-                this.sync_crew_line(cx);
                 // The selected row may be a sub-agent now (`sync_agent_focus`).
                 this.agent_focus_changed(cx);
                 cx.notify();
@@ -624,7 +636,8 @@ impl Workspace {
             state.generation += 1;
             state.next = Instant::now();
             state.refresh_detail(cx);
-            state.refresh_live(cx);
+            let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&state.id));
+            state.refresh_live(&store, cx);
         }
         self.agent_focus_changed(cx);
         if let Some((epoch, generation, selected)) = clock {
@@ -911,9 +924,6 @@ mod tests;
 
 #[cfg(test)]
 mod navigation_tests;
-
-#[cfg(test)]
-mod crew_waiting_tests;
 
 #[cfg(test)]
 mod compact_tab_tests;

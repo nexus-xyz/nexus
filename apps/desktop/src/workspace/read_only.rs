@@ -92,6 +92,19 @@ fn words(owner: &Owner, runs: Runs) -> Words {
             Tone::Failed,
             false,
         ),
+        // The lock was free: the store opens, and nobody needs to quit anything.
+        Owner::Opening => {
+            let what = match runs {
+                Runs::Code => "Code sessions are opening on this computer.",
+                Runs::Cloud => "Cloud sessions are ready when Code sessions open on this computer.",
+            };
+            line(
+                what.into(),
+                Some("This window can start sessions after a few seconds.".into()),
+                Tone::Info,
+                false,
+            )
+        }
         // Nobody can take over yet: no organization's store was tried.
         Owner::Unknown | Owner::Here => line(
             format!("{name} sessions aren't open in this window yet."),
@@ -183,7 +196,7 @@ impl Workspace {
     pub(super) fn render_home_read_only(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let fixer = self.fixer(cx);
         // With Cloud picked, the cloud line stands in for the composer and says it once (`render_cloud_instead`).
-        let cloud_says_it = self.cloud_ui.on && self.code_form.starting.is_none() && crate::cloud::get().is_none();
+        let cloud_says_it = self.cloud_ui.on && crate::cloud::get().is_none();
         let line = self
             .owner
             .note()
@@ -251,6 +264,17 @@ mod tests {
         assert_eq!(failed.tone, Tone::Failed);
         assert_eq!(failed.why.as_deref(), Some("Could not open the store."));
         assert!(!failed.take_over);
+    }
+
+    #[test]
+    fn an_opening_store_says_so_with_no_button() {
+        let words = words(&Owner::Opening, Runs::Code);
+        assert_eq!(words.what, "Code sessions are opening on this computer.");
+        assert_eq!(words.tone, Tone::Info);
+        assert!(!words.take_over);
+        let cloud = super::words(&Owner::Opening, Runs::Cloud);
+        assert!(cloud.what.starts_with("Cloud sessions are ready when"));
+        assert!(!cloud.take_over);
     }
 
     #[test]

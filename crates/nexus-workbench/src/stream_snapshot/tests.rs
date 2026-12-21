@@ -1,26 +1,29 @@
 //! Real in-memory store, registered producers, handle/append and coherent read; no agent process/toolchain fixtures.
+
+mod codex_child_stop;
+mod receipts;
+mod send_now;
+
 use super::Partial;
-use crate::agents::TaskBook;
 use crate::driver::{Out, Protocol, Say};
-use crate::event::{SessionAgent, ThreadSummary, TurnStatus, Usage, Via, WbEvent};
+use crate::event::{SessionAgent, ThreadSummary, TurnStatus, Usage, WbEvent};
 use crate::store::{Store, ThreadRecord};
-use crate::{
-    Config, Emit, Host, Launch, LaunchRequest, Live, LiveState, ProcessEnd, Result, Workbench, event, orchestra,
-    short_id,
-};
+use crate::{Config, Emit, Host, Launch, LaunchRequest, Live, ProcessEnd, Result, Workbench};
 use futures::future::BoxFuture;
 use serde_json::json;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
     path::Path,
-    sync::{Arc, Mutex},
-    time::Instant,
+    sync::{Arc, Mutex, OnceLock, TryLockError, Weak, atomic::Ordering, mpsc},
+    time::{Duration, Instant},
 };
-use tokio::sync::{mpsc, watch};
 #[derive(Default)]
 struct Owner {
     identity: Mutex<String>,
     ended: Mutex<Vec<String>>,
+    emitted: Mutex<Vec<Emit>>,
+    delta_published: tokio::sync::Notify,
+    locked_delta_producer: OnceLock<Weak<Live>>,
+    delta_registry: OnceLock<Weak<crate::Inner>>,
 }
 impl Host for Owner {
     fn session_choice_identity(&self) -> Option<String> {
@@ -36,14 +39,36 @@ impl Host for Owner {
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
     }
-    fn emit(&self, _: Emit) {}
+    fn emit(&self, emit: Emit) {
+        if matches!(emit, Emit::Delta(_))
+            && let Some(live) = self.locked_delta_producer.get().and_then(Weak::upgrade)
+        {
+            assert!(
+                matches!(live.state.try_lock(), Err(TryLockError::WouldBlock)),
+                "a timer delta must reach the host while the live state is locked"
+            );
+        }
+        if matches!(emit, Emit::Delta(_))
+            && let Some(inner) = self.delta_registry.get().and_then(Weak::upgrade)
+        {
+            assert!(
+                inner.live.try_lock().is_ok(),
+                "the host can access the registry on emission"
+            );
+        }
+        let delta = matches!(emit, Emit::Delta(_));
+        self.emitted.lock().expect("fixture emissions").push(emit);
+        if delta {
+            self.delta_published.notify_one();
+        }
+    }
 }
 struct Silent;
 impl Protocol for Silent {
     fn open(&mut self) -> Vec<Out> {
         vec![]
     }
-    fn say(&mut self, _: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, _: Say, _seq: Option<i64>) -> Vec<Out> {
         vec![]
     }
     fn read(&mut self, _: &str) -> Vec<Out> {
@@ -51,99 +76,19 @@ impl Protocol for Silent {
     }
 }
 fn producer() -> Arc<Live> {
-    let (tx, _) = mpsc::unbounded_channel();
-    let (_, exited) = watch::channel(false);
-    let protocol: Box<dyn Protocol> = Box::new(Silent);
-    let agent = SessionAgent::Claude;
-    Arc::new(Live {
-        saved_provider: false,
-        idle_result_seq: None,
-        started_mode: event::PermissionMode::Default,
-        partial: Mutex::default(),
-        created: Mutex::default(),
-        identity: Some("person-a".into()),
-        recovery_identity: String::new(),
-        agent,
-        antigravity_launch: None,
-        scope: "scope-a".into(),
-        protocol: Mutex::new(protocol),
-        status: Mutex::new(()),
-        tx,
-        exited,
-        state: Mutex::new(LiveState {
-            pid: None,
-            pending: HashMap::new(),
-            turns: VecDeque::new(),
-            background: HashSet::new(),
-            book: TaskBook::default(),
-            base_cost: 0.0,
-            confirmed: 0.0,
-            estimate: 0.0,
-            nexus_session: None,
-            local_run: None,
-            initialized: false,
-            opencode_mcp_reads: None,
-            agy_auto_offered: None,
-            name_due: false,
-            stop: None,
-            last_activity: Instant::now(),
-            last_delta: HashMap::new(),
-            unwritten: None,
-            usage_written: None,
-            streamed: HashMap::new(),
-            replies: crate::reply_stream::ReplyFilter::default(),
-            reply_timer: false,
-            stderr: String::new(),
-            explained: false,
-            requests: 0,
-            cut_short: false,
-            reaped: false,
-            changes: HashMap::new(),
-            said: 0,
-            mode_said: 0,
-            spawned: false,
-            // The last run's last checkpoint, if still being written: this run's first turn waits for it too (R5).
-            checkpoint: None,
-            releasing: false,
-            release_queued: false,
-            interrupt_after_release: None,
-            spend_notice_pending: false,
-            unsent: VecDeque::new(),
-            unread: VecDeque::new(),
-            steering: HashSet::new(),
-            done: false,
-            cursor: None,
-            capabilities: None,
-            connection: event::SessionConnection {
-                generation: short_id(),
-                via: Some(Via::Nexus),
-                ..event::SessionConnection::default()
-            },
-            last_connection: None,
-            account_revision: 0,
-            mcp_revision: 0,
-            skills_revision: 0,
-            task_asks: HashMap::new(),
-            owed: 0,
-            owed_since: Instant::now(),
-            notice_due: None,
-            grant: Some(orchestra::Grant::new()),
-            refused: None,
-            account_dir: None,
-            browser: Default::default(),
-            resend: None,
-            transcript: None,
-            paused: false,
-            wake: None,
-        }),
-    })
+    crate::test_live::test_live(Silent).0
 }
+
 fn fixture() -> (Workbench, Arc<Owner>, Arc<Live>) {
+    fixture_for(SessionAgent::Claude)
+}
+
+fn fixture_for(agent: SessionAgent) -> (Workbench, Arc<Owner>, Arc<Live>) {
     let store = Store::in_memory().expect("in-memory fixture store");
     let project = store
         .add_project(Path::new("/fixture/snapshot"), 100)
         .expect("fixture project insertion");
-    let summary:ThreadSummary=serde_json::from_value(json!({"id":"side","projectId":project.id,"title":"Side","agent":"claude","model":null,"permissionMode":"default","via":"nexus","status":"idle","costUsd":0.,"nexusSessions":[],"createdAt":100,"updatedAt":100,"archived":false,"sideChat":true,"sourceThreadId":"parent"})).expect("valid fixture thread summary");
+    let summary:ThreadSummary=serde_json::from_value(json!({"id":"side","projectId":project.id,"title":"Side","agent":agent,"model":null,"permissionMode":"default","via":"nexus","status":"idle","costUsd":0.,"nexusSessions":[],"createdAt":100,"updatedAt":100,"archived":false,"sideChat":true,"sourceThreadId":"parent"})).expect("valid fixture thread summary");
     store
         .insert_thread(&ThreadRecord {
             summary,
@@ -178,6 +123,14 @@ fn fixture() -> (Workbench, Arc<Owner>, Arc<Live>) {
         .insert("side".into(), live.clone());
     (wb, owner, live)
 }
+impl Workbench {
+    fn partial_delta(&self, thread: &str, live: &Live, id: &str, parent: Option<&str>, text: &str) {
+        self.reply_delta(thread, live, (id.into(), parent.map(str::to_owned)), text);
+    }
+}
+
+mod producer;
+
 fn text(id: &str) -> WbEvent {
     WbEvent::Text {
         id: id.into(),
@@ -185,6 +138,211 @@ fn text(id: &str) -> WbEvent {
         text: "complete".into(),
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_steered_turn_cannot_flush_its_draft_after_completion() {
+    let (wb, owner, live) = fixture();
+    let delta = |id: &str, parent: Option<&str>| Out::Delta {
+        id: id.into(),
+        parent: parent.map(str::to_string),
+        text: "Some unfinished text".into(),
+    };
+    wb.handle("side", &live, delta("abandoned", None))
+        .expect("initial stream");
+    let seq = wb
+        .send_logged(
+            "side",
+            "Follow up",
+            vec![],
+            None,
+            true,
+            crate::SendContext {
+                queued: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("queue follow-up")
+        .expect("queued row");
+    wb.queue_steer("side", seq).expect("send queued follow-up now");
+    wb.handle(
+        "side",
+        &live,
+        Out::Taken {
+            texts: vec!["Follow up".into()],
+        },
+    )
+    .expect("agent takes the steer");
+    wb.handle("side", &live, delta("abandoned", Some("task")))
+        .expect("concurrent child stream");
+    wb.handle("side", &live, Out::Event(text("answer")))
+        .expect("final answer lands");
+    wb.handle(
+        "side",
+        &live,
+        Out::Result {
+            total_cost_usd: None,
+            duration_ms: 0,
+            error: None,
+            interrupted: false,
+            context_window: None,
+        },
+    )
+    .expect("turn completes");
+
+    let saved = wb.reader().events_after("side", 0).expect("saved transcript");
+    assert!(
+        saved
+            .iter()
+            .any(|stored| matches!(stored.event, WbEvent::Read { seq: read } if read == seq))
+    );
+    let saved_texts: Vec<_> = saved
+        .iter()
+        .filter_map(|stored| match &stored.event {
+            WbEvent::Text { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved_texts, ["answer"]);
+
+    // Run the timer's work at its deadline without waiting for wall time.
+    owner
+        .locked_delta_producer
+        .set(Arc::downgrade(&live))
+        .expect("one timer producer");
+    wb.flush_due_replies("side", &live, Instant::now() + crate::reply_stream::IDLE_FLUSH);
+
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let end = emitted
+        .iter()
+        .position(|emit| {
+            matches!(emit,
+                Emit::Event(stored) if matches!(stored.event, WbEvent::TurnEnd { .. })
+            )
+        })
+        .expect("live turn end");
+    let late: Vec<_> = emitted[end + 1..]
+        .iter()
+        .filter_map(|emit| match emit {
+            Emit::Delta(delta) => Some((delta.id.as_str(), delta.parent.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(late, [("abandoned", Some("task"))]);
+    assert!(!emitted[..end].iter().any(|emit| matches!(emit,
+        Emit::Delta(delta) if delta.id == "abandoned" && delta.parent.is_none()
+    )));
+}
+#[tokio::test(start_paused = true)]
+async fn withdrawal_clears_one_published_draft_and_its_pending_flush() {
+    let (wb, owner, live) = fixture();
+    owner
+        .locked_delta_producer
+        .set(Arc::downgrade(&live))
+        .expect("one timer producer");
+    for (id, parent, text) in [
+        ("same-id", None, "First paragraph.\n\nHeld tail"),
+        ("same-id", Some("child"), "Child draft"),
+        ("another", None, "Another lead draft"),
+    ] {
+        wb.handle(
+            "side",
+            &live,
+            Out::Delta {
+                id: id.into(),
+                parent: parent.map(str::to_owned),
+                text: text.into(),
+            },
+        )
+        .expect("stream draft");
+    }
+    let before = wb.thread_stream("side", 0).expect("initial snapshot");
+    assert_eq!(before.messages.len(), 3);
+
+    wb.handle(
+        "side",
+        &live,
+        Out::WithdrawDraft {
+            id: "same-id".into(),
+            parent: None,
+        },
+    )
+    .expect("withdraw only the lead item");
+    let after = wb.thread_stream("side", 0).expect("snapshot after withdrawal");
+    assert!(after.revision > before.revision);
+    assert_eq!(after.through_seq, before.through_seq);
+    let remaining: Vec<_> = after
+        .messages
+        .iter()
+        .map(|draft| (draft.id.as_str(), draft.parent.as_deref()))
+        .collect();
+    assert_eq!(remaining, [("same-id", Some("child")), ("another", None)]);
+
+    wb.flush_due_replies("side", &live, Instant::now() + crate::reply_stream::IDLE_FLUSH);
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let mut target = Vec::new();
+    let mut others = Vec::new();
+    for emit in emitted.iter() {
+        if let Emit::Delta(delta) = emit {
+            if delta.id == "same-id" && delta.parent.is_none() {
+                target.push((delta.text.as_str(), delta.offset));
+            } else {
+                others.push(delta.text.as_str());
+            }
+        }
+    }
+    assert_eq!(target, [("First paragraph.\n\n", None), ("", None)]);
+    others.sort_unstable();
+    assert_eq!(others, ["Another lead draft", "Child draft"]);
+}
+
+#[test]
+fn a_task_end_flushes_only_its_held_reply() {
+    let (wb, owner, live) = fixture();
+    wb.set_reply_streaming(crate::reply_stream::ReplyStreaming::Whole);
+    for parent in ["child", "other"] {
+        wb.handle(
+            "side",
+            &live,
+            Out::Delta {
+                id: "same-id".into(),
+                parent: Some(parent.into()),
+                text: parent.into(),
+            },
+        )
+        .expect("hold the child reply");
+    }
+    let task = |status| {
+        Out::Event(
+            serde_json::from_value(json!({
+                "kind": "task", "taskId": "task", "toolUseId": "child", "taskType": "local_agent",
+                "status": status, "description": ""
+            }))
+            .expect("task event"),
+        )
+    };
+    wb.handle("side", &live, task("running")).expect("task progress");
+    assert!(
+        owner
+            .emitted
+            .lock()
+            .expect("fixture emissions")
+            .iter()
+            .all(|emit| !matches!(emit, Emit::Delta(_)))
+    );
+
+    wb.handle("side", &live, task("completed")).expect("task completes");
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let flushed: Vec<_> = emitted
+        .iter()
+        .filter_map(|emit| match emit {
+            Emit::Delta(delta) => Some((delta.parent.as_deref(), delta.text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(flushed, [(Some("child"), "child")]);
+}
+
 #[test]
 fn coherent_snapshot_survives_log_reads_and_final_text_removes_exact_partial() {
     let (wb, _, live) = fixture();
@@ -239,6 +397,56 @@ fn coherent_snapshot_survives_log_reads_and_final_text_removes_exact_partial() {
     assert!(!wire.contains("person-a") && !wire.contains("scope-a"));
     assert!(live.state().nexus_session.is_none()); // plan/no Nexus session ID does not prevent a run incarnation.
 }
+#[test]
+fn restart_calls_release_the_registry_when_live_state_is_held() {
+    let (wb, _, live) = fixture();
+    let state = live.state();
+    let store = wb.store();
+    let (result, complete) = mpsc::channel();
+
+    let restart = wb.clone();
+    let worker = std::thread::spawn(move || {
+        result
+            .send((
+                restart.reserve_update_restart(),
+                restart.update_restart_sessions(),
+                restart.reserve_confirmed_update_restart(&[]),
+            ))
+            .expect("return restart results");
+    });
+
+    let while_contended = complete.recv_timeout(Duration::from_secs(5));
+    let append_can_take_registry = wb.inner.live.try_lock().is_ok();
+    let reserved_while_contended = wb.inner.update_restart.load(Ordering::SeqCst);
+    // Release the locks before joining so a blocking regression fails instead of hanging the test.
+    drop(store);
+    drop(state);
+    worker.join().expect("restart worker returns");
+
+    let (idle, preview, confirmed) = while_contended.expect("restart calls return while the session state is held");
+    assert!(
+        append_can_take_registry,
+        "an append holding the store can take the registry"
+    );
+    assert!(!reserved_while_contended);
+    let retry = "A session is changing. Wait a moment, then try restarting again.";
+    assert_eq!(idle.expect_err("idle reservation refuses contention"), retry);
+    assert_eq!(preview.expect_err("preview refuses contention"), retry);
+    assert_eq!(confirmed.expect_err("confirmed reservation refuses contention"), retry);
+
+    let sessions = wb.update_restart_sessions().expect("preview after contention");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "side");
+    assert_eq!(
+        wb.reserve_confirmed_update_restart(&sessions)
+            .expect("reserve after contention"),
+        sessions
+    );
+    wb.cancel_update_restart();
+    live.state().initialized = true;
+    wb.reserve_update_restart().expect("reserve once the session is idle");
+}
+
 #[test]
 fn old_producer_delta_and_final_event_cannot_mutate_replacement_cut() {
     let (wb, _, old) = fixture();
@@ -337,7 +545,7 @@ fn interrupt_then_new_turn_on_same_producer_resumes_partials() {
 fn catchup_is_incremental_and_withholds_partials_until_all_completions_are_read() {
     let (wb, _, live) = fixture();
     for _ in 0..260 {
-        wb.append_from("side", &live, WbEvent::Notice { text: "row".into() })
+        wb.append_from("side", &live, WbEvent::notice("row"))
             .expect("catchup notice appended");
     }
     wb.partial_delta("side", &live, "m", None, "current");
@@ -395,6 +603,27 @@ fn logical_partial_has_a_bounded_size_and_keeps_subagents_separate() {
 }
 
 #[test]
+fn turn_start_preserves_snapshot_drafts_and_final_text_blocks_only_its_item() {
+    let mut partial = Partial::default();
+    partial.delta("active", None, "lead draft");
+    partial.delta("active", Some("child"), "child draft");
+    partial.event(&WbEvent::TurnStart { turn_id: "next".into() });
+    assert_eq!(partial.messages.len(), 2);
+
+    partial.event(&text("unseen"));
+    partial.delta("unseen", None, "late");
+    partial.delta("unseen", Some("child"), "same id from child");
+    assert_eq!(
+        partial
+            .messages
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>(),
+        ["lead draft", "child draft", "same id from child"]
+    );
+}
+
+#[test]
 fn finalized_overflow_stays_durable_only_for_the_rest_of_that_run() {
     let mut partial = Partial::default();
     for n in 0..4097 {
@@ -429,3 +658,73 @@ fn concurrent_final_append_and_snapshot_never_describe_finalized_text_as_live() 
         }
     }
 }
+
+fn stream_word_reply(wb: &Workbench, live: &Live, text: &str) {
+    wb.handle(
+        "side",
+        live,
+        Out::Delta {
+            id: "reply".into(),
+            parent: None,
+            text: text.into(),
+        },
+    )
+    .expect("streamed reply");
+}
+
+#[test]
+fn a_throttled_word_keeps_its_reconnect_resend() {
+    let (wb, owner, live) = fixture();
+    wb.set_reply_streaming(crate::reply_stream::ReplyStreaming::Word);
+    stream_word_reply(&wb, &live, "One");
+    wb.events("side", 0).expect("reload the transcript");
+    owner.emitted.lock().expect("fixture emissions").clear();
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    live.state().last_delta.insert(None, deadline);
+    stream_word_reply(&wb, &live, "One more");
+    assert!(
+        !owner
+            .emitted
+            .lock()
+            .expect("fixture emissions")
+            .iter()
+            .any(|emit| matches!(emit, Emit::Delta(_)))
+    );
+    wb.flush_due_replies("side", &live, deadline);
+    assert!(
+        owner
+            .emitted
+            .lock()
+            .expect("fixture emissions")
+            .iter()
+            .any(|emit| matches!(
+                emit, Emit::Delta(delta) if delta.id == "reply" && delta.text == "One more" && delta.offset.is_none()
+            ))
+    );
+}
+
+#[test]
+fn a_published_word_satisfies_its_reconnect_resend() {
+    let (wb, owner, live) = fixture();
+    wb.set_reply_streaming(crate::reply_stream::ReplyStreaming::Word);
+    stream_word_reply(&wb, &live, "One");
+    wb.events("side", 0).expect("reload the transcript");
+    owner.emitted.lock().expect("fixture emissions").clear();
+
+    live.state().last_delta.remove(&None);
+    stream_word_reply(&wb, &live, "One more");
+    assert_eq!(live.state().replies.next_due(), None);
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let deltas: Vec<_> = emitted
+        .iter()
+        .filter_map(|emit| match emit {
+            Emit::Delta(delta) => Some((delta.id.as_str(), delta.text.as_str(), delta.offset)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, [("reply", "One more", None)]);
+}
+
+#[path = "service_page_tests.rs"]
+mod service_page;

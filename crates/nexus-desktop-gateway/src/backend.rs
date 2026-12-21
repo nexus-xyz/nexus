@@ -42,6 +42,9 @@ impl ExecutionAuthority {
     pub fn current(&self) -> bool {
         self.epoch.load(std::sync::atomic::Ordering::SeqCst) == self.expected
     }
+    pub(crate) fn same_read(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.epoch, &other.epoch) && self.expected == other.expected
+    }
     pub fn matches(&self, epoch: &std::sync::Arc<std::sync::atomic::AtomicU64>) -> bool {
         std::sync::Arc::ptr_eq(&self.epoch, epoch) && self.current()
     }
@@ -166,6 +169,17 @@ pub trait Backend: Send + Sync {
     /// tried again later is applied once. A backend with no keys of its own sends it as `request_typed` does.
     fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, _key: String) -> DetailedRequest {
         self.request_typed(verb, path, body)
+    }
+    /// `write_keyed` with the caller's own `If-Match`. A backend that keeps no tags sends it as `write_keyed` does.
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        _if_match: String,
+    ) -> DetailedRequest {
+        self.write_keyed(verb, path, body, key)
     }
     fn request_detailed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
         let request = self.request(verb, path, body);
@@ -371,6 +385,10 @@ pub trait Backend: Send + Sync {
     fn load_month_report(&self);
     /// `MonthReportSaved`: the switch, after the change.
     fn set_month_report(&self, on: bool);
+    /// `ColourTheme`: the colour theme on the person's account. A backend without one sends nothing.
+    fn load_colour_theme(&self) {}
+    /// `ColourThemeSaved`: save `{ selected, imported }`. A backend without one sends nothing.
+    fn set_colour_theme(&self, _choice: serde_json::Value) {}
     /// `Tokens`.
     fn list_tokens(&self);
     /// `TokenCreated`, then `Tokens`.
@@ -425,6 +443,16 @@ impl Backend for Gateway {
     }
     fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
         Box::pin(Gateway::write_keyed(self, verb, path, body, key))
+    }
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> DetailedRequest {
+        Box::pin(Gateway::write_matched(self, verb, path, body, key, if_match))
     }
     fn start_budget_snapshot(&self) -> Request {
         Box::pin(Gateway::start_budget_snapshot(self))
@@ -612,6 +640,12 @@ impl Backend for Gateway {
     }
     fn set_month_report(&self, on: bool) {
         Gateway::set_month_report(self, on)
+    }
+    fn load_colour_theme(&self) {
+        Gateway::load_colour_theme(self)
+    }
+    fn set_colour_theme(&self, choice: serde_json::Value) {
+        Gateway::set_colour_theme(self, choice)
     }
     fn list_tokens(&self) {
         Gateway::list_tokens(self)

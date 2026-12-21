@@ -33,6 +33,9 @@ pub const MODES: [(PermissionMode, &str, &str); 5] = [
 /// A mode's name and what it does, in the agent's own words where the design gives them
 /// (Codex's), else Claude's (`MODES`).
 pub fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
+    if agent == SessionAgent::Acp {
+        return ("Agent managed", "The agent decides when to ask");
+    }
     agent
         .permission_settings()
         .map(|settings| (settings, "The agent decides when to ask"))
@@ -74,4 +77,22 @@ pub fn mode_for_agent(agent: SessionAgent, picked: Option<PermissionMode>) -> Pe
 /// Whether `agent` offers a plan on this computer (the person's own subscription).
 pub fn local_plan_agent(agent: SessionAgent) -> bool {
     nexus_workbench::harness::harness(agent).offers_local_plan()
+}
+
+/// A mode's label and hint for permissions UI that still uses the pre-canon copy (side chat, legacy panels).
+pub fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
+    if agent == SessionAgent::Acp {
+        return mode_words(agent, mode);
+    }
+    agent
+        .permission_settings()
+        .map(|settings| (settings, "The agent decides when to ask"))
+        .unwrap_or_else(|| {
+            let (_, label, hint) = MODES
+                .iter()
+                .copied()
+                .find(|(each, ..)| *each == mode)
+                .unwrap_or(MODES[0]);
+            (label, hint)
+        })
 }

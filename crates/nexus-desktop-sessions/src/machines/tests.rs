@@ -13,18 +13,30 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 
+#[cfg(test)]
+#[path = "tests/reply_recovery.rs"]
+mod reply_recovery;
+
+#[cfg(test)]
+#[path = "tests/draft_order.rs"]
+mod draft_order;
+
 /// The stand-in host's sessions: what `wb_overview` and `wb_thread_page` read, and the pushes it sends.
 #[derive(Default)]
 pub struct Host {
     pub threads: Vec<Value>,
+    pub calls: Vec<String>,
     /// The texts `wb_send` took, in order.
     pub sent: Vec<String>,
-    /// The next `wb_send` is refused by the host (and not taken).
-    pub refuse_send: bool,
+    /// The arguments each `wb_send_files` took, in order: a message with files.
+    pub files_sent: Vec<Value>,
+    /// The next send is refused by the host (and not taken), after `n` of them are taken.
+    pub refuse_send: Option<u32>,
     /// What `wb_cloud_setup` answers, in turn (the last one stays); none: an older host, which does not know it.
     pub setup: Vec<Value>,
     /// How many `wb_cloud_setup_retry` calls came.
     pub setup_retries: u32,
+    pub result_reads: usize,
     /// Project `p1`'s commands (`wb_project_scripts`, as a JSON list) and its setup script.
     pub scripts: Value,
     pub project_setup: Option<String>,
@@ -32,9 +44,26 @@ pub struct Host {
     pub handed: Vec<(String, Value)>,
     /// The notes' copies `host_memory` took, each with how many sessions the host had when it came.
     pub memory: Vec<(Value, usize)>,
+    /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
+    pub refuse_memory: bool,
+    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
+    pub schedules: Vec<Value>,
     events: Vec<Value>,
-    /// The connected client's push channel.
+    events_reads: Vec<(String, i64)>,
+    /// A durable event logged after catch-up and visible in the next reply refresh page.
+    reply_refresh_event: Option<Value>,
+    /// Full drafts sent again when the service reads a latest page.
+    pub reply_drafts: HashMap<String, Value>,
+    pub reply_refreshes: Vec<String>,
+    pub refuse_threads_once: bool,
+    /// Model the host answering a page before its timer sends the rearmed drafts.
+    withhold_reply_drafts: bool,
+    pub recovery_holds: Vec<nexus_workbench::awake::Hold>,
+    /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    /// The channels of the connections before it, kept open. A connection ends when its channel drops, and one fake
+    /// host serves every machine of a cloud test's device: dropping an older machine's channel would close its relay.
+    before: Vec<tokio::sync::mpsc::UnboundedSender<Value>>,
 }
 
 /// A Nexus host in memory: the cloud machines' tests (`cloud/tests.rs`) reach theirs through it too.
@@ -47,11 +76,19 @@ pub struct Fake {
     pub host: Arc<Mutex<Host>>,
     /// The next `wb_overview` reply waits for `release`: a read that lands after a newer answer.
     late_overview: AtomicBool,
-    release: tokio::sync::Notify,
+    pub hold_sign_in: AtomicBool,
+    pub sign_in_held: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
+    /// Hold one catch-up response until the test has queued the live pushes.
+    late_events: AtomicBool,
+    events_held: tokio::sync::Notify,
+    page_sent: tokio::sync::Notify,
     /// How many `wb_overview` calls came.
     overviews: AtomicU32,
     /// What its hello says the host does.
     features: Vec<String>,
+    /// The host is older than Office copies.
+    old_copies: AtomicBool,
 }
 
 impl Fake {
@@ -67,9 +104,15 @@ impl Fake {
             opened: AtomicU32::new(0),
             host: Arc::default(),
             late_overview: AtomicBool::new(false),
+            hold_sign_in: AtomicBool::new(false),
+            sign_in_held: tokio::sync::Notify::new(),
+            late_events: AtomicBool::new(false),
+            events_held: tokio::sync::Notify::new(),
+            page_sent: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
             overviews: AtomicU32::new(0),
             features: features.iter().map(|feature| feature.to_string()).collect(),
+            old_copies: AtomicBool::new(false),
         })
     }
 
@@ -104,7 +147,8 @@ impl Fake {
     }
 }
 
-fn thread(id: &str, status: &str) -> Value {
+/// A session on the fake host, as `wb_overview` lists it.
+pub(crate) fn thread(id: &str, status: &str) -> Value {
     json!({
         "id": id, "projectId": "p1", "title": "Fix the build", "agent": "claude", "model": null,
         "permissionMode": "default", "via": "nexus", "status": status, "costUsd": 0.0, "nexusSessions": [],
@@ -112,13 +156,32 @@ fn thread(id: &str, status: &str) -> Value {
     })
 }
 
+/// Whether the host refuses this send: `refuse_send` counts the sends it takes first.
+fn refuses(host: &mut Host) -> bool {
+    match host.refuse_send {
+        None => false,
+        Some(0) => {
+            host.refuse_send = None;
+            true
+        }
+        Some(left) => {
+            host.refuse_send = Some(left - 1);
+            false
+        }
+    }
+}
+
 /// Answers one call as nexus-host's workbench would, for the calls these tests make.
 fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
     let Ok(mut host) = fake.host.lock() else {
         return Err("poisoned".into());
     };
+    host.calls.push(call.to_owned());
     match call {
-        "host_status" => Ok(json!({ "sessions": [] })),
+        "host_status" => Ok(json!({ "sessions": [], "holds": host.recovery_holds })),
+        "wb_threads" if std::mem::take(&mut host.refuse_threads_once) => Err("Could not read sessions yet.".into()),
+        "wb_threads" => Ok(json!(host.threads)),
+        "host_sign_in" => Ok(Value::Null),
         "wb_overview" => Ok(json!({
             "projects": [{ "id": "p1", "name": "api", "path": "/srv/api", "branch": "main", "addedAt": 1 }],
             "threads": host.threads, "agents": [], "persistent": true, "agentSubscriptions": false,
@@ -137,8 +200,32 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         // The page before `beforeSeq` (the latest without it), `limit` events long, as nexus-workbench's `page.rs`.
         "wb_thread_page" => {
+            if let Some(thread) = args["threadId"].as_str()
+                && args["beforeSeq"].is_null()
+                && let Some(draft) = host.reply_drafts.get(thread)
+                && !host.withhold_reply_drafts
+                && let Some(client) = &host.client
+            {
+                let _ = client.send(json!({ "event": "wb:delta", "payload": draft }));
+            }
+            if args["beforeSeq"].is_null()
+                && let Some(thread) = args["threadId"].as_str()
+                && (args["limit"] == 1 || host.reply_drafts.contains_key(thread))
+            {
+                host.reply_refreshes.push(thread.into());
+            }
             let before = args["beforeSeq"].as_i64().unwrap_or(i64::MAX);
             let limit = args["limit"].as_u64().map_or(usize::MAX, |limit| limit as usize);
+            if limit == 1
+                && args["beforeSeq"].is_null()
+                && host
+                    .reply_refresh_event
+                    .as_ref()
+                    .is_some_and(|event| event["threadId"] == args["threadId"])
+            {
+                let event = host.reply_refresh_event.take().expect("event in the latest page");
+                host.events.push(event);
+            }
             let below: Vec<Value> = host
                 .events
                 .iter()
@@ -163,8 +250,18 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                 .collect();
             Ok(json!({ "events": page, "carried": carried, "more": more }))
         }
+        "wb_thread_stream" => {
+            let messages = host
+                .reply_drafts
+                .get(args["threadId"].as_str().unwrap_or_default())
+                .into_iter()
+                .collect::<Vec<_>>();
+            Ok(json!({"more": false, "messages": messages}))
+        }
         "wb_thread_events" => {
             let after = args["afterSeq"].as_i64().unwrap_or(0);
+            let thread = args["threadId"].as_str().unwrap_or_default();
+            host.events_reads.push((thread.into(), after));
             Ok(Value::Array(
                 host.events
                     .iter()
@@ -173,9 +270,13 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                     .collect(),
             ))
         }
-        "wb_send" if std::mem::take(&mut host.refuse_send) => Err("The host refused the message.".into()),
+        "wb_send" | "wb_send_files" if refuses(&mut host) => Err("The host refused the message.".into()),
         "wb_send" => {
             host.sent.push(args["text"].as_str().unwrap_or_default().to_string());
+            Ok(Value::Null)
+        }
+        "wb_send_files" => {
+            host.files_sent.push(args.clone());
             Ok(Value::Null)
         }
         "wb_project_add" => Ok(json!({
@@ -230,10 +331,23 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             }
             Ok(preview)
         }
+        // A two-byte Office file: a host from before Office copies ignores `copy` and has no preview of it.
+        "wb_file_preview" if args["path"] == "deck.pptx" => {
+            let copied = args["copy"] == true && !fake.old_copies.load(Ordering::Relaxed);
+            Ok(json!({
+                "path": "/srv/api/deck.pptx", "mediaType": "text/plain", "size": 2, "outsideProject": false,
+                "text": null, "data": copied.then(|| base64_of(&[0, 7])), "truncated": false,
+                "status": if copied { "ready" } else { "unsupported" },
+                "offset": copied.then_some(0),
+            }))
+        }
         "wb_file_preview" => Ok(json!({
             "path": format!("/srv/api/{}", args["path"].as_str().unwrap_or_default()), "mediaType": "text/markdown",
             "size": 7, "outsideProject": false, "text": "# Notes", "data": null, "truncated": false, "status": "ready",
         })),
+        // A file that holds "old": a save from another text is refused, as `output_files::write` refuses it.
+        "wb_file_write" if args["expected"] == "old" => Ok(Value::Null),
+        "wb_file_write" => Err("This file changed on disk since it opened. Read it again, then make your edit.".into()),
         "wb_commit" => Ok(json!({
             "path": "/srv/api", "branch": "main", "branches": [], "repos": null, "upstream": null, "base": null,
             "uncommitted": { "files": 0, "insertions": 0, "deletions": 0 },
@@ -252,6 +366,29 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             host.scripts = args["scripts"].clone();
             Ok(host.scripts.clone())
         }
+        // Schedules, kept as nexus-workbench's `schedules` keeps them: a save changes only what the input says.
+        "wb_schedules" => Ok(Value::Array(host.schedules.clone())),
+        "wb_schedule_save" => {
+            let id = args["scheduleId"].clone();
+            let saved = host
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule["id"] == id)
+                .ok_or("That schedule no longer exists.")?;
+            saved["enabled"] = args["schedule"]["enabled"].clone();
+            if saved["enabled"] == false {
+                saved["nextRunAt"] = Value::Null;
+            }
+            Ok(saved.clone())
+        }
+        "wb_schedule_delete" => {
+            let before = host.schedules.len();
+            host.schedules.retain(|schedule| schedule["id"] != args["scheduleId"]);
+            if host.schedules.len() == before {
+                return Err("That schedule no longer exists.".into());
+            }
+            Ok(Value::Null)
+        }
         "wb_project_setup" => Ok(json!(host.project_setup)),
         "wb_project_setup_set" => {
             host.project_setup = args["script"].as_str().map(str::to_string);
@@ -259,14 +396,19 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         // An older host: it does not know a project's pin and archive.
         "wb_project_update" => Err("Unknown command wb_project_update.".into()),
+        nexus_workbench::session_results::snapshot::CALL => {
+            host.result_reads += 1;
+            Err(format!("Unknown command {call}."))
+        }
         "wb_cloud_setup_retry" if !host.setup.is_empty() => {
             host.setup_retries += 1;
             Ok(host.setup[0].clone())
         }
-        "host_mcp_servers" | "host_app_reply" => {
+        "host_mcp_servers" | "host_app_reply" | "host_subsessions" => {
             host.handed.push((call.to_string(), args.clone()));
             Ok(Value::Null)
         }
+        nexus_workbench::provision::MEMORY_CALL if host.refuse_memory => Err("Could not keep the notes.".into()),
         nexus_workbench::provision::MEMORY_CALL => {
             let sessions = host.threads.len();
             host.memory.push((args.clone(), sessions));
@@ -300,8 +442,10 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
     // Subscribed before the hello is answered, as nexus-host's server is: a push sent once the client reads the hello
     // as connected reaches it.
     let (pushes, mut pushed) = tokio::sync::mpsc::unbounded_channel();
-    if let Ok(mut host) = fake.host.lock() {
-        host.client = Some(pushes);
+    if let Ok(mut host) = fake.host.lock()
+        && let Some(before) = host.client.replace(pushes)
+    {
+        host.before.push(before);
     }
     let _ = ws.send(Message::text(json!({ "hello": info }).to_string())).await;
     let mut held = None;
@@ -322,8 +466,21 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
                     held = Some(reply);
                     continue;
                 }
+                if call == "host_sign_in" && fake.hold_sign_in.swap(false, Ordering::SeqCst) {
+                    held = Some(reply);
+                    fake.sign_in_held.notify_one();
+                    continue;
+                }
+                if call == "wb_thread_events" && fake.late_events.swap(false, Ordering::SeqCst) {
+                    held = Some(reply);
+                    fake.events_held.notify_one();
+                    continue;
+                }
                 if ws.send(Message::text(reply.to_string())).await.is_err() {
                     return;
+                }
+                if call == "wb_thread_page" {
+                    fake.page_sent.notify_one();
                 }
             }
             () = fake.release.notified(), if held.is_some() => {
@@ -343,7 +500,7 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
     }
 }
 
-struct FakeLink(Arc<Fake>);
+pub(crate) struct FakeLink(pub(crate) Arc<Fake>);
 
 impl Link for FakeLink {
     fn open(&self) -> BoxFuture<'_, Result<Opened, String>> {
@@ -431,15 +588,18 @@ fn a_server_sessions_notice_names_it_its_project_and_the_server() {
         { "id": "p1", "name": "nexus", "path": "/srv/nexus", "branch": null, "addedAt": 1 }
     ]))
     .expect("a project");
-    let (title, body) = notice_on(&threads, &projects, "build-box", "t1", "Finished after 38 s");
+    let (title, body) = notice_on(&threads, &projects, Some("build-box"), "t1", "Finished after 38 s");
     assert_eq!(title, "fix-auth-flaky \u{b7} nexus on build-box");
     assert_eq!(body, format!("Finished after 38 s\n{label}"));
     // A session the server has not pushed yet: still named by its server, with no agent line.
-    let (title, body) = notice_on(&threads, &projects, "build-box", "t9", "Finished");
+    let (title, body) = notice_on(&threads, &projects, Some("build-box"), "t9", "Finished");
     assert_eq!(
         (title.as_str(), body.as_str()),
         ("Untitled session \u{b7} on build-box", "Finished")
     );
+    // A cloud machine runs one session and is named after its first prompt: the title leaves it out.
+    let (title, _) = notice_on(&threads, &projects, None, "t1", "Finished");
+    assert_eq!(title, "fix-auth-flaky \u{b7} nexus");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -786,7 +946,9 @@ async fn a_repository_cloned_there_is_one_of_its_projects_at_once() {
     let failed = machines.clone_project("m1", "owner/missing", "/srv", "r3").await;
     assert_eq!(
         failed,
-        Err("Couldn't find the repository owner/missing on GitHub.".to_string())
+        Err(CallError::Refused(
+            "Couldn't find the repository owner/missing on GitHub.".to_string()
+        ))
     );
     machines.shutdown();
 }
@@ -807,15 +969,17 @@ fn a_hosts_clone_progress_reads_as_a_stage_and_a_percentage() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_servers_answer_streams_until_its_text_lands() {
+    let machine = "streamed-server-answer";
     let fake = Fake::new(PROTOCOL);
+    let store = crate::stream::DraftStore::Machine(machine.into());
     let machines = machines(&fake);
     let mut changes = machines.subscribe();
-    machines.sync(&settings(&[("m1", "me@box")]));
+    machines.sync(&settings(&[(machine, "me@box")]));
     until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
     fake.push_delta("t-stream", "a1", "Look", None);
     fake.push_delta("t-stream", "a1", "ing at it", Some(4));
     until("the streamed text", || {
-        crate::stream::text("t-stream").as_deref() == Some("Looking at it")
+        crate::stream::text(&store, "t-stream").as_deref() == Some("Looking at it")
     })
     .await;
     // A streamed piece only redraws: nothing is read again.
@@ -828,7 +992,7 @@ async fn a_servers_answer_streams_until_its_text_lands() {
         "t-stream",
         json!({ "kind": "text", "id": "a1", "text": "Looking at it.", "parent": null }),
     );
-    until("the final text", || crate::stream::text("t-stream").is_none()).await;
+    until("the final text", || crate::stream::text(&store, "t-stream").is_none()).await;
     machines.shutdown();
 }
 
@@ -967,6 +1131,76 @@ async fn a_servers_file_previews_there_in_pieces() {
     whole.shutdown();
 }
 
+/// An Office file is copied here from its machine; a host too old to send it gives a notice that says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_servers_office_file_copies_here_unless_its_host_is_too_old() {
+    use crate::code_media::copies::copy_here;
+    use nexus_workbench::output_files::{FEATURE, PIECES_FEATURE};
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE, PIECES_FEATURE]);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: machines.clone(),
+        machine: "m1".into(),
+        thread: Some("t1".into()),
+        project: None,
+    };
+    let copy = copy_here(&place, "deck.pptx").await.expect("the copy");
+    assert_eq!(std::fs::read(&copy).expect("read the copy"), [0, 7]);
+    let _ = copy.parent().map(std::fs::remove_dir_all);
+    fake.old_copies.store(true, Ordering::Relaxed);
+    let error = copy_here(&place, "deck.pptx").await.expect_err("an older host");
+    assert!(error.contains("too old"), "{error}");
+    machines.shutdown();
+}
+
+/// The Files tool saves a server's or cloud machine's file through its host, only on a host that takes the call, and
+/// a change made there since the read is refused, not overwritten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_servers_file_saves_there_only_over_the_text_read() {
+    use nexus_workbench::output_files::{FEATURE, WRITE_FEATURE};
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE, WRITE_FEATURE]);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: machines.clone(),
+        machine: "m1".into(),
+        thread: Some("t1".into()),
+        project: None,
+    };
+    assert!(place.writes());
+    place
+        .write("src/a.rs", "old", "new")
+        .await
+        .expect("saved over the text read");
+    let stale = place
+        .write("src/a.rs", "older", "lost")
+        .await
+        .expect_err("a changed file");
+    assert!(stale.contains("changed on disk"), "{stale}");
+    let project = crate::code_media::server::ServerPlace {
+        thread: None,
+        project: Some("p1".into()),
+        ..place
+    };
+    assert!(!project.writes(), "a project's files save in its sessions");
+    // A host without the call keeps its files read-only.
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE]);
+    let older = self::machines(&fake);
+    older.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&older), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: older.clone(),
+        thread: Some("t1".into()),
+        ..project
+    };
+    assert!(!place.writes());
+    machines.shutdown();
+    older.shutdown();
+}
+
 /// Events of a session Gateway holds up to `gateway`, shown as its Gateway-read first page, on a machine `fake` that
 /// holds `total` events: the machine's own latest page is then read (as on connecting).
 async fn lagging_gateway(total: i64, gateway: i64) -> (Arc<Machines>, Arc<Fake>) {
@@ -980,15 +1214,7 @@ async fn lagging_gateway(total: i64, gateway: i64) -> (Arc<Machines>, Arc<Fake>)
     machines.with_server("m1", |server| {
         let followed = server.followed.entry("t1".into()).or_default();
         let held = (1..=gateway)
-            .map(|n| {
-                (
-                    n,
-                    n,
-                    WbEvent::Notice {
-                        text: format!("gateway {n}"),
-                    },
-                )
-            })
+            .map(|n| (n, n, WbEvent::notice(format!("gateway {n}"))))
             .collect();
         followed.take_page(held, false, false);
         followed.history = Some(history::HistoryRead::Kept);
@@ -1074,4 +1300,20 @@ async fn a_servers_run_end_is_the_app_tools_not_a_sessions_event() {
     until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
     fake.push(nexus_workbench::app_socket::RUN_ENDED_EVENT, json!({"run": "run_9"}));
     until("the run's end", || machines.server_run_ended("run_9")).await;
+}
+
+/// A host newer than this build listed one project this build cannot read: the whole list read as empty, and every
+/// session left the sidebar.
+#[test]
+fn an_overview_entry_this_build_cannot_read_leaves_the_others_listed() {
+    let list = json!([
+        {"id": "p1", "name": "web", "path": "/w", "addedAt": 1},
+        {"id": 7},
+    ]);
+    let read: Vec<Project> = each_readable("m1", &list);
+    assert_eq!(
+        read.iter().map(|project| project.id.as_str()).collect::<Vec<_>>(),
+        ["p1"]
+    );
+    assert!(each_readable::<Project>("m1", &Value::Null).is_empty());
 }

@@ -6,6 +6,8 @@ use serde_json::Value;
 
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
+pub mod notice;
+pub use notice::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -22,10 +24,13 @@ pub enum SessionAgent {
     Opencode,
     #[cfg(feature = "grok")]
     Grok,
+    /// Local profile dispatch tag. A bare tag cannot identify a session on the legacy wire.
+    #[serde(skip)]
+    Acp,
 }
 
 impl SessionAgent {
-    /// Every agent, in the order the app lists them.
+    /// Built-in session agents, in the order the app lists them.
     pub const ALL: [SessionAgent; 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
         SessionAgent::Claude,
         SessionAgent::Codex,
@@ -42,6 +47,7 @@ impl SessionAgent {
             SessionAgent::Claude => "claude",
             SessionAgent::Codex => "codex",
             SessionAgent::Nexus => "nexus",
+            SessionAgent::Acp => "acp",
             SessionAgent::Antigravity => "antigravity",
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => "opencode",
@@ -50,6 +56,7 @@ impl SessionAgent {
         }
     }
 
+    /// Parse an agent id on built-in request and storage paths. ACP requires a local profile.
     pub fn parse(value: &str) -> Option<SessionAgent> {
         match value {
             "claude" => Some(SessionAgent::Claude),
@@ -77,6 +84,7 @@ impl SessionAgent {
             SessionAgent::Claude => SessionKind::Coding(nexus_agents::Agent::Claude),
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
+            SessionAgent::Acp => SessionKind::Acp,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
@@ -87,16 +95,20 @@ impl SessionAgent {
 
     /// Whether Nexus offers this agent for local sessions on this platform.
     pub fn supported_on_current_platform(self) -> bool {
-        self.coding().is_none_or(|agent| {
-            agent
-                .entry()
-                .session
-                .supports_platform(nexus_agents::Platform::current())
-        })
+        self != Self::Acp
+            && self.coding().is_none_or(|agent| {
+                agent
+                    .entry()
+                    .session
+                    .supports_platform(nexus_agents::Platform::current())
+            })
     }
 
     /// Why Nexus refuses to start this agent locally, if it does.
     pub fn local_launch_refusal(self) -> Option<String> {
+        if self == Self::Acp {
+            return Some(crate::local_acp::LOCAL_ONLY.into());
+        }
         self.coding()
             .and_then(|agent| agent.entry().platform_refusal(nexus_agents::Platform::current()))
     }
@@ -113,21 +125,21 @@ impl SessionAgent {
             .and_then(|agent| agent.entry().session.permission_settings)
     }
 
-    /// The coding agent it is, whose facts `nexus-agents` holds. None: Nexus's own agent.
+    /// The coding agent it is, when it belongs to the catalog.
     pub fn coding(self) -> Option<nexus_agents::Agent> {
         match self.kind() {
             SessionKind::Coding(coding) => Some(coding),
-            SessionKind::Nexus => None,
+            SessionKind::Nexus | SessionKind::Acp => None,
         }
     }
 }
 
-/// What a session agent is: a coding agent of the catalog, or Nexus's own agent. A session agent that is neither, such
-/// as a custom ACP agent, needs a new kind and a [`crate::harness::Harness`] of its own.
+/// Which route owns a session agent's capabilities and launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
     Coding(nexus_agents::Agent),
     Nexus,
+    Acp,
 }
 
 impl TryFrom<nexus_agents::Agent> for SessionAgent {
@@ -337,6 +349,10 @@ pub struct Worktree {
     /// An older session or host has only `pull_request`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<String>,
+    /// Those of `pull_requests` its agent's `gh pr create` opened (created_pulls.rs), not attached or found later: the
+    /// session owns them. Absent: none, or an older host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_pull_requests: Vec<String>,
     /// The pull request this session reviews. Forks retain it because they copy the review's files.
     /// The app neither pushes the worktree nor opens a pull request from it.
     #[serde(default)]
@@ -385,12 +401,25 @@ impl Worktree {
             self.pull_requests.push(older);
         }
         self.pull_requests.retain(|known| known != url);
+        self.created_pull_requests.retain(|known| known != url);
         self.pull_request = self.pull_requests.last().cloned();
         true
     }
 }
 
+/// Whether a session runs on the person's plan subscription: through the agent's own sign-in, with no API key of a
+/// provider and no billing provider of the agent's own. Its dollar cost is then only the agent's estimate at API prices,
+/// which the person does not pay, so the app shows the plan's usage instead.
+pub fn plan_billed(agent: SessionAgent, via: Via, provider: bool) -> bool {
+    via == Via::Subscription && !provider && agent.configured_provider().is_none()
+}
+
 impl ThreadSummary {
+    /// [`plan_billed`] for this session.
+    pub fn plan_billed(&self) -> bool {
+        plan_billed(self.agent, self.via, self.provider.is_some())
+    }
+
     /// When the person last acted on it, as [`ThreadSummary::acted_at`]; its creation when an older host sent none.
     pub fn acted(&self) -> i64 {
         self.acted_at.unwrap_or(self.created_at)
@@ -430,8 +459,28 @@ impl ThreadSummary {
             None => {
                 let before = self.pull_requests.len();
                 self.pull_requests.retain(|known| known != url);
+                self.created_pull_requests.retain(|known| known != url);
                 self.pull_requests.len() < before
             }
+        }
+    }
+
+    /// The pull requests the session's agent opened (`created_pull_requests`): its worktree's, or its own.
+    pub fn created_pulls(&self) -> &[String] {
+        match &self.worktree {
+            Some(worktree) => &worktree.created_pull_requests,
+            None => &self.created_pull_requests,
+        }
+    }
+
+    /// Marks `url` as one the session's agent opened, once: on its worktree, else on the session.
+    pub fn mark_created(&mut self, url: &str) {
+        let created = match self.worktree.as_mut() {
+            Some(worktree) => &mut worktree.created_pull_requests,
+            None => &mut self.created_pull_requests,
+        };
+        if !created.iter().any(|known| known == url) {
+            created.push(url.to_string());
         }
     }
 }
@@ -500,6 +549,9 @@ pub struct ThreadSummary {
     /// them (created_pulls.rs). A session in a worktree keeps them on its worktree. Absent: none, or an older host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<String>,
+    /// Those of `pull_requests` its agent's `gh pr create` opened: the session owns them. Absent: none, or an older host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_pull_requests: Vec<String>,
     /// Changes the running agent has not answered yet; None when there are none. Never stored: only a live agent has
     /// them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -575,8 +627,9 @@ pub struct ThreadSummary {
     /// Its turn is over and a background sub-agent (or a turn its agent owes) still holds it. Never stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_background: bool,
-    /// What its agent left running past its turn: background sub-agents and commands, oldest first, at most
-    /// [`BACKGROUND_LISTED`]. Filled only while no turn runs. Never stored. An older host omits it.
+    /// What its agent left running past its turn: background sub-agents and commands, at most [`BACKGROUND_LISTED`].
+    /// What the agent waits on ([`BackgroundWork::waits`]) comes first, then oldest first. Filled only while no turn
+    /// runs. Never stored. An older host omits it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background: Vec<BackgroundWork>,
     /// How many things it left running in all: more than `background` lists past [`BACKGROUND_LISTED`]. Never stored.
@@ -695,8 +748,14 @@ impl ThreadSummary {
 pub struct LimitStop {
     /// When the limit resets, epoch milliseconds; None when the agent did not say.
     pub resets_at: Option<i64>,
-    /// The session continues by itself at `resets_at`: the person chose "Continue at reset".
+    /// The session continues by itself at `resets_at`: on by default when the plan says when, until the person turns
+    /// it off.
     pub scheduled: bool,
+}
+
+/// A flag an older host does not send, whose absence means true.
+pub(crate) fn yes() -> bool {
+    true
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -904,7 +963,7 @@ pub enum SetupStatus {
     Done,
     /// Exited with another code, or could not start.
     Failed,
-    /// Ran past [`crate::setup::TIMEOUT`] and was stopped.
+    /// Printed nothing for [`crate::setup::SILENCE`], or ran past a hook's timeout, and was stopped.
     TimedOut,
     /// Stopped by the person ([`crate::Workbench::stop_setup`]).
     Stopped,
@@ -924,6 +983,10 @@ pub struct BackgroundWork {
     /// When this agent process saw it start (ms since 1970). None when it started before the process knew of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    /// The agent waits on it: its end wakes the agent. False for a command that only runs, such as a dev server
+    /// (`terminal/waits.rs`). An older host sends none: true.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub waits: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1020,6 +1083,14 @@ pub enum WbEvent {
         relation: InboxRelation,
         text: String,
         at: i64,
+        /// The agent the sender ran when it wrote: the message keeps its logo once that session is deleted. None in
+        /// a message an older workbench logged, and for an agent with no id on the wire.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "inbox::known_agent"
+        )]
+        agent: Option<SessionAgent>,
     },
     /// The sender rewrote inbox message `inbox_id` while it waited: the agent gets `text`.
     InboxEdited {
@@ -1027,7 +1098,7 @@ pub enum WbEvent {
         text: String,
     },
     /// Inbox message `inbox_id` changed state. `reason` says why it was cancelled or expired (`sender`,
-    /// `target_archived`, `ttl`). `delivered_seq`: the `User` row that carried it, once delivered.
+    /// `target_archived`, `target_deleted`, `ttl`). `delivered_seq`: the `User` row that carried it, once delivered.
     InboxState {
         inbox_id: i64,
         state: InboxStatus,
@@ -1059,6 +1130,13 @@ pub enum WbEvent {
         agent: SessionAgent,
         mode: PermissionMode,
         text: String,
+    },
+    /// A watched terminal exit started this turn.
+    WatchTurn {
+        turn_id: String,
+        /// The end before the turn whose work the watch continues.
+        #[serde(default)]
+        chain_after: i64,
     },
     TurnStart {
         turn_id: String,
@@ -1204,9 +1282,24 @@ pub enum WbEvent {
     QueueSteer {
         seq: i64,
     },
+    /// A queued message waits for an outstanding notice, or is released when its turn starts.
+    QueueNoticeHold {
+        seq: i64,
+        held: bool,
+    },
     /// The agent read the person's message `seq` (its `User` event): it said so when it took the message into its
     /// conversation (`Out::Taken`). A message without one was not confirmed: an older log, or one the agent never got.
     Read {
+        seq: i64,
+    },
+    /// The agent was given the person's queued message `seq` (its `User` event), once the turn before it ended
+    /// (`queued_turns.rs`). `Read` may still follow.
+    QueueDelivered {
+        seq: i64,
+    },
+    /// The person's message `seq` (its `User` event) will not reach the agent: its run ended, or Nexus closed, before
+    /// the agent was given it (`queued_turns.rs`).
+    QueueDropped {
         seq: i64,
     },
     /// The session's files were put back as they were when the turn ending at event `turn` ended
@@ -1225,6 +1318,16 @@ pub enum WbEvent {
     },
     Notice {
         text: String,
+        /// What the notice means, for code to decide by: its words are for the person, and may change. None: it only
+        /// says something, or it was logged before kinds ([`WbEvent::notice_kind`] reads those by their words). Not
+        /// `kind`, which names the event.
+        #[serde(
+            rename = "noticeKind",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "notice::known"
+        )]
+        kind: Option<NoticeKind>,
     },
     /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
     /// the agent, and no agent reads it.
@@ -1315,7 +1418,18 @@ impl WbEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Read in place of an event this version cannot read: a newer app or host wrote it.
+pub const UNREADABLE: &str = "An event this version of Nexus cannot show.";
+
+impl WbEvent {
+    /// Reads one event. One this version cannot read (a newer app or host wrote it) keeps its place as an
+    /// [`UNREADABLE`] notice, so a page, a push or a catch-up never fails or leaves a gap for it.
+    pub fn read_lenient(body: Value) -> WbEvent {
+        serde_json::from_value(body).unwrap_or_else(|_| WbEvent::notice(UNREADABLE))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredEvent {
     pub thread_id: String,
@@ -1325,13 +1439,34 @@ pub struct StoredEvent {
     pub event: WbEvent,
 }
 
+/// A stored event's place (its session, number and time) must read; its event reads as [`WbEvent::read_lenient`].
+impl<'de> Deserialize<'de> for StoredEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            thread_id: String,
+            seq: i64,
+            at: i64,
+            event: Value,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(StoredEvent {
+            thread_id: wire.thread_id,
+            seq: wire.seq,
+            at: wire.at,
+            event: WbEvent::read_lenient(wire.event),
+        })
+    }
+}
+
 /// Streamed text of an assistant message so far (`wb:delta`): shown, never stored, and replaced by the `Text` event
 /// with the same id. Kept off the numbered log so a view's last `seq` never moves backwards.
 ///
 /// `offset` None: `text` is the whole text so far. Some(n): `text` follows the first n UTF-16 units (a JavaScript
 /// string's length) of what was sent before, so a long answer is not sent again every 50 ms. The whole text is sent
 /// first, and again after the screen reads the session's log (`Workbench::events`), which is how a screen that missed
-/// a part asks for it.
+/// a part asks for it. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Delta {
@@ -1344,6 +1479,35 @@ pub struct Delta {
     /// Left out when None, so a whole text reads as it always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u64>,
+}
+
+/// What a wire delta does to its draft.
+pub enum DeltaUpdate {
+    Full,
+    Suffix(u64),
+    Unchanged,
+    Withdraw,
+}
+
+impl Delta {
+    pub(crate) fn withdraw(thread_id: &str, id: &str, parent: Option<&str>) -> Self {
+        Self {
+            thread_id: thread_id.into(),
+            id: id.into(),
+            text: String::new(),
+            parent: parent.map(str::to_owned),
+            offset: None,
+        }
+    }
+
+    pub fn update(&self) -> DeltaUpdate {
+        match (self.offset, self.text.is_empty()) {
+            (None, false) => DeltaUpdate::Full,
+            (Some(offset), false) => DeltaUpdate::Suffix(offset),
+            (Some(_), true) => DeltaUpdate::Unchanged,
+            (None, true) => DeltaUpdate::Withdraw,
+        }
+    }
 }
 
 /// One model call's token counts, as Claude Code reports them.
@@ -1372,6 +1536,20 @@ pub struct CacheWrites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plan_sign_in_with_no_key_is_plan_billed() {
+        use super::plan_billed;
+        assert!(plan_billed(SessionAgent::Claude, Via::Subscription, false));
+        assert!(
+            !plan_billed(SessionAgent::Claude, Via::Nexus, false),
+            "Nexus credits are paid in dollars"
+        );
+        assert!(
+            !plan_billed(SessionAgent::Claude, Via::Subscription, true),
+            "a provider's key is paid in dollars"
+        );
+    }
     use serde_json::json;
 
     fn stored_summary() -> ThreadSummary {
@@ -1410,8 +1588,8 @@ mod tests {
 
     /// Each variant's place in [`SessionAgent::ALL`]. The match lists every variant, so a new one does not build here
     /// until it has a place, and `PLACES` counts the arms.
-    fn place(agent: SessionAgent) -> usize {
-        match agent {
+    fn place(agent: SessionAgent) -> Option<usize> {
+        Some(match agent {
             SessionAgent::Claude => 0,
             SessionAgent::Codex => 1,
             SessionAgent::Nexus => 2,
@@ -1420,7 +1598,8 @@ mod tests {
             SessionAgent::Opencode => 4,
             #[cfg(feature = "grok")]
             SessionAgent::Grok => 4 + cfg!(feature = "opencode") as usize,
-        }
+            SessionAgent::Acp => return None,
+        })
     }
     const PLACES: usize = 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
 
@@ -1428,9 +1607,9 @@ mod tests {
     #[test]
     fn session_agent_all_lists_every_variant() {
         assert_eq!(SessionAgent::ALL.len(), PLACES);
+        assert_eq!(place(SessionAgent::Acp), None);
         for (index, agent) in SessionAgent::ALL.into_iter().enumerate() {
-            assert_eq!(place(agent), index);
-            assert_eq!(SessionAgent::ALL[place(agent)], agent);
+            assert_eq!(place(agent), Some(index));
         }
     }
 
@@ -1480,6 +1659,7 @@ mod tests {
             SessionAgent::Claude => SessionKind::Coding(nexus_agents::Agent::Claude),
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
+            SessionAgent::Acp => SessionKind::Acp,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
@@ -1509,6 +1689,7 @@ mod tests {
             kind: BackgroundKind::Agent,
             title: "Explore the repo".into(),
             started_at: Some(5),
+            waits: true,
         }];
         pushed.background_total = 31;
         pushed.at_depth_limit = true;
@@ -1539,6 +1720,8 @@ mod tests {
                 can_remember: false,
                 cross_project: false,
                 review: None,
+                location: None,
+                cloud: false,
             }],
             ..LiveFields::default()
         };
@@ -1546,6 +1729,20 @@ mod tests {
         read.with_live(&live);
         assert_eq!(read.status, ThreadStatus::Approval);
         assert_eq!(read.take_live(), live);
+    }
+
+    #[test]
+    fn a_page_with_an_event_of_a_newer_kind_reads_with_that_event_in_its_place() {
+        let page = json!([
+            {"threadId": "t_1", "seq": 1, "at": 1, "event": {"kind": "notice", "text": "known"}},
+            {"threadId": "t_1", "seq": 2, "at": 2, "event": {"kind": "fromTheFuture"}},
+        ]);
+        let read = serde_json::from_value::<Vec<StoredEvent>>(page).expect("the page reads");
+        assert_eq!(read[0].event, WbEvent::notice("known"));
+        assert_eq!((read[1].seq, &read[1].event), (2, &WbEvent::notice(UNREADABLE)));
+        // Its place itself must read.
+        let no_seq = json!({"threadId": "t_1", "at": 1, "event": {"kind": "notice", "text": "x"}});
+        assert!(serde_json::from_value::<StoredEvent>(no_seq).is_err());
     }
 
     #[test]
@@ -1827,6 +2024,7 @@ mod tests {
             kind: BackgroundKind::Shell,
             title: "npm run dev".into(),
             started_at: Some(5),
+            waits: true,
         }];
         let busy = serde_json::to_value(&summary).unwrap_or_default();
         assert_eq!(

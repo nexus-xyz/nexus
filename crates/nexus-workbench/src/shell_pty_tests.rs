@@ -181,16 +181,91 @@ async fn an_unused_shell_is_reaped_and_a_full_host_refuses_more() {
     assert!(refused.is_err_and(|e| e.contains("1 shells open")));
     shells.reap();
     assert_eq!(shells.len(), 1);
-    let orphans = Shells {
+    reaper(&shells).reap();
+    assert!(shells.is_empty());
+    assert!(shells.input(&id, b"x").is_err_and(|e| e.starts_with(CLOSED)));
+}
+
+/// The same shells, where any shell is unused long enough to be reaped.
+fn reaper(shells: &Shells) -> Shells {
+    Shells {
         limits: Limits {
             orphan: Duration::ZERO,
             ..shells.limits
         },
         ..shells.clone()
-    };
-    orphans.reap();
-    assert!(shells.is_empty());
-    assert!(shells.input(&id, b"x").is_err_and(|e| e.starts_with(CLOSED)));
+    }
+}
+
+/// Waits up to five seconds for shell `id`'s job to start.
+fn wait_busy(shells: &Shells, id: &str) {
+    let started = Instant::now();
+    while !shells.get(id).is_ok_and(|pty| pty.busy()) {
+        assert!(started.elapsed() < Duration::from_secs(5), "the job never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[tokio::test]
+async fn an_unused_shell_with_a_job_running_is_kept_until_the_job_ends() {
+    let shells = shells(Limits::default());
+    let id = open(&shells, None);
+    shells.input(&id, b"sleep 300\n").unwrap_or_else(|e| panic!("{e}"));
+    wait_busy(&shells, &id);
+    reaper(&shells).reap();
+    assert_eq!(shells.len(), 1, "a shell running a job was reaped");
+    // Ctrl+C ends the job: back at its prompt, the unused shell goes.
+    shells.input(&id, b"\x03").unwrap_or_else(|e| panic!("{e}"));
+    let started = Instant::now();
+    while !shells.is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(5), "an idle shell was kept");
+        reaper(&shells).reap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A cloud machine stays up while a job runs in any of the person's shells, and not for a shell at its prompt.
+#[tokio::test]
+async fn the_shells_are_busy_only_while_a_job_runs() {
+    let shells = shells(Limits::default());
+    assert!(!shells.any_busy());
+    let _idle = open(&shells, None);
+    let id = open(&shells, None);
+    assert!(!shells.any_busy(), "two shells at their prompt");
+    shells.input(&id, b"sleep 300\n").unwrap_or_else(|e| panic!("{e}"));
+    wait_busy(&shells, &id);
+    assert!(shells.any_busy(), "a build in one shell");
+    shells.input(&id, b"\x03").unwrap_or_else(|e| panic!("{e}"));
+    let started = Instant::now();
+    while shells.any_busy() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the shells stayed busy after the job ended"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    shells.close_all();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_unused_shell_with_a_background_job_is_kept() {
+    let shells = shells(Limits::default());
+    let id = open(&shells, None);
+    shells.input(&id, b"sleep 300 &\n").unwrap_or_else(|e| panic!("{e}"));
+    wait_busy(&shells, &id);
+    reaper(&shells).reap();
+    assert_eq!(shells.len(), 1, "a shell with a background job was reaped");
+    shells.close(&id).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[tokio::test]
+async fn an_unused_shell_running_its_command_is_kept() {
+    let shells = shells(Limits::default());
+    let id = open(&shells, Some("sleep 300"));
+    reaper(&shells).reap();
+    assert_eq!(shells.len(), 1, "a shell running its command was reaped");
+    shells.close(&id).unwrap_or_else(|e| panic!("{e}"));
 }
 
 #[tokio::test]

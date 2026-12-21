@@ -153,7 +153,7 @@ impl Workbench {
         }
         let connection = {
             let mut state = live.state();
-            if state.done || state.stop.is_some() {
+            if !state.can_send_input() {
                 return Ok(());
             }
             let mut next = state.connection.clone();
@@ -178,7 +178,7 @@ impl Workbench {
         Ok(())
     }
 
-    async fn inspect(
+    pub(crate) async fn inspect(
         &self,
         thread_id: &str,
         live: &Live,
@@ -189,24 +189,27 @@ impl Workbench {
         let (tx, rx) = oneshot::channel();
         {
             let mut state = live.state();
-            if !state.initialized || state.done || state.stop.is_some() {
+            if !state.initialized || !state.can_send_input() {
                 return Err("The agent is not running.".into());
             }
             state.task_asks.insert(request.clone(), tx);
         }
+        let Some((_, outs)) = live.tell_if(
+            Say::Inspect {
+                request: request.clone(),
+                field,
+                cursor,
+            },
+            |state, _| state.can_send_input(),
+        ) else {
+            live.state().task_asks.remove(&request);
+            return Err("The agent is not running.".into());
+        };
         let _pending = PendingInspection {
             live,
             request: request.clone(),
         };
-        self.outs(
-            thread_id,
-            live,
-            live.tell(Say::Inspect {
-                request: request.clone(),
-                field,
-                cursor,
-            }),
-        )?;
+        self.outs(thread_id, live, outs)?;
         match tokio::time::timeout(INSPECT_WAIT, rx).await {
             Ok(Ok(answer)) => answer,
             _ => {
@@ -223,6 +226,9 @@ impl Workbench {
             .ok_or("The agent is not running. Last reported details remain available.")?;
         let (account_revision, mcp_revision, skills_revision) = {
             let mut state = live.state();
+            if !state.can_send_input() {
+                return Err("The agent is not running. Last reported details remain available.".into());
+            }
             state.account_revision += 1;
             state.mcp_revision += 1;
             state.skills_revision += 1;
@@ -267,24 +273,23 @@ impl Workbench {
             }
             self.inspect(thread_id, &live, "account", None).await
         };
+        let reads_skills = features.skill_probe == Some(crate::harness::SkillProbe::Codex);
         let skills = async {
-            if !features.discovers_skills {
+            if !reads_skills {
                 return Ok(None);
             }
             let result = self.inspect(thread_id, &live, "skills", None).await?;
-            let values = result
-                .get("data")
-                .and_then(Value::as_array)
-                .and_then(|data| {
-                    data.iter()
-                        .find(|row| row.get("cwd").and_then(Value::as_str) == cwd.as_deref())
-                })
-                .and_then(|row| row.get("skills"));
-            Ok::<_, String>(values.cloned())
+            Ok::<_, String>(
+                cwd.as_deref()
+                    .and_then(|cwd| crate::code_skills::codex_names(&result, cwd)),
+            )
         };
         let (mcp, account, skills) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), mcp), account, skills);
         let observation = {
             let mut state = live.state();
+            if !state.can_send_input() {
+                return Err("The agent process changed. Refresh its connection details.".into());
+            }
             if state.mcp_revision == mcp_revision {
                 match mcp {
                     Ok(Ok(servers)) => apply(&mut state.connection, live.agent, &serde_json::json!({"mcp":servers})),
@@ -304,7 +309,7 @@ impl Workbench {
                     Err(_) => state.connection.account = None,
                 }
             }
-            if state.skills_revision == skills_revision && features.discovers_skills {
+            if state.skills_revision == skills_revision && reads_skills {
                 match skills {
                     Ok(Some(skills)) => apply(&mut state.connection, live.agent, &serde_json::json!({"skills":skills})),
                     _ => state.connection.skills = None,
@@ -312,10 +317,7 @@ impl Workbench {
             }
             state.connection.clone()
         };
-        if !self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, &live)) || {
-            let state = live.state();
-            state.stop.is_some() || state.done
-        } {
+        if !self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, &live)) || !live.state().can_send_input() {
             return Err("The agent process changed. Refresh its connection details.".into());
         }
         self.publish_connection(thread_id, &live)?;
@@ -370,6 +372,7 @@ mod tests {
                     cwd: "/synthetic",
                     rewind: None,
                     rewind_required: false,
+                    on_subscription: false,
                     instructions: None,
                     prompt: None,
                     name: None,

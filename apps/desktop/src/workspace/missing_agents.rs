@@ -3,137 +3,25 @@
 //! right pane, and Install runs its command in the side pane's Terminal, where the person sees it.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::agent_models::Model;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::SessionAgent;
 
-use super::harness::{install_command, readiness};
+use super::harness::readiness;
 use super::model_menu::maker_mark;
 use super::new_code::agent_maker;
 use super::{Workspace, menu_item_hover};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
+pub(super) use nexus_desktop_new_session::missing_agents::{
+    MissingRow, MissingView, Runs, fold_label, install_label, matched_model, missing_rows, runs_label, terminal_command,
+};
+use nexus_desktop_new_session::panel_state::PanelEvent;
 
 /// How dim an agent that can't run is, beside the models that can.
 const DIM: f32 = 0.55;
-
-/// One row under the models, after the model rows in the cursor's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MissingRow {
-    /// The fold over every agent that can't run here, with how many.
-    Fold(usize),
-    Agent(SessionAgent),
-}
-
-impl MissingRow {
-    /// The row's key for `sync_model_rows`, which keeps the cursor on it while rows come and go.
-    pub(super) fn key(self) -> String {
-        match self {
-            MissingRow::Fold(_) => "missing:fold".into(),
-            MissingRow::Agent(agent) => format!("missing:{}", agent.as_str()),
-        }
-    }
-}
-
-/// The models each agent that can't run here would run once it can, so a search finds it by one. Only OpenCode has
-/// them: Gateway's usable models, which it reaches through its injected `nexus` provider while the person is signed
-/// in.
-#[derive(Debug, Default)]
-pub(super) struct Runs {
-    pub(super) opencode: Vec<Model>,
-}
-
-impl Runs {
-    fn of(&self, agent: SessionAgent) -> &[Model] {
-        match agent {
-            SessionAgent::Opencode => &self.opencode,
-            _ => &[],
-        }
-    }
-}
-
-/// The rows under the panel's models as the list draws them: the place the agents would run in, whether the fold is
-/// open, and the models each agent would run.
-pub(super) struct MissingView {
-    place: Option<String>,
-    open: bool,
-    runs: Runs,
-}
-
-/// The model a search finds for `agent`: the first one it would run whose name or id holds the query. The row stays
-/// the agent's Install row, and [`runs_label`] names that model on its quiet line.
-pub(super) fn matched_model<'a>(agent: SessionAgent, query: &str, runs: &'a Runs) -> Option<&'a Model> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return None;
-    }
-    runs.of(agent)
-        .iter()
-        .find(|model| model.name.to_lowercase().contains(&query) || model.id.to_lowercase().contains(&query))
-}
-
-/// The quiet line of a row a search found by a model it would run: names the model.
-pub(super) fn runs_label(model: &Model) -> String {
-    format!("Runs {}", if model.name.is_empty() { &model.id } else { &model.name })
-}
-
-/// The rows under the models: none when every agent runs. A search lists the agents whose name matches, or whose
-/// model it would run does, with no fold. Otherwise the fold comes first, and each agent follows it while it is open.
-pub(super) fn missing_rows(missing: &[SessionAgent], open: bool, query: &str, runs: &Runs) -> Vec<MissingRow> {
-    let query = query.trim().to_lowercase();
-    if !query.is_empty() {
-        return missing
-            .iter()
-            .filter(|agent| {
-                label(**agent).to_lowercase().contains(&query) || matched_model(**agent, &query, runs).is_some()
-            })
-            .map(|agent| MissingRow::Agent(*agent))
-            .collect();
-    }
-    if missing.is_empty() {
-        return Vec::new();
-    }
-    let mut rows = vec![MissingRow::Fold(missing.len())];
-    if open {
-        rows.extend(missing.iter().map(|agent| MissingRow::Agent(*agent)));
-    }
-    rows
-}
-
-/// The fold's words. Closed, it counts the agents; open, it is their heading. `place` is a server's name.
-pub(super) fn fold_label(count: usize, open: bool, place: Option<&str>) -> String {
-    let place = place.map_or_else(|| "here".to_string(), |place| format!("on {place}"));
-    match (open, count) {
-        (true, _) => format!("Not set up {place}"),
-        (false, 1) => format!("1 agent not set up {place}"),
-        (false, count) => format!("{count} agents not set up {place}"),
-    }
-}
-
-/// The right pane's main button: an installed agent that can't run sessions updates; a missing one installs.
-pub(super) fn install_label(installed: bool, place: Option<&str>) -> String {
-    let verb = if installed { "Update" } else { "Install" };
-    match place {
-        Some(place) => format!("{verb} on {place}"),
-        None => format!("{verb} in Terminal"),
-    }
-}
-
-/// The command the side pane's Terminal runs. `server` is where the session starts (its id and ssh target) and
-/// `terminal_on` the server the Terminal's shells run on: a Terminal already on that server runs the command bare,
-/// and one on this computer reaches the server over ssh.
-pub(super) fn terminal_command(
-    agent: SessionAgent,
-    gateway: &str,
-    server: Option<(&str, &str)>,
-    terminal_on: Option<&str>,
-) -> String {
-    let ssh = server.filter(|(id, _)| terminal_on != Some(*id)).map(|(_, ssh)| ssh);
-    install_command(agent, gateway, ssh)
-}
 
 impl Workspace {
     /// The server a new session starts on, when it is not this computer.
@@ -210,12 +98,14 @@ impl Workspace {
         self.close_launch_menu(cx);
         // The side pane follows the new session's project first, so its Terminal is on the right machine.
         self.sync_side(window, cx);
-        let command = terminal_command(
+        let Some(command) = terminal_command(
             agent,
             self.gateway.url(),
             server.as_ref().map(|(id, ssh)| (id.as_str(), ssh.as_str())),
             self.side_server(),
-        );
+        ) else {
+            return;
+        };
         let name = format!("Install {}", label(agent));
         self.run_in_side_terminal(&command, Some(&name), window, cx);
     }
@@ -253,13 +143,16 @@ impl Workspace {
             .when(ix == self.composer.state(cx).picker.cursor, |item| {
                 item.bg(palette.menu_hover)
             })
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.composer.state(cx).picker.cursor != ix {
-                    this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-                    cx.notify();
+            // The pointer only lightens the row; a click shows it in the pane (`panel_state.rs`), and the fold opens.
+            .when(ix != self.composer.state(cx).picker.cursor, |item| {
+                item.hover(|style| style.bg(palette.hover))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_panel_event(PanelEvent::Click(ix), window, cx);
+                if matches!(row, MissingRow::Fold(_)) {
+                    this.pick_missing_row(row, window, cx);
                 }
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick_missing_row(row, window, cx)));
+            }));
         let element = match row {
             MissingRow::Fold(count) => {
                 let marks = (!open).then(|| {
@@ -326,7 +219,7 @@ impl Workspace {
         element.into_any_element()
     }
 
-    /// The way to Settings › Coding agents, after the rows under the models.
+    /// The way to Settings › Agents and plans, after the rows under the models.
     pub(super) fn render_missing_settings(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("missing-agents-settings")
@@ -337,7 +230,7 @@ impl Workspace {
             .text_color(palette.muted)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.foreground))
-            .child("Coding agents settings")
+            .child(crate::setup::agent::SETTINGS_PAGE)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
             }))
@@ -398,7 +291,9 @@ impl Workspace {
         let server = self
             .missing_server()
             .map(|server| (server.id.as_str(), server.ssh.as_str()));
-        let shown = terminal_command(agent, self.gateway.url(), server, None);
+        let Some(shown) = terminal_command(agent, self.gateway.url(), server, None) else {
+            return div();
+        };
         let copy = shown.clone();
         let button = |id: &'static str, text: String, primary: bool| {
             div()
@@ -468,7 +363,7 @@ impl Workspace {
                         .rounded(px(5.))
                         .cursor_pointer()
                         .hover(|style| menu_item_hover(style, palette))
-                        .tooltip(|window, cx| Tooltip::new("Copy the command").build(window, cx))
+                        .tip_icon("Copy the command")
                         .child(Icon::new(Lucide::Copy).size(px(13.)).text_color(palette.icon))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));

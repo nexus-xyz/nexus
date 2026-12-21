@@ -24,6 +24,13 @@ pub(super) fn force_keys() -> &'static str {
 }
 
 impl Workspace {
+    pub(super) fn code_can_steer(&self) -> bool {
+        // Keep the normal send controls for built-ins. Local ACP queues every prompt.
+        !matches!(&self.view, View::Code(view)
+            if nexus_workbench::local_acp::is_custom_thread_id(&view.id)
+                || view.pending.as_ref().is_some_and(|pending| pending.profile.is_some()))
+    }
+
     /// Sends the composer's message to the Code session, `queued` for after its turn or into it, unless it is a slash
     /// command run here.
     pub(super) fn submit_code_as(&mut self, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -34,7 +41,7 @@ impl Workspace {
         {
             return;
         }
-        self.submit_code(prompt, queued, window, cx);
+        self.submit_code(self.slash_prompt(prompt, cx), queued, window, cx);
     }
 
     /// Send now (Ctrl+Enter) in a Code session. True when the keys were taken: elsewhere they do nothing here.
@@ -42,14 +49,19 @@ impl Workspace {
         if !matches!(self.view, View::Code(_) | View::NewCode) || !self.navigation_allowed() {
             return false;
         }
+        // A rewrite of a queued message is saved, not sent into the turn (`queued_edit.rs`).
+        if self.save_queued_edit(window, cx) {
+            return true;
+        }
         self.sync_draft(window, cx);
         let typed = !self.composer.text.read(cx).value().trim().is_empty()
             || !self.draft.is_empty()
             || !self.pending_diff_comments().is_empty()
             || !self.pending_replies().is_empty();
+        let steer = self.code_can_steer();
         if typed {
-            self.submit_code_as(false, window, cx);
-        } else {
+            self.submit_code_as(!steer, window, cx);
+        } else if steer {
             self.steer_first_queued(cx);
         }
         true

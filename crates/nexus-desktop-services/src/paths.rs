@@ -9,9 +9,10 @@ use serde_json::Value;
 
 const APP_ID: &str = "xyz.nexus.desktop";
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }
 
@@ -65,10 +66,26 @@ pub fn data_dir() -> Option<PathBuf> {
     })
 }
 
+/// The custom ACP registry, inside the home folder that the agent sandbox closes.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+pub(crate) fn local_acp_dir(home: &std::path::Path) -> PathBuf {
+    home.join(".nexus").join("local-acp")
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn local_acp_home() -> Option<PathBuf> {
+    person_dir("home", home).filter(|home| home.is_absolute())
+}
+
 /// This build's own data folder, apart from the shared one: its crash file (`crash.rs`), so neither app takes the
 /// other's crash.
 pub fn own_data_dir() -> Option<PathBuf> {
     data_dir().and_then(|dir| dir.parent().map(|base| base.join("nexus-desktop-gpui")))
+}
+
+/// The Desktop agents' empty CLI config folder.
+pub fn agent_cli_config_dir() -> Option<PathBuf> {
+    own_data_dir().map(|dir| dir.join(nexus_desktop_core::agent_cli_config::DIR))
 }
 
 /// This build's own cache folder (the web engine's profile): nothing there is shared.
@@ -79,10 +96,16 @@ pub fn cache_dir() -> PathBuf {
         } else if cfg!(windows) {
             env_dir("LOCALAPPDATA")
         } else {
-            env_dir("XDG_CACHE_HOME").or_else(|| home().map(|home| home.join(".cache")))
+            xdg_cache_dir(env_dir("XDG_CACHE_HOME"), home())
         }
     });
     base.unwrap_or_else(std::env::temp_dir).join("nexus-desktop-gpui")
+}
+
+fn xdg_cache_dir(cache_home: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    cache_home
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".cache")))
 }
 
 /// This build's own settings, apart from the Nexus app's `settings.json` (`services/desktop_settings.rs`).
@@ -288,6 +311,21 @@ pub fn save_app_gateway_url(url: &str) {
     });
 }
 
+/// When this app last finished a person's sign-in to `url`, in Unix ms by this computer's clock: "Enable Remote control
+/// on this computer?" asks for a recent one. None before the first sign-in this app recorded, or for another Gateway.
+pub fn signed_in_at(url: &str) -> Option<i64> {
+    let stored = stored_setting("lastSignIn")?;
+    (stored.get("url")?.as_str()? == url)
+        .then(|| stored.get("at")?.as_i64())
+        .flatten()
+}
+
+pub fn set_signed_in_at(url: &str, at: i64) {
+    update_app_settings(|stored| {
+        stored.insert("lastSignIn".into(), serde_json::json!({"url": url, "at": at}));
+    });
+}
+
 /// A Gateway chosen from Local keeps its saved credential parked across app launches.
 pub fn gateway_restore_suppressed(url: &str) -> bool {
     stored_setting("signedOutGateway")
@@ -319,6 +357,21 @@ pub fn setup_line() -> nexus_desktop_core::setup_line::State {
 pub fn save_setup_line(state: nexus_desktop_core::setup_line::State) {
     update_app_settings(|stored| {
         stored.insert("setupLine".into(), serde_json::to_value(state).unwrap_or(Value::Null));
+    });
+}
+
+/// How long the person's last cloud starts took, in seconds, oldest first (`cloud/start_steps.rs`).
+pub fn cloud_start_times() -> Vec<u64> {
+    app_settings_file()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|settings| serde_json::from_value(settings.get("cloudStartTimes")?.clone()).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_cloud_start_times(times: &[u64]) {
+    update_app_settings(|stored| {
+        stored.insert("cloudStartTimes".into(), times.into());
     });
 }
 
@@ -538,6 +591,20 @@ pub fn save_side_pane_width(width: f32) {
     });
 }
 
+/// The Resources page's session sheet's width, as the person last dragged it (`resourcesSheetWidth`). A file read: call
+/// it off the UI thread.
+pub fn resources_sheet_width() -> Option<f32> {
+    stored_setting("resourcesSheetWidth")
+        .and_then(|width| width.as_f64())
+        .map(|width| width as f32)
+}
+
+pub fn save_resources_sheet_width(width: f32) {
+    update_app_settings(|stored| {
+        stored.insert("resourcesSheetWidth".into(), Value::from(width.round() as i64));
+    });
+}
+
 /// Whether crash reports go without asking (`errorReports`, Settings, Appearance): Nexus UI's "Send crash and error
 /// reports", kept per computer as the Nexus app keeps it. Off by default: a desktop crash report carries the person's
 /// name, email and organization, and the open build is opt-in (PRIVACY.md, "Crash reports"). Nexus UI on
@@ -707,6 +774,35 @@ pub fn save_assistant_sounds(on: bool) -> Result<(), String> {
     })
 }
 
+/// Settings › Appearance's "Sync theme across devices" (`colourThemeSync`), kept on this computer only. On by default:
+/// the colour theme is the account's. Off keeps `false`, and this computer keeps its own choice (`colourTheme`).
+pub fn colour_theme_sync() -> bool {
+    stored_setting("colourThemeSync")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn save_colour_theme_sync(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.remove("colourThemeSync");
+        } else {
+            stored.insert("colourThemeSync".into(), Value::Bool(false));
+        }
+    })
+}
+
+/// This computer's own colour theme record (`{ selected, imported }`), worn while sync is off.
+pub fn local_colour_theme() -> Option<Value> {
+    stored_setting("colourTheme").filter(Value::is_object)
+}
+
+pub fn save_local_colour_theme(record: &Value) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        stored.insert("colourTheme".into(), record.clone());
+    })
+}
+
 /// Settings › Appearance's "Agent logos" (`agentLogos`): each session row shows its agent's mark. On by default; off
 /// keeps `false`. Every session row reads it while it draws, so the file is read once and the value is kept in
 /// memory; `save_agent_logos` keeps the two the same.
@@ -790,6 +886,200 @@ thread_local! {
 
 /// `minimal_composer`'s value in memory, in `AGENT_LOGOS`'s states.
 static MINIMAL_COMPOSER: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "Pin the prompt while scrolling" (`pinPrompt`): scrolled up in a session, the prompt the
+/// visible part answers stays at the top of the transcript (`code_scrollback.rs`). Off by default; on keeps `true`.
+/// The transcript reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn pin_prompt() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = PIN_PROMPT_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match PIN_PROMPT.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("pinPrompt")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            PIN_PROMPT.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_pin_prompt(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("pinPrompt".into(), Value::Bool(true));
+        } else {
+            stored.remove("pinPrompt");
+        }
+    })?;
+    PIN_PROMPT.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests turn the pin on or off in memory only, for their own thread, as `set_minimal_composer_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_pin_prompt_in_memory(on: bool) {
+    PIN_PROMPT_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The pin a test picked on this thread (`set_pin_prompt_in_memory`).
+    static PIN_PROMPT_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `pin_prompt`'s value in memory, in `AGENT_LOGOS`'s states.
+static PIN_PROMPT: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "Show team in sidebar" (`sidebarTeam`): the Team section sits above the person row.
+/// Off by default; on keeps `true`. The sidebar reads it while it draws, so the value is kept in memory, as
+/// `agent_logos`'s.
+pub fn sidebar_team() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = SIDEBAR_TEAM_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match SIDEBAR_TEAM.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("sidebarTeam")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            SIDEBAR_TEAM.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_sidebar_team(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("sidebarTeam".into(), Value::Bool(true));
+        } else {
+            stored.remove("sidebarTeam");
+        }
+    })?;
+    SIDEBAR_TEAM.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests show or hide the Team section in memory only, for their own thread, as `set_pin_prompt_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_sidebar_team_in_memory(on: bool) {
+    SIDEBAR_TEAM_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The Team switch a test picked on this thread (`set_sidebar_team_in_memory`).
+    static SIDEBAR_TEAM_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `sidebar_team`'s value in memory, in `AGENT_LOGOS`'s states.
+static SIDEBAR_TEAM: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "New design" (`newDesign`): the sidebar splits into a rail of tabs (Work, Chat, Inbox,
+/// Board, Artifacts) and the list of the tab picked (the app's `sidebar_rail.rs`). Off by default; on keeps `true`.
+/// The sidebar reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn new_design() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = NEW_DESIGN_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match NEW_DESIGN.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("newDesign")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            NEW_DESIGN.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_new_design(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("newDesign".into(), Value::Bool(true));
+        } else {
+            stored.remove("newDesign");
+        }
+    })?;
+    NEW_DESIGN.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests turn the new design on or off in memory only, for their own thread, as `set_pin_prompt_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_new_design_in_memory(on: bool) {
+    NEW_DESIGN_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The New design switch a test picked on this thread (`set_new_design_in_memory`).
+    static NEW_DESIGN_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `new_design`'s value in memory, in `AGENT_LOGOS`'s states.
+static NEW_DESIGN: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "Section in New session" (`newSessionSection`): New session's where line shows a section
+/// chip after the project's, to pick the section the session goes in (`section_chip.rs`). Off by default; on keeps
+/// `true`. With it off, a session still goes in a section when started from that section's "+". The where line reads
+/// it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn new_session_section() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = NEW_SESSION_SECTION_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match NEW_SESSION_SECTION.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("newSessionSection")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            NEW_SESSION_SECTION.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_new_session_section(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("newSessionSection".into(), Value::Bool(true));
+        } else {
+            stored.remove("newSessionSection");
+        }
+    })?;
+    NEW_SESSION_SECTION.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests show or hide New session's section chip in memory only, for their own thread, as `set_pin_prompt_in_memory`
+/// does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_new_session_section_in_memory(on: bool) {
+    NEW_SESSION_SECTION_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The section chip switch a test picked on this thread (`set_new_session_section_in_memory`).
+    static NEW_SESSION_SECTION_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `new_session_section`'s value in memory, in `AGENT_LOGOS`'s states.
+static NEW_SESSION_SECTION: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.
@@ -936,6 +1226,38 @@ pub fn save_diff_comment_drafts(
     });
 }
 
+/// An organization renamed its handle: unsent review comments of Code scope `from` (`<gateway>|<old>`) move to `to`.
+/// Comments already kept under `to` stay. A key is `[scope, email]` as JSON (`diff_comments.rs`).
+pub fn rename_diff_comment_scope(from: &str, to: &str) {
+    if stored_setting("diffCommentDrafts").and_then(|scopes| {
+        scopes
+            .as_object()
+            .map(|scopes| scopes.keys().any(|key| key.contains(from)))
+    }) != Some(true)
+    {
+        return;
+    }
+    update_app_settings(|stored| {
+        let Some(scopes) = stored.get_mut("diffCommentDrafts").and_then(Value::as_object_mut) else {
+            return;
+        };
+        let moves: Vec<(String, String)> = scopes
+            .keys()
+            .filter_map(|key| {
+                let (scope, email) = serde_json::from_str::<(String, String)>(key).ok()?;
+                let new = serde_json::to_string(&(to, email)).ok()?;
+                (scope == from).then(|| (key.clone(), new))
+            })
+            .filter(|(_, new)| !scopes.contains_key(new))
+            .collect();
+        for (old, new) in moves {
+            if let Some(value) = scopes.remove(&old) {
+                scopes.insert(new, value);
+            }
+        }
+    });
+}
+
 /// The side chats this computer keeps for page `page`'s comment threads, as `page_comments_nexus.rs` saved them.
 pub fn page_comment_sides(page: &str) -> Option<Value> {
     stored_setting("pageCommentSides").and_then(|pages| pages.get(page).cloned())
@@ -955,7 +1277,7 @@ pub fn save_page_comment_sides(page: &str, sides: Value) {
     });
 }
 
-fn stored_setting(key: &str) -> Option<Value> {
+pub(crate) fn stored_setting(key: &str) -> Option<Value> {
     app_settings_file()
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -969,7 +1291,7 @@ fn update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>))
 }
 
 /// [`update_app_settings`], answering why a write failed, for a setting whose row says so.
-fn try_update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
+pub(crate) fn try_update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
     let Some(file) = app_settings_file() else {
         return Err("This computer has no config folder.".into());
     };
@@ -1001,6 +1323,17 @@ fn update_settings_at(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relative_xdg_cache_home_uses_the_default() {
+        let home = std::env::temp_dir().join("home");
+        let cache = home.join("custom-cache");
+        assert_eq!(
+            super::xdg_cache_dir(Some("relative/cache".into()), Some(home.clone())),
+            Some(home.join(".cache"))
+        );
+        assert_eq!(super::xdg_cache_dir(Some(cache.clone()), Some(home)), Some(cache));
+    }
+
     /// A test's composer style stays on its thread: `cargo test` runs the others as threads of the same process.
     #[test]
     fn a_tests_composer_style_stays_on_its_thread() {
@@ -1060,6 +1393,27 @@ mod tests {
         })
         .unwrap();
         assert_eq!(super::update_channel(), None);
+    }
+
+    /// Theme sync is on until this computer turns it off, and its own choice is kept beside it.
+    #[test]
+    fn colour_theme_sync_and_the_local_choice_are_kept_on_this_computer() {
+        let _settings = super::IsolatedAppSettings::new();
+        assert!(super::colour_theme_sync());
+        assert_eq!(super::local_colour_theme(), None);
+        super::save_colour_theme_sync(false).expect("saved");
+        assert!(!super::colour_theme_sync());
+        let record = json!({ "selected": "harbor", "imported": [] });
+        super::save_local_colour_theme(&record).expect("saved");
+        assert_eq!(super::local_colour_theme(), Some(record));
+        super::save_colour_theme_sync(true).expect("saved");
+        assert!(super::colour_theme_sync());
+        let file = super::app_settings_file().expect("settings file");
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert!(
+            stored.get("colourThemeSync").is_none(),
+            "on is the default and is not written"
+        );
     }
 
     /// A test never reaches the person's own folders: each of them resolves under the test root.

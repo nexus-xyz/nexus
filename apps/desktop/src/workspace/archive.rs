@@ -39,9 +39,9 @@ struct Leaving {
     args: UpdateArgs,
 }
 
-/// "Archive with subsessions"'s tooltip.
-pub(super) const ARCHIVE_TREE_TIP: &str =
-    "Stop what still runs, then archive this session and every subsession under it. Undo brings them all back.";
+/// What "Archive with subsessions" does, as its accessible description.
+pub(super) const ARCHIVE_TREE_TIP: &str = "Stop what still runs, then archive this session and every subsession under \
+     it. Undo brings back the ones on this computer and on servers. Cloud sessions are deleted with their machines.";
 
 impl Workspace {
     /// The sessions below `id` that are not archived, as this window knows them.
@@ -194,7 +194,7 @@ impl Workspace {
         let asked: Vec<_> = ids
             .into_iter()
             .filter_map(|id| {
-                let answer = self.runs(&id)?.call("wb_thread_update", json!(archived(&id, false)));
+                let answer = self.runs(&id)?.update_session_answer(archived(&id, false));
                 Some(((id, String::new()), answer))
             })
             .collect();
@@ -255,7 +255,7 @@ impl Workspace {
                 let asked = leaving
                     .into_iter()
                     .map(|row| {
-                        let answer = row.runs.call("wb_thread_update", json!(row.args));
+                        let answer = row.runs.update_session_answer(row.args);
                         ((row.id, row.title), answer)
                     })
                     .collect();
@@ -285,7 +285,7 @@ impl Workspace {
     /// The first failure, over the composer.
     fn note_failure(&mut self, failed: Option<String>, cx: &mut Context<Self>) {
         if let Some(error) = failed {
-            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+            self.composer.pass_note(error, cx);
         }
     }
 

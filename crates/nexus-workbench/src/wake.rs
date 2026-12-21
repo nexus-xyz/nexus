@@ -11,6 +11,7 @@
 //! While one is set, the idle reaper leaves the agent running until that grace after its time
 //! (`Workbench::reap_idle`).
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -211,7 +212,7 @@ impl Workbench {
     /// The run ended with a wake-up set: the log says it will not come. `finish` calls it with the run's last events.
     pub(crate) fn wake_ended(&self, thread_id: &str, live: &Live, pending: Pending, stop: Option<StopReason>) {
         let text = lost_notice(pending.wake.at, Lost::Ended(stop), local_clock);
-        if let Err(error) = self.append_from(thread_id, live, WbEvent::Notice { text }) {
+        if let Err(error) = self.append_from(thread_id, live, WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
     }
@@ -224,7 +225,7 @@ impl Workbench {
         };
         let inner = Arc::downgrade(&self.inner);
         let thread_id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep(after).await;
             if let Some(inner) = inner.upgrade() {
                 Workbench { inner }.check_wake(&thread_id, generation);
@@ -261,7 +262,7 @@ impl Workbench {
         };
         let text = lost_notice(pending.wake.at, Lost::Missed, local_clock);
         let noted = self
-            .append_from(thread_id, &live, WbEvent::Notice { text })
+            .append_from(thread_id, &live, WbEvent::notice(text))
             // Saved again with a newer time: the session shows without its wake-up, and with a reply to read.
             .and_then(|_| self.change(thread_id, |_| {}));
         if let Err(error) = noted {

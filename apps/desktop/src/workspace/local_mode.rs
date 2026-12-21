@@ -98,7 +98,7 @@ impl Workspace {
             self.code_form = Default::default();
             self.code_form.local_subscription = true;
             self.cloud_ui.on = false;
-            self.cloud_ui.reset_repos();
+            self.forget_owner_cloud(cx);
             self.groups = Default::default();
             self.readiness = Default::default();
             self.clear_navigation();
@@ -181,6 +181,10 @@ impl Workspace {
             return Some(("Signing in to Nexus…", false));
         }
         let Some(runner) = self.runner.as_ref() else {
+            // The store still opens on the background executor: the read-only line says so (`read_only.rs`).
+            if self.owner.is_opening() {
+                return None;
+            }
             return Some(("Code is waiting for access to its local sessions store.", true));
         };
         if let Some(blocker) = self.code_handoff_blocker() {
@@ -248,3 +252,7 @@ impl Workspace {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+#[path = "local_mode_launch_tests.rs"]
+mod launch_tests;

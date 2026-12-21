@@ -108,11 +108,21 @@ impl Palette {
     /// the window's appearance. A window that stays opaque (the panel, a detached window, a theme's preview) takes
     /// `solid()` of it.
     pub fn for_choice(choice: ThemeChoice, appearance: WindowAppearance) -> Palette {
-        Palette::solid_for(Palette::is_dark(choice, appearance)).frosted(crate::frost::shown())
+        let dark = Palette::is_dark(choice, appearance);
+        // A colour theme is flat colours: Transparency does not apply under it (`colour_theme`).
+        if crate::colour_theme::covers(dark) {
+            return Palette::solid_for(dark);
+        }
+        Palette::solid_for(dark).frosted(crate::frost::shown())
     }
 
-    /// The solid palette, as an opaque window draws it.
+    /// The solid palette, as an opaque window draws it, in the account's colour theme when one is worn.
     pub fn solid_for(dark: bool) -> Palette {
+        crate::colour_theme::worn(Palette::nexus(dark))
+    }
+
+    /// Nexus's own solid palette, whatever colour theme is worn: a theme's preview paints on it.
+    pub fn nexus(dark: bool) -> Palette {
         if dark { Palette::dark() } else { Palette::light() }
     }
 
@@ -448,6 +458,33 @@ mod tests {
             assert_eq!(hex(p.live), 0x30D158);
         }
         assert_eq!((hex(l.near_limit()), hex(d.near_limit())), (0xC79A00, 0xFFD60A));
+    }
+
+    /// `background` turns see-through with the Transparency setting ([`Palette::frosted`]), so text in it fades out.
+    /// Ink on a filled button is `primary_foreground`, which never changes.
+    #[test]
+    fn no_text_is_drawn_in_the_page_fill() {
+        // Split, so this file does not match itself.
+        let fill_as_ink = concat!(".text_color(palette.", "background)");
+        let repo = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let mut dirs = vec![repo.join("apps/desktop/src"), repo.join("crates")];
+        let (mut read, mut found) = (0, Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("a source folder reads") {
+                let path = entry.expect("an entry reads").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    read += 1;
+                    let source = std::fs::read_to_string(&path).expect("a source file reads");
+                    if source.contains(fill_as_ink) {
+                        found.push(path);
+                    }
+                }
+            }
+        }
+        assert!(read > 0, "the scan reads nothing");
+        assert!(found.is_empty(), "text in the page fill: {found:#?}");
     }
 
     #[test]

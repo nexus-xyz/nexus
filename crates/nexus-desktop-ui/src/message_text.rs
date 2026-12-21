@@ -1,15 +1,16 @@
 // Adapted from longbridge/gpui-kit (Apache-2.0); modified by Nexus Laboratories, Inc.
 //! Literal message selection and the shared selection context menu.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use gpui_kit::{
-    App, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Point, SharedString, StyledText, Subscription,
-    Window, transparent_black,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Point,
+    SharedString, StyledText, Subscription, Window, transparent_black,
 };
 
 use crate::i18n::tr;
+use crate::source_selection::{MountedRow, SourceSelection};
 use gpui_kit::HighlightStyle;
 use gpui_kit::base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 
@@ -20,9 +21,18 @@ pub struct MessageText {
     id: ElementId,
     text: SharedString,
     styled_text: StyledText,
+    source: Option<(SourceSelection, usize)>,
     /// Mentions drawn as pills: their ranges and the pills' fill.
     pills: Vec<Range<usize>>,
     pill_fill: Option<Hsla>,
+    /// Each pill's glyph, centered in the room the text keeps for it, and whether this frame placed it.
+    glyphs: Vec<(Range<usize>, AnyElement, bool)>,
+}
+
+#[derive(Clone)]
+pub struct SelectionLayout {
+    handle: TextSelectionHandle,
+    source_row: Option<Rc<MountedRow>>,
 }
 
 impl MessageText {
@@ -33,9 +43,16 @@ impl MessageText {
             id: id.into(),
             styled_text: StyledText::new(text.clone()),
             text,
+            source: None,
             pills: Vec::new(),
             pill_fill: None,
+            glyphs: Vec::new(),
         }
+    }
+
+    pub fn with_source(mut self, selection: SourceSelection, offset: usize) -> Self {
+        self.source = Some((selection, offset));
+        self
     }
 
     pub fn with_highlights(mut self, highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>) -> Self {
@@ -43,18 +60,43 @@ impl MessageText {
         self
     }
 
-    /// Draw `ranges` (a sent message's mention labels) as pills: medium weight on a rounded `fill`, as the composer
-    /// draws them.
+    /// Draw `ranges` (a sent message's mentions) as pills on a rounded `fill`, as the composer draws them.
     pub fn with_pills(mut self, ranges: Vec<Range<usize>>, fill: Hsla) -> Self {
-        let weight = HighlightStyle {
-            font_weight: Some(gpui_kit::FontWeight::MEDIUM),
-            ..Default::default()
-        };
-        self.styled_text =
-            StyledText::new(self.text.clone()).with_highlights(ranges.iter().map(|range| (range.clone(), weight)));
         self.pills = ranges;
         self.pill_fill = Some(fill);
         self
+    }
+
+    /// Draw each element (a pill's file, folder or session glyph) centered in its range of the text, the blank room a
+    /// pill keeps before its label, on that range's line.
+    pub fn with_pill_glyphs(mut self, glyphs: Vec<(Range<usize>, AnyElement)>) -> Self {
+        self.glyphs = glyphs.into_iter().map(|(range, glyph)| (range, glyph, false)).collect();
+        self
+    }
+
+    fn place_glyphs(&mut self, window: &mut Window, cx: &mut App) {
+        let layout = self.styled_text.layout().clone();
+        let line_height = layout.line_height();
+        for (range, glyph, placed) in &mut self.glyphs {
+            let (Some(start), Some(end)) = (
+                layout.position_for_index(range.start),
+                layout.position_for_index(range.end),
+            ) else {
+                continue;
+            };
+            let size = glyph.layout_as_root(
+                gpui_kit::size(AvailableSpace::MinContent, AvailableSpace::MinContent),
+                window,
+                cx,
+            );
+            let room = if end.y == start.y { end.x - start.x } else { size.width };
+            let origin = Point::new(
+                start.x + (room - size.width) / 2.,
+                start.y + (line_height - size.height) / 2.,
+            );
+            glyph.prepaint_at(origin, window, cx);
+            *placed = true;
+        }
     }
 
     fn paint_pill(layout: &gpui_kit::TextLayout, range: Range<usize>, fill: Hsla, window: &mut Window) {
@@ -64,12 +106,13 @@ impl MessageText {
         ) else {
             return;
         };
-        // A little wider than the label so it does not touch the words beside it, and a little shorter than the line.
+        // The pill's range carries its own inner padding; a little wider still so the fill reads as a pill, and a
+        // little shorter than the line.
         let pad = Edges {
             top: gpui_kit::px(-1.),
             bottom: gpui_kit::px(-1.),
-            left: gpui_kit::px(4.),
-            right: gpui_kit::px(4.),
+            left: gpui_kit::px(2.),
+            right: gpui_kit::px(2.),
         };
         for bounds in selection_quad_bounds(start, end, layout.bounds(), layout.line_height()) {
             window.paint_quad(PaintQuad {
@@ -139,7 +182,7 @@ impl IntoElement for MessageText {
 }
 
 impl Element for MessageText {
-    type RequestLayoutState = TextSelectionHandle;
+    type RequestLayoutState = SelectionLayout;
     type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
@@ -159,14 +202,27 @@ impl Element for MessageText {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let handle = window.with_element_state(
             global_id.expect("message text needs a stable id"),
-            |retained: Option<(SharedString, TextSelectionHandle, Subscription)>, window| {
+            |retained: Option<(SharedString, SelectionLayout, Subscription)>, window| {
                 // Keep selection across frames, but retire it when a virtualized slot changes text.
-                let (_, handle, refresh) = retained.filter(|(text, _, _)| text == &self.text).unwrap_or_else(|| {
-                    let handle = TextSelectionHandle::new(self.text.clone(), cx);
-                    // Selection changes must repaint even while the pointer stays inside this text.
-                    let refresh = handle.refresh_window_on_change(window, cx);
-                    (self.text.clone(), handle, refresh)
-                });
+                let (_, handle, refresh) = retained
+                    .filter(|(text, state, _)| {
+                        text == &self.text
+                            && match (&self.source, &state.source_row) {
+                                (Some((source, offset)), Some(row)) => row.is(source, *offset),
+                                (None, None) => true,
+                                _ => false,
+                            }
+                    })
+                    .unwrap_or_else(|| {
+                        let handle = TextSelectionHandle::new(self.text.clone(), cx);
+                        // Selection changes must repaint even while the pointer stays inside this text.
+                        let refresh = handle.refresh_window_on_change(window, cx);
+                        let source_row = self
+                            .source
+                            .as_ref()
+                            .map(|(selection, offset)| selection.mount(*offset, &handle, cx));
+                        (self.text.clone(), SelectionLayout { handle, source_row }, refresh)
+                    });
                 (handle.clone(), (self.text.clone(), handle, refresh))
             },
         );
@@ -188,8 +244,9 @@ impl Element for MessageText {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
             .with_text_bounds(vec![bounds])
-            .with_rendered_element(handle, window, cx);
-        handle.register(registration, window, cx);
+            .with_rendered_element(&handle.handle, window, cx);
+        handle.handle.register(registration, window, cx);
+        self.place_glyphs(window, cx);
         hitbox
     }
 
@@ -205,10 +262,19 @@ impl Element for MessageText {
     ) {
         window.set_cursor_style(CursorStyle::IBeam, hitbox);
         let layout = self.styled_text.layout().clone();
-        let projection = handle.update_runs(&[TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)], cx);
+        let run = TextSelectionRun::new(self.text.clone(), layout.clone(), bounds);
+        let projection = handle.handle.update_runs(std::slice::from_ref(&run), cx);
+        if let Some(source_row) = &handle.source_row {
+            source_row.layout(run);
+        }
         if let Some(fill) = self.pill_fill {
             for range in &self.pills {
                 Self::paint_pill(&layout, range.clone(), fill, window);
+            }
+        }
+        for (_, glyph, placed) in &mut self.glyphs {
+            if *placed {
+                glyph.paint(window, cx);
             }
         }
         let color = gpui_kit::component::Theme::global(cx).selection;
@@ -234,9 +300,7 @@ pub fn selection_menu(
     if text.is_empty() {
         return menu;
     }
-    menu.item(PopupMenuItem::new(tr("Copy")).on_click(move |_, _, cx| {
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
-    }))
+    menu.item(PopupMenuItem::new(tr("Copy")).on_click(move |_, _, cx| crate::clipboard::write(text.clone(), cx)))
 }
 
 #[cfg(test)]

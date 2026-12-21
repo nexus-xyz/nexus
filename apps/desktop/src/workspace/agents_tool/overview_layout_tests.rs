@@ -1,8 +1,8 @@
 //! Headless: the Overview tab's layout. A quiet session shows its lead and a note, never "Nothing open". A waiting
 //! agent gets a card on top. Many background commands fold under "N more", and the keys skip the folded ones.
 use super::*;
+use crate::workspace::machine_source::MachineSource;
 use crate::workspace::side_pane::Tool;
-use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -29,7 +29,7 @@ fn overview(events: Vec<WbEvent>, cx: &mut TestAppContext) -> (Entity<Workspace>
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = crate::workspace::Auth::SignedIn;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(ID);
@@ -160,10 +160,48 @@ fn the_open_context_splits_what_fills_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn context_facts_show_the_reported_autocompact_limit(cx: &mut TestAppContext) {
+    let events: Vec<WbEvent> = serde_json::from_value(json!([
+        {"kind":"session", "nexusSessionId":null, "nativeId":null, "model":"claude-fable-5-2", "via":"subscription", "resumed":false},
+        {"kind":"user", "text":"/autocompact 400k"},
+        {"kind":"text", "id":"reply", "text":"Auto-compact window for Fable 5.2 set to 400k tokens", "parent":null},
+        {"kind":"turnEnd", "turnId":"turn", "status":"completed", "costUsd":null, "durationMs":1, "error":null}
+    ]))
+    .unwrap();
+    let (workspace, cx) = overview(events, cx);
+    workspace.update(cx, |workspace, cx| {
+        let state = workspace.side.agents.as_mut().unwrap();
+        state.compaction.push(&state.events);
+        state.autocompact = state
+            .compaction
+            .limit(SessionAgent::Claude, Some("anthropic/claude-fable-5.2"));
+        assert_eq!(state.autocompact, Some(400_000));
+        state.summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let head = cx.debug_bounds("agent-fact-Context").expect("the Context head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("agents-autocompact-limit").is_some(),
+        "the reported 400K limit appears beside model capacity"
+    );
+}
+
+/// [`summary`] paid through Nexus Gateway, in dollars, not by the person's plan.
+fn nexus_summary() -> ThreadSummary {
+    ThreadSummary {
+        via: nexus_workbench::event::Via::Nexus,
+        ..summary()
+    }
+}
+
+#[gpui_kit::test]
 fn the_open_session_leads_with_its_cost_and_offers_the_connection(cx: &mut TestAppContext) {
     let (workspace, cx) = overview(Vec::new(), cx);
     workspace.update(cx, |workspace, cx| {
-        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        workspace.side.agents.as_mut().unwrap().summary = Some(nexus_summary());
         cx.notify();
     });
     cx.run_until_parked();
@@ -289,4 +327,22 @@ fn the_keys_skip_folded_commands(cx: &mut TestAppContext) {
             "Down stops at the last command on screen"
         );
     });
+}
+
+/// A session on the person's plan shows no dollars: the Session fact names the plan, and its fold has no cost split.
+#[gpui_kit::test]
+fn a_plan_session_shows_no_cost(cx: &mut TestAppContext) {
+    let (workspace, cx) = overview(Vec::new(), cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let head = cx.debug_bounds("agent-fact-Session").expect("the Session head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("crew-cost-bar").is_none(),
+        "no cost split on the person's plan"
+    );
 }

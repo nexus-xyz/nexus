@@ -6,13 +6,13 @@
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::menu_box;
 use super::gateway_groups::{GATEWAY_KEY, gateway_id};
+use super::gateway_project_delete as delete;
 use super::new_project::{DialogEvent, NewProjectDialog};
 use super::project_import_run::{ImportEvent, ImportSheet};
 use super::project_import_view::{
@@ -26,12 +26,14 @@ use crate::code::CodeProject;
 use crate::i18n::tr;
 use crate::model::SessionSummary;
 use crate::models::project_import::Inputs;
+use crate::models::projects_mode::ProjectsEvent;
 use crate::palette::Palette;
 use crate::project_groups::{self, Groups, Home};
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger as _;
 use crate::workspace::menu_item_hover;
 
-/// A plain project's menu row that removes it. Its chats go to Recent, as its tooltip says. `locales/app.yml` holds
+/// A plain project's menu row that removes it. Its chats go to Recent. `locales/app.yml` holds
 /// its translations: the scan for untranslated `tr` texts reads literals, not this constant.
 pub(super) const REMOVE_PLAIN: &str = "Remove project";
 
@@ -57,11 +59,25 @@ pub(super) struct GroupsState {
     pub adding_in_menu: bool,
     /// The New project dialog, while open (`new_project.rs`).
     pub new_project: Option<(Entity<NewProjectDialog>, Subscription)>,
+    /// An agent's `project.create`, while New project makes it (`agent_project_create.rs`).
+    pub agent_create: Option<super::agent_project_create::AgentCreate>,
     /// The Import local projects sheet, while open (`project_import_run.rs`).
     pub import_sheet: Option<(Entity<ImportSheet>, Subscription)>,
+    /// A Gateway project's set-up dialog, while open (`project_clone_here.rs`).
+    pub clone_here: Option<super::project_clone_here::CloneHere>,
+    /// The Gateway project the next project added here goes in: the folder the set-up dialog made.
+    pub link_next_added: Option<String>,
+    /// The Gateway project delete being asked about, while its dialog is open (`gateway_project_delete.rs`).
+    pub gateway_delete: Option<super::gateway_project_delete::AskDelete>,
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
     /// write the empty groups over the organization's projects once the file reads again.
     unread: bool,
+    /// A change isn't written yet: it came before the organization's groups were read, or its save failed
+    /// (`save_with`).
+    pub(super) unsaved: bool,
+    /// The picks made before the first read, with the organization whose projects were drawn then: they join that
+    /// organization's groups once a read of them succeeds, and no other organization's (`take_load`).
+    early: Option<(String, Groups)>,
 }
 
 /// A Code session started for a section, until its runner says what it made. The store can list the session before
@@ -92,29 +108,113 @@ impl Default for GroupsState {
             adding: None,
             adding_in_menu: false,
             new_project: None,
+            agent_create: None,
             import_sheet: None,
+            clone_here: None,
+            link_next_added: None,
+            gateway_delete: None,
             unread: false,
+            unsaved: false,
+            early: None,
         };
         state.ensure_default_section();
         state
     }
 }
 
+/// Writes the organization's groups to the file (`project_groups::save`). A test can make the next write fail
+/// (`FAIL_NEXT_SAVE`).
+pub(super) fn save_file(org: &str, groups: &Groups) -> Result<Groups, String> {
+    #[cfg(test)]
+    if FAIL_NEXT_SAVE.with(|fail| fail.replace(false)) {
+        return Err("refused by the test".into());
+    }
+    project_groups::save(org, groups)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next `save_file` on this thread fails, once.
+    pub(super) static FAIL_NEXT_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl GroupsState {
+    /// Whether the organization's groups are read: before the account read, a change has nowhere to save.
+    pub(super) fn loaded(&self) -> bool {
+        self.org.is_some()
+    }
+
+    /// Reads the organization's groups again with `load`, before a change from outside this window (an agent's), so it
+    /// starts from what another window saved since. A project pick here whose save failed stays, and saves with the next
+    /// change (`Groups::keep_picks`); any other such change goes. Answers a notice when the file doesn't read; the groups
+    /// stay as they were.
+    pub(super) fn reread(&mut self, load: impl FnOnce(&str) -> Result<Groups, String>) -> Option<String> {
+        let org = self.org.clone()?;
+        match load(&org) {
+            Ok(mut groups) => {
+                // The picks made before a first read that failed are this organization's: they join too.
+                if let Some(early) = self.take_early(&org) {
+                    groups.keep_picks(&early);
+                    self.unsaved = true;
+                }
+                groups.keep_picks(&self.groups);
+                self.groups = groups;
+                self.unread = false;
+                self.ensure_default_section();
+                None
+            }
+            Err(error) => Some(tr("Couldn't read your projects: {error}").replace("{error}", &error)),
+        }
+    }
+
     /// Takes the organization's groups as read (`project_groups::load`). Answers the notice for a failed read.
-    fn take_load(&mut self, org: &str, read: Result<Groups, String>) -> Option<String> {
+    ///
+    /// Signed in again, the window draws the Gateway projects of the account it was last in before this read arrives
+    /// (`ProjectsMode::signed_in`), so the person can already put a folder in a project or close the offer. Those
+    /// picks (`Groups::keep_picks`) join the groups read when `drawn`, the organization drawn then, is `org`, and stay
+    /// `unsaved` for the caller to save. A read that fails, or a read of another organization, keeps them for the next
+    /// read of the drawn organization that works.
+    fn take_load(&mut self, org: &str, read: Result<Groups, String>, drawn: Option<&str>) -> Option<String> {
+        let first = self.org.is_none();
+        // A read of the same organization after one failed: the project picks made over the empty groups since stay.
+        let since_failed_read = (self.unread && self.org.as_deref() == Some(org)).then(|| self.groups.clone());
+        if first && self.unsaved {
+            match drawn {
+                Some(drawn) => self.early = Some((drawn.to_string(), std::mem::take(&mut self.groups))),
+                None => log::info!("project picks made before the account read name no organization: not saved"),
+            }
+        }
+        self.unsaved = false;
         self.org = Some(org.to_string());
         self.pending = None;
         self.section_pending = None;
         self.section_starts.clear();
         let notice = match read {
-            Ok(groups) => {
+            Ok(mut groups) => {
+                if let Some(early) = self.take_early(org) {
+                    groups.keep_picks(&early);
+                    self.unsaved = true;
+                } else if self.early.is_some() {
+                    log::info!("project picks made before the account read are another organization's: they wait");
+                }
+                if let Some(since) = since_failed_read.filter(Groups::has_changed_picks) {
+                    groups.keep_picks(&since);
+                    self.unsaved = true;
+                }
                 self.groups = groups;
                 self.unread = false;
                 None
             }
             Err(error) => {
-                self.groups = Groups::default();
+                if self.early.is_some() {
+                    log::warn!("project groups didn't read: the picks made before stay until a read works");
+                }
+                // Another failed read: the project picks made since the last one still wait for a read that works.
+                let mut empty = Groups::default();
+                if let Some(since) = since_failed_read.filter(Groups::has_changed_picks) {
+                    empty.keep_picks(&since);
+                }
+                self.groups = empty;
                 self.unread = true;
                 Some(tr("Couldn't read your projects: {error}").replace("{error}", &error.to_string()))
             }
@@ -123,52 +223,114 @@ impl GroupsState {
         notice
     }
 
+    /// The picks made before the first read, when they are `org`'s. Another organization's stay until a read of
+    /// theirs works.
+    fn take_early(&mut self, org: &str) -> Option<Groups> {
+        if self.early.as_ref().is_some_and(|(drawn, _)| drawn == org) {
+            self.early.take().map(|(_, early)| early)
+        } else {
+            None
+        }
+    }
+
     /// The sessions with no folder go to the default section, so every organization's groups have one
     /// (`project_groups::DEFAULT_SECTION`). It is saved with the next change.
     pub(super) fn ensure_default_section(&mut self) {
         self.groups.ensure_default_section(&tr("General"));
     }
 
-    /// Saves the groups with `save`. After a failed read it reads again with `load` first and writes nothing: a read
-    /// that works now takes the file's groups, and the change made over the empty ones is dropped. Answers a notice.
-    fn save_with(
+    /// Saves the groups with `save`. After a failed read it reads again with `load` first: a read that works now takes
+    /// the file's groups, and the change made over the empty ones is dropped, except project picks, which save then
+    /// with the picks made before the first read (`Groups::keep_picks`). Before the groups
+    /// are read at all there is no file to write yet: the change waits (`unsaved`), and the account read keeps its
+    /// Gateway picks and saves them (`take_load`). Answers a notice.
+    pub(super) fn save_with(
         &mut self,
         load: impl FnOnce(&str) -> Result<Groups, String>,
-        save: impl FnOnce(&str, &Groups) -> Result<(), String>,
+        save: impl FnOnce(&str, &Groups) -> Result<Groups, String>,
     ) -> Option<String> {
-        let org = self.org.clone()?;
+        let Some(org) = self.org.clone() else {
+            log::info!("project groups changed before their organization was read: saved once it is");
+            self.unsaved = true;
+            return None;
+        };
         if self.unread {
             return match load(&org) {
-                Ok(groups) => {
+                Ok(mut groups) => {
+                    // The picks made before the first read, which failed, and those made since, are saved now.
+                    let early = self.take_early(&org);
+                    if let Some(early) = &early {
+                        groups.keep_picks(early);
+                    }
+                    let picked_since = self.groups.has_changed_picks();
+                    groups.keep_picks(&self.groups);
                     self.groups = groups;
                     self.unread = false;
                     self.ensure_default_section();
-                    Some(tr("Your projects loaded just now, so that change wasn't saved. Make it again.").to_string())
+                    let mut pick_saved = false;
+                    // An early closed offer saves too, though it changed no folder.
+                    if early.is_some() || self.groups.has_changed_picks() {
+                        match save(&org, &self.groups) {
+                            Ok(saved) => {
+                                self.groups = saved;
+                                pick_saved = picked_since;
+                            }
+                            Err(_) => {
+                                log::warn!("project groups: the project picks made while they didn't read didn't save");
+                                self.unsaved = true;
+                            }
+                        }
+                    }
+                    // A project pick made over the empty groups saved: nothing to make again.
+                    (!pick_saved).then(|| {
+                        tr("Your projects loaded just now, so that change wasn't saved. Make it again.").to_string()
+                    })
                 }
                 Err(error) => {
                     Some(tr("Couldn't save your projects, as they didn't read: {error}").replace("{error}", &error))
                 }
             };
         }
-        save(&org, &self.groups)
-            .err()
-            .map(|error| tr("Couldn't save your projects: {error}").replace("{error}", &error))
+        // The groups as saved: the picks another window saved since this one read them come along.
+        match save(&org, &self.groups) {
+            Ok(saved) => {
+                self.groups = saved;
+                self.unsaved = false;
+                None
+            }
+            Err(error) => {
+                self.unsaved = true;
+                Some(tr("Couldn't save your projects: {error}").replace("{error}", &error))
+            }
+        }
     }
 }
 
 impl Workspace {
-    /// Reads the organization's groups when the organization on screen changed.
-    pub(super) fn load_groups(&mut self, org: &str) {
-        if self.groups.org.as_deref() == Some(org) {
+    /// Reads the organization's groups when the organization on screen changed, or when its last read failed.
+    /// `drawn` is the organization whose projects showed before this read (`ProjectsMode::scope`): picks made then
+    /// are its own.
+    pub(super) fn load_groups(&mut self, org: &str, drawn: Option<&str>) {
+        if self.groups.org.as_deref() == Some(org) && !self.groups.unread {
             return;
         }
-        if let Some(notice) = self.groups.take_load(org, project_groups::load(org)) {
+        if let Some(notice) = self.groups.take_load(org, project_groups::load(org), drawn) {
             self.notice = Some(notice.into());
+        }
+        // A pick made before this read: its first save.
+        if self.groups.unsaved {
+            self.save_groups();
         }
     }
 
+    /// Reads the organization's groups again, after a handle rename moved them (`org_rename.rs`).
+    pub(super) fn reload_groups(&mut self, org: &str) {
+        self.groups.org = None;
+        self.load_groups(org, None);
+    }
+
     pub(super) fn save_groups(&mut self) {
-        if let Some(notice) = self.groups.save_with(project_groups::load, project_groups::save) {
+        if let Some(notice) = self.groups.save_with(project_groups::load, save_file) {
             self.notice = Some(notice.into());
         }
     }
@@ -193,10 +355,13 @@ impl Workspace {
     }
 
     /// A Gateway project's menu (`gateway_rows::project_actions`), with its rows' listeners.
+    /// `ids` are its folders, one per computer that has it: the trust row reads and writes them.
     pub(super) fn render_gateway_menu(
         &self,
         lead: &code::CodeProject,
+        ids: &[String],
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = super::gateway_groups::gateway_id(&lead.id)
@@ -204,6 +369,8 @@ impl Workspace {
             .to_string();
         let (pin_id, pinned) = (id.clone(), lead.pinned);
         let (rename_lead, name) = (lead.id.clone(), lead.name.clone());
+        let delete_id = id.clone();
+        let can_delete = self.org_scope.projects_mode.read(cx).can_delete(&id);
         let actions = super::gateway_rows::MenuActions {
             new_section: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.new_section(None, window, cx))),
             pin: Box::new(
@@ -213,14 +380,19 @@ impl Workspace {
             rename: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.begin_project_rename(&rename_lead, &name, window, cx)
             })),
+            delete: Box::new(
+                cx.listener(move |this, _: &ClickEvent, _, cx| delete::GatewayDelete::ask(this, &delete_id, cx)),
+            ),
+            can_delete,
             close: Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.overlay.close_project_menu();
                 cx.notify();
             })),
         };
         let offline = self.projects_offline(cx);
+        let trust = self.render_project_trust(&lead.id, ids, palette, window, cx);
         let cloud = super::projects_mode::cloud_parts(self.project_link(&lead.id, cx), palette);
-        super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
+        super::gateway_rows::project_actions(lead, offline, trust, cloud, actions, palette)
     }
 
     /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps
@@ -409,8 +581,12 @@ impl Workspace {
             .size(px(28.))
             .when(open, |button| button.bg(palette.selected))
             // No tooltip over its own open menu.
-            .when(!open, |button| {
-                button.tooltip(|window, cx| Tooltip::new(tr("Add a project")).build(window, cx))
+            .map(|button| {
+                if open {
+                    button.aria_label(tr("Add a project"))
+                } else {
+                    button.tip_icon(tr("Add a project"))
+                }
             })
             .menu_trigger(
                 open,
@@ -504,21 +680,21 @@ impl Workspace {
     /// only; in Local mode nothing writes to `/v1/projects`.
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_add_group_menu();
-        let seen = self.cloud_ui.repos.as_ref().map(|repos| {
-            repos
-                .as_ref()
-                .map(|repos| repos.iter().map(|repo| repo.name.clone()).collect())
-                .map_err(Clone::clone)
-        });
+        let seen = self.cloud_ui.repos.clone();
         let (who, mode, gateway) = (
             self.project_who(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
-        let dialog = cx.new(|cx| NewProjectDialog::new(who, seen, mode, gateway, window, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = NewProjectDialog::new(who, seen, mode, gateway, window, cx);
+            dialog.github_waiting = self.cloud_ui.github_wait.is_some();
+            dialog
+        });
         let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &DialogEvent, window, cx| {
             match event {
                 DialogEvent::Closed => this.groups.new_project = None,
+                DialogEvent::ConnectGithub => this.open_github_connection(window, cx),
                 DialogEvent::MakeHere(folder) => this.make_project_here(dialog, folder, window, cx),
                 DialogEvent::OpenProject(id) => {
                     this.groups.new_project = None;
@@ -531,9 +707,86 @@ impl Workspace {
                     this.open_settings(SettingsSection::Page(*page), window, cx);
                 }
             }
+            // An agent's create follows the dialog: closed, or its folder added (`agent_project_create.rs`).
+            this.agent_create_step(window, cx);
             cx.notify();
         });
         self.groups.new_project = Some((dialog, subscription));
+        if super::new_project::read_github_again(&self.cloud_ui.repos) {
+            self.load_cloud_repos(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// An agent's `project.create` (`agent_project_create.rs`): New project opens, filled in for it, and `reply` gets
+    /// the answer once the project is made.
+    pub(crate) fn agent_create_project(
+        &mut self,
+        name: String,
+        repos: Vec<String>,
+        personal: bool,
+        reply: super::AgentReply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = self.org_scope.projects_mode.clone();
+        if let Some(error) = super::agent_project_create::refusal(
+            self.groups.new_project.is_some() || self.groups.agent_create.is_some(),
+            mode.read(cx).mode().gateway() && self.projects_offline(cx),
+            !repos.is_empty() && self.projects_gateway().is_none(),
+        ) {
+            return reply(Err(error));
+        }
+        self.open_new_project(window, cx);
+        let Some(dialog) = self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()) else {
+            return reply(Err(nexus_workbench::linked::OrchError::new(
+                nexus_workbench::linked::OrchCode::Failed,
+                "The Nexus window could not open New project.",
+            )));
+        };
+        let subscriptions = vec![
+            cx.observe_in(&dialog, window, |this, _, window, cx| {
+                this.agent_create_step(window, cx)
+            }),
+            cx.observe_in(&mode, window, |this, _, window, cx| this.agent_create_step(window, cx)),
+            cx.subscribe(&mode, |this, _, event: &ProjectsEvent, cx| {
+                if let ProjectsEvent::Made(id) = event
+                    && let Some(answer) = this.groups.agent_create.as_ref().and_then(|create| create.made(id))
+                    && let Some(create) = this.groups.agent_create.take()
+                {
+                    create.answer(answer);
+                    cx.notify();
+                }
+            }),
+        ];
+        let create = super::agent_project_create::AgentCreate::new(
+            &dialog,
+            name,
+            repos,
+            personal,
+            reply,
+            subscriptions,
+            window,
+            cx,
+        );
+        self.groups.agent_create = Some(create);
+        self.agent_create_step(window, cx);
+    }
+
+    /// Move an agent's create on (`AgentCreate::step`), and answer it once it is over.
+    pub(super) fn agent_create_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.groups.new_project.is_some();
+        let Some(answer) = self
+            .groups
+            .agent_create
+            .as_mut()
+            .and_then(|create| create.step(open, window, cx))
+        else {
+            return;
+        };
+        if let Some(create) = self.groups.agent_create.take() {
+            create.answer(answer);
+        }
         cx.notify();
     }
 
@@ -570,7 +823,7 @@ impl Workspace {
         self.groups.new_project = None;
     }
 
-    /// Show a made project: its group unfolds, is the one picked, and the list scrolls to it (`sidebar_reveal.rs`).
+    /// Show a made project: its group unfolds, is the one picked, and the list scrolls to it (sidebar crate, `reveal.rs`).
     pub(super) fn open_made_project(&mut self, id: &str, cx: &mut Context<Self>) {
         let lead = format!("{GATEWAY_KEY}{id}");
         self.org_scope
@@ -840,7 +1093,7 @@ impl Workspace {
                     Lucide::Plus,
                     palette,
                 )
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tip_icon(tip)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.new_chat_in(id.clone(), window, cx);
@@ -912,7 +1165,7 @@ impl Workspace {
                     .w(px(action_width))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             )
-            // A project just made scrolls the list to its head (`sidebar_reveal.rs`).
+            // A project just made scrolls the list to its head (sidebar crate, `reveal.rs`).
             .children(sb.reveal.marker(|key| key == project.id, &sb.filter.scroll))
             .child(glyph(
                 if folded { Lucide::Folder } else { Lucide::FolderOpen },
@@ -982,9 +1235,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = project.id.clone();
-        // Named as a Code project's rows are ("Archive project"); what happens to the chats is its tooltip.
+        // Named as a Code project's rows are ("Archive project").
         let remove = super::sidebar::menu_row("plain-project-remove", Lucide::Trash, tr(REMOVE_PLAIN), palette)
-            .tooltip(|window, cx| Tooltip::new(tr("Its chats go to Recent.")).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.overlay.close_project_menu();
@@ -1144,7 +1396,7 @@ mod tests {
         let good = std::fs::read(&file).unwrap();
         // The read fails once (a lock from a backup tool, say): the groups show empty.
         let mut state = GroupsState::default();
-        assert!(state.take_load("org", Err("locked".into())).is_some());
+        assert!(state.take_load("org", Err("locked".into()), Some("org")).is_some());
         // Empty but for the default section, which the sessions with no folder need.
         let with_default = |mut groups: Groups| {
             groups.ensure_default_section(&crate::i18n::tr("General"));
@@ -1166,6 +1418,151 @@ mod tests {
         let after = load_at(&file, "org").unwrap();
         assert_eq!(after.projects.len(), 2);
         assert_eq!(after.projects[0].name, "Launch");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Signed in again, the Gateway projects draw before the account read: a folder put in a project then, and the offer
+    /// closed then, are saved once the organization's file is read. A fresh computer has no file yet.
+    #[test]
+    fn a_pick_before_the_account_read_is_saved_once_it_reads() {
+        let dir = std::env::temp_dir().join(format!("nexus-groups-early-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project-groups.json");
+        let _ = std::fs::remove_file(&file);
+        let save = |state: &mut GroupsState| {
+            state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups))
+        };
+        let mut state = GroupsState::default();
+        state.groups.dismiss_import("scope-a");
+        state.groups.set_gateway_link("l-web", "prj_web");
+        assert_eq!(save(&mut state), None, "no notice: the pick waits");
+        assert!(!file.exists(), "nothing to write to yet");
+        assert!(state.unsaved);
+        // The read: the file's groups, with the picks made before it, still to save.
+        assert_eq!(state.take_load("org", load_at(&file, "org"), Some("org")), None);
+        assert!(state.unsaved);
+        assert_eq!(save(&mut state), None);
+        let read = load_at(&file, "org").unwrap();
+        assert_eq!(read.gateway_link("l-web"), Some("prj_web"));
+        assert!(read.import_dismissed("scope-a"));
+        assert!(!state.unsaved);
+        // A later organization's read takes its own file only: the picks were this organization's.
+        assert_eq!(state.take_load("org-b", load_at(&file, "org-b"), Some("org")), None);
+        assert_eq!(state.groups.gateway_link("l-web"), None);
+        assert!(!state.unsaved);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D146: picks made while organization A's projects showed never land in B's file, and a first read that fails
+    /// keeps them until a read of A works.
+    #[test]
+    fn early_picks_go_only_to_their_organization_and_outlast_a_failed_read() {
+        let dir = std::env::temp_dir().join(format!("nexus-groups-early-org-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project-groups.json");
+        let _ = std::fs::remove_file(&file);
+        let picked = || {
+            let mut state = GroupsState::default();
+            state.groups.set_gateway_link("l-web", "prj_web");
+            assert_eq!(state.save_with(|_| unreachable!(), |_, _| unreachable!()), None);
+            state
+        };
+        // A's projects showed, and B's account arrived: B's file gets nothing.
+        let mut state = picked();
+        assert_eq!(state.take_load("org-b", load_at(&file, "org-b"), Some("org-a")), None);
+        assert!(!state.unsaved);
+        assert_eq!(state.groups.gateway_link("l-web"), None);
+        // B's read, and B's saves, leave them waiting: the person goes back to A, and A's read takes them.
+        assert_eq!(
+            state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups)),
+            None
+        );
+        assert_eq!(load_at(&file, "org-b").unwrap().gateway_link("l-web"), None);
+        assert_eq!(state.take_load("org-a", load_at(&file, "org-a"), None), None);
+        assert!(state.unsaved);
+        assert_eq!(state.groups.gateway_link("l-web"), Some("prj_web"));
+        // A's first read fails, then B's read works: the picks still wait for A.
+        let mut state = picked();
+        assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
+        assert_eq!(state.take_load("org-b", load_at(&file, "org-b"), None), None);
+        assert!(!state.unsaved);
+        assert!(state.early.is_some(), "A's picks outlast B's read");
+        // A's first read fails: the picks wait. The next save reads A again, and writes them.
+        let mut state = picked();
+        assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
+        assert_eq!(state.groups.gateway_link("l-web"), None, "the groups show empty");
+        let notice = state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups));
+        assert!(
+            notice.is_some(),
+            "the change made over the empty groups is dropped, with why"
+        );
+        assert_eq!(load_at(&file, "org-a").unwrap().gateway_link("l-web"), Some("prj_web"));
+        // Or the next account read of A works: the picks join it, still to save.
+        let mut state = picked();
+        assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
+        state.org = None;
+        assert_eq!(state.take_load("org-a", load_at(&file, "org-a"), None), None);
+        assert!(state.unsaved);
+        assert_eq!(state.groups.gateway_link("l-web"), Some("prj_web"));
+        // Or an agent's reread is the first read of A that works: the picks join it, still to save.
+        let mut state = picked();
+        assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
+        assert_eq!(state.reread(|org| load_at(&file, org)), None);
+        assert!(state.early.is_none());
+        assert!(state.unsaved);
+        assert_eq!(state.groups.gateway_link("l-web"), Some("prj_web"));
+        // An offer closed before a first read that failed saves with the next save, though no folder changed.
+        let _ = std::fs::remove_file(&file);
+        let mut state = GroupsState::default();
+        state.groups.dismiss_import("scope-a");
+        assert_eq!(state.save_with(|_| unreachable!(), |_, _| unreachable!()), None);
+        assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
+        let _ = state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups));
+        assert!(load_at(&file, "org-a").unwrap().import_dismissed("scope-a"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A project pick whose save failed, or that was made over groups that didn't read, outlasts the next read.
+    #[test]
+    fn an_unsaved_pick_outlasts_a_reread_and_a_failed_read() {
+        let dir = std::env::temp_dir().join(format!("nexus-groups-unsaved-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project-groups.json");
+        let load = |org: &str| load_at(&file, org);
+        let save = |org: &str, groups: &Groups| save_at(&file, org, groups);
+        let mut state = GroupsState::default();
+        assert_eq!(state.take_load("org", load("org"), Some("org")), None);
+        // The save fails; an agent's link then rereads the file, and saves.
+        state.groups.set_gateway_link("l-a", "prj_a");
+        assert!(state.save_with(load, |_, _| Err("disk full".into())).is_some());
+        assert_eq!(state.reread(load), None);
+        state.groups.set_gateway_link("l-b", "prj_b");
+        assert_eq!(state.save_with(load, save), None);
+        let read = load_at(&file, "org").unwrap();
+        assert_eq!(
+            (read.gateway_link("l-a"), read.gateway_link("l-b")),
+            (Some("prj_a"), Some("prj_b"))
+        );
+        // A read fails, and a folder goes in a project over the empty groups: the next save, which reads, keeps it.
+        assert!(state.take_load("org", Err("locked".into()), None).is_some());
+        state.groups.set_gateway_link("l-c", "prj_c");
+        assert_eq!(
+            state.save_with(load, save),
+            None,
+            "the pick saved: nothing to make again"
+        );
+        assert_eq!(load_at(&file, "org").unwrap().gateway_link("l-c"), Some("prj_c"));
+        // Or the next read of the organization works: the pick joins it, still to save.
+        assert!(state.take_load("org", Err("locked".into()), None).is_some());
+        state.groups.set_gateway_link("l-d", "prj_d");
+        // Another failed read first: the pick still waits.
+        assert!(state.take_load("org", Err("locked".into()), None).is_some());
+        assert_eq!(state.groups.gateway_link("l-d"), Some("prj_d"));
+        assert_eq!(state.take_load("org", load("org"), None), None);
+        assert!(state.unsaved);
+        assert_eq!(state.groups.gateway_link("l-d"), Some("prj_d"));
+        assert_eq!(state.groups.gateway_link("l-c"), Some("prj_c"));
         let _ = std::fs::remove_dir_all(&dir);
     }
     use crate::code::CodeProject;

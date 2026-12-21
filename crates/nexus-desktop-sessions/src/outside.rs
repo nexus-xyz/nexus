@@ -24,13 +24,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use nexus_desktop_mcp::outside::grants::{GrantView, Grants, Scope};
 use nexus_desktop_mcp::outside::{ConsentRequest, Host, Outside, tools};
-use nexus_workbench::api::{CreateArgs, WorktreeArgs};
 use nexus_workbench::event::{PermissionMode, SessionAgent, Via};
+use nexus_workbench::{
+    acp_profile::ProfileId,
+    api::{CreateArgs, WorktreeArgs},
+    local_acp::{LOCAL_ONLY, SessionIdentity},
+};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::{Map, Value};
 
-use crate::code_run::AgentAccess;
+use crate::code_run::{AgentAccess, LocalSessions};
+
+mod session_tools;
 use nexus_remote::engine::Engine;
 
 /// The Nexus app's identifier, which names the socket's folder.
@@ -64,6 +70,7 @@ pub struct View {
 /// The runner's outside access: the endpoint's state, and the socket while it listens.
 pub struct OutsideAccess {
     core: Arc<Outside>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     host: Arc<dyn Host>,
     socket: Option<PathBuf>,
     /// The switch, as saved in the Nexus app's settings.
@@ -206,16 +213,35 @@ pub struct Choice {
     pub via: Via,
 }
 
+fn parse_agent(value: &Value) -> Result<SessionAgent, String> {
+    value
+        .as_str()
+        .and_then(SessionAgent::parse)
+        .ok_or_else(|| format!("Unknown agent {value}."))
+}
+
+fn start_agent(args: &Map<String, Value>, remembered: &Value) -> Result<SessionAgent, String> {
+    if args.contains_key("via") || args.contains_key("payer") {
+        return Err("Outside starts do not accept a billing route.".into());
+    }
+    match args.get("agent").or_else(|| remembered.get("agent")) {
+        Some(value) => parse_agent(value),
+        None => Ok(SessionAgent::Claude),
+    }
+}
+
 /// The choice an outside start gets (the Nexus app's `outsideChoice`): New session's remembered choices for the
 /// organization (`remembered`, `paths::new_session_defaults`), with the client's picks over them. A mode asked for is
 /// used only when it is lower. Without a saved mode, use the chosen agent's default for this start.
 /// A worktree needs a git project. Who pays follows Gateway's route, as New session's default does.
-pub fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&AgentAccess>, local_plans: bool) -> Choice {
-    let base_agent = remembered["agent"]
-        .as_str()
-        .and_then(SessionAgent::parse)
-        .unwrap_or(SessionAgent::Claude);
-    let agent = asked.agent.unwrap_or(base_agent);
+fn choose_for(
+    agent: SessionAgent,
+    asked: &Asked,
+    remembered: &Value,
+    git: bool,
+    access: Option<&AgentAccess>,
+    local_plans: bool,
+) -> Choice {
     let base_mode = remembered["mode"].as_str().and_then(PermissionMode::parse);
     let model = asked
         .model
@@ -251,6 +277,7 @@ pub fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&Agen
 pub struct GpuiOutside {
     /// The runner's commands: this build's workbench, or the background service.
     pub api: Engine,
+    pub(crate) sessions: LocalSessions,
     pub runtime: tokio::runtime::Handle,
     /// The organization the runner is scoped to.
     pub org: Arc<dyn Fn() -> String + Send + Sync>,
@@ -270,15 +297,33 @@ impl Host for GpuiOutside {
         (self.changed)();
     }
 
+    /// Whether the runner owns this session ID. A read failure keeps the caller refused.
+    fn is_session(&self, id: &str) -> bool {
+        if nexus_workbench::local_acp::is_custom_thread_id(id) {
+            return self.api.workbench().has_local_acp_thread(id).unwrap_or(true);
+        }
+        match self.runtime.block_on(self.api.sessions()) {
+            Ok((threads, _, _)) => threads.iter().any(|thread| thread.id == id),
+            Err(_) => true,
+        }
+    }
+
+    fn supports_custom_acp(&self) -> bool {
+        self.sessions.custom_enabled().is_some()
+    }
+
     fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
-        // Stopping spawns the escalation timer, which needs the runtime.
-        if let Some(done) = self.runtime.block_on(tools::run(&self.api, name, args)) {
+        if let Some(done) = self
+            .runtime
+            .block_on(tools::run(&self.api, name, args, self.supports_custom_acp()))
+        {
             return done;
         }
         match name {
-            tools::START => {
-                let (_, projects, facts) = self.runtime.block_on(self.api.sessions())?;
-                self.start(args, projects, facts)
+            tools::START if args.contains_key("profile_id") => self.runtime.block_on(self.start_custom(args)),
+            tools::START => self.start(args),
+            tools::LIST | tools::SHOW | tools::SEND | tools::STOP | tools::NAME | tools::ANSWER_APPROVAL => {
+                self.runtime.block_on(session_tools::run(self, name, args))
             }
             _ => Err(format!("Unknown tool {name}.")),
         }
@@ -286,20 +331,66 @@ impl Host for GpuiOutside {
 }
 
 impl GpuiOutside {
-    /// Starts a session as New session does, with [`choose`]'s choices, and stops it if it came up above the mode
-    /// asked for. The answer is the session's summary, with what its agent runs with by the store owner's `facts`.
-    fn start(
-        &self,
-        args: &Map<String, Value>,
-        projects: Vec<nexus_workbench::event::Project>,
-        facts: Option<nexus_workbench::harness::RunFacts>,
-    ) -> Result<Value, String> {
+    async fn start_custom(&self, args: &Map<String, Value>) -> Result<Value, String> {
+        self.sessions.custom_enabled().ok_or(LOCAL_ONLY)?;
+        let profile = args["profile_id"]
+            .as_str()
+            .and_then(ProfileId::parse)
+            .ok_or("profile_id must be an approved custom ACP profile ID.")?;
+        if let Some(agent) = args.get("agent")
+            && parse_agent(agent)? != SessionAgent::Acp
+        {
+            return Err("profile_id requires the custom ACP agent.".into());
+        }
+        if let Some(key) = args
+            .keys()
+            .find(|key| !matches!(key.as_str(), "profile_id" | "agent" | "project" | "prompt"))
+        {
+            return Err(format!("Custom ACP starts do not support {key}."));
+        }
         let prompt = tools::text_arg(args, "prompt")?;
         let query = tools::text_arg(args, "project")?;
-        let agent = match args.get("agent").and_then(Value::as_str) {
-            Some(name) => Some(SessionAgent::parse(name).ok_or_else(|| format!("Unknown agent {name}."))?),
-            None => None,
-        };
+        let (_, projects, facts) = self.api.sessions().await?;
+        let project = tools::in_sight(tools::find_project(&projects, &query)?)?;
+        let session = self
+            .sessions
+            .start(
+                SessionIdentity::Acp(profile),
+                CreateArgs {
+                    project_id: project.id.clone(),
+                    agent: SessionAgent::Acp.as_str().into(),
+                    via: Via::Subscription.as_str().into(),
+                    text: prompt,
+                    request_id: None,
+                    model: None,
+                    permission_mode: String::new(),
+                    effort: None,
+                    fast: None,
+                    provider: None,
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    worktree: None,
+                    orchestration: None,
+                    name: None,
+                },
+                None,
+                None,
+                None,
+            )
+            .await?;
+        Ok(tools::summary(&session.summary, &projects, facts.as_ref()))
+    }
+
+    /// Starts a session as New session does, with [`choose_for`]'s choices, and stops it if it came up above the mode
+    /// asked for. The answer is the session's summary, with what its agent runs with by the store owner's `facts`.
+    fn start(&self, args: &Map<String, Value>) -> Result<Value, String> {
+        let remembered = crate::paths::new_session_defaults(&(self.org)());
+        let agent = start_agent(args, &remembered)?;
+        if agent == SessionAgent::Acp && self.supports_custom_acp() {
+            return Err("A custom ACP start requires profile_id from acp.profiles.list.".into());
+        }
+        let prompt = tools::text_arg(args, "prompt")?;
+        let query = tools::text_arg(args, "project")?;
         let model = args
             .get("model")
             .and_then(Value::as_str)
@@ -310,16 +401,17 @@ impl GpuiOutside {
         }
         let mode = tools::asked_mode(args.get("permission_mode").unwrap_or(&Value::Null))?;
         let asked = Asked {
-            agent,
+            agent: Some(agent),
             model: model.map(String::from),
             mode,
             worktree: args.get("worktree").and_then(Value::as_bool),
             name: tools::name_arg(args)?,
         };
+        let (_, projects, facts) = self.runtime.block_on(self.api.sessions())?;
         let project = tools::in_sight(tools::find_project(&projects, &query)?)?.clone();
-        let remembered = crate::paths::new_session_defaults(&(self.org)());
         let access = (self.client)().map(|client| self.runtime.block_on(crate::code_run::read_access(&client)));
-        let choice = choose(
+        let choice = choose_for(
+            agent,
             &asked,
             &remembered,
             project.branch.is_some(),
@@ -347,6 +439,7 @@ impl GpuiOutside {
                 worktree: choice.worktree.then(WorktreeArgs::default),
                 orchestration: None,
                 name: asked.name.clone(),
+                fast: None,
             },
             prefix,
         ))?;
@@ -363,6 +456,45 @@ impl GpuiOutside {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&AgentAccess>, local_plans: bool) -> Choice {
+        let mut args = Map::new();
+        if let Some(agent) = asked.agent {
+            args.insert("agent".into(), json!(agent));
+        }
+        choose_for(
+            start_agent(&args, remembered).expect("valid choices"),
+            asked,
+            remembered,
+            git,
+            access,
+            local_plans,
+        )
+    }
+
+    #[test]
+    fn explicit_agent_overrides_stale_choices() {
+        let saved = json!({"agent":"future","via":{"codex":"other"}});
+        let args = Map::from_iter([("agent".into(), json!("codex"))]);
+        assert_eq!(start_agent(&args, &saved), Ok(SessionAgent::Codex));
+        assert_eq!(
+            start_agent(&Map::new(), &json!({"via":"unused"})),
+            Ok(SessionAgent::Claude)
+        );
+    }
+
+    #[test]
+    fn reject_unknown_choices_before_reading_access() {
+        for saved in [
+            json!({"agent":"future"}),
+            json!({"agent":"future","via":{"future":"other"}}),
+        ] {
+            assert!(start_agent(&Map::new(), &saved).is_err());
+        }
+        for value in [json!("future"), json!(42), Value::Null] {
+            assert!(start_agent(&Map::from_iter([("agent".into(), value)]), &Value::Null).is_err());
+        }
+    }
 
     #[test]
     fn a_start_takes_the_remembered_choices_and_the_clients_picks_never_above_the_mode() {

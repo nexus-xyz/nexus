@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::motion::{self, Tween, TweenExt as _};
 use crate::palette::Palette;
+use crate::tooltip::Tip as _;
 
 /// How long "Copied" shows, as Nexus UI's `COPIED_MS`.
 const COPIED_FOR: Duration = Duration::from_millis(2000);
@@ -56,7 +56,7 @@ fn copied(code: &SharedString) -> bool {
 
 /// Copy `code`, show "Copied" on its block, and take it away after [`COPIED_FOR`].
 fn copy(code: SharedString, window: &mut Window, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+    crate::clipboard::write(code.to_string(), cx);
     COPIED.with(|copied| *copied.borrow_mut() = Some((code, Instant::now())));
     // A refresh draws cached views again too, as the transcript's pane is.
     window.refresh();
@@ -129,7 +129,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: &'static str, pa
             RADIUS,
         ))
         .child(Icon::new(icon).size(px(ICON)).text_color(palette.icon))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tip_icon(tip)
 }
 
 /// Copy's icon in its own 24 square: the copy glyph, or the check while "Copied" shows. One shrinks out as the other
@@ -188,7 +188,7 @@ pub fn copy_button(code: SharedString, palette: Palette) -> impl IntoElement {
         .child(motion::hover_fill("code-copy-fill", palette.hover, RADIUS))
         .child(motion::reveal_width("code-copied-word", done, said))
         .child(copy_glyph(done, palette))
-        .tooltip(move |window, cx| Tooltip::new(if done { "Copied" } else { "Copy" }).build(window, cx))
+        .tip_icon("Copy")
         .debug_selector(|| "code-copy".into())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -228,7 +228,6 @@ pub fn actions(block: &CodeBlock, palette: Palette, run: Option<&RunCommand>) ->
         .children(run.map(|run| {
             run_button(palette)
                 .debug_selector(|| "code-run".into())
-                .tooltip(|window, cx| Tooltip::new("Run command in Terminal").build(window, cx))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     run(command.clone(), window, cx);
@@ -321,7 +320,9 @@ mod view_tests {
     fn copy_puts_the_blocks_code_on_the_clipboard(cx: &mut TestAppContext) {
         let cx = answer("Try this:\n\n```rust\nfn main() {}\n```\n", None, cx);
         assert!(cx.debug_bounds("code-run").is_none(), "Rust is not a shell");
+        let pending = cx.update(|window, cx| crate::clipboard::Intent::begin(window.window_handle().window_id(), cx));
         click(cx, "code-copy");
+        cx.update(|_, cx| pending.finish("earlier result".into(), cx));
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("fn main() {}"));
         assert!(super::copied(&"fn main() {}".into()), "its Copy says Copied");

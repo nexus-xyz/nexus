@@ -1,12 +1,12 @@
 import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
 import type { DeviceTrustMode } from "@nexus/kit/device-trust";
 import type { DeviceKey } from "@nexus/kit/e2e";
-import type { ComputerAgent, ComputerAgentChoices, ComputerBranchList, ComputerEffort, ComputerHandoffChoices, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerRequest, ComputerRequestEnvelope, ComputerResult, ComputerScope, ComputerSelection, ComputerSessionChanges, ComputerSessionSettings, ExecutionOrigin } from "@nexus/kit/computer-types";
-import { checkComputerPresence, type ComputerProblem, computerRequestPayload, isComputerEffort, openComputerReply, readLinkComputerReply, sealComputerRequest } from "@nexus/kit/computer-sessions";
+import type { ComputerAgent, ComputerAgentChoices, ComputerBranchList, ComputerEffort, ComputerHandoffChoices, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerResult, ComputerScope, ComputerSelection, ComputerSessionChanges, ComputerSessionSettings, ExecutionOrigin } from "@nexus/kit/computer-types";
+import { checkComputerPresence, type ComputerProblem, computerRequestPayload, isComputerEffort, readLinkComputerReply, readServedPresence } from "@nexus/kit/computer-sessions";
 import { LinkReplyError } from "@nexus/kit/link/device-link";
 import { thisDevice } from "@nexus/kit/pairing";
-import { followComputerEvents } from "@nexus/kit/synced-follow";
 import type { ComputerLinks } from "./computer-links";
+import { GATEWAY_TOO_OLD, gatewayLacksRoute } from "./computer-reasons";
 import { computerIssue, issueText } from "./computer-status";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
 import { keepComputers, readDevices } from "./remote-cache";
@@ -21,7 +21,6 @@ export interface ComputerSaved {
   selection?: ComputerSelection;
   edit?: { model: string | null; effort: ComputerEffort | null };
   editDirty?: boolean;
-  pending?: { envelope: ComputerRequestEnvelope; kind: ComputerOperation["kind"] };
   created?: { threadId: string; origin: ExecutionOrigin };
 }
 export interface ComputerJournal {
@@ -51,7 +50,6 @@ export interface ComputerState {
   /** The same for the new session's selection. */
   selectionEffortPicked?: boolean;
   projectId?: string;
-  pending?: { envelope: ComputerRequestEnvelope; kind: ComputerOperation["kind"]; state: "sending" | "queued" | "claimed" | "unknown" | "uncertain" };
   error?: string;
   notice?: string;
   /** Gateway lists this computer, but it does not verify here: why (`computer-status.ts`). */
@@ -64,20 +62,23 @@ export interface ComputerState {
   preparing: boolean;
 }
 
-/** Reconnection refreshes descriptors and receipts without replaying actions or replacing uncertain request IDs. */
+/** Over the session server, an "off" presence is read again at most this often, and by the timer at most OFF_READS times. */
+const OFF_READ_MS = 3000;
+const OFF_READS = 20;
+
+/**
+ * A computer's projects and a session's settings, asked over the device link to the computer. Reconnection refreshes
+ * descriptors without replaying actions.
+ */
 export class ComputerSession {
   private state: ComputerState = { draft: "", computers: [], projects: [], agents: [], loaded: false, preparing: false };
   private listeners = new Set<() => void>();
   private active = false;
   private timer?: ReturnType<typeof setTimeout>;
   private checking = false;
+  /** A link change came during a check, which may have read the state before it: check once more after. */
+  private checkAgain = false;
   private poll?: AbortController;
-  /** The live follow of request states, while a request waits. */
-  private live?: AbortController;
-  private streaming = false;
-  private reading = false;
-  /** An announcement came during a receipt read: that read may hold the older state, so read once more after it. */
-  private readAgain = false;
   private submitting = false;
   private directory: E2eDevice[] = [];
   /** The mode this phone follows for `directory` (`phoneTrustMode`). */
@@ -98,15 +99,33 @@ export class ComputerSession {
   /** A live device link to this computer: requests go over it, and nothing is polled. */
   private linked() { return !!this.options.links?.live(this.options.computerId); }
   /**
+   * Gateway's session server carries this computer's requests. Gateway checks this phone's device on its socket and the
+   * computer checks each request, so the phone need not be trusted. A direct link still needs it.
+   */
+  private served() { return !!this.options.links?.carried?.(this.options.computerId); }
+  /**
    * The held presence may be out of date: a link just went live (the computer may have restarted or toggled Remote
    * control, which gives it a new generation), or the computer refused a request. One read of `GET /v1/computers` per
    * such event; nothing is polled.
    */
   private presenceStale = true;
+  /** Reads of an "off" presence over the session server since it was last on: the fallback timer stops at {@link OFF_READS}. */
+  private offReads = 0;
+  /**
+   * Over Gateway's session server, the held presence says Remote control is off. The computer may have turned it on
+   * since: it publishes a new presence, and the session server gives no hello to say so.
+   */
+  private servedOff() {
+    const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
+    return !!held && this.served() && this.reach(held) === "off";
+  }
   /** Whether the presence must be read before going on: no link, nothing held yet, or held presence out of date. */
   private needsPresence() {
     const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
-    if (!this.linked() || !held || !this.directory.length || this.presenceStale) return true;
+    if (!this.linked() || !held || (!this.served() && !this.directory.length) || this.presenceStale) return true;
+    // An "off" presence is read again on a change from the session server, and by the fallback timer, at most every
+    // OFF_READ_MS.
+    if (this.servedOff()) return Date.now() - this.checkedAt >= OFF_READ_MS;
     // The computer's hello names its generation: a different one means a new presence on Gateway.
     const hello = this.options.links?.hello(this.options.computerId);
     return !!hello && hello.generation !== held.generation;
@@ -115,30 +134,25 @@ export class ComputerSession {
   snapshot = (): ComputerState => this.state;
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   private update(change: Partial<ComputerState>) { this.state = { ...this.state, ...change }; for (const fn of this.listeners) fn(); }
-  private persist() { return this.options.journal.save({ draft: this.state.draft, projectId: this.state.projectId, branches: this.state.branches, baseBranch: this.state.baseBranch, selection: this.state.selection, edit: this.state.edit, editDirty: this.state.editDirty, ...(this.state.pending ? { pending: { envelope: this.state.pending.envelope, kind: this.state.pending.kind } } : {}), ...(this.state.created ? { created: { threadId: this.state.created.threadId, origin: this.state.created.origin } } : {}) }); }
+  private persist() { return this.options.journal.save({ draft: this.state.draft, projectId: this.state.projectId, branches: this.state.branches, baseBranch: this.state.baseBranch, selection: this.state.selection, edit: this.state.edit, editDirty: this.state.editDirty, ...(this.state.created ? { created: { threadId: this.state.created.threadId, origin: this.state.created.origin } } : {}) }); }
   async restore() {
     try {
       const saved = await this.options.journal.load();
-      const request = saved?.pending?.envelope;
-      if (request && (request.computerId !== this.options.computerId || request.senderDeviceId !== this.options.sender.deviceId || (request.scope.gateway !== this.options.scope.gateway || request.scope.tenantId !== this.options.scope.tenantId || request.scope.personId !== this.options.scope.personId))) throw new Error("Saved request belongs to a different account or computer.");
       if (saved?.created) this.createdSince = Date.now();
-      this.update({ ...(saved ? { draft: saved.draft, projectId: saved.projectId, branches: saved.branches, baseBranch: saved.baseBranch, selection: saved.selection, edit: saved.edit, editDirty: saved.editDirty ?? !!saved.edit, pending: saved.pending ? { ...saved.pending, state: "unknown" } : undefined, created: saved.created ? { ...saved.created, ready: false } : undefined } : {}), loaded: true });
+      this.update({ ...(saved ? { draft: saved.draft, projectId: saved.projectId, branches: saved.branches, baseBranch: saved.baseBranch, selection: saved.selection, edit: saved.edit, editDirty: saved.editDirty ?? !!saved.edit, created: saved.created ? { ...saved.created, ready: false } : undefined } : {}), loaded: true });
     } catch (e) { this.update({ loaded: false, unreadable: true, error: `Couldn't open the saved draft: ${message(e)}` }); }
   }
-  /**
-   * Removes a saved draft that does not open, and unlocks the composer. A request it held may already have run, so the
-   * person chooses this; it is never automatic.
-   */
+  /** Removes a saved draft that does not open, and unlocks the composer. The person chooses this; it is never automatic. */
   async discardSaved() {
     if (!this.state.unreadable) return;
     try {
       await this.options.journal.remove();
-      this.update({ loaded: true, unreadable: false, error: undefined, notice: undefined, draft: "", pending: undefined, created: undefined });
+      this.update({ loaded: true, unreadable: false, error: undefined, notice: undefined, draft: "", created: undefined });
     } catch (e) { this.update({ error: `Couldn't discard the saved draft: ${message(e)}` }); }
   }
-  setDraft(draft: string) { if (!this.state.loaded || this.submitting || this.state.pending?.kind === "startSession" || this.state.created) return; this.update({ draft }); void this.persist().catch((e) => this.update({ error: `Draft couldn't be saved: ${message(e)}` })); }
+  setDraft(draft: string) { if (!this.state.loaded || this.submitting || this.state.created) return; this.update({ draft }); void this.persist().catch((e) => this.update({ error: `Draft couldn't be saved: ${message(e)}` })); }
   selectProject(projectId: string) {
-    if (this.state.pending || this.submitting || this.state.created) return;
+    if (this.submitting || this.state.created) return;
     const project = this.state.projects.find((p) => p.id === projectId);
     const changed = projectId !== this.state.projectId;
     this.update({ projectId, ...(changed ? { branches: undefined, baseBranch: undefined } : {}),
@@ -146,7 +160,7 @@ export class ComputerSession {
     this.saveDraft();
   }
   selectBaseBranch(name?: string) {
-    if (this.state.pending || this.submitting || this.state.created) return;
+    if (this.submitting || this.state.created) return;
     const project = this.state.projects.find((entry) => entry.id === this.state.projectId);
     if (name && !availableBranches(this.state, project)?.includes(name)) return;
     this.update({ baseBranch: name, error: undefined, notice: undefined });
@@ -158,12 +172,12 @@ export class ComputerSession {
     await this.submit({ kind: "describeBranches", projectId: project.id, revision: project.revision });
   }
   select(selection: ComputerSelection, pickedEffort = false) {
-    if (this.state.pending || this.submitting || this.state.created) return;
+    if (this.submitting || this.state.created) return;
     this.update({ selection, selectionEffortPicked: stillPicked(this.state.selection?.effort, selection.effort, this.state.selectionEffortPicked, pickedEffort), error: undefined, notice: undefined });
     this.saveDraft();
   }
   edit(settings: { model: string | null; effort: ComputerEffort | null }, pickedEffort = false) {
-    if (this.state.pending || this.submitting) return;
+    if (this.submitting) return;
     this.update({ edit: settings, editDirty: true, effortPicked: stillPicked(this.state.edit?.effort, settings.effort, this.state.effortPicked, pickedEffort), error: undefined, notice: undefined });
     this.saveDraft();
   }
@@ -171,7 +185,7 @@ export class ComputerSession {
   observeModel(model: string | null | undefined) {
     if (model === undefined || !this.options.threadId || model === this.observedModel) return;
     this.observedModel = model;
-    this.refreshModel = !!(this.state.settings || this.submitting || this.state.pending) && model !== this.state.settings?.model;
+    this.refreshModel = !!(this.state.settings || this.submitting) && model !== this.state.settings?.model;
     if (this.refreshModel) this.schedule();
   }
   private saveDraft() { void this.persist().catch((e) => this.update({ error: `Choices couldn't be saved: ${message(e)}` })); }
@@ -179,97 +193,55 @@ export class ComputerSession {
   awake(computer: ComputerPresence) { return this.reach(computer) === "awake"; }
   /**
    * Offline and Remote control off are different fixes, so the composer names them apart. Online is a live link or
-   * Gateway listing the computer's link host; a computer that does not speak the link is online while its presence is
-   * fresh. The signed presence still says who the computer is and whether Remote control is on.
+   * Gateway listing the computer's link host, never the presence's expiry. The signed presence still says who the
+   * computer is and whether Remote control is on.
    */
   reach(computer: ComputerPresence): ComputerReach {
-    const online = !!this.options.links?.online(computer.computerId) || computer.expiresAt > this.now();
+    const online = !!this.options.links?.online(computer.computerId);
     return !online ? "offline" : computer.enabled ? "awake" : "off";
   }
   setActive(active: boolean) {
     this.active = active;
+    this.offReads = 0;
     clearTimeout(this.timer);
     if (!active) this.poll?.abort();
     this.unlink?.();
     this.unlink = undefined;
-    // The link coming up or going away is a reason to check now: describe over it, or fall back to the mailbox.
+    // The link coming up or going away is a reason to check now: describe over it, or say the computer is offline.
     if (active && this.options.links) {
       let live = this.linked();
       this.unlink = this.options.links.subscribe(this.options.computerId, () => {
         // A link that just went live may be to a computer that restarted: read its presence once.
         if (!live && this.linked()) this.presenceStale = true;
+        // A link that dropped: what the computer said may be out of date by the time it is back.
+        if (live && !this.linked()) this.needsDescription = true;
         live = this.linked();
         if (this.active) void this.check();
       });
     }
-    this.follow();
     if (active) void this.check();
-  }
-  /**
-   * While a request waits, follow your requests' states live (`GET /v1/computers/stream`) and read the
-   * receipt the moment it changes. A slow poll stays as the backstop; without a live stream the 2 s poll goes on.
-   */
-  private follow() {
-    const wanted = this.active && !!this.state.pending && this.state.pending.state !== "uncertain";
-    if (wanted === !!this.live) return;
-    if (!wanted) {
-      this.live?.abort();
-      this.live = undefined;
-      this.streaming = false;
-      return;
-    }
-    const controller = new AbortController();
-    this.live = controller;
-    const { core, computerId } = this.options;
-    void followComputerEvents({
-      stream: (on, signal, onOpen) => core.streamComputerEvents(on, signal, onOpen),
-      onRequest: (event) => {
-        if (event.computerId === computerId && event.id === this.state.pending?.envelope.id) void this.readReceipt();
-      },
-      onState: (state) => {
-        if (controller.signal.aborted) return;
-        this.streaming = state === "live";
-        // An event sent while the stream was down is lost: read the receipt again once it is back.
-        if (this.streaming) void this.readReceipt();
-        this.schedule();
-      },
-      signal: controller.signal,
-    });
-  }
-  /** Reads the pending request's receipt now, one read at a time. A call during a read asks for one more read after it. */
-  private async readReceipt() {
-    const pending = this.state.pending;
-    if (!this.active || !pending || pending.state === "uncertain") return;
-    if (this.reading) { this.readAgain = true; return; }
-    this.reading = true;
-    try { await this.show(await this.options.core.computerRequest(this.options.computerId, pending.envelope.id)); }
-    catch { /* The poll reads it again and reports a failure. */ }
-    finally {
-      this.reading = false;
-      this.schedule();
-      if (this.readAgain) { this.readAgain = false; void this.readReceipt(); }
-    }
   }
   private schedule() {
     clearTimeout(this.timer);
-    this.follow();
     if (!this.active) return;
     // On a live link nothing is polled: requests answer on it, and its status change checks again. Only a session
-    // started from here waits for its first history on Gateway, and a mailbox request from before keeps its receipt.
+    // started from here waits for its first history on Gateway.
     // A saved settings change is read back a few times over the link (no Gateway request).
-    if (this.linked() && !this.state.pending && !(this.state.created && !this.state.created.ready && !this.state.created.stalled)
-      && !(this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) && !this.refreshModel) return;
+    if (this.linked() && !(this.state.created && !this.state.created.ready && !this.state.created.stalled)
+      && !(this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) && !this.refreshModel
+      && !(this.servedOff() && this.offReads < OFF_READS)) return;
     let delay = 15_000;
     const computer = this.state.computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer) || this.state.error) delay = RECONNECT_MS;
     // A stalled start keeps checking at the normal pace: it opens on its own if the history arrives later.
-    if (this.state.pending) delay = this.streaming ? 15_000 : 2000;
-    else if (this.state.created && !this.state.created.ready && !this.state.created.stalled) delay = 2000;
+    if (this.state.created && !this.state.created.ready && !this.state.created.stalled) delay = 2000;
     else if (this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) delay = 5000;
     else if (this.refreshModel) delay = Math.max(2000, this.modelReadAfter - Date.now());
+    else if (this.linked() && this.servedOff()) delay = OFF_READ_MS;
     this.timer = setTimeout(() => void this.check(), delay);
   }
   async refresh(signal?: AbortSignal) {
+    if (this.served()) { await this.refreshServed(signal); return; }
     const { core, scope, sender } = this.options;
     const readSignal = connectionSignal(signal);
     // The devices list is kept (`remote-cache.ts`): read again only when it is old or this computer does not verify.
@@ -291,18 +263,40 @@ export class ComputerSession {
     }
     if (signal?.aborted) return;
     keepComputers(core, computers, listed.serverTime);
-    this.presenceStale = false;
     this.directory = directory.devices;
     this.trust = trust;
-    this.serverTime = listed.serverTime;
+    this.listed(computers, problem, listed.serverTime);
+  }
+  /**
+   * The computers over Gateway's session server: read, not checked against this phone's trusted devices. They are not
+   * kept with the verified computers, which a device link takes its peer from.
+   */
+  private async refreshServed(signal?: AbortSignal) {
+    const { core, scope } = this.options;
+    const listed = await core.computers(connectionSignal(signal));
+    const computers: ComputerPresence[] = [];
+    let problem: ComputerProblem | undefined;
+    for (const presence of listed.computers) {
+      const checked = readServedPresence(presence, scope);
+      if ("presence" in checked) computers.push(checked.presence);
+      else if (computerIssue(presence, checked.problem).computerId === this.options.computerId) problem = checked.problem;
+    }
+    if (signal?.aborted) return;
+    this.listed(computers, problem, listed.serverTime);
+  }
+  private listed(computers: ComputerPresence[], problem: ComputerProblem | undefined, serverTime: number) {
+    this.presenceStale = false;
+    this.serverTime = serverTime;
     this.checkedAt = Date.now();
     this.update({ computers, problem: computers.some((each) => each.computerId === this.options.computerId) ? undefined : problem });
+    this.offReads = this.servedOff() ? this.offReads + 1 : 0;
     const computer = computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer)) this.needsDescription = true;
   }
   private async check() {
-    if (this.checking) return;
+    if (this.checking) { this.checkAgain = true; return; }
     this.checking = true;
+    this.checkAgain = false;
     const controller = new AbortController();
     this.poll = controller;
     const generation = this.generation;
@@ -312,39 +306,44 @@ export class ComputerSession {
       if (controller.signal.aborted || !this.active) return;
       if (this.state.created && !this.state.created.ready) {
         const created = this.state.created;
-        try {
-          const thread = await this.options.core.syncedThread(created.threadId);
-          if (controller.signal.aborted || !this.active) return;
-          if (Number.isSafeInteger(thread.lastSeq) && Number.isSafeInteger(thread.keyVersion) && thread.keyVersion !== null && thread.keyVersion > 0) this.update({ created: { ...created, ready: true }, notice: "Opening session…", error: undefined });
-          else this.waitForHistory(created);
-        } catch (e) {
-          if (!(e instanceof CoreError && e.status === 404)) throw e;
-          if (!controller.signal.aborted) this.waitForHistory(created);
-        }
+        const ready = await this.createdReady(created.threadId, controller.signal);
+        if (controller.signal.aborted || !this.active) return;
+        if (ready) this.update({ created: { ...created, ready: true }, notice: "Opening session…", error: undefined });
+        else this.waitForHistory(created);
       }
-      const pending = this.state.pending;
-      if (pending && pending.state !== "uncertain") {
-        try { await this.show(await this.options.core.computerRequest(this.options.computerId, pending.envelope.id, controller.signal)); }
-        catch (e) {
-          if (e instanceof CoreError && e.status === 404) this.update({ pending: { ...pending, state: "unknown" }, notice: "Delivery is unconfirmed. The action may already have run. Check again or retry the same request." });
-          else throw e;
-        }
-      }
-      if (controller.signal.aborted || !this.active) return;
       const computer = this.state.computers.find((each) => each.computerId === this.options.computerId);
-      if (this.needsDescription && computer && this.awake(computer) && !this.state.pending && !this.submitting && !this.state.created && (!this.options.threadId || computer.capabilities.includes("settings"))) {
+      if (this.needsDescription && computer && this.awake(computer) && !this.submitting && !this.state.created && (!this.options.threadId || computer.capabilities.includes("settings"))) {
         await this.describe();
-      } else if (this.refreshModel && !this.state.pending && !this.submitting && Date.now() >= this.modelReadAfter) {
+      } else if (this.refreshModel && !this.submitting && Date.now() >= this.modelReadAfter) {
         this.refreshModel = false;
         this.modelReadAfter = Date.now() + 5000;
         await this.describe();
-      } else if (!this.state.pending && this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) {
+      } else if (this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) {
         this.ackReads++;
         await this.describe();
       }
       if (generation === this.generation) this.update({ error: undefined });
     } catch (e) { if (!controller.signal.aborted && generation === this.generation) { this.needsDescription = true; this.update({ error: message(e) }); } }
-    finally { this.checking = false; this.schedule(); }
+    finally {
+      this.checking = false;
+      if (this.checkAgain && this.active) { this.checkAgain = false; void this.check(); }
+      else this.schedule();
+    }
+  }
+  /**
+   * Whether the session this phone started can open. Gateway's session server never seals a session: it is ready once
+   * Gateway holds its row, and each change there checks again (`setActive`). On the sealed path, once its history and
+   * key are synced.
+   */
+  private async createdReady(threadId: string, signal: AbortSignal): Promise<boolean> {
+    if (this.served()) return this.options.links!.holds(this.options.computerId, threadId);
+    try {
+      const thread = await this.options.core.syncedThread(threadId);
+      return Number.isSafeInteger(thread.lastSeq) && Number.isSafeInteger(thread.keyVersion) && thread.keyVersion !== null && thread.keyVersion > 0;
+    } catch (e) {
+      if (e instanceof CoreError && e.status === 404 && !signal.aborted) return false;
+      throw e;
+    }
   }
   /** Keeps waiting for the started session's history; past {@link CREATED_WAIT_MS} the composer explains and offers a way on. */
   private waitForHistory(created: NonNullable<ComputerState["created"]>) {
@@ -368,12 +367,12 @@ export class ComputerSession {
     void this.persist().catch((e) => this.update({ error: message(e) }));
     return created.threadId;
   }
-  async describe() { if (this.state.pending || this.submitting) return; this.refreshModel = false; await this.submit(this.options.threadId ? { kind: "describeSession", threadId: this.options.threadId } : { kind: "describeProjects" }); }
+  async describe() { if (this.submitting) return; this.refreshModel = false; await this.submit(this.options.threadId ? { kind: "describeSession", threadId: this.options.threadId } : { kind: "describeProjects" }); }
   async readChanges() {
     if (this.options.threadId) await this.submit({ kind: "readSessionChanges", threadId: this.options.threadId });
   }
   async describeHandoff() {
-    if (!this.options.threadId || this.state.pending || this.state.created || this.submitting) return;
+    if (!this.options.threadId || this.state.created || this.submitting) return;
     this.update({ handoff: undefined });
     await this.submit({ kind: "describeHandoff", threadId: this.options.threadId });
   }
@@ -411,89 +410,41 @@ export class ComputerSession {
     await this.submit({ kind: "startSession", projectId: project.id, revision: project.revision, text: this.state.draft.trim(),
       ...(this.state.selection ? { selection: this.state.selection } : {}), ...(baseBranch ? { baseBranch } : {}) });
   }
-  private async submit(operation: Parameters<typeof sealComputerRequest>[0]["operation"]) {
-    if (this.state.pending || this.state.created || this.submitting || !this.state.loaded) return;
+  private async submit(operation: ComputerOperation) {
+    if (this.state.created || this.submitting || !this.state.loaded) return;
     this.submitting = true;
     // Lock synchronously before the first await, including presence and directory reads.
     const generation = ++this.generation;
     this.update({ notice: "Checking computer…", error: undefined, preparing: true });
-    try {
-      if (this.needsPresence()) await this.refresh();
-      const listed = this.state.computers.find((c) => c.computerId === this.options.computerId);
-      // Gateway lists the computer's link host, but this phone's link is not up yet: wait for it, briefly. The mailbox
-      // is no way round: it refuses a computer whose presence is old, as a link computer's is.
-      const links = this.options.links;
-      if (listed && links && !this.linked() && links.listed(this.options.computerId)) {
-        this.update({ notice: "Connecting to the computer…" });
-        const opened = await links.ready(this.options.computerId);
-        if (generation !== this.generation) return;
-        if (!opened && listed.expiresAt <= this.now()) throw new Error(`${listed.name} is online, but this phone couldn't connect to it. Make sure both are on a network that reaches Nexus, then try again.`);
-      }
-      const computer = listed;
-      const reach = computer ? this.reach(computer) : "offline";
-      if (reach === "off") throw new Error(`Turn on Remote control on ${computer?.name ?? "this computer"}.`);
-      if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));
-      if (!computer || reach !== "awake") throw new Error("Waiting for the computer. Reconnects automatically when Nexus is available.");
-      if ((operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "compactSession" || operation.kind === "updateSession" || operation.kind === "startSession" && operation.selection) && !computer.capabilities.includes("settings")) throw new Error("Update Nexus on this computer to choose models and payment routes.");
-      if (this.linked()) {
-        await this.overLink(computer, operation, generation);
-        return;
-      }
-      const now = this.now();
-      const envelope = await sealComputerRequest({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000) });
-      if (generation !== this.generation) return;
-      this.update({ pending: { envelope, kind: operation.kind, state: "sending" }, notice: undefined });
-      // Storage must succeed before any POST, so a lost acknowledgement never creates a second id after restart.
-      await this.sendSame();
-    } catch (e) { this.update({ error: message(e), notice: undefined }); }
+    try { await this.submitOnce(operation, generation); }
+    catch (e) { this.update({ error: message(e), notice: undefined }); }
     finally { this.submitting = false; this.update({ preparing: false }); }
   }
+  private async submitOnce(operation: ComputerOperation, generation: number) {
+    if (this.needsPresence()) await this.refresh();
+    const computer = this.state.computers.find((c) => c.computerId === this.options.computerId);
+    // The computer's link is listed on Gateway or is opening on this network, but is not up yet: wait for it, briefly.
+    const links = this.options.links;
+    if (computer && links && !this.linked() && (links.listed(this.options.computerId) || links.status(this.options.computerId) === "connecting")) {
+      this.update({ notice: "Connecting to the computer…" });
+      await links.ready(this.options.computerId);
+      if (generation !== this.generation) return;
+    }
+    const reach = computer ? this.reach(computer) : "offline";
+    if (reach === "off") throw new Error(`Turn on Remote control on ${computer?.name ?? "this computer"}.`);
+    if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));
+    if (!computer || reach !== "awake") throw new Error("Waiting for the computer. Reconnects automatically when Nexus is available.");
+    if (!this.linked()) throw new Error(`${computer.name} is online, but this phone couldn't connect to it. Make sure both are on a network that reaches Nexus, then try again.`);
+    if ((operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "compactSession" || operation.kind === "updateSession" || operation.kind === "startSession" && operation.selection) && !computer.capabilities.includes("settings")) throw new Error("Update Nexus on this computer to choose models and payment routes.");
+    await this.overLink(computer, operation, generation);
+  }
+  /** After a start that waits for its history: checks the session again. */
   async retry() {
-    if (this.state.created) { await this.check(); return; }
-    if (!this.state.pending || this.state.pending.state === "uncertain") return;
-    // A previous POST may have arrived even when the phone saw an error. Query before repeating its exact envelope.
-    try { await this.show(await this.options.core.computerRequest(this.options.computerId, this.state.pending.envelope.id)); }
-    catch (e) { if (e instanceof CoreError && e.status === 404) await this.sendSame(); else this.update({ error: message(e) }); }
-  }
-  private async sendSame() {
-    const pending = this.state.pending;
-    if (!pending) return;
-    try {
-      await this.persist();
-      await this.show(await this.options.core.submitComputerRequest(this.options.computerId, pending.envelope));
-    }
-    catch (e) {
-      this.update({ pending: { ...pending, state: "unknown" }, error: message(e), notice: "Delivery is unconfirmed. The action may already have run. Retry checks this same request first." });
-      // Even a retry's 4xx cannot prove what happened to its earlier uncertain delivery.
-      try { await this.show(await this.options.core.computerRequest(this.options.computerId, pending.envelope.id)); } catch { /* Keep the original request tracked. */ }
-    }
-    this.schedule();
-  }
-  private async show(receipt: ComputerRequest) {
-    const pending = this.state.pending;
-    if (!pending || receipt.envelope.id !== pending.envelope.id) return;
-    if (receipt.state === "expired") {
-      // Gateway also expires a claimed request after its deadline, so expiry does not prove the request never ran.
-      if (pending.kind === "describeBranches" || pending.kind === "describeHandoff") {
-        const what = pending.kind === "describeBranches" ? "branches" : "available agents";
-        this.update({ pending: undefined, notice: undefined, error: `Couldn’t read ${what}. Try again or update Nexus on this computer.` });
-      } else {
-        this.update({ pending: undefined, notice: pending.kind === "readSessionChanges" ? "The computer didn’t send its recorded changes in time. Try again." : "The computer did not confirm this request in time. It may have run. Check your history before starting again. Your draft is kept." });
-      }
-      await this.persist(); return;
-    }
-    if (receipt.state !== "replied" || !receipt.reply) {
-      this.update({ pending: { ...pending, state: receipt.state === "claimed" ? "claimed" : "queued" }, notice: receipt.state === "claimed" ? "The computer is working on this request…" : "Waiting for the computer…" });
-      return;
-    }
-    const result = await openComputerReply({ request: pending.envelope, reply: receipt.reply, holder: this.options.sender.holder, devices: this.directory, trust: this.trust });
-    if (this.state.pending !== pending) return;
-    await this.applyResult(pending.kind, result, pending);
+    if (this.state.created) await this.check();
   }
   /**
-   * A request over the live device link: the same plaintext the mailbox seals, answered on the link. Nothing is stored
-   * on Gateway and nothing is polled. A link that drops before the answer leaves a change uncertain, as the mailbox's
-   * lost receipt does; a read just fails, and can be asked again.
+   * A request over the live device link, answered on the link. Nothing is stored on Gateway and nothing is polled. A
+   * link that drops before the answer leaves a change uncertain; a read just fails, and can be asked again.
    */
   private async overLink(computer: ComputerPresence, operation: ComputerOperation, generation: number) {
     const links = this.options.links!;
@@ -502,7 +453,7 @@ export class ComputerSession {
     // The same change again after one was cut off keeps its id: the computer runs a request id at most once.
     const key = JSON.stringify(operation);
     const kept = !reads && this.cutOff?.key === key ? this.cutOff.id : undefined;
-    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true, ...(kept ? { id: kept } : {}) });
+    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true, served: this.served(), ...(kept ? { id: kept } : {}) });
     if (generation !== this.generation) return;
     this.update({ notice: operation.kind === "startSession" ? "Starting on the computer…" : "Waiting for the computer…" });
     let reply: unknown;
@@ -533,8 +484,8 @@ export class ComputerSession {
   }
   /** A change whose answer never came on the link: the same change again reuses its id. */
   private cutOff?: { key: string; id: string };
-  /** A computer's result, from the mailbox (`pending`) or the link (none). */
-  private async applyResult(kind: ComputerOperation["kind"], result: ComputerResult, pending?: NonNullable<ComputerState["pending"]>) {
+  /** A computer's result, answered on the link. */
+  private async applyResult(kind: ComputerOperation["kind"], result: ComputerResult) {
     if (kind === "readSessionChanges" && result.kind !== "sessionChanges" && result.kind !== "refused" && result.kind !== "uncertain") {
       throw new Error("The computer did not reply with recorded changes.");
     }
@@ -543,25 +494,25 @@ export class ComputerSession {
       case "choicesChanged": {
         this.needsDescription = false;
         if (result.kind === "choicesChanged" && this.options.threadId && this.state.handoff) {
-          this.update({ pending: undefined, handoff: undefined, error: "The project or payment choices changed. Load available agents again.", notice: undefined });
+          this.update({ handoff: undefined, error: "The project or payment choices changed. Load available agents again.", notice: undefined });
           break;
         }
         const selected = this.state.projectId ? result.projects.find((p) => p.id === this.state.projectId) : result.projects[0];
         const agents = result.agents ?? [];
         // A level set on the computer since the last reply is kept: an earlier selection would replace it.
         const dropped = !!selected && projectEffortUnknown(selected);
-        this.update({ pending: undefined, projects: result.projects, agents, projectId: this.state.projectId ?? selected?.id, selection: dropped ? undefined : this.state.selection ?? (selected ? projectSelection(selected, agents) : undefined), ...(dropped ? { selectionEffortPicked: false } : {}), notice: result.kind === "choicesChanged" ? "Choices changed on the computer. Review your selection before starting again." : result.projects.length ? undefined : "No saved projects. Add a project on this computer." });
+        this.update({ projects: result.projects, agents, projectId: this.state.projectId ?? selected?.id, selection: dropped ? undefined : this.state.selection ?? (selected ? projectSelection(selected, agents) : undefined), ...(dropped ? { selectionEffortPicked: false } : {}), notice: result.kind === "choicesChanged" ? "Choices changed on the computer. Review your selection before starting again." : result.projects.length ? undefined : "No saved projects. Add a project on this computer." });
         break;
       }
       case "branches": {
         if (kind !== "describeBranches" || this.state.projectId !== result.projectId) throw new Error("The computer replied for a different project.");
         const { projectId, revision, branches } = result;
-        this.update({ pending: undefined, branches: { projectId, revision, branches }, notice: undefined, error: undefined });
+        this.update({ branches: { projectId, revision, branches }, notice: undefined, error: undefined });
         break;
       }
       case "handoffChoices":
         if (kind !== "describeHandoff" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
-        this.update({ pending: undefined, handoff: result, error: undefined, notice: undefined });
+        this.update({ handoff: result, error: undefined, notice: undefined });
         break;
       case "sessionSettings":
       case "sessionUpdated":
@@ -573,34 +524,34 @@ export class ComputerSession {
         if (session.pending && (accepted || !this.state.settings?.pending)) { this.ackUntil = Date.now() + 35_000; this.ackReads = 0; }
         if (!session.pending) this.ackUntil = 0;
         const replaced = accepted || !this.state.editDirty;
-        this.update({ pending: undefined, settings: session, edit: replaced ? requestedSettings(session) : this.state.edit ?? requestedSettings(session), editDirty: accepted ? false : this.state.editDirty ?? false, effortPicked: replaced ? false : this.state.effortPicked, notice: result.kind === "sessionChanged" ? "Settings changed on the computer. Your selection is kept; review it before applying." : session.pending ? "Saved on the computer. Waiting for the agent to apply the change…" : accepted ? "Settings applied." : undefined });
+        this.update({ settings: session, edit: replaced ? requestedSettings(session) : this.state.edit ?? requestedSettings(session), editDirty: accepted ? false : this.state.editDirty ?? false, effortPicked: replaced ? false : this.state.effortPicked, notice: result.kind === "sessionChanged" ? "Settings changed on the computer. Your selection is kept; review it before applying." : session.pending ? "Saved on the computer. Waiting for the agent to apply the change…" : accepted ? "Settings applied." : undefined });
         break;
       }
       case "sessionChanges": {
         if (kind !== "readSessionChanges" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
         const { threadId, files, patch, truncated } = result;
-        this.update({ pending: undefined, changes: { threadId, files, patch, truncated }, notice: undefined, error: undefined });
+        this.update({ changes: { threadId, files, patch, truncated }, notice: undefined, error: undefined });
         break;
       }
       case "compacted":
         if (kind !== "compactSession" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
-        this.update({ pending: undefined, error: undefined, notice: "The computer accepted compaction." });
+        this.update({ error: undefined, notice: "The computer accepted compaction." });
         break;
-      case "created": this.createdSince = Date.now(); this.update({ pending: undefined, created: { threadId: result.threadId, origin: result.origin, ready: false }, notice: "Session started on the computer. Waiting for its encrypted history…" }); break;
+      case "created": this.createdSince = Date.now(); this.update({ created: { threadId: result.threadId, origin: result.origin, ready: false }, notice: "Session started on the computer. Waiting for its encrypted history…" }); break;
       case "refused":
         this.needsDescription = false;
         this.update({
-          pending: undefined, error: result.message, notice: undefined,
+          error: result.message, notice: undefined,
           ...(result.code === "branch_changed" ? { branches: undefined } : {}),
         });
         break;
       case "uncertain":
         if (kind === "describeBranches" || kind === "describeHandoff") {
           const what = kind === "describeBranches" ? "branches" : "available agents";
-          this.update({ pending: undefined, notice: undefined, error: `Couldn’t read ${what}. Try again.` });
+          this.update({ notice: undefined, error: `Couldn’t read ${what}. Try again.` });
         } else {
           const notice = "The computer could not confirm this request. It may already have run. Refresh the session before trying again.";
-          this.update(pending ? { pending: { ...pending, state: "uncertain" }, notice } : { notice });
+          this.update({ notice });
         }
         break;
     }
@@ -611,12 +562,6 @@ export class ComputerSession {
     this.update({ created: undefined, draft: "" });
     void this.persist().catch((e) => this.update({ error: message(e) }));
   }
-  dismiss() {
-    const pending = this.state.pending;
-    if (!pending || (pending.state !== "uncertain" && this.now() < pending.envelope.expiresAt)) return;
-    this.update({ pending: undefined, notice: pending.kind === "readSessionChanges" ? "Stopped checking for recorded changes." : "Stopped checking. The action may already have run. Check your history before starting again." });
-    void this.persist().catch((e) => this.update({ error: message(e) }));
-  }
 }
 export function availableBranches(state: Pick<ComputerState, "branches">, project?: ComputerProjectChoice): string[] | undefined {
   const list = state.branches;
@@ -624,7 +569,7 @@ export function availableBranches(state: Pick<ComputerState, "branches">, projec
 }
 
 // Gateway's words that send the person to pay become a fact (`shown-error.ts`); the app's own words stay.
-function message(e: unknown) { if (e instanceof CoreError) return e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : shownError(e); return e instanceof Error ? e.message : String(e); }
+function message(e: unknown) { if (e instanceof CoreError) return gatewayLacksRoute(e) ? GATEWAY_TOO_OLD : shownError(e); return e instanceof Error ? e.message : String(e); }
 
 const owners = new WeakMap<CoreClient, Map<string, Promise<ComputerSession>>>();
 /** A route releases only its foreground lease; the same account and phone reacquire the unresolved request. */

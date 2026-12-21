@@ -13,10 +13,13 @@ use serde_json::{Value, json};
 
 use crate::output_media::ARTIFACTS_DIR;
 
-use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME, pull_watch_tool_definitions, secret_tool_definition};
+use crate::app_tools::{
+    PULL_WATCH_TOOL_NAMES, RELEASE_TOOL_NAME, SECRET_TOOL_NAME, pull_watch_tool_definitions, release_tool_definition,
+    secret_tool_definition,
+};
 use crate::mcp_servers::{
-    AGENT_LINK_TOOLS, APP_ADDRESS_VAR, APP_LINKS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG,
-    BROWSER_TOKEN_VAR, BROWSER_WAIT, PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
+    APP_ADDRESS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG, BROWSER_TOKEN_VAR, BROWSER_WAIT,
+    PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 
 /// The app's socket and the run's credential for it, from the built-in server's environment
@@ -156,8 +159,7 @@ fn save_screenshot(reply: &str, name: &str, root: &Path) -> String {
     reply.to_string()
 }
 
-/// One message to the built-in server: the pull request tools' and `request_secret`'s calls go to the app through
-/// `relay`, which also adds them to `tools/list`; everything else goes to `gateway` (`nexus_client::mcp::handle`).
+/// Route pull request and secret tools through the authenticated socket. Ask the file owner about release support.
 /// Without `relay` (no app socket), the server is the Gateway's alone.
 pub fn route(
     message: &Value,
@@ -169,7 +171,9 @@ pub fn route(
     };
     let tool = message["params"]["name"].as_str().unwrap_or_default();
     match message["method"].as_str().unwrap_or_default() {
-        "tools/call" if PULL_WATCH_TOOL_NAMES.contains(&tool) || tool == SECRET_TOOL_NAME => {
+        "tools/call"
+            if PULL_WATCH_TOOL_NAMES.contains(&tool) || tool == SECRET_TOOL_NAME || tool == RELEASE_TOOL_NAME =>
+        {
             message.get("id")?;
             Some(relay(message))
         }
@@ -177,7 +181,19 @@ pub fn route(
             let mut answer = gateway(message)?;
             if let Some(tools) = answer["result"]["tools"].as_array_mut() {
                 tools.extend(pull_watch_tool_definitions());
-                tools.push(secret_tool_definition());
+                let probe = json!({"jsonrpc":"2.0","id":message["id"],"method":crate::secret_files::CAPABILITIES});
+                let mut request = secret_tool_definition();
+                if relay(&probe)["result"]["release"] == true {
+                    if let Some(text) = request["description"].as_str() {
+                        request["description"] = json!(format!(
+                            "{text} Call release_secret with the returned grant_id as soon as the work finishes."
+                        ));
+                    }
+                    tools.push(request);
+                    tools.push(release_tool_definition());
+                } else {
+                    tools.push(request);
+                }
             }
             Some(answer)
         }
@@ -188,44 +204,17 @@ pub fn route(
 /// Relays one call of the pull request tools or `request_secret` to the app's socket ([`app_socket_env`]), and
 /// answers it. `request_secret` waits for the person: the app answers within its wait, so it reads a little longer.
 pub fn relay_to_app(address: &SocketAddr, token: &str, message: &Value) -> Value {
-    let (tools, wait) = if message["params"]["name"] == SECRET_TOOL_NAME {
+    let (tools, wait) = if message["method"] == crate::secret_files::CAPABILITIES {
+        (crate::secret_files::OWNER_TOOLS, Duration::from_secs(2))
+    } else if message["params"]["name"] == RELEASE_TOOL_NAME {
+        (crate::secret_files::OWNER_TOOLS, REPLY_WAIT)
+    } else if message["params"]["name"] == SECRET_TOOL_NAME {
         (SECRET_TOOLS, SECRET_WAIT + Duration::from_secs(30))
     } else {
         (PULL_REQUEST_TOOLS, REPLY_WAIT)
     };
     let request = json!({"token": token, "tools": tools, "message": message});
     crate::app_socket::relayed(message, crate::app_socket::relay(address, &request, wait))
-}
-
-/// The built-in server's link maker when it runs on the agent's tools key ([`APP_LINKS_VAR`], set with the app's
-/// socket): the socket's owner makes the session's connector link with its own key and answers only the link
-/// (`nexus_client::mcp::SessionLink::made_by_app`). `None` otherwise: the server makes it with its own key, as before.
-pub fn app_link_maker() -> Option<Box<nexus_client::agent_routes::AppLinkMaker>> {
-    std::env::var(APP_LINKS_VAR).ok().filter(|set| set == "1")?;
-    let (address, token) = app_socket_env()?;
-    Some(Box::new(move |label: &str| link_from_app(&address, &token, label)))
-}
-
-/// Asks the app's socket for the session's connector link labelled `label`: its `{ id, token }`, or why not.
-pub fn link_from_app(address: &SocketAddr, token: &str, label: &str) -> nexus_client::Result<Value> {
-    let failed = |text: String| nexus_client::Error::from(nexus_client::Transport::Other(text));
-    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "make", "params": {"label": label}});
-    let request = json!({"token": token, "tools": AGENT_LINK_TOOLS, "message": message});
-    let reply = crate::app_socket::relay(address, &request, REPLY_WAIT).map_err(|error| {
-        failed(format!(
-            "Nexus for desktop made no connector link: {error}. Is the app still open?"
-        ))
-    })?;
-    let reply: Value = serde_json::from_str(reply.trim()).map_err(|error| failed(error.to_string()))?;
-    match reply.get("result") {
-        Some(link) => Ok(link.clone()),
-        None => Err(failed(
-            reply["error"]["message"]
-                .as_str()
-                .unwrap_or("Nexus for desktop made no connector link.")
-                .to_string(),
-        )),
-    }
 }
 
 /// The built-in server's loop (`nexus_client::mcp::serve`'s): one JSON-RPC message a line in, its answer a line out,
@@ -378,33 +367,5 @@ mod tests {
             json!({"type": "integer", "nullable": true})
         );
         assert_eq!(body["name"], json!({"type": "string"}));
-    }
-
-    /// The ask goes with the run's credential and [`AGENT_LINK_TOOLS`], and its answer is the link or the app's reason.
-    #[test]
-    fn a_link_from_the_app_is_the_sockets_answer() {
-        use std::io::{BufRead, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let address = listener.local_addr().expect("address");
-        let app = std::thread::spawn(move || {
-            for reply in [
-                json!({"jsonrpc": "2.0", "id": 1, "result": {"id": "agl_1", "token": "nxo_1"}}),
-                json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "invalid"}}),
-            ] {
-                let (stream, _) = listener.accept().expect("accept");
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).expect("request");
-                let request: Value = serde_json::from_str(&line).expect("json");
-                assert_eq!(request["token"], "app_tok");
-                assert_eq!(request["tools"], AGENT_LINK_TOOLS);
-                assert_eq!(request["message"]["params"]["label"], "Nexus session in app");
-                writeln!(&stream, "{reply}").expect("reply");
-            }
-        });
-        let link = link_from_app(&address, "app_tok", "Nexus session in app").expect("the link");
-        assert_eq!(link, json!({"id": "agl_1", "token": "nxo_1"}));
-        let refused = link_from_app(&address, "app_tok", "Nexus session in app").expect_err("refused");
-        assert!(refused.to_string().contains("invalid"), "{refused}");
-        app.join().expect("fake app");
     }
 }

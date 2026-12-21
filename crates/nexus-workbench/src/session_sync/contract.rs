@@ -28,6 +28,9 @@ pub enum ContentPolicy {
 pub const KEY_ROTATED: &str = "session sync: the thread's content key rotated";
 /// One person's synced threads in the organization hold Gateway's limit (413 `session_store_full`).
 pub const STORE_FULL: &str = "session sync: synced sessions are full in this organization; delete some";
+/// An older Gateway rejected the ACP agent id before accepting events.
+pub(super) const ACP_AGENT_UNSUPPORTED: &str = "session sync: Gateway does not support this ACP agent";
+
 /// Gateway no longer has the thread (410 `thread_deleted`, 404 `thread_not_found`). Its phone control ends.
 pub const THREAD_GONE: &str = "session sync: Gateway no longer has the thread";
 
@@ -133,11 +136,13 @@ pub trait Backend: Send + Sync {
     fn supports_control(&self) -> bool {
         false
     }
+    /// This computer's lease for `thread`: Gateway lists a command queued for it, and lets this computer claim it, only
+    /// while the lease is on. The device link's drain publishes it before it reads the inbox.
     fn control_lease(&self, _thread: &str, _enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
     /// An ended run's last lease: disabled, and it lapses about a second later by Gateway's clock, so the phone reads
-    /// the session offline. A backend without its own publishes a disabled lease.
+    /// the session offline at once. A backend without its own publishes a disabled lease.
     fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
         self.control_lease(thread, false)
     }
@@ -196,10 +201,9 @@ pub trait Backend: Send + Sync {
     fn control_finish(&self, _thread: &str, _id: &str, _completed: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    /// Phone control's wake-up: follow the person's live events, notify `wakes.commands` when a command may wait in
-    /// this computer's inbox, and `wakes.sessions` when a local session has an input for this computer. Both once when
-    /// the stream opens. Returns when the stream ends, and an error when it cannot open. A backend without one never
-    /// wakes the loops: their polls go on.
+    /// The live stream: follow the person's live events, and notify `wakes.sessions` when a local session has an input
+    /// for this computer, and once when the stream opens. Returns when the stream ends, and an error when it cannot
+    /// open. A backend without one never wakes the local-children pass: its poll goes on.
     fn control_watch(&self, _wakes: Wakes) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_CONTROL_WATCH.to_string()) })
     }
@@ -211,6 +215,31 @@ pub trait Backend: Send + Sync {
     /// This device's Ed25519 signature for the link: `auth` bytes over a handshake hash, or a Gateway proof text.
     fn link_sign(&self, _message: &[u8]) -> Option<[u8; 64]> {
         None
+    }
+    /// Records the person's answer to "Enable Remote control on this computer?" with Gateway (`PUT` or `DELETE
+    /// /v1/computers/consent`), idempotently. Gateway's answer never changes the answer kept here.
+    fn remote_control_consent(&self, _accept: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
+    /// Deletes this computer's session `session_id` from the session server (`DELETE
+    /// /v1/computers/{computerId}/sessions/{sessionId}`). A session the server does not hold counts as deleted.
+    fn delete_served_session<'a>(&'a self, _computer_id: &'a str, _session_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
+    /// Gateway's record of this device's answer (`GET /v1/computers/consent`).
+    fn remote_control_record(&self) -> BoxFuture<'_, Result<ConsentRecord>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
+    /// As computer `computer_id`'s runner device, vouches that `device_id` is on the same machine (`PUT
+    /// /v1/computers/{computerId}/machine-devices/{deviceId}`). The error is Gateway's error code, or `http_<status>`
+    /// when it gave none.
+    fn vouch_machine_device<'a>(
+        &'a self,
+        _computer_id: &'a str,
+        _device_id: &'a str,
+        _proof: &'a MachineProof,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err("device link: this backend has no link".to_string()) })
     }
     /// This device's id, from the cached directory.
     fn link_device(&self) -> BoxFuture<'_, Result<String>> {
@@ -225,6 +254,68 @@ pub trait Backend: Send + Sync {
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
     /// elsewhere is dropped within a minute.
     fn link_peers(&self, _linked: bool) {}
+    /// Whether the organization lets its people open sessions in a browser: `webSessionViewer` of `GET
+    /// /v1/orgs/settings`, on unless it says false. An error when the settings cannot be read: a browser is then refused.
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+    /// Forwarding's plan (README, Forwarding): the synced threads (ids) whose keys this device holds only as its copies
+    /// in Gateway, and that a device it trusts lacks, the newest first. Empty while forwarding is off.
+    fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Seals the planned copies of `threads` for the trusted devices that lack them. Answers the threads to try again:
+    /// a Gateway call failed for them.
+    fn forward_keys<'a>(&'a self, _threads: &'a [String]) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// The copies of the approval of `device` (`POST /v1/devices/{id}/approve`'s `keys`): every version of `order`'s
+    /// threads in this device's key store, in that order, then forwarded copies when forwarding is on, at most
+    /// [`APPROVAL_KEYS`]. The rest goes through the backfill once the device is trusted.
+    fn approval_keys<'a>(
+        &'a self,
+        _device: &'a ApprovalDevice,
+        _order: &'a [String],
+    ) -> BoxFuture<'a, Result<SealedApproval>> {
+        Box::pin(async { Ok(SealedApproval::default()) })
+    }
+    /// The approval that carried `sent` stood: `device` holds those versions, and the next directory read counts as a
+    /// trust change ([`Backend::holders_gained`]).
+    fn approved(&self, _device: &str, _sent: &[(String, u64)]) {}
+}
+
+/// At most this many copies go in an approval: the most one `PUT /v1/threads/{threadId}/keys` takes.
+pub const APPROVAL_KEYS: usize = 100;
+
+/// A device being approved, with the keys the person checked by its code (base64url).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalDevice {
+    pub id: String,
+    pub encryption_key: String,
+    pub signing_key: String,
+}
+
+/// [`Backend::approval_keys`]: the copies, and the versions of this device's own threads among them.
+#[derive(Debug, Clone, Default)]
+pub struct SealedApproval {
+    pub keys: Vec<serde_json::Value>,
+    pub sent: Vec<(String, u64)>,
+}
+
+/// Gateway's record of this device's Remote control answer, for [`Backend::remote_control_record`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsentRecord {
+    /// When Gateway recorded a yes, in Unix ms. Never an answer here: only the person's answer here is.
+    #[serde(default)]
+    pub accepted_at: Option<i64>,
+    /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked.
+    #[serde(default)]
+    pub end_to_end: bool,
+    /// Every phone on the account reads the session server, so a served session's sealed copy may go. Absent reads
+    /// as false.
+    #[serde(default)]
+    pub viewers_ready: bool,
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].
@@ -240,10 +331,19 @@ pub struct LinkAccess {
     pub client: String,
 }
 
-/// What the live stream wakes ([`Backend::control_watch`]): the command pass and the local-children pass.
+/// The body of `PUT /v1/computers/{computerId}/machine-devices/{deviceId}` ([`Backend::vouch_machine_device`]): the
+/// computer's runner device and the other device each sign `nexus_link::auth::same_machine_proof`, in standard base64.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineProof {
+    pub issued_at: String,
+    pub runner_signature: String,
+    pub device_signature: String,
+}
+
+/// What the live stream wakes ([`Backend::control_watch`]): the local-children pass.
 #[derive(Clone, Default)]
 pub struct Wakes {
-    pub commands: Arc<tokio::sync::Notify>,
     pub sessions: Arc<tokio::sync::Notify>,
 }
 

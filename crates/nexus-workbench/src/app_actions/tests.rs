@@ -151,7 +151,9 @@ fn every_action_has_a_unique_id_an_object_schema_and_a_tier_that_fits_it() {
         let schema = (action.args)();
         assert_eq!(schema["type"], "object", "{}", action.id);
         assert_eq!(schema["additionalProperties"], false, "{}", action.id);
-        let reads = [".list", ".read", ".get"].iter().any(|read| action.id.ends_with(read));
+        let reads = [".list", ".read", ".get", ".help", ".status"]
+            .iter()
+            .any(|read| action.id.ends_with(read));
         assert_eq!(action.tier == Tier::Read, reads, "{}", action.id);
         assert!(action.summary.len() <= 100, "{}: one short line", action.id);
     }
@@ -172,11 +174,17 @@ fn the_palette_and_shortcuts_read_one_entry_per_action() {
     }
     assert!(by_shortcut("no-such-key").is_none());
     let bare: Vec<&str> = bare().map(|(action, _)| action.id).collect();
-    assert_eq!(bare, ["side_pane.toggle"]);
+    assert_eq!(bare, ["side_pane.toggle", "layout.theme"]);
     let side_pane = action("side_pane.toggle").expect("in the catalog");
     assert_eq!(
         window::bare_command(side_pane),
         Some(Ok(WindowCommand::SidePane { open: None }))
+    );
+    // With nothing filled in, the theme layout action is the palette's Reset layout to default.
+    let layout = action("layout.theme").expect("in the catalog");
+    assert_eq!(
+        window::bare_command(layout),
+        Some(Ok(WindowCommand::ThemeLayout { on: false }))
     );
     // A store action has no window command, and a runner that needs a target finds none.
     assert_eq!(window::bare_command(action("session.archive").expect("archive")), None);
@@ -219,6 +227,49 @@ fn archive_changes_only_what_is_not_archived_and_its_undo_restores_it() {
     bench.undo(&outcome);
     assert!(!bench.summary("b").archived);
     assert!(bench.summary("a").archived, "the earlier archive stays");
+}
+
+/// Restore brings back archived and settled sessions alike: the way an agent reaches a dormant session. Its undo
+/// archives again only the ones that were archived; the list marks a settled one.
+#[test]
+fn restore_brings_back_archived_and_settled_sessions() {
+    let bench = bench();
+    bench
+        .run("session.archive", json!({"session_ids": ["a"]}))
+        .expect("archived");
+    bench
+        .workbench
+        .update(
+            "b",
+            crate::ThreadPatch {
+                settled: Some(true),
+                ..crate::ThreadPatch::default()
+            },
+        )
+        .expect("settled");
+    assert!(bench.summary("a").dormant() && bench.summary("b").dormant());
+    let listed = bench.run("session.list", json!({})).expect("listed");
+    let settled: Vec<&str> = listed.result["sessions"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|row| row["settled"] == true)
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert_eq!(settled, ["b"]);
+
+    let outcome = bench
+        .run("session.restore", json!({"session_ids": ["a", "b", "c"]}))
+        .expect("restored");
+    assert_eq!(outcome.result, json!({"restored": ["a", "b"]}));
+    assert!(!bench.summary("a").dormant() && !bench.summary("b").dormant());
+    assert_eq!(
+        outcome.undo,
+        vec![Step {
+            id: "session.archive",
+            args: json!({"session_ids": ["a"]})
+        }]
+    );
 }
 
 #[test]
@@ -392,7 +443,7 @@ fn every_runner_refuses_more_than_the_cap() {
                 Runs::Store(_) => bench.run(action.id, Value::Object(args)).map(|_| ()),
                 // A window runner refuses before any window is asked.
                 Runs::Window(run) => run(&bench.targets(), &args).map(|_| ()),
-                Runs::Undo => continue,
+                Runs::Undo | Runs::Mcp(_) | Runs::AcpSetup(_) => continue,
             }
             .expect_err("refused");
             assert_eq!(refused.code, OrchCode::BadInput, "{}", action.id);
@@ -405,8 +456,8 @@ fn every_runner_refuses_more_than_the_cap() {
             capped += 1;
         }
     }
-    // session archive, restore, pin, snooze; project pin, archive, restore, fold.
-    assert_eq!(capped, 8);
+    // session archive, restore, pin, snooze; project create (repos), pin, archive, restore, fold.
+    assert_eq!(capped, 9);
 }
 
 #[test]

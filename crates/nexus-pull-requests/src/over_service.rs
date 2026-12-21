@@ -36,6 +36,14 @@ impl OverService {
         nexus_workbench::reader::folder(&self.store()?, thread_id).map(|folder| folder.path)
     }
 
+    /// The branches the session's agent pushed, as the service's store keeps them.
+    pub fn pushed_branches(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)>, String> {
+        self.store()?.pushed_branches(thread_id)
+    }
+
     pub fn settle_merged(&self, thread_id: &str, number: u64, archive: bool) -> Changed {
         self.relay(
             "wb_settle_merged",
@@ -93,6 +101,6 @@ impl OverService {
     /// A command on the service that answers nothing the watch needs.
     fn relay(&self, call: &'static str, args: Value) -> Changed {
         let remote = self.remote.clone();
-        Box::pin(async move { remote.call(call, args).await.map(drop) })
+        Box::pin(async move { Ok(remote.call(call, args).await.map(drop)?) })
     }
 }

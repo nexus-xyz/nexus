@@ -15,7 +15,7 @@ use crate::linked::{OrchCode, OrchError};
 /// How long an undo stays: longer than the notice shows, so an agent can still undo after it.
 pub const KEEP: Duration = Duration::from_secs(30 * 60);
 /// The most undos kept: the oldest goes first.
-const MAX_KEPT: usize = 100;
+pub(super) const MAX_KEPT: usize = 100;
 
 /// What a window shows when an agent changed the app (`wb:app_action`): one line that names the session, and the
 /// token its Undo sends back (`wb_app_action_undo`), when the change has one.
@@ -91,6 +91,9 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "project.restore" => format!("restored {}", some(count("restored"), "project")),
         "project.fold" if on("folded") => format!("folded {}", some(count("changed"), "project")),
         "project.fold" => format!("unfolded {}", some(count("changed"), "project")),
+        "project.create" => format!("created the project “{}”", result["name"].as_str().unwrap_or_default()),
+        "project.link_folder" => "put a folder in a Gateway project".to_string(),
+        "project.unlink_folder" => "took a folder out of its Gateway project".to_string(),
         "side_pane.toggle" if result["open"].as_bool().unwrap_or(false) => "showed the side pane".to_string(),
         "side_pane.toggle" => "hid the side pane".to_string(),
         "session.open" => "opened a session".to_string(),
@@ -151,7 +154,7 @@ impl Workbench {
         undo: Option<String>,
     ) {
         let text = audit_text(action.id, result);
-        if let Err(error) = self.append(caller, crate::event::WbEvent::Notice { text }) {
+        if let Err(error) = self.append(caller, crate::event::WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {caller}: {error}");
         }
         self.inner.host.emit(crate::Emit::AppAction(Notice {

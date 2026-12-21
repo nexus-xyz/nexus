@@ -1,5 +1,5 @@
 //! `nexus bots` and `nexus policy bots` against a stand-in Gateway: what each command sends, what it prints, that it
-//! stays hidden without NEXUS_BOTS, and that a Gateway that does not serve bots yet (404 or 501) is said in words.
+//! follows the Gateway's whoami unless NEXUS_BOTS forces it on or off, and that a Gateway that does not serve bots yet (404 or 501) is said in words.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -73,6 +73,17 @@ fn route(gateway: Gateway, method: &str, path: &str, query: Option<&str>, body: 
             );
         }
         _ => {}
+    }
+    // Whoami says bots are on (`features.bots`) unless they are off, where it leaves `bots` out.
+    if path == "/v1/auth/whoami" {
+        let mut features = json!({ "wiki": false, "apps": false, "agentSessionAudit": false });
+        if gateway != Gateway::Off {
+            features["bots"] = json!(true);
+        }
+        return answer(
+            200,
+            json!({ "kind": "person", "tenantId": "ten_acme", "userId": "usr_me", "features": features }),
+        );
     }
     let sent: Value = serde_json::from_slice(body).unwrap_or_default();
     let one = format!("/v1/bots/{ID}");
@@ -200,7 +211,8 @@ impl Run {
     }
 }
 
-fn run_with(mode: Gateway, switch: bool, argv: &[&str]) -> Run {
+/// `argv` against a stand-in in `mode`, with NEXUS_BOTS set to `switch` (None: unset).
+fn run_with(mode: Gateway, switch: Option<&str>, argv: &[&str]) -> Run {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir: PathBuf = std::env::temp_dir().join(format!(
         "nexus-bots-{}-{}",
@@ -214,8 +226,8 @@ fn run_with(mode: Gateway, switch: bool, argv: &[&str]) -> Run {
     std::fs::write(&config_path, config.to_string()).expect("config");
     let capture = Capture(std::rc::Rc::new(Captured::default()));
     let mut env = HashMap::new();
-    if switch {
-        env.insert("NEXUS_BOTS".to_string(), "on".to_string());
+    if let Some(switch) = switch {
+        env.insert("NEXUS_BOTS".to_string(), switch.to_string());
     }
     let ctx = Context {
         config_path,
@@ -239,28 +251,64 @@ fn run_with(mode: Gateway, switch: bool, argv: &[&str]) -> Run {
 }
 
 fn run(argv: &[&str]) -> Run {
-    run_with(Gateway::Served, true, argv)
+    run_with(Gateway::Served, Some("on"), argv)
 }
 
 #[test]
-fn without_the_switch_bots_are_not_a_command() {
-    let hidden = run_with(Gateway::Served, false, &["bots", "list"]);
+fn unset_the_switch_follows_the_gateway_and_off_hides_bots() {
+    // The Gateway's bots off: whoami leaves `bots` out, and the CLI is what it was before bots.
+    let hidden = run_with(Gateway::Off, None, &["bots", "list"]);
     assert_ne!(hidden.code, 0);
     assert!(
         hidden.seen.iter().all(|seen| !seen.path.starts_with("/v1/bots")),
         "{:?}",
         hidden.seen
     );
-    let policy = run_with(Gateway::Served, false, &["policy", "bots"]);
+    let policy = run_with(Gateway::Off, None, &["policy", "bots"]);
     assert_eq!(policy.code, 2);
-    assert!(policy.seen.is_empty());
-    let help = run_with(Gateway::Served, false, &["help"]);
+    assert!(
+        policy.seen.iter().all(|seen| seen.path == "/v1/auth/whoami"),
+        "{:?}",
+        policy.seen
+    );
+    let help = run_with(Gateway::Off, None, &["help"]);
     assert!(!help.text().contains("nexus bots"), "{}", help.text());
+    assert!(
+        help.seen.iter().all(|seen| seen.path != "/v1/auth/whoami"),
+        "only nexus bots asks whoami: {:?}",
+        help.seen
+    );
 
-    let shown = run(&["bots", "--help"]);
+    // The Gateway's bots on: whoami says so, and the commands are there without the switch.
+    let listed = run_with(Gateway::Served, None, &["bots", "list"]);
+    assert_eq!(listed.code, 0, "{}", listed.err);
+    assert_eq!(listed.seen[0].path, "/v1/auth/whoami");
+    assert!(listed.text().contains("CI Doctor"), "{}", listed.text());
+    let policy = run_with(Gateway::Served, None, &["policy", "bots"]);
+    assert_eq!(policy.code, 0, "{}", policy.err);
+    let shown = run_with(Gateway::Served, None, &["bots", "--help"]);
     assert_eq!(shown.code, 0, "{}", shown.err);
     assert!(shown.text().contains("bots memory <id>"), "{}", shown.text());
-    assert!(shown.seen.is_empty());
+
+    // NEXUS_BOTS=off hides them whatever the Gateway says, and asks neither whoami nor a bot route.
+    for argv in [&["bots", "list"][..], &["policy", "bots"][..]] {
+        let off = run_with(Gateway::Served, Some("off"), argv);
+        assert_ne!(off.code, 0, "{argv:?}");
+        assert!(
+            off.seen
+                .iter()
+                .all(|seen| seen.path != "/v1/auth/whoami" && !seen.path.contains("bots")),
+            "{argv:?}: {:?}",
+            off.seen
+        );
+    }
+
+    // NEXUS_BOTS=on shows them without asking whoami, even where the Gateway has them off.
+    let forced = run_with(Gateway::Served, Some("on"), &["bots", "--help"]);
+    assert_eq!(forced.code, 0, "{}", forced.err);
+    assert!(forced.seen.is_empty());
+    let refused = run_with(Gateway::Off, Some("on"), &["bots", "list"]);
+    assert!(refused.err.contains("not available yet"), "{}", refused.err);
 }
 
 #[test]
@@ -310,6 +358,28 @@ fn list_show_pause_resume_and_delete_name_the_bot() {
     let missing = run(&["bots", "show", "bot_missing"]);
     assert_eq!(missing.code, 1);
     assert!(missing.err.contains("No such bot bot_missing."), "{}", missing.err);
+}
+
+#[test]
+fn create_without_agent_copies_the_nexus_bots_agent() {
+    let created = run(&[
+        "bots",
+        "create",
+        "--name",
+        "CI Doctor",
+        "--job",
+        "Keep CI green",
+        "--yes",
+    ]);
+    assert_eq!(created.code, 0, "{}", created.err);
+    let posted: Vec<_> = created.seen.iter().filter(|seen| seen.method == "POST").collect();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].body["agent"], json!("claude-code"));
+
+    let asked = run(&["bots", "create", "--name", "CI Doctor", "--job", "Keep CI green"]);
+    assert_eq!(asked.code, 2);
+    assert!(asked.seen.iter().all(|seen| seen.method == "GET"));
+    assert!(asked.err.contains("running claude-code on cloud"), "{}", asked.err);
 }
 
 #[test]
@@ -475,7 +545,7 @@ fn a_gateway_that_does_not_serve_bots_yet_says_so() {
             &["bots", "create", "--name", "x", "--job", "y", "--agent", "a", "--yes"],
             &["policy", "bots"],
         ] {
-            let refused = run_with(mode, true, argv);
+            let refused = run_with(mode, Some("on"), argv);
             assert_eq!(refused.code, 1, "{argv:?}");
             assert!(
                 refused.err.contains("Bots are not available yet"),
@@ -484,7 +554,7 @@ fn a_gateway_that_does_not_serve_bots_yet_says_so() {
             );
         }
     }
-    let json = run_with(Gateway::Stubs, true, &["bots", "list", "--json"]);
+    let json = run_with(Gateway::Stubs, Some("on"), &["bots", "list", "--json"]);
     assert!(
         json.err.contains("bots_unavailable") || json.text().contains("bots_unavailable"),
         "{}",
@@ -492,7 +562,7 @@ fn a_gateway_that_does_not_serve_bots_yet_says_so() {
     );
 
     // The bot reads, but its runs are not served yet: not a missing bot.
-    let logs = run_with(Gateway::ContractOnly, true, &["bots", "logs", ID]);
+    let logs = run_with(Gateway::ContractOnly, Some("on"), &["bots", "logs", ID]);
     assert_eq!(logs.code, 1);
     assert!(logs.err.contains("not available yet"), "{}", logs.err);
     assert!(logs.err.contains("GET /v1/bots/bot_ci/runs"), "{}", logs.err);

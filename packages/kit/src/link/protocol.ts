@@ -30,7 +30,10 @@ export function base64(bytes: Uint8Array): string {
 /** The bytes of standard base64 with padding (unpadded is read too), or `undefined` for any other text. */
 export function fromBase64(text: string): Uint8Array | undefined {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const body = text.replace(/=+$/, "");
+  // Count the trailing `=` by index, stopping at three: a regex here is slow on a long run of `=`.
+  let end = text.length;
+  while (end > 0 && text.length - end < 3 && text.charCodeAt(end - 1) === 61) end--;
+  const body = text.slice(0, end);
   if (text.length - body.length > 2 || body.length % 4 === 1) return undefined;
   const out = new Uint8Array(Math.floor((body.length * 3) / 4));
   let bits = 0;
@@ -180,10 +183,24 @@ export interface LinkDirectTls {
 export const RESUME = "resume";
 
 /**
+ * What kind of controller sends `auth` (its optional `client` field). A browser says `browser`, so the computer can
+ * apply the organization's "Open sessions in a browser" switch to it. A phone may leave it out.
+ */
+export type LinkClient = "browser" | "phone";
+
+/**
  * Why the computer closes a link on purpose (`bye`), and the close codes that stand for them when no `bye` came.
  * The phone trusts `bye` over a close code: the relay could forge a code, not a `bye` inside the link.
  */
-export type ByeReason = "replaced" | "revoked" | "remote_control_off" | "policy" | "computer_sleeping" | "shutting_down" | "signed_out";
+export type ByeReason =
+  | "replaced"
+  | "revoked"
+  | "remote_control_off"
+  | "policy"
+  | "computer_sleeping"
+  | "shutting_down"
+  | "signed_out"
+  | "not_allowed";
 export const CLOSE_CODES: Record<number, ByeReason | "protocol"> = {
   4000: "protocol",
   4001: "replaced",
@@ -192,6 +209,7 @@ export const CLOSE_CODES: Record<number, ByeReason | "protocol"> = {
   4004: "policy",
   4005: "computer_sleeping",
   4006: "shutting_down",
+  4007: "not_allowed",
 };
 /** The relay's own close codes. */
 export const RELAY_CLOSE_CODES: Record<number, "host_replaced" | "access_ended" | "gateway_restart" | "host_timeout"> = {

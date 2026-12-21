@@ -7,15 +7,17 @@
 //! [`Remote::start_manual`] instead waits for an explicit retry after a failure or dropped connection.
 //!
 //! **Catching up, exactly once.** The relay remembers, per session, the last event number (`seq`) it has delivered or
-//! the webview has read (`wb_thread_events`). Back after a drop, it reads each of those sessions' events after that
+//! the transcript holds. Back after a drop, it reads each of those sessions' events after that
 //! number before it passes on anything pushed live (the host subscribed the connection before its hello, so nothing
 //! falls between the two), and it passes on a session's event only past the last number it holds. The webview sees
 //! one gapless stream, as if nothing happened (nexus-host's tests/host.rs `Log` is the same rule).
+//! When a read overtakes queued pushes, the queued row still retires its draft between the surrounding deltas.
 //!
 //! **Versions.** The hello carries the host's version and protocol. Another protocol: [`Status::NeedsUpdate`], and
 //! nothing else works until [`Remote::update`] ("Update now"). The same protocol but another version ([`replaces`]): an idle host
-//! (no session working or waiting) is updated at once, silently; a busy one keeps serving and the status says which
-//! version is waiting ([`Status::Connected`]'s `update`). When this app's own version is not published, the host on
+//! (no session working or waiting, and no cloud machine setup running) is updated at once, silently; a busy one keeps
+//! serving and the status says which version is waiting ([`Status::Connected`]'s `update`). A host kept only for its
+//! setup is updated when the setup ends, before the session's first turn (`machine_setup.rs`). When this app's own version is not published, the host on
 //! the machine stands in for it ([`crate::install`]) and is not replaced.
 //!
 //! **Errors that do not heal.** A try that fails for a reason waiting cannot fix (Gateway refused the sign-in, no host
@@ -26,9 +28,8 @@
 //! [`crate::relay::RelayLink`]). The hello is the same; both ends ping, and the setup calls run before the status says
 //! connected.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 // Tokio's clock: the real one, and in a test the paused one, so a wait can be stepped through.
@@ -36,13 +37,15 @@ use tokio::time::Instant;
 
 use futures::future::BoxFuture;
 use nexus_workbench::api::{HostInfo, PROTOCOL};
+use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
+use nexus_workbench::event::StoredEvent;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 
 use crate::client::{self, Connection, HelloError, Pushed};
 use crate::install::Installer;
-use crate::{Duplex, Result};
+use crate::{CallError, Duplex, Result};
 
 /// A stream to a running host, and what keeps it open.
 pub struct Opened {
@@ -107,6 +110,11 @@ pub trait Link: Send + Sync + 'static {
     fn open(&self) -> BoxFuture<'_, Result<Opened>>;
     /// Replaces the running host with this app's version; its sessions stop as when the app quits.
     fn update(&self) -> BoxFuture<'_, Result<()>>;
+    /// Whether the app brings a host of its own build ([`crate::install::Source::Local`]). That host then replaces
+    /// every other version, also the internal host of its release line that [`replaces`] lets a release build keep.
+    fn own_host(&self) -> bool {
+        false
+    }
     /// What a [`Remote`] calls: [`Link::open`] unless the link reaches its host another way (through Gateway).
     fn reach_host(&self) -> BoxFuture<'_, std::result::Result<Reached, OpenError>> {
         Box::pin(async move { self.open().await.map(Reached::Stream).map_err(OpenError::from) })
@@ -141,6 +149,10 @@ impl Link for SshLink {
 
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.installer.update().await.map(|_| ()) })
+    }
+
+    fn own_host(&self) -> bool {
+        self.installer.source.is_own_host()
     }
 }
 
@@ -207,6 +219,11 @@ pub enum Status {
 pub trait Sink: Send + Sync + 'static {
     fn push(&self, push: &Pushed);
     fn status(&self, status: &Status);
+    /// The relay finished replaying durable events for this connection.
+    fn caught_up(&self, _remote: &Remote) {}
+
+    /// Apply the draft boundary of a live row already read from the transcript.
+    fn retire_draft(&self, thread: &str, target: DraftTarget<'_>);
 }
 
 /// `wb_*` commands about this computer's own window and settings. A window sends them to this computer even for a
@@ -268,6 +285,14 @@ impl Default for Backoff {
     }
 }
 
+use nexus_workbench::secret_files;
+mod active_secrets;
+mod transcript;
+
+pub(crate) use active_secrets::ActiveSecrets;
+use active_secrets::refresh_secrets;
+use transcript::{Delivery, Source, Transcript};
+
 struct Inner {
     link: Arc<dyn Link>,
     sink: Arc<dyn Sink>,
@@ -278,16 +303,62 @@ struct Inner {
     /// The status, when it last changed (a wait counts down from it), and whether it is a manual remote's failure that
     /// waiting can fix: the open view tries it again ([`Remote::retry_if_due`]).
     status: Mutex<(Status, Instant, bool)>,
-    /// The last `seq` delivered or read, per session.
-    seqs: Mutex<HashMap<String, i64>>,
+    transcript: Mutex<Transcript>,
     wake: Notify,
     /// Held while connecting and while updating, so the two never overlap.
     busy: tokio::sync::Mutex<()>,
     closed: AtomicBool,
     /// Not connecting until [`Remote::resume`] ([`Remote::hold`]): a cloud machine asleep.
     held: AtomicBool,
-    /// The version a silent update was tried for (once: a failed one is not retried on every reconnect).
-    silent_tried: Mutex<Option<String>>,
+    silent: Mutex<SilentUpdate>,
+    /// The connection was dropped to replace the host: connect again at once.
+    replacing: AtomicBool,
+}
+
+/// How many times a silent update to one version may fail.
+const SILENT_TRIES: u32 = 3;
+
+/// How long to wait after a silent update that failed.
+#[cfg(not(test))]
+const SILENT_RETRY: Duration = Duration::from_secs(120);
+#[cfg(test)]
+const SILENT_RETRY: Duration = Duration::from_millis(50);
+
+/// The silent updates of one remote, to the version this app wants. One that worked is never repeated: two apps that
+/// bring different hosts to one machine would otherwise replace each other's for ever. One that failed is tried again
+/// later, [`SILENT_TRIES`] times in all.
+#[derive(Debug, Default)]
+struct SilentUpdate {
+    version: String,
+    done: bool,
+    failed: u32,
+    last: Option<Instant>,
+}
+
+impl SilentUpdate {
+    /// How long until an update to `wanted` may be tried. None: not any more.
+    fn wait(&self, wanted: &str) -> Option<Duration> {
+        if self.version != wanted {
+            return Some(Duration::ZERO);
+        }
+        if self.done || self.failed >= SILENT_TRIES {
+            return None;
+        }
+        let since = self.last.map(|last| last.elapsed()).unwrap_or(SILENT_RETRY);
+        Some(SILENT_RETRY.saturating_sub(since))
+    }
+
+    fn ended(&mut self, wanted: &str, worked: bool) {
+        if self.version != wanted {
+            *self = SilentUpdate {
+                version: wanted.to_string(),
+                ..SilentUpdate::default()
+            };
+        }
+        self.done = worked;
+        self.failed += u32::from(!worked);
+        self.last = Some(Instant::now());
+    }
 }
 
 /// A remote machine's connection. Dropping it does not stop it: [`Remote::close`] does.
@@ -320,11 +391,20 @@ fn hello_failure(error: HelloError, keeps_host: bool) -> Failure {
     }
 }
 
+/// What a kept host's replacement waits for.
+struct Replace {
+    /// Only the machine's setup keeps the host.
+    setup_held: bool,
+    wait: Duration,
+}
+
 struct Session {
     connection: Arc<Connection>,
     pushed: mpsc::UnboundedReceiver<Pushed>,
     host: HostInfo,
     update: Option<String>,
+    /// The host is to be replaced once it is idle ([`setup::until_replaceable`]).
+    replace: Option<Replace>,
     _keep: Option<tokio::process::Child>,
 }
 
@@ -347,14 +427,15 @@ impl Remote {
             manual_retry,
             current: Mutex::new(None),
             status: Mutex::new((Status::Connecting { attempt: 1 }, Instant::now(), false)),
-            seqs: Mutex::new(HashMap::new()),
+            transcript: Mutex::default(),
             wake: Notify::new(),
             busy: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
             held: AtomicBool::new(false),
-            silent_tried: Mutex::new(None),
+            silent: Mutex::new(SilentUpdate::default()),
+            replacing: AtomicBool::new(false),
         });
-        tokio::spawn(run(inner.clone()));
+        nexus_task::spawn(run(inner.clone()));
         Remote { inner }
     }
 
@@ -409,7 +490,10 @@ impl Remote {
     /// Whether session `thread` is one this relay carries: the webview read its events through it, or they arrived
     /// live. No call to the host: what the relay already knows.
     pub fn holds(&self, thread: &str) -> bool {
-        self.inner.seqs.lock().is_ok_and(|seqs| seqs.contains_key(thread))
+        self.inner
+            .transcript
+            .lock()
+            .is_ok_and(|transcript| transcript.holds(thread))
     }
 
     fn connection(&self) -> Option<Arc<Connection>> {
@@ -424,41 +508,91 @@ impl Remote {
             .filter(|connection| connection.is_open())
     }
 
-    /// A `wb_*` call (or `host_status`) on the host. Fails at once while not connected.
-    pub async fn call(&self, call: &str, args: Value) -> Result<Value> {
+    /// A `wb_*` call (or `host_status`) on the host. Fails at once while not connected ([`CallError::NotSent`]).
+    pub async fn call(&self, call: &str, args: Value) -> std::result::Result<Value, CallError> {
         self.call_if_current(call, args, || true).await
     }
 
-    /// Verify the caller's authority after capturing the connection the request would use.
-    pub async fn call_if_current(&self, call: &str, args: Value, current: impl FnOnce() -> bool) -> Result<Value> {
-        let connection = self.connection().ok_or_else(|| match self.status() {
-            Status::NeedsUpdate { .. } => "This machine runs an older Nexus host: update it first.".to_string(),
-            Status::Updating => "The Nexus host on this machine is updating.".to_string(),
-            Status::Unreachable { error, .. } => format!("Can't reach this machine: {error}"),
-            _ => "Not connected to this machine yet.".to_string(),
+    /// Ask the host to resend its current drafts without marking any transcript events as read.
+    pub async fn refresh_reply_if_current(
+        &self,
+        thread: &str,
+        current: impl FnOnce() -> bool,
+    ) -> std::result::Result<(), CallError> {
+        let connection = self.connection_if_current(current)?;
+        Self::reply_refresh_page(&connection, thread).await?;
+        Ok(())
+    }
+
+    /// Rearm publication and check which drafts still exist. Unknown snapshots leave pending drafts alone.
+    pub async fn refresh_and_read_drafts_if_current(
+        &self,
+        thread: &str,
+        current: impl Fn() -> bool,
+    ) -> std::result::Result<Option<Vec<nexus_workbench::stream_snapshot::Message>>, CallError> {
+        let connection = self.connection_if_current(&current)?;
+        let page = Self::reply_refresh_page(&connection, thread).await?;
+        if !current() {
+            return Ok(None);
+        }
+        let after = page["events"]
+            .as_array()
+            .and_then(|events| events.last())
+            .and_then(|event| event["seq"].as_i64())
+            .unwrap_or(0);
+        let mut cut = connection
+            .call("wb_thread_stream", json!({ "threadId": thread, "afterSeq": after }))
+            .await?;
+        if cut["more"].as_bool() != Some(false) {
+            return Ok(None);
+        }
+        serde_json::from_value(cut["messages"].take())
+            .map(Some)
+            .map_err(|error| CallError::Refused(format!("Could not read current reply drafts: {error}")))
+    }
+
+    async fn reply_refresh_page(connection: &Connection, thread: &str) -> std::result::Result<Value, CallError> {
+        connection
+            .call("wb_thread_page", json!({ "threadId": thread, "limit": 1 }))
+            .await
+    }
+
+    fn connection_if_current(&self, current: impl FnOnce() -> bool) -> std::result::Result<Arc<Connection>, CallError> {
+        let connection = self.connection().ok_or_else(|| {
+            CallError::NotSent(match self.status() {
+                Status::NeedsUpdate { .. } => "This machine runs an older Nexus host: update it first.".to_string(),
+                Status::Updating => "The Nexus host on this machine is updating.".to_string(),
+                Status::Unreachable { error, .. } => format!("Can't reach this machine: {error}"),
+                _ => "Not connected to this machine yet.".to_string(),
+            })
         })?;
         if !current() {
-            return Err("This command's original source authority expired.".into());
+            return Err(CallError::NotSent(
+                "This command's original source authority expired.".into(),
+            ));
         }
-        let answer = connection.call(call, args.clone()).await;
-        if (call == "wb_thread_events" || call == "wb_thread_page")
-            && let (Ok(answer), Some(thread)) = (&answer, args.get("threadId").and_then(Value::as_str))
-        {
-            // What the webview read counts as held: catch-up starts past it. A page holds its events in `events`.
-            let events = answer.get("events").unwrap_or(answer);
-            let after = args.get("afterSeq").and_then(Value::as_i64).unwrap_or(0);
-            let last = events
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.get("seq").and_then(Value::as_i64))
-                .fold(after, i64::max);
-            if let Ok(mut seqs) = self.inner.seqs.lock() {
-                let held = seqs.entry(thread.to_string()).or_insert(last);
-                *held = (*held).max(last);
-            }
+        Ok(connection)
+    }
+
+    /// Verify the caller's authority after capturing the connection the request would use.
+    pub async fn call_if_current(
+        &self,
+        call: &str,
+        args: Value,
+        current: impl FnOnce() -> bool,
+    ) -> std::result::Result<Value, CallError> {
+        let connection = self.connection_if_current(current)?;
+        if call == "host_sign_in" {
+            connection.active.clear();
         }
-        answer
+        connection.call(call, args).await
+    }
+
+    /// Advance catch-up after applying a page. Record its first and last sequence numbers.
+    pub fn note_transcript_read(&self, thread: &str, rows: Option<(i64, i64)>) {
+        if let Ok(mut transcript) = self.inner.transcript.lock() {
+            transcript.read_page(thread, rows);
+        }
     }
 
     /// Whether the host runs sessions now, from its `host_status`; None when it did not say (not connected, or no
@@ -532,6 +666,11 @@ impl Remote {
         self.inner.closed.load(Ordering::SeqCst)
     }
 
+    /// Whether both handles refer to the same relay, across connection attempts.
+    pub fn same_relay(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Stops for good: the connection is dropped (the host and its sessions keep running).
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
@@ -565,29 +704,45 @@ impl Inner {
         self.sink.status(&status);
     }
 
-    fn current_connection(&self, connection: &Connection) -> bool {
-        !self.held.load(Ordering::SeqCst)
-            && self.current.lock().is_ok_and(|current| {
-                current
-                    .as_ref()
-                    .is_some_and(|current| std::ptr::eq(current.as_ref(), connection))
-            })
+    fn hold_current(&self, connection: &Connection) -> Option<MutexGuard<'_, Option<Arc<Connection>>>> {
+        let current = self.current.lock().ok()?;
+        if self.held.load(Ordering::SeqCst)
+            || !current
+                .as_deref()
+                .is_some_and(|current| std::ptr::eq(current, connection))
+        {
+            return None;
+        }
+        Some(current)
     }
 
-    /// Passes `push` on, unless it is a session's event the webview already has.
-    fn deliver(&self, push: Pushed) {
-        if push.event == "wb:event" {
-            let thread = push.payload.get("threadId").and_then(Value::as_str);
-            let seq = push.payload.get("seq").and_then(Value::as_i64);
-            if let (Some(thread), Some(seq)) = (thread, seq) {
-                let Ok(mut seqs) = self.seqs.lock() else {
-                    return;
-                };
-                let held = seqs.entry(thread.to_string()).or_insert(0);
-                if seq <= *held {
+    fn current_connection(&self, connection: &Connection) -> bool {
+        self.hold_current(connection).is_some()
+    }
+
+    fn deliver(&self, push: Pushed, source: Source) {
+        if push.event == "wb:event"
+            && let (Some(thread), Some(seq)) = (
+                push.payload.get("threadId").and_then(Value::as_str),
+                push.payload.get("seq").and_then(Value::as_i64),
+            )
+        {
+            let Ok(mut transcript) = self.transcript.lock() else {
+                return;
+            };
+            let delivery = transcript.observe(thread, seq, source);
+            drop(transcript);
+            match delivery {
+                Delivery::Push => {}
+                Delivery::Retire => {
+                    if let Ok(row) = serde_json::from_value::<StoredEvent>(push.payload.clone())
+                        && let Some(boundary) = DraftBoundary::of(&row.event)
+                    {
+                        self.sink.retire_draft(thread, boundary.target);
+                    }
                     return;
                 }
-                *held = seq;
+                Delivery::Skip => return,
             }
         }
         self.sink.push(&push);
@@ -609,27 +764,29 @@ impl Inner {
             }
         };
         let mut update = None;
-        if let Some(wanted) = opened.version.filter(|wanted| replaces(wanted, &host.version)) {
-            let status = connection.call("host_status", Value::Null).await;
-            let idle = status
-                .ok()
-                .and_then(|s| s.get("sessions").and_then(Value::as_array).map(Vec::is_empty))
-                .unwrap_or(false);
-            // The latch records an attempt, so only an idle host (one we really try) takes it.
-            let tried = !idle
-                || self
-                    .silent_tried
-                    .lock()
-                    .map(|mut tried| tried.replace(wanted.clone()) == Some(wanted.clone()))
-                    .unwrap_or(true);
-            if idle && !tried {
+        let mut replace = None;
+        if let Some(wanted) = opened.version.filter(|wanted| match self.link.own_host() {
+            true => *wanted != host.version,
+            false => replaces(wanted, &host.version),
+        }) {
+            let wait = self.silent.lock().ok().and_then(|silent| silent.wait(&wanted));
+            let idle = setup::idle(&connection).await;
+            // The machine's own setup runs with no session open: stopping the host would cut it off.
+            let setup_held = idle && setup::setup_running(&connection).await;
+            if idle && !setup_held && wait == Some(Duration::ZERO) && setup::reserve(&connection, &host.features).await
+            {
                 drop(connection);
                 self.set_status(Status::Updating);
-                if let Err(error) = self.link.update().await {
+                let updated = self.link.update().await;
+                if let Err(error) = &updated {
                     eprintln!("nexus-remote: silent update to {wanted} failed: {error}");
+                }
+                if let Ok(mut silent) = self.silent.lock() {
+                    silent.ended(&wanted, updated.is_ok());
                 }
                 return Err(Failure::Again);
             }
+            replace = wait.map(|wait| Replace { setup_held, wait });
             update = Some(wanted);
         }
         Ok(Session {
@@ -637,6 +794,7 @@ impl Inner {
             pushed,
             host,
             update,
+            replace,
             _keep: opened.keep,
         })
     }
@@ -657,6 +815,7 @@ impl Inner {
             pushed,
             host,
             update: None,
+            replace: None,
             _keep: None,
         })
     }
@@ -664,9 +823,9 @@ impl Inner {
     /// Every session the webview holds, read past its last event, before anything live.
     async fn catch_up(&self, connection: &Connection) {
         let held: Vec<(String, i64)> = self
-            .seqs
+            .transcript
             .lock()
-            .map(|seqs| seqs.iter().map(|(k, v)| (k.clone(), *v)).collect())
+            .map(|transcript| transcript.cursors())
             .unwrap_or_default();
         for (thread, after) in held {
             let answer = connection
@@ -678,18 +837,21 @@ impl Inner {
             match answer {
                 Ok(Value::Array(events)) => {
                     for event in events {
-                        self.deliver(Pushed {
-                            event: "wb:event".into(),
-                            payload: event,
-                        });
+                        self.deliver(
+                            Pushed {
+                                event: "wb:event".into(),
+                                payload: event,
+                            },
+                            Source::CatchUp,
+                        );
                     }
                 }
                 Ok(_) => {}
                 Err(_) if !connection.is_open() => return,
                 // Deleted while away, say: nothing to catch up.
                 Err(_) => {
-                    if let Ok(mut seqs) = self.seqs.lock() {
-                        seqs.remove(&thread);
+                    if let Ok(mut transcript) = self.transcript.lock() {
+                        transcript.forget(&thread);
                     }
                 }
             }
@@ -728,6 +890,10 @@ async fn run(inner: Arc<Inner>) {
             Ok(mut session) => {
                 let started = Instant::now();
                 if let Ok(mut current) = inner.current.lock() {
+                    // Reset the queue cursor before a page can use this connection.
+                    if let Ok(mut transcript) = inner.transcript.lock() {
+                        transcript.begin_connection();
+                    }
                     *current = Some(session.connection.clone());
                 }
                 if inner.closed.load(Ordering::SeqCst) {
@@ -748,12 +914,34 @@ async fn run(inner: Arc<Inner>) {
                 });
                 // A paused link stays busy until the old connection is installed or discarded.
                 drop(busy);
+                if let Some(Replace { setup_held, wait }) = session.replace {
+                    let (inner, connection) = (inner.clone(), session.connection.clone());
+                    nexus_task::spawn(async move {
+                        if setup::until_replaceable(&connection, setup_held, wait).await {
+                            inner.replacing.store(true, Ordering::SeqCst);
+                            connection.abort();
+                        }
+                    });
+                }
+                let active = session.host.features.iter().any(|f| f == secret_files::ACTIVE_FEATURE);
+                if active {
+                    refresh_secrets(&inner, &session.connection);
+                }
                 inner.catch_up(&session.connection).await;
+                if inner.current_connection(&session.connection) && session.connection.is_open() {
+                    inner.sink.caught_up(&Remote { inner: inner.clone() });
+                }
                 while let Some(push) = session.pushed.recv().await {
                     if !inner.current_connection(&session.connection) {
                         break;
                     }
-                    inner.deliver(push);
+                    if push.event == secret_files::CHANGED {
+                        if active {
+                            refresh_secrets(&inner, &session.connection);
+                        }
+                        continue;
+                    }
+                    inner.deliver(push, Source::Wire);
                 }
                 if let Ok(mut current) = inner.current.lock()
                     && current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &session.connection))
@@ -762,7 +950,9 @@ async fn run(inner: Arc<Inner>) {
                 }
                 // A session that ended quickly waits like a failed connect, so a host that drops the stream at
                 // once does not cost a full ensure over ssh in a tight loop.
-                if inner.manual_retry {
+                if inner.replacing.swap(false, Ordering::SeqCst) {
+                    attempt = 0;
+                } else if inner.manual_retry {
                     inner.set_view_wait(Status::Unreachable {
                         error: "The connection to this computer closed. Click Retry to reconnect.".into(),
                         retry_in_secs: 0,
@@ -819,13 +1009,24 @@ async fn run(inner: Arc<Inner>) {
     }
 }
 
+#[path = "machine_setup.rs"]
+mod setup;
+
+#[cfg(test)]
+#[path = "machine_setup_tests.rs"]
+mod setup_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    mod transcript_tests;
+
     struct Collect(Mutex<Vec<Pushed>>);
 
     impl Sink for Collect {
+        fn retire_draft(&self, _thread: &str, _target: DraftTarget<'_>) {}
+
         fn push(&self, push: &Pushed) {
             if let Ok(mut pushed) = self.0.lock() {
                 pushed.push(push.clone());
@@ -894,7 +1095,7 @@ mod tests {
                 payload: json!([]),
             },
         ] {
-            remote.inner.deliver(push);
+            remote.inner.deliver(push, Source::Wire);
         }
         let got: Vec<(String, Value, Value)> = sink
             .0
@@ -1245,7 +1446,10 @@ mod tests {
             remote.status()
         );
         let refused = remote.call("wb_overview", json!({})).await;
-        assert_eq!(refused, Err("Can't reach this machine: no route to host".into()));
+        assert_eq!(
+            refused,
+            Err(CallError::NotSent("Can't reach this machine: no route to host".into()))
+        );
         remote.close();
         assert_eq!(remote.status(), Status::Closed);
         let status = serde_json::to_value(Status::Unreachable {

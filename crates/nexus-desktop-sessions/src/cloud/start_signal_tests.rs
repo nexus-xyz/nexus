@@ -14,14 +14,14 @@ fn laps(steps: &[(&'static str, u64)]) -> Vec<(&'static str, Duration)> {
 }
 
 fn fast() -> Vec<(&'static str, Duration)> {
-    laps(&[("create", 4), ("machine", 20), ("project-clone", 30), ("session", 2)])
+    laps(&[("create", 4), ("machine", 20), ("running", 30), ("session", 2)])
 }
 
 #[test]
 fn a_failed_start_names_the_step() {
     assert_eq!(
-        signal(&fast(), Some(("project-clone", None))),
-        Some((FAILED, "project-clone".into()))
+        signal(&fast(), Some(("running", None))),
+        Some((FAILED, "running".into()))
     );
 }
 
@@ -31,7 +31,6 @@ fn a_failed_start_adds_gateways_code() {
         signal(&fast(), Some(("create", Some("github_connection_required")))),
         Some((FAILED, "create.github_connection_required".into()))
     );
-    assert_eq!(FAILED, "cloud_start");
 }
 
 #[test]
@@ -50,13 +49,13 @@ fn a_gateway_code_that_is_no_name_leaves_the_step_alone() {
 fn a_code_that_makes_no_fitting_name_leaves_the_step_alone() {
     let long = "a".repeat(60);
     assert_eq!(
-        signal(&fast(), Some(("project-clone", Some(long.as_str())))),
-        Some((FAILED, "project-clone".into()))
+        signal(&fast(), Some(("running", Some(long.as_str())))),
+        Some((FAILED, "running".into()))
     );
     let fitting = "a".repeat(50);
     assert_eq!(
-        signal(&fast(), Some(("project-clone", Some(fitting.as_str())))),
-        Some((FAILED, format!("project-clone.{fitting}")))
+        signal(&fast(), Some(("running", Some(fitting.as_str())))),
+        Some((FAILED, format!("running.{fitting}")))
     );
 }
 
@@ -68,9 +67,8 @@ fn a_failed_start_records_even_when_it_was_slow() {
 
 #[test]
 fn a_start_past_the_threshold_names_its_slowest_step() {
-    let slow = laps(&[("create", 5), ("machine", 70), ("project-clone", 10)]);
+    let slow = laps(&[("create", 5), ("machine", 70), ("running", 10)]);
     assert_eq!(signal(&slow, None), Some((SLOW_START, "machine".into())));
-    assert_eq!(SLOW_START, "cloud_start_slow");
 }
 
 #[test]
@@ -79,7 +77,6 @@ fn a_start_within_the_threshold_records_nothing() {
     assert_eq!(signal(&laps(&[("create", 60)]), None), None);
     let slow = laps(&[("create", 59), ("machine", 2)]);
     assert_eq!(signal(&slow, None), Some((SLOW_START, "create".into())));
-    assert_eq!(SLOW, Duration::from_secs(60));
 }
 
 #[test]
@@ -93,11 +90,11 @@ fn a_start_names_each_step_and_the_total() {
     let mut clock = StartClock::new();
     clock.lap("create");
     clock.lap("machine");
-    clock.lap("project-clone");
+    clock.lap("running");
     clock.lap("session");
     let line = clock.line();
     assert!(line.starts_with("cloud start: create "), "{line}");
-    for step in ["machine ", "project-clone ", "session "] {
+    for step in ["machine ", "running ", "session "] {
         assert!(line.contains(step), "{line}");
     }
     assert!(line.contains("; first message in "), "{line}");

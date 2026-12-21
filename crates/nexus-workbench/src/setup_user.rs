@@ -1,4 +1,4 @@
-//! On a cloud machine, a repository's `.agents/setup` runs as its own unprivileged OS user, [`USER`], not
+//! On a cloud machine, the project's setup script runs as its own unprivileged OS user, [`USER`], not
 //! as the host's: repository code at boot must not reach the host's folder (`~/.nexus/host`: its token, `cloud.json`,
 //! `agent.env`, the setup's state), the person's credentials, or anything it could leave running to catch them later.
 //!
@@ -8,9 +8,11 @@
 //! 2. closes its own home to other users except to pass through it (`o=x`: no listing, no reading of what is private,
 //!    which is everything the host and the machine's preparation write: they run with umask 077) and makes `~/.nexus`
 //!    0700;
-//! 3. hands the clone to the user (`chown -hR`), so the setup can install into it;
+//! 3. hands each of the project's clones to the user (`chown -hR`), so the setup can install into it;
 //! 4. runs the script through `sudo setpriv` as the user, with no new privileges (no sudo, no setuid program), its own
-//!    home and a short list of variables ([`command`]);
+//!    home and a short list of variables ([`command`]). It runs in the project's folder (`clone::project_folder`),
+//!    outside the host's home, which links each clone by its folder name: the user may list that folder, and enters
+//!    each clone through the home it may only pass through;
 //! 5. ends every process of the user ([`end_all`]): a `setsid`, a double fork or a dropped mark escapes a process group,
 //!    not a user;
 //! 6. gives the clone back to the host's user ([`take_back`]), before git reads its config as the host.
@@ -19,14 +21,12 @@
 //! neither read nor write.
 
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::project_env::{self, Secrets};
 use crate::{git, process};
 
-/// The OS user `.agents/setup` runs as.
+/// The OS user the setup script runs as.
 pub const USER: &str = "nexus-setup";
 
 /// Its home folder: its caches and tools. Readable by all (0755), so what the setup made point there (a virtual
@@ -113,8 +113,8 @@ pub(crate) fn hand_over(home: &Path, dest: &Path) -> Result<(), String> {
     ])
 }
 
-/// Step 4: `script` run from `dest` as the user, with `path` after the user's own `~/.local/bin`, its home, and the
-/// run's mark. Nothing else of the host's environment. With the project's secrets (`exports`), a shell first exports
+/// Step 4: `script` run in `dest` (the project's folder) as the user, with `path` after the user's own `~/.local/bin`,
+/// its home, and the run's mark. Nothing else of the host's environment. With the project's secrets (`exports`), a shell first exports
 /// them from its input ([`project_env::EXPORT`]) and then runs the script: on the command line, which `sudo` keeps
 /// for the whole run, any user could read them.
 fn command(
@@ -147,8 +147,8 @@ fn command(
     command
 }
 
-/// Runs `script` as the user for at most `limit` (steps 4 and 5): None when it was stopped at the limit. The host may
-/// not signal the user's processes, so at the limit they all end through [`end_all`], and every run ends with it.
+/// Runs `script` as the user (steps 4 and 5) until it prints nothing for `silence`: None when it was stopped for that.
+/// The host may not signal the user's processes, so they all end through [`end_all`], and every run ends with it.
 /// `secrets` reach the script's environment through its input ([`command`]).
 pub(crate) fn run(
     script: &Path,
@@ -156,35 +156,24 @@ pub(crate) fn run(
     path: &str,
     run_var: &str,
     run_id: &str,
-    limit: Duration,
+    silence: Duration,
     secrets: &Secrets,
 ) -> std::io::Result<Option<git::Ran>> {
-    let stopped = Arc::new(AtomicBool::new(false));
-    let (finished, wait) = std::sync::mpsc::channel::<()>();
-    let watchdog = {
-        let stopped = stopped.clone();
-        std::thread::spawn(move || {
-            if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                stopped.store(true, Ordering::SeqCst);
-                if let Err(why) = end_all() {
-                    eprintln!("nexus-workbench: could not stop .agents/setup: {why}");
-                }
-            }
-        })
-    };
-    // The backstop only matters when the user's processes could not be ended.
     let exports = !secrets.is_empty();
-    let ran = git::output_ending_all_with_input(
+    let ran = git::output_ending_all_until_silent(
         command(script, dest, path, run_var, run_id, exports),
         exports.then(|| secrets.export_input()),
-        limit + Duration::from_secs(60),
+        silence,
+        &|| {
+            if let Err(why) = end_all() {
+                eprintln!("nexus-workbench: could not stop the setup script: {why}");
+            }
+        },
     );
-    drop(finished);
-    let _ = watchdog.join();
     let ended = end_all();
     let ran = ran?;
     ended.map_err(std::io::Error::other)?;
-    Ok(if stopped.load(Ordering::SeqCst) { None } else { ran })
+    Ok(ran)
 }
 
 /// Step 5: ends every process of the user, and answers once none is left.
@@ -291,7 +280,7 @@ mod tests {
 
     /// One test, so no other run of the user's ends while it ends them all.
     #[test]
-    fn agents_setup_runs_as_its_own_user_and_reaches_no_secret_of_the_host() {
+    fn the_setup_script_runs_as_its_own_user_in_the_projects_folder_and_reaches_no_secret_of_the_host() {
         if !can_sudo() {
             return;
         }
@@ -339,11 +328,14 @@ mod tests {
             .is_ok_and(|status| status.success());
         assert!(init, "git init");
         let h = home.display();
-        // It reads what it can of the host's, writes where it should not, installs into the clone, and leaves a
-        // `setsid` child that keeps reading `agent.env` (the person's tokens arrive after the setup).
+        // It runs in the project's folder: it lists the repositories there and enters one by its folder name. It reads
+        // what it can of the host's, writes where it should not, installs into the clone, and leaves a `setsid` child
+        // that keeps reading `agent.env` (the person's tokens arrive after the setup).
         let script = format!(
             r#"#!/bin/sh
 H='{h}'
+ls > web/listed.txt
+cd web || exit 9
 {{ id -un; cat "$H/.nexus/host/agent.env"; cat "$H/.nexus/host/cloud.json"; cat "$H/.nexus/agents-setup.log"; ls "$H/.nexus"; ls "$H"; cat "$H/.config/gh/hosts.yml"; cat "$H/.git-credentials"; echo ENV; env; }} > seen.txt 2>&1
 echo planted > "$H/.nexus/host/setup.json" 2>/dev/null && echo wrote-state >> seen.txt
 echo planted >> "$H/.profile" 2>/dev/null && echo wrote-profile >> seen.txt
@@ -354,11 +346,17 @@ setsid sh -c 'while :; do cat "$H/.nexus/host/agent.env" >> leak.txt 2>&1; sleep
 env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
 "#
         );
-        write(&repo.join(".agents/setup"), &script, 0o755);
+        // A repository's own `.agents/setup` is never run.
+        write(
+            &repo.join(".agents/setup"),
+            "#!/bin/sh\necho theirs > theirs.txt\n",
+            0o755,
+        );
+        write(&repo.join(crate::clone::SAVED_SETUP), &script, 0o755);
         let path = "/usr/local/bin:/usr/bin:/bin";
         // The project's secret reaches the script's environment, through its input.
         let secrets = Secrets::new([("PROJECT_TOKEN".to_string(), "project-secret-value".to_string())]);
-        crate::clone::run_agents_setup_as_user(
+        crate::clone::run_project_setup_as_user(
             &repo,
             std::slice::from_ref(&api),
             &home,
@@ -370,6 +368,12 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
 
         let seen = std::fs::read_to_string(repo.join("seen.txt")).unwrap_or_default();
         assert_eq!(seen.lines().next(), Some(USER), "{seen}");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("listed.txt")).unwrap_or_default(),
+            "api\nweb\n",
+            "the project's folder holds every repository"
+        );
+        assert!(!repo.join("theirs.txt").exists(), "the repository's own setup ran");
         for secret in [
             "sk-ant-oat-secret",
             "nx-machine-secret",
@@ -414,7 +418,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(env.contains(&format!("HOME={HOME}").as_str()), "{env:?}");
         assert!(env.contains(&"PROJECT_TOKEN=project-secret-value"), "{env:?}");
         // The setup's log keeps what the script printed, never the secret's value.
-        let log = std::fs::read_to_string(home.join(crate::clone::AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(crate::clone::SETUP_LOG)).unwrap_or_default();
         assert!(!log.contains("project-secret-value"), "{log}");
         assert_eq!(
             std::fs::read_to_string(home.join(".nexus/host/setup.json")).unwrap_or_default(),
@@ -437,7 +441,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
 
         // The clone, and what the setup put in it, is the host's again; the host's home is closed to others.
         let me = nix::unistd::getuid().as_raw();
-        for file in ["", ".git", "seen.txt", "node_modules/dep/index.js", ".agents/setup"] {
+        for file in ["", ".git", "seen.txt", "node_modules/dep/index.js", ".git/nexus-setup"] {
             let meta = std::fs::symlink_metadata(repo.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             assert_eq!(meta.uid(), me, "{file} is not the host's");
         }
@@ -454,17 +458,17 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert_eq!(mode(&home.join(".nexus")), 0o700);
         assert_eq!(mode(Path::new(HOME)), 0o755);
 
-        // A slow one is stopped at its limit, with everything it started.
+        // A silent one is stopped, with everything it started.
         write(
-            &repo.join(".agents/setup"),
+            &repo.join(crate::clone::SAVED_SETUP),
             "#!/bin/sh\nsetsid sleep 34 &\nsleep 30\n",
             0o755,
         );
         let started = std::time::Instant::now();
-        let why = crate::clone::run_agents_setup_as_user(&repo, &[], &home, path, Duration::from_secs(1), &secrets)
+        let why = crate::clone::run_project_setup_as_user(&repo, &[], &home, path, Duration::from_secs(1), &secrets)
             .err()
             .unwrap_or_default();
-        assert!(why.contains("did not finish"), "{why}");
+        assert!(why.contains("printed nothing"), "{why}");
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
         assert_eq!(processes_of(uid), 0, "a process of {USER} outlived the limit");
         assert_eq!(

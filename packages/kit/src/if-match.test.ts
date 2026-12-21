@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { createArtifactsClient } from "./artifacts";
 import { createCoreClient } from "./core-client";
-import { Etags, needsIfMatch, readPathOf } from "./if-match";
+import { Etags, needsIfMatch, readPathOf, readsFirst } from "./if-match";
 import type { NotificationSettingChange } from "./notifications";
 
 describe("needsIfMatch", () => {
-  it("names only the fifteen edits", () => {
+  it("names only the seventeen edits", () => {
     expect(needsIfMatch("PATCH", "/v1/chat/sessions/s1")).toBe(true);
+    expect(needsIfMatch("PUT", "/v1/agent-instructions")).toBe(true);
+    expect(needsIfMatch("PUT", "/v1/projects/prj_1/instructions")).toBe(true);
     expect(needsIfMatch("PUT", "/v1/policies/grants/robustness/review")).toBe(true);
     expect(needsIfMatch("PUT", "/v1/policies/grants/robustness")).toBe(false);
     expect(needsIfMatch("DELETE", "/v1/teams/web%2Fa")).toBe(true);
@@ -19,6 +21,12 @@ describe("needsIfMatch", () => {
     expect(needsIfMatch("POST", "/v1/teams")).toBe(false);
     expect(needsIfMatch("PATCH", "/v1/teams/")).toBe(false);
     expect(needsIfMatch("PUT", "/v1/billing/auto-topup")).toBe(false);
+  });
+
+  it("never reads a bot's note first: its caller sends the revision", () => {
+    expect(needsIfMatch("PUT", "/v1/bots/bot_1/memory/notes/n1")).toBe(true);
+    expect(readsFirst("/v1/bots/bot_1/memory/notes/n1")).toBe(false);
+    expect(readsFirst("/v1/projects/prj_1/memory/notes/n1")).toBe(true);
   });
 });
 

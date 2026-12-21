@@ -3,7 +3,7 @@
 //! Trust, the next start has no limit and leaves the CLAUDE.md to Claude Code. The stand-in `claude` records what it
 //! was started with (`FAKE_LAUNCH_RECORD`).
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 
@@ -53,7 +53,7 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|stored| match &stored.event {
-            WbEvent::Notice { text } => Some(text.clone()),
+            WbEvent::Notice { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()

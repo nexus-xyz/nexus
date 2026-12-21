@@ -1,5 +1,5 @@
 //! Actual PTYs and the public terminal API, driven with isolated fake agent runtimes.
-mod support;
+use crate::support;
 use nexus_workbench::Config;
 use nexus_workbench::event::PermissionMode;
 use serde_json::{Value, json};
@@ -387,7 +387,7 @@ async fn changing_sign_in_revokes_a_read_already_waiting_for_output() {
     let workbench = s.workbench.clone();
     let caller = thread.clone();
     let id = command["id"].clone();
-    let waiting = tokio::spawn(async move {
+    let waiting = nexus_task::spawn(async move {
         workbench
             .terminal(&caller, "read", json!({"id":id,"wait_ms":1000}), false)
             .await
@@ -579,12 +579,25 @@ async fn run_executes_the_displayed_command_once_and_the_inline_shell_only_needs
         .expect("Run starts the displayed command");
     assert_eq!(started["owner"], "user");
     assert_eq!(started["status"], "running");
-    let ready = s
-        .workbench
-        .terminal(&thread, "read", json!({"id":id,"wait_ms":1000}), true)
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut after = 0;
+    let mut prompt_output = String::new();
+    while !prompt_output.contains("Enter a word:") {
+        let read = tokio::time::timeout_at(
+            deadline,
+            s.workbench
+                .terminal(&thread, "read", json!({"id":id,"after":after,"wait_ms":1000}), true),
+        )
         .await
+        .unwrap_or_else(|_| panic!("timed out waiting for prompt: {prompt_output:?}"))
         .expect("read prompt");
-    assert!(ready["output"].as_str().expect("output").contains("Enter a word:"));
+        prompt_output.push_str(read["output"].as_str().expect("output"));
+        assert_eq!(
+            read["terminal"]["status"], "running",
+            "command exited before receiving an answer: {prompt_output:?}"
+        );
+        after = read["next"].as_u64().expect("next cursor");
+    }
     s.workbench
         .terminal(&thread, "input", json!({"id":id,"data":"Néxus\n"}), true)
         .await

@@ -13,48 +13,90 @@
 //! - [`Grants`]: the credentials, one per agent run, scoped to the session, the organization and the sign-in.
 //! - [`relay`]: the client side, which the built-in server uses (`mcp::relay_to_app`).
 //! - [`Relayed`]: a call the background service (nexus-host's `app_relay`) passes to the app over its connection.
-//! - [`AppLinks`]: the session's connector link, which the socket's owner makes with its own key for a built-in server
-//!   on the agent's tools key that Gateway refused the link ([`crate::mcp_servers::AGENT_LINK_TOOLS`]).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// The largest request line.
-pub const LIMIT: u64 = 128 * 1024;
-/// Connections answered at once. More wait in the system's queue until one ends.
-const MAX_CONNECTIONS: usize = 8;
+/// The largest request line: room for a message of [`crate::linked::MAX_PROMPT`] characters, escaped as JSON.
+pub const LIMIT: u64 = 8 * 1024 * 1024;
+/// Connections answered at once. A browser call or a secret request holds its connection for minutes, and an agent
+/// sends several calls at once, so the cap is high. Its job is to bound the threads, not to refuse calls.
+const MAX_CONNECTIONS: usize = 64;
 
 /// Accepts connections on `listener` until `stop` is set, and answers each on its own thread, at most
-/// [`MAX_CONNECTIONS`] at once. A connection over the limit is closed unanswered.
+/// [`MAX_CONNECTIONS`] at once. At the cap the loop stops accepting until a connection ends: a new connection waits in
+/// the system's queue, and is answered then. None is closed unanswered.
 pub fn serve<F>(listener: TcpListener, stop: Arc<AtomicBool>, answer: F)
 where
     F: Fn(TcpStream) + Clone + Send + 'static,
 {
-    let active = Arc::new(AtomicUsize::new(0));
-    for connection in listener.incoming() {
+    let slots = Arc::new(Slots::default());
+    loop {
+        if !slots.take(&stop) {
+            return;
+        }
+        let connection = listener.accept();
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(stream) = connection else {
+        let Ok((stream, _)) = connection else {
+            slots.give_back();
             // Out of file descriptors, say: accept fails at once again, so wait instead of spinning a core.
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            active.fetch_sub(1, Ordering::SeqCst);
-            continue;
-        }
-        let (answer, active) = (answer.clone(), active.clone());
+        let (answer, slots) = (answer.clone(), slots.clone());
         std::thread::spawn(move || {
+            let _slot = Slot(&slots);
             answer(stream);
-            active.fetch_sub(1, Ordering::SeqCst);
         });
+    }
+}
+
+/// The connections being answered, and a wake-up for the accept loop when one ends.
+#[derive(Default)]
+struct Slots {
+    active: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Slots {
+    /// Waits until fewer than [`MAX_CONNECTIONS`] are answered, then takes a place. False when `stop` is set first.
+    fn take(&self, stop: &AtomicBool) -> bool {
+        let mut active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *active >= MAX_CONNECTIONS {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            active = self
+                .freed
+                .wait_timeout(active, Duration::from_millis(200))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        *active += 1;
+        true
+    }
+
+    fn give_back(&self) {
+        let mut active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active = active.saturating_sub(1);
+        self.freed.notify_one();
+    }
+}
+
+/// A connection's place, given back when its answer ends, even one that panics.
+struct Slot<'a>(&'a Slots);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.give_back();
     }
 }
 
@@ -184,9 +226,9 @@ impl Grants {
     }
 
     /// The answer to a [`LAUNCH_TOOLS`] call with an authorized `token`: the named server's command, arguments and
-    /// environment, values included, once. The agent stores the credential in plain text, so a second ask (anything
-    /// else that read it while the run lives) gets nothing; the agent starts each server once per run. A credential
-    /// that was not made for launching starts nothing.
+    /// environment, values included. Each grant allows one start per server.
+    /// An agent can store the credential in plain text. Reject repeat requests to prevent replay during the run.
+    /// A credential that was not made for launching starts nothing.
     pub fn launch(&mut self, token: &str, message: &Value) -> Value {
         let name = message["params"]["name"].as_str().unwrap_or_default();
         match self.launches.get_mut(token).and_then(|servers| servers.remove(name)) {
@@ -338,94 +380,6 @@ impl Relayed {
     }
 }
 
-/// A call to Gateway with the key of the socket's owner (the app, or the background service): method, path and body.
-pub type LinkSend = Arc<dyn Fn(nexus_client::Method, &str, Option<Value>) -> nexus_client::Result<Value> + Send + Sync>;
-
-/// The longest label a run may give its link.
-const LINK_LABEL_MAX: usize = 120;
-
-/// The connector links the socket's owner made for its runs' built-in servers, one live link per run. A built-in server
-/// on the agent's tools key makes its own link; when Gateway refuses the tools key that link, it asks the socket
-/// ([`crate::mcp_servers::AGENT_LINK_TOOLS`]), and the owner makes the session link (`connectors.use` only,
-/// `nexus_client::agent_routes::session_link_body`) with its own key and answers only the link. The owner's key never
-/// reaches the agent. A run's new ask deletes its earlier link first; the run's end deletes its last one.
-#[derive(Default)]
-pub struct AppLinks {
-    send: OnceLock<LinkSend>,
-    /// The link's id, by run.
-    made: Mutex<HashMap<String, String>>,
-}
-
-impl AppLinks {
-    /// Makes and deletes the links with `send` from now on. Until then each ask is refused.
-    pub fn make_with(&self, send: LinkSend) {
-        let _ = self.send.set(send);
-    }
-
-    fn made(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The answer to a granted [`crate::mcp_servers::AGENT_LINK_TOOLS`] call of the run `run`: `{ id, token }` of a new
-    /// session link labelled as `message` asks, or an error. The lock is held until Gateway answers, so one run never
-    /// holds two links.
-    pub fn answer(&self, run: &str, message: &Value) -> Value {
-        let failed =
-            |text: String| json!({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": text}});
-        let Some(send) = self.send.get() else {
-            return failed("This Nexus app makes no connector links.".into());
-        };
-        let label: String = message["params"]["label"]
-            .as_str()
-            .unwrap_or("Nexus session")
-            .chars()
-            .take(LINK_LABEL_MAX)
-            .collect();
-        let mut made = self.made();
-        if let Some(earlier) = made.remove(run) {
-            let _ = send(nexus_client::Method::DELETE, &unlink_path(&earlier), None);
-        }
-        let body = nexus_client::agent_routes::session_link_body(&label);
-        match send(nexus_client::Method::POST, "/v1/agent-links", Some(body)) {
-            Ok(answer) => match nexus_client::agent_routes::session_link_of(&answer) {
-                Some((id, token)) => {
-                    made.insert(run.to_string(), id.clone());
-                    json!({"jsonrpc": "2.0", "id": message["id"], "result": {"id": id, "token": token}})
-                }
-                None => failed("Gateway made no agent link for this session".into()),
-            },
-            Err(error) => failed(error.to_string()),
-        }
-    }
-
-    /// The run `run` ended: its link is deleted, on a thread of its own.
-    pub fn end_run(&self, run: &str) {
-        let id = self.made().remove(run);
-        self.unlink(id.into_iter().collect());
-    }
-
-    /// Every run ended: each link is deleted, on a thread of its own.
-    pub fn clear(&self) {
-        let ids = self.made().drain().map(|(_, id)| id).collect();
-        self.unlink(ids);
-    }
-
-    fn unlink(&self, ids: Vec<String>) {
-        let Some(send) = self.send.get().cloned().filter(|_| !ids.is_empty()) else {
-            return;
-        };
-        std::thread::spawn(move || {
-            for id in ids {
-                let _ = send(nexus_client::Method::DELETE, &unlink_path(&id), None);
-            }
-        });
-    }
-}
-
-fn unlink_path(id: &str) -> String {
-    format!("/v1/agent-links/{}", nexus_client::url::enc(id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,6 +427,80 @@ mod tests {
         assert_eq!(reply, "{\"echo\":7}\n");
         stop.store(true, Ordering::SeqCst);
         // The loop sees the flag at its next connection.
+        let _ = TcpStream::connect(address);
+        server.join().expect("server");
+    }
+
+    /// Every slot is held by a call that waits, as long browser calls do. One more connection waits for a slot and is
+    /// answered once one ends, never closed unanswered, and no more than the cap are answered at once.
+    #[test]
+    fn a_connection_over_the_cap_waits_and_is_answered() {
+        #[derive(Default)]
+        struct Counts {
+            running: usize,
+            most: usize,
+            started: usize,
+            release: bool,
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new((Mutex::new(Counts::default()), Condvar::new()));
+        let (stopped, seen) = (stop.clone(), state.clone());
+        let server = std::thread::spawn(move || {
+            serve(listener, stopped, move |stream| {
+                let request = read_request(&stream);
+                let (lock, changed) = &*seen;
+                let mut counts = lock.lock().expect("counts");
+                counts.running += 1;
+                counts.most = counts.most.max(counts.running);
+                counts.started += 1;
+                changed.notify_all();
+                let (mut counts, _) = changed
+                    .wait_timeout_while(counts, Duration::from_secs(20), |counts| !counts.release)
+                    .expect("counts");
+                counts.running -= 1;
+                drop(counts);
+                let reply = match request {
+                    Ok(request) => json!({"echo": request["message"]}),
+                    Err(error) => json!({"error": error}),
+                };
+                let _ = writeln!(&stream, "{reply}");
+            })
+        });
+        let call =
+            |n: usize| std::thread::spawn(move || relay(&address, &json!({"message": n}), Duration::from_secs(30)));
+        let mut calls: Vec<_> = (0..MAX_CONNECTIONS).map(call).collect();
+        let (lock, changed) = &*state;
+        let counts = lock.lock().expect("counts");
+        let (counts, _) = changed
+            .wait_timeout_while(counts, Duration::from_secs(20), |counts| {
+                counts.started < MAX_CONNECTIONS
+            })
+            .expect("counts");
+        assert_eq!(counts.started, MAX_CONNECTIONS, "every slot taken");
+        drop(counts);
+        // One more, while every slot is taken: it waits, unanswered and open.
+        calls.push(call(MAX_CONNECTIONS));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !calls[MAX_CONNECTIONS].is_finished(),
+            "the call over the cap was closed"
+        );
+        assert_eq!(lock.lock().expect("counts").started, MAX_CONNECTIONS);
+        lock.lock().expect("counts").release = true;
+        changed.notify_all();
+        for (n, call) in calls.into_iter().enumerate() {
+            let reply = call
+                .join()
+                .expect("call")
+                .unwrap_or_else(|error| panic!("call {n}: {error}"));
+            assert_eq!(reply, format!("{}\n", json!({"echo": n})));
+        }
+        let counts = lock.lock().expect("counts");
+        assert_eq!((counts.most, counts.started), (MAX_CONNECTIONS, MAX_CONNECTIONS + 1));
+        drop(counts);
+        stop.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(address);
         server.join().expect("server");
     }
@@ -636,63 +664,6 @@ mod tests {
         assert_eq!(
             answer(&mut grants, &other, json!(LAUNCH_TOOLS))["error"]["message"],
             INVALID
-        );
-    }
-
-    /// A run's ask makes one session link with the owner's key and answers only the link; its next ask replaces it;
-    /// the run's end deletes it. Without the owner's key, the ask is refused.
-    #[test]
-    fn the_owner_makes_each_runs_connector_link_with_its_own_key() {
-        let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-        let links = AppLinks::default();
-        let ask = |run: &str| {
-            links.answer(
-                run,
-                &json!({"id": 5, "params": {"label": "Nexus for desktop session in app"}}),
-            )
-        };
-        assert!(ask("ns_1")["error"]["message"].is_string());
-        links.make_with({
-            let seen = seen.clone();
-            Arc::new(move |method, path, body| {
-                let mut seen = seen.lock().expect("seen");
-                seen.push((format!("{method} {path}"), body.unwrap_or_default()));
-                Ok(json!({"id": format!("agl_{}", seen.len()), "token": format!("nxo_{}", seen.len())}))
-            })
-        });
-        let first = ask("ns_1");
-        assert_eq!(
-            first,
-            json!({"jsonrpc": "2.0", "id": 5, "result": {"id": "agl_1", "token": "nxo_1"}})
-        );
-        let made = seen.lock().expect("seen")[0].clone();
-        assert_eq!(made.0, "POST /v1/agent-links");
-        assert_eq!(made.1["grant"], json!(["connectors.use"]));
-        assert_eq!(made.1["session"], true);
-        assert_eq!(made.1["label"], "Nexus for desktop session in app");
-        // A second ask of the same run deletes its earlier link first: one live link per run.
-        assert_eq!(ask("ns_1")["result"]["token"], "nxo_3");
-        assert_eq!(seen.lock().expect("seen")[1].0, "DELETE /v1/agent-links/agl_1");
-        links.end_run("ns_1");
-        links.end_run("ns_1");
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while seen.lock().expect("seen").len() < 4 && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let calls: Vec<String> = seen
-            .lock()
-            .expect("seen")
-            .iter()
-            .map(|(call, _)| call.clone())
-            .collect();
-        assert_eq!(
-            calls,
-            [
-                "POST /v1/agent-links",
-                "DELETE /v1/agent-links/agl_1",
-                "POST /v1/agent-links",
-                "DELETE /v1/agent-links/agl_3"
-            ]
         );
     }
 }

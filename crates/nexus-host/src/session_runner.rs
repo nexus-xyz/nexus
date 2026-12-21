@@ -193,7 +193,7 @@ impl SessionRunners {
             fence.token()
         );
         let holding = runner.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let stopped = holding.hold().await;
             let session = holding.fence().session();
             eprintln!(
@@ -210,6 +210,14 @@ impl SessionRunners {
     /// The fence of the cloud machine's own session: the hold this host has, while it stands, else a new take, renewed
     /// in the background. None off a cloud machine, or when Gateway does not hand the session over: the agent then
     /// starts as before, with no fence.
+    /// The cloud machine's own session while this host holds it. None off a cloud machine, or before the first take:
+    /// a read never takes the session.
+    pub(crate) async fn machine_session(&self) -> Option<String> {
+        let held = self.machine_held.lock().await;
+        let fence = held.runner.as_ref()?.fence();
+        fence.stopped_by().is_none().then(|| fence.session())
+    }
+
     async fn machine_fence(&self, client: &Client) -> Option<Fence> {
         let machine = self.machine.as_deref()?;
         let mut held = self.machine_held.lock().await;
@@ -236,7 +244,7 @@ impl SessionRunners {
             fence.token()
         );
         let holding = runner.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let stopped = holding.hold().await;
             let session = holding.fence().session();
             eprintln!(
@@ -373,7 +381,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut buffer = vec![0u8; 16 * 1024];
                 let read = stream.read(&mut buffer).await.unwrap_or(0);

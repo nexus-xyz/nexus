@@ -6,7 +6,6 @@ use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -22,6 +21,7 @@ use crate::model::SessionSummary;
 use crate::motion;
 use crate::pages::fetch;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The chat row whose menu is open.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,7 +111,7 @@ impl Workspace {
         let tail = h_flex().flex_none().h_full().items_center().child(if actions_open {
             more.into_any_element()
         } else {
-            state_slot((state == Status::Running).then(|| status_mark(&session.id, state, palette)))
+            state_slot((state == Status::Running).then(|| status_mark(&session.id, state, palette))).into_any_element()
         });
         let clicked = session.clone();
         thread_row(
@@ -318,8 +318,21 @@ impl Workspace {
     ) -> impl IntoElement {
         let now = code::now_ms();
         let open = sb.archived_open;
+        // In select mode, its check picks the archived Code sessions; archived chats never take part.
+        let check = self.group_check(
+            sb,
+            "archived",
+            "Archived",
+            self.code_list
+                .archived
+                .iter()
+                .map(|session| session.id.clone())
+                .collect(),
+            palette,
+            cx,
+        );
         let head = self
-            .history_head(sb, "Archived", Lucide::Archive, None, open, palette)
+            .history_head(sb, "Archived", Lucide::Archive, None, open, check, palette)
             .on_click(sb.on(|sb, _, _, cx| {
                 sb.archived_open = !sb.archived_open;
                 sb.save_folds();
@@ -441,7 +454,7 @@ impl Workspace {
             palette,
         )
         .debug_selector(|| "archived-project-unarchive".into())
-        .tooltip(|window, cx| Tooltip::new("Unarchive project").build(window, cx))
+        .tip_icon("Unarchive project")
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.update_project(id.clone(), None, Some(false), cx);
@@ -461,7 +474,7 @@ impl Workspace {
                 palette,
             )
             .debug_selector(|| "archived-project-delete".into())
-            .tooltip(|window, cx| Tooltip::new("Delete project").build(window, cx))
+            .aria_label("Delete project")
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.ask_delete_project(&id, cx);

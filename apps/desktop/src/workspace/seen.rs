@@ -1,5 +1,6 @@
 //! A Code session's attention mark in the sidebar: a filled dot when a turn ended that the person has not seen ("Finished, unread"), or when the
-//! plan's usage limit stopped the turn and nothing runs ("Limited", `CodeSession::limited`).
+//! plan's usage limit stopped the turn and nothing runs ("Limited", `CodeSession::limited`) and the person has not seen it since: the limit bar
+//! over the composer already says so then, so the dot does not ask until the reset.
 //!
 //! The rule is `nexus_workbench::attention`'s. Looking at a session reads it:
 //! the open session is marked seen at each refresh, and its row never shows "Finished, unread". The first read counts
@@ -119,10 +120,11 @@ impl Workspace {
     /// it happens, so it is never unread. A pull request that needs the person fills the dot of any other session
     /// (`pr_watch::needs_you`), as the Nexus app's sidebar does. Work its agent left running shows over an unread
     /// reply or a failed turn (`attention::with_background`), so a session that still works never looks stopped. A
-    /// wake-up its agent set does too, under that work (`attention::with_wake`).
+    /// wake-up its agent set does too, under that work (`attention::with_wake`). A cloud session also shows what the
+    /// person sent it as work while its machine wakes, connects or starts it (`cloud_row_state.rs`).
     pub(super) fn session_mark(&self, session: &CodeSession, cx: &App) -> Status {
         let activity = &session.activity;
-        let open = matches!(&self.view, View::Code(view) if view.id == session.id);
+        let open = self.session_open(session);
         let attention = if open && activity.status == ThreadStatus::Idle {
             None
         } else {
@@ -138,7 +140,8 @@ impl Workspace {
             let shown = shown && self.side.side_chat_for.get(&session.id) == Some(&side.id);
             super::side_chat_status::state_of(side, seen_at(&side.id, cx), shown)
         });
-        status_of(super::side_chat_status::roll_up(mark, sides))
+        let own = status_of(super::side_chat_status::roll_up(mark, sides));
+        self.cloud_row_state(session, own).map_or(own, |row| row.mark)
     }
 
     /// Tells the notifier what this window shows, and whether it has the focus (`notify.rs`). A server's session goes
@@ -291,6 +294,7 @@ mod tests {
             resets_at: None,
             scheduled: false,
         });
-        assert_eq!(mark(&finished, stop, Some(20)), Status::NeedsYou);
+        assert_eq!(mark(&finished, stop, Some(10)), Status::NeedsYou);
+        assert_eq!(mark(&finished, stop, Some(20)), Status::Idle);
     }
 }

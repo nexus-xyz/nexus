@@ -4,6 +4,7 @@ pub mod gateway;
 
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
+use crate::harness::harness;
 use crate::provider::{
     CliSubscriptionProvider, LaunchContext, LaunchRoute, LocalProviders, LocalProvidersOptIn, OfferContext, Prepared,
     Provider,
@@ -104,6 +105,7 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
             .ok()
             .flatten(),
         SessionKind::Nexus => crate::nexus_runtime::select(env).ready().map(Path::to_path_buf),
+        SessionKind::Acp => None,
     }
 }
 
@@ -112,12 +114,15 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
 fn provider_model(agent: SessionAgent, model: &str) -> String {
     match agent.kind() {
         SessionKind::Coding(client) => agents::provider_model_id(client, model),
-        SessionKind::Nexus => model.to_string(),
+        SessionKind::Nexus | SessionKind::Acp => model.to_string(),
     }
 }
 
 /// The model the agent should run, by Gateway's rules, as the desktop app and `nexus claude` decide it.
 pub async fn choose_model(client: &Client, agent: SessionAgent, asked: Option<&str>) -> Result<Option<String>, String> {
+    if !harness(agent).uses_gateway_model_policy() {
+        return Err("Gateway model selection is unavailable for this agent.".into());
+    }
     let name = agent.as_str();
     if agents::is_auto_name(asked) {
         let check = client
@@ -171,7 +176,7 @@ pub(crate) async fn check_grok_subscription(
     mut env: HashMap<String, String>,
 ) -> Result<(), String> {
     nexus_local_agents::grok::subscription_env(&mut env);
-    tokio::task::spawn_blocking(move || nexus_local_agents::grok::check_subscription(&program, &cwd, &env))
+    nexus_task::spawn_blocking(move || nexus_local_agents::grok::check_subscription(&program, &cwd, &env))
         .await
         .map_err(|_| "Could not verify Grok subscription settings.".to_owned())?
 }
@@ -570,6 +575,7 @@ pub async fn local_subscription(
         nexus_agent_memory::tools::SHARING_ENV.into(),
         request.memory_sharing.as_str().into(),
     );
+    crate::project_memory_launch::extend_env(&request.thread_id, &mut env);
     let mut launch = crate::Launch {
         attribution: None,
         spawn: crate::process::Spawn {
@@ -579,6 +585,7 @@ pub async fn local_subscription(
             cwd: request.cwd.clone(),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: Some(format!("local_{}", uuid::Uuid::new_v4())),
         local_provider: None,
         model,
@@ -593,7 +600,26 @@ pub async fn local_subscription(
     Ok(launch)
 }
 
+pub(crate) fn remove_mcp_grants(env: &mut HashMap<String, String>) {
+    use crate::mcp_servers::{
+        APP_ADDRESS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_TOKEN_VAR, LAUNCH_ADDRESS_VAR, LAUNCH_TOKEN_VAR,
+    };
+    env.retain(|name, _| {
+        ![
+            APP_ADDRESS_VAR,
+            APP_TOKEN_VAR,
+            BROWSER_ADDRESS_VAR,
+            BROWSER_TOKEN_VAR,
+            LAUNCH_ADDRESS_VAR,
+            LAUNCH_TOKEN_VAR,
+        ]
+        .iter()
+        .any(|key| crate::local_provider::same_env_name(name, key))
+    });
+}
+
 pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
+    remove_mcp_grants(env);
     // The app may itself have been started by an agent with a Gateway usage sink.
     const GATEWAY_ENV: &[&str] = &[
         agents::CODEX_KEY_ENV,
@@ -603,23 +629,15 @@ pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
         "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
         "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-        crate::mcp_servers::APP_ADDRESS_VAR,
-        crate::mcp_servers::APP_TOKEN_VAR,
     ];
-    let matches_name = |name: &str, variable: &str| {
-        if cfg!(windows) {
-            name.eq_ignore_ascii_case(variable)
-        } else {
-            name == variable
-        }
-    };
+    use crate::local_provider::same_env_name;
     let opencode_key = format!("{{env:{}}}", nexus_local_agents::agents::OPENCODE_KEY_ENV);
     env.retain(|name, value| {
-        if GATEWAY_ENV.iter().any(|variable| matches_name(name, variable)) {
+        if GATEWAY_ENV.iter().any(|variable| same_env_name(name, variable)) {
             return false;
         }
         // An inherited Gateway launch config would still select its provider after removing its key.
-        !(matches_name(name, "OPENCODE_CONFIG_CONTENT")
+        !(same_env_name(name, "OPENCODE_CONFIG_CONTENT")
             && serde_json::from_str::<serde_json::Value>(value).is_ok_and(|config| {
                 config
                     .pointer("/provider/nexus/options/apiKey")
@@ -629,14 +647,15 @@ pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
     });
 }
 
-/// Checks the local login using the same environment as the child.
+/// Checks the local login using the same environment as the child. A check that gives no answer in time (a slow
+/// network, a busy computer) does not stop the start: the agent starts, and its own sign-in error says what is wrong.
 pub(crate) async fn check_local_subscription(
     agent: SessionAgent,
     payer: Option<crate::computer::BillingPayer>,
     spawn: &crate::process::Spawn,
 ) -> Result<(), String> {
     use crate::computer::BillingPayer;
-    use nexus_local_agents::Login;
+    use nexus_local_agents::{Login, LoginCheck};
 
     if matches!(payer, Some(BillingPayer::ApiKey | BillingPayer::Gateway)) {
         return Err("This session's selected payer no longer matches its route.".into());
@@ -646,13 +665,17 @@ pub(crate) async fn check_local_subscription(
     };
     // A login probe can outlive a stop request. Only the actual agent gets its launcher token.
     let mut spawn = spawn.clone();
-    spawn.env.remove(crate::mcp_servers::APP_TOKEN_VAR);
-    spawn.env.remove(crate::mcp_servers::APP_ADDRESS_VAR);
-    let login = tokio::task::spawn_blocking(move || {
-        nexus_local_agents::login_with(coding, &spawn.program, &spawn.env, &spawn.cwd).map(|(login, _, _)| login)
+    remove_mcp_grants(&mut spawn.env);
+    let checked = nexus_task::spawn_blocking(move || {
+        nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
     .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))?;
+    let login = match checked {
+        Some(LoginCheck::NoAnswer) => return Ok(()),
+        Some(LoginCheck::Read(login)) => Some(login),
+        None => None,
+    };
     match login {
         Some(Login::Plan) => Ok(()),
         Some(Login::Unknown) | None if payer.is_none() => Ok(()),
@@ -676,6 +699,19 @@ pub struct OpenedSession {
     pub agent_token: AgentKey,
 }
 
+/// The longest conversation Gateway accepts when it opens a session.
+const MAX_CONVERSATION_BYTES: usize = 128;
+
+/// The thread a session names as its conversation: Gateway keys a provider's conversation token on it, so one thread
+/// keeps one conversation across launches. A thread ID Gateway would refuse is left out, and the session opens as
+/// before.
+fn conversation_of(thread_id: &str) -> Option<&str> {
+    (!thread_id.is_empty()
+        && thread_id.len() <= MAX_CONVERSATION_BYTES
+        && thread_id.bytes().all(|byte| byte.is_ascii_graphic()))
+    .then_some(thread_id)
+}
+
 /// Checks the payer and model, then opens the one Gateway session for this launch.
 pub async fn open_session(
     client: &Client,
@@ -686,14 +722,23 @@ pub async fn open_session(
     auto: Option<AutoContext<'_>>,
     facts: &crate::provider::SessionFacts,
 ) -> Result<OpenedSession, String> {
+    let plan_folder = facts
+        .usage_data
+        .then(|| crate::plan_tier::launch_folder(request.agent, request.account_dir.as_deref(), &env))
+        .flatten();
     let (model, args) = prepare_with_auto(client, request, program, env, home, auto).await?;
     let mut body = json!({
         "agent": request.agent.as_str(),
         "via": request.via.as_str(),
         "model": model,
     });
-    if facts.usage_data {
-        crate::plan_tier::add_to(&mut body, request.agent, request.account_dir.as_deref());
+    if let Some(conversation) = conversation_of(&request.thread_id) {
+        body["conversation"] = json!(conversation);
+    }
+    if facts.usage_data
+        && (request.via == Via::Subscription || matches!(request.agent, SessionAgent::Claude | SessionAgent::Codex))
+    {
+        crate::plan_tier::add_to(&mut body, request.agent, plan_folder.as_deref());
     }
     let opened = client
         .post("/v1/agents/sessions", body)
@@ -853,16 +898,17 @@ pub async fn launch(
     dir: &Path,
     mut options: agents::LaunchOptions<'_>,
 ) -> (Vec<String>, HashMap<String, String>) {
+    let mut probe = options.env.clone();
+    remove_mcp_grants(&mut probe);
     let catalog = if options.model_catalog.is_none() && options.route == agents::Route::Gateway {
         nexus_local_agents::agents::local(agent)
-            .model_catalog(program, &options.env, dir)
+            .model_catalog(program, &probe, dir)
             .await
     } else {
         None
     };
     // The person's switch is a `git config` run: read on a blocking thread, not on the launch's.
-    let probe = options.env.clone();
-    if tokio::task::spawn_blocking(move || nexus_client::commit_trailer::enabled_in(&probe))
+    if nexus_task::spawn_blocking(move || nexus_client::commit_trailer::enabled_in(&probe))
         .await
         .unwrap_or(false)
     {
@@ -885,11 +931,40 @@ pub async fn launch(
 #[path = "agent_launch/tools_key_tests.rs"]
 mod tools_key_tests;
 
+#[cfg(test)]
+mod conversation_tests {
+    use super::conversation_of;
+
+    #[test]
+    fn a_conversation_is_a_short_printable_thread_id() {
+        let longest = "x".repeat(128);
+        assert_eq!(conversation_of("t_a1"), Some("t_a1"));
+        assert_eq!(conversation_of(&longest), Some(longest.as_str()));
+        let longer = "x".repeat(129);
+        for refused in ["", "t a", "t\n", "t\u{e9}", longer.as_str()] {
+            assert_eq!(conversation_of(refused), None, "{refused:?}");
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
     use nexus_agents::Agent;
     use nexus_client::agents::{LaunchOptions, Route};
+
+    #[tokio::test]
+    async fn gateway_model_choice_refuses_custom_acp() {
+        let (url, server) =
+            fake_gateway(|path, _| -> Option<(u16, Value)> { panic!("custom ACP reached Gateway at {path}") }).await;
+        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        assert!(
+            choose_model(&client, SessionAgent::Acp, None)
+                .await
+                .is_err_and(|error| error.contains("Gateway model selection"))
+        );
+        server.abort();
+    }
 
     fn local_request(agent: SessionAgent) -> crate::LaunchRequest {
         crate::LaunchRequest {
@@ -964,6 +1039,8 @@ pub(crate) mod tests {
             "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
             "NEXUS_MCP_APP_ADDR",
             "NEXUS_MCP_APP_TOKEN",
+            crate::mcp_servers::LAUNCH_TOKEN_VAR,
+            crate::mcp_servers::LAUNCH_ADDRESS_VAR,
         ];
         let mut env = HashMap::from([
             ("CLAUDE_CODE_OAUTH_TOKEN".into(), "own-login".into()),
@@ -996,8 +1073,9 @@ pub(crate) mod tests {
     fn fake_local_login(root: &Path, status: &str) -> crate::process::Spawn {
         let program = root.join(format!("agent-{}", uuid::Uuid::new_v4()));
         let launcher_token = crate::mcp_servers::APP_TOKEN_VAR;
+        let codex_token = crate::mcp_servers::LAUNCH_TOKEN_VAR;
         let script = format!(
-            "#!/bin/sh\nif [ -n \"${{{launcher_token}}}\" ]; then printf 'leaked token'; exit 1; fi\nif [ \"$1\" = --version ]; then printf '1.1.12\\n'; else printf '%s\\n' '{status}'; fi\n"
+            "#!/bin/sh\nif [ -n \"${{{launcher_token}}}${{{codex_token}}}\" ]; then printf 'leaked token'; exit 1; fi\nif [ \"$1\" = --version ]; then printf '1.1.12\\n'; else printf '%s\\n' '{status}'; fi\n"
         );
         crate::process::write_fake_script(&program, &script);
         crate::process::Spawn {
@@ -1007,8 +1085,62 @@ pub(crate) mod tests {
             env: HashMap::from([
                 ("HOME".into(), root.to_string_lossy().into_owned()),
                 (launcher_token.into(), "launcher-test-token".into()),
+                (codex_token.into(), "fake-codex-grant".into()),
             ]),
         }
+    }
+
+    /// The sign-in check outlives its deadline: the start goes on, plan payer or not. An answer that says nothing known
+    /// still stops a plan start.
+    #[tokio::test]
+    async fn a_sign_in_check_with_no_answer_in_time_does_not_stop_the_start() {
+        use crate::computer::BillingPayer;
+        let root = std::env::temp_dir().join(format!("nexus-slow-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("test directory");
+        let slow = fake_local_login(&root, "unused");
+        crate::process::write_fake_script(
+            &slow.program,
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '2.1.300\\n'; exit 0; fi\nsleep 30\n",
+        );
+        let agent = SessionAgent::Claude;
+        let started = std::time::Instant::now();
+        assert_eq!(
+            check_local_subscription(agent, Some(BillingPayer::Plan), &slow).await,
+            Ok(())
+        );
+        assert!(
+            started.elapsed() >= nexus_local_agents::STATUS_TIMEOUT,
+            "the check ran to its deadline"
+        );
+        assert_eq!(check_local_subscription(agent, None, &slow).await, Ok(()));
+        let unknown = fake_local_login(&root, "unrecognized status");
+        assert_eq!(
+            check_local_subscription(agent, Some(BillingPayer::Plan), &unknown).await,
+            Err("Could not verify the Claude Code subscription sign-in.".into())
+        );
+        std::fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[tokio::test]
+    async fn codex_login_probes_receive_no_launcher_grant() {
+        let root = std::env::temp_dir().join(format!("nexus-codex-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("test directory");
+        let plan = fake_local_login(&root, "Logged in using ChatGPT");
+        let payer = Some(crate::computer::BillingPayer::Plan);
+        check_local_subscription(SessionAgent::Codex, payer, &plan)
+            .await
+            .expect("local login");
+        crate::computer::settings::check_spawn_payer(
+            payer,
+            SessionAgent::Codex,
+            Via::Subscription,
+            plan.program,
+            plan.env,
+            plan.cwd,
+        )
+        .await
+        .expect("signed-in login");
+        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[tokio::test]
@@ -1077,7 +1209,7 @@ pub(crate) mod tests {
         let program = dir.join("codex");
         crate::process::write_fake_script(
             &program,
-            "#!/bin/sh\n[ \"$GIT_CONFIG_PARAMETERS\" = original ] || exit 1\n: > \"$CATALOG_MARKER\"\nprintf '%s' '{\"models\":[{\"slug\":\"m\",\"use_responses_lite\":true}]}'\n",
+            "#!/bin/sh\n[ \"$GIT_CONFIG_PARAMETERS\" = original ] || exit 1\n[ -z \"$NEXUS_MCP_LAUNCH_TOKEN$NEXUS_MCP_APP_TOKEN$NEXUS_BROWSER_TOKEN\" ] || exit 1\n: > \"$CATALOG_MARKER\"\nprintf '%s' '{\"models\":[{\"slug\":\"m\",\"use_responses_lite\":true}]}'\n",
         );
         let options = || LaunchOptions {
             route: Route::Gateway,
@@ -1090,6 +1222,9 @@ pub(crate) mod tests {
             web_search: false,
             args: Vec::new(),
             env: HashMap::from([
+                (crate::mcp_servers::LAUNCH_TOKEN_VAR.into(), "fake-launch".into()),
+                (crate::mcp_servers::APP_TOKEN_VAR.into(), "fake-app".into()),
+                (crate::mcp_servers::BROWSER_TOKEN_VAR.into(), "fake-browser".into()),
                 ("GIT_CONFIG_PARAMETERS".into(), "original".into()),
                 (
                     "CATALOG_MARKER".into(),
@@ -1099,6 +1234,9 @@ pub(crate) mod tests {
         };
         let (args, env) = launch(Agent::Codex, &program, &dir, options()).await;
         assert!(args.iter().any(|arg| arg.contains("model_catalog_json")));
+        assert_eq!(env[crate::mcp_servers::LAUNCH_TOKEN_VAR], "fake-launch");
+        assert_eq!(env[crate::mcp_servers::APP_TOKEN_VAR], "fake-app");
+        assert_eq!(env[crate::mcp_servers::BROWSER_TOKEN_VAR], "fake-browser");
         assert!(env["GIT_CONFIG_PARAMETERS"].contains("Co-authored-by"));
         assert!(
             std::fs::read_dir(&dir)
@@ -1124,10 +1262,10 @@ pub(crate) mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let handler = std::sync::Arc::new(handler);
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let handler = handler.clone();
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 4096];
                     let mut header_end = None;

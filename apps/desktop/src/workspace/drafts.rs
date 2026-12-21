@@ -19,7 +19,7 @@ pub(super) use slot::DraftSlot;
 mod storage;
 use model::ScopeStore;
 pub(super) use model::{DraftOwner, ParkedDraft};
-use storage::{Change, DiskStore};
+pub(super) use storage::{Change, DiskStore};
 
 #[derive(Default)]
 pub(super) struct ComposerDrafts {
@@ -289,8 +289,13 @@ pub(super) struct DetachedDraft {
 }
 impl Workspace {
     pub(super) fn detach_draft(&self) -> Option<DetachedDraft> {
+        let owner = self.draft_slot.at.clone()?;
+        // A queued message's edit is not a draft: the person's own stays parked under the chat's key.
+        if owner.key.starts_with("draft-queued-edit:") {
+            return None;
+        }
         Some(DetachedDraft {
-            owner: self.draft_slot.at.clone()?,
+            owner,
             draft: ParkedDraft {
                 text: self.draft_slot.text.to_string(),
                 images: self.draft.images.clone(),
@@ -322,7 +327,13 @@ impl Workspace {
             return None;
         }
         match &self.view {
-            View::Code(view) => Some(view.id.clone()),
+            // A queued message rewritten in the composer has a key of its own, so the session's draft stays parked
+            // under the session's key until the edit ends (`queued_edit.rs`).
+            View::Code(view) => Some(match (view.dock.rewriting(), view.dock.rewriting_waiting()) {
+                (Some(seq), _) => super::queued_edit::edit_key(&view.id, seq),
+                (None, Some((id, _))) => super::queued_edit::waiting_edit_key(&view.id, id),
+                (None, None) => view.id.clone(),
+            }),
             View::NewCode => {
                 let org = if self.is_local() {
                     nexus_workbench::session_scope::SessionScope::local_text()
@@ -331,21 +342,42 @@ impl Workspace {
                 };
                 Some(composer_drafts::new_session_key(org, composer_drafts::MAIN_WINDOW))
             }
-            View::Chat => Some(format!(
-                "chat:{}",
-                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.head(cx).id())).ok()?
-            )),
+            View::Chat => {
+                let key = format!(
+                    "chat:{}",
+                    serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.head(cx).id())).ok()?
+                );
+                // A queued chip rewritten in the composer has a key of its own too (`chat_queue.rs`).
+                Some(match &self.chat_queue.rewriting {
+                    Some((_, seq)) => super::queued_edit::edit_key(&key, *seq as i64),
+                    None => key,
+                })
+            }
             _ => None,
         }
     }
     pub(super) fn draft_owner(&self, cx: &App) -> Option<DraftOwner> {
-        let local = self.editing_local_code();
+        let key = self.draft_key(cx)?;
+        self.owner_of(key, self.editing_local_code(), matches!(self.view, View::Chat), cx)
+    }
+
+    /// The draft of Code session `thread_id`, open or not: where a message it did not take goes back.
+    pub(super) fn session_draft_owner(&self, thread_id: &str, cx: &App) -> Option<DraftOwner> {
+        let local = self.is_local()
+            || self
+                .code
+                .as_ref()
+                .is_some_and(|store| store.is_local_session(thread_id));
+        self.owner_of(thread_id.to_string(), local, false, cx)
+    }
+
+    fn owner_of(&self, key: String, local: bool, chat: bool, cx: &App) -> Option<DraftOwner> {
         let org = if local {
             nexus_workbench::session_scope::SessionScope::local_text()
         } else {
             &self.org_scope.account(cx)?.org
         };
-        let proof = if matches!(self.view, View::Chat) {
+        let proof = if chat {
             Some(self.gateway_account_authority.as_ref()?)
         } else {
             None
@@ -367,7 +399,6 @@ impl Workspace {
             composer_drafts::storage_scope(self.gateway.url(), org, Some("memory-only"))
                 .map(|id| format!("memory-{id}-{}", self.draft_slot.memory_identity))
         })?;
-        let key = self.draft_key(cx)?;
         let store = cx
             .try_global::<ComposerDrafts>()
             .and_then(|global| global.scopes.get(&scope));
@@ -380,7 +411,36 @@ impl Workspace {
             persistent: persisted.is_some() && crate::managed::local_cache(crate::managed::policy()),
         })
     }
-    fn capture_draft(&self, cx: &App) -> ParkedDraft {
+    /// Put `draft` in the composer as the open place's draft, in place of what it shows, and keep it in the store as
+    /// that place's: a queued message being rewritten, or the empty draft its edit leaves (`queued_edit.rs`). With no
+    /// store for the place, the composer alone takes it.
+    pub(super) fn replace_draft(&mut self, draft: ParkedDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.draft_owner(cx) else {
+            self.put_draft_on_screen(draft, window, cx);
+            return;
+        };
+        ensure_scope(&owner, true, cx);
+        let revision = cx.update_global::<ComposerDrafts, _>(|global, _| {
+            global
+                .scopes
+                .get_mut(&owner.scope)
+                .map_or(0, |store| store.put(&owner.key, draft.clone(), false))
+        });
+        self.apply_draft(owner, draft, revision, window, cx);
+    }
+
+    /// Show `draft` in the composer without the store: the place has none (the panel, or no account yet).
+    pub(super) fn put_draft_on_screen(&mut self, draft: ParkedDraft, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.images = draft.images;
+        self.draft.files = draft.files;
+        let empty = draft.text.trim().is_empty();
+        self.composer.text.update(cx, |state, cx| {
+            state.set_value(super::slash::mention::pills::content(&draft.text), window, cx)
+        });
+        self.composer.edit(cx, |composer, _| composer.empty = empty);
+    }
+
+    pub(super) fn capture_draft(&self, cx: &App) -> ParkedDraft {
         ParkedDraft {
             text: self.composer.text.read(cx).value().to_string(),
             images: self.draft.images.clone(),
@@ -561,10 +621,37 @@ impl Workspace {
         schedule_save(immediate, cx);
         request_load(&to, false, cx);
     }
+    /// What is wrong with the open draft: its storage's trouble, else the draft's own reason (a message the core did not
+    /// take). A save clears the first, not the second: the reason stays under the draft until the person edits it.
     pub(super) fn draft_problem(&self, cx: &App) -> Option<SharedString> {
         let owner = self.draft_slot.at.as_ref()?;
         let store = cx.try_global::<ComposerDrafts>()?.scopes.get(&owner.scope)?;
-        store.slots.get(&store.key(&owner.key))?.problem.clone().map(Into::into)
+        store
+            .slots
+            .get(&store.key(&owner.key))?
+            .problem
+            .clone()
+            .or_else(|| store.get(&owner.key).problem)
+            .map(Into::into)
+    }
+    /// The sessions `ids` are gone: their drafts go too, on disk as well.
+    pub(super) fn forget_drafts(&mut self, ids: &std::collections::HashSet<String>, cx: &mut Context<Self>) {
+        let Some(owner) = self.draft_owner(cx) else {
+            return;
+        };
+        for id in ids {
+            let gone = DraftOwner {
+                key: id.clone(),
+                ..owner.clone()
+            };
+            ensure_scope(&gone, false, cx);
+            cx.update_global::<ComposerDrafts, _>(|global, _| {
+                if let Some(store) = global.scopes.get_mut(&gone.scope) {
+                    store.put(id, ParkedDraft::default(), true);
+                }
+            });
+        }
+        schedule_save(true, cx);
     }
     pub(super) fn rename_draft(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         let Some(owner) = self.draft_slot.at.clone() else {
@@ -673,6 +760,35 @@ impl Workspace {
             recovered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
+    /// Put a message Code session `thread_id` did not take back in that session's own draft, with `problem` under it,
+    /// while another place is open. False when the session has no draft store (no account yet).
+    pub(super) fn return_to_session_draft(
+        &mut self,
+        thread_id: &str,
+        text: String,
+        attachments: attachments::Draft,
+        problem: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(owner) = self.session_draft_owner(thread_id, cx) else {
+            return false;
+        };
+        let submitted = Submission {
+            owner,
+            draft: ParkedDraft {
+                text,
+                images: attachments.images,
+                files: attachments.files,
+                problem: None,
+            },
+            revision: 0,
+            recovered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        self.restore_submitted_draft(submitted, Some(problem), window, cx);
+        true
+    }
+
     /// Return a refused message to its original draft, even when another place is open.
     pub(super) fn restore_submitted_draft(
         &mut self,

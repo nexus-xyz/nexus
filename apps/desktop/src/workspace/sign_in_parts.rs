@@ -8,7 +8,6 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +16,7 @@ use smallvec::SmallVec;
 
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::ButtonTip as _;
 
 /// The heading: 28 px, Regular, the strongest ink.
 pub(super) fn heading(text: &'static str, palette: Palette) -> AnyElement {
@@ -198,17 +198,22 @@ pub(super) fn countdown_bar(share: f32, palette: Palette) -> AnyElement {
 }
 
 /// The sign-in's approval link, for when the browser did not open: a hint, then the link on one line with Copy. A
-/// long link ends in an ellipsis; hover shows all of it.
-pub(super) fn approval_link(link: SharedString, palette: Palette) -> AnyElement {
+/// long link ends in an ellipsis; hover shows all of it then. `failed`: the browser is known not to have opened.
+pub(super) fn approval_link(link: SharedString, failed: bool, palette: Palette) -> AnyElement {
     v_flex()
         .w_full()
         .mt(px(24.))
         .gap(px(6.))
         .child(
             div()
+                .debug_selector(|| "sign-in-link-hint".into())
                 .text_xs()
-                .text_color(palette.faint)
-                .child("Browser didn't open? Copy this link into it."),
+                .text_color(if failed { palette.foreground } else { palette.faint })
+                .child(if failed {
+                    "Copy this link into a browser."
+                } else {
+                    "Browser didn't open? Copy this link into it."
+                }),
         )
         .child(
             h_flex()
@@ -229,18 +234,9 @@ pub(super) fn approval_link(link: SharedString, palette: Palette) -> AnyElement 
                         .text_xs()
                         .text_color(palette.muted)
                         .truncate()
-                        .tooltip({
-                            let link = link.clone();
-                            move |window, cx| Tooltip::new(link.clone()).build(window, cx)
-                        })
-                        .child(link.clone()),
+                        .child(crate::ui::tooltip::truncated("sign-in-link-text", link.clone())),
                 )
-                .child(
-                    Clipboard::new("sign-in-copy-link")
-                        .value(link)
-                        .tooltip("Copy link")
-                        .accessibility_label("Copy link"),
-                ),
+                .child(Clipboard::new("sign-in-copy-link").value(link).tip_icon("Copy link")),
         )
         .into_any_element()
 }

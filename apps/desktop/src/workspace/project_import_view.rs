@@ -8,23 +8,23 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::menu_box;
-use super::glyph;
 use super::new_project::Load;
 use super::new_project_view::{checkbox, dialog_shell, line, title_row};
 use super::project_dialog::view::project_button;
 use super::project_import_run::{ImportSheet, Phase};
 use super::sidebar::{ROW_TEXT, menu_row, menu_row_still, small_button};
+use super::{glyph, status_glyph};
 use crate::i18n::tr;
 use crate::models::project_create::Owner;
 use crate::models::project_import::Outcome;
 use crate::models::project_writes::StepState;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// A click's listener, as `cx.listener` makes one.
 pub(super) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -66,7 +66,7 @@ pub(super) fn local_head(
                     button.invisible().group_hover("local-head", |style| style.visible())
                 })
                 .when(open, |button| button.bg(palette.selected))
-                .tooltip(|window, cx| Tooltip::new(tr("More")).build(window, cx))
+                .tip_icon(tr("More"))
                 .on_click(on_more),
         )
         .children(menu);
@@ -96,7 +96,7 @@ pub(super) fn local_projects_more(menu: Option<AnyElement>, on_more: OnClick, pa
                     button.invisible().group_hover("projects-head", |style| style.visible())
                 })
                 .when(open, |button| button.bg(palette.selected))
-                .tooltip(|window, cx| Tooltip::new(tr("More")).build(window, cx))
+                .tip_icon(tr("More"))
                 .on_click(on_more),
         )
         .children(menu)
@@ -334,23 +334,11 @@ impl ImportSheet {
         let sheet = self;
         let review = sheet.phase == Phase::Review;
         let mut rows = v_flex();
-        if review && !sheet.plan.joined.is_empty() {
-            let names = sheet.plan.joined.join(" and ");
-            let verb = if sheet.plan.joined.len() == 1 {
-                "already joined its project"
-            } else {
-                "already joined their projects"
-            };
+        if review && let Some(text) = sheet.plan.joined_text() {
             rows = rows.child(
-                line(
-                    "import-joined",
-                    Lucide::Link,
-                    palette.icon,
-                    format!("{names} {verb} by git remote."),
-                    palette,
-                )
-                .debug_selector(|| "import-joined".into())
-                .pb(px(8.)),
+                line("import-joined", Lucide::Link, palette.icon, text, palette)
+                    .debug_selector(|| "import-joined".into())
+                    .pb(px(8.)),
             );
         }
         for row in &sheet.plan.rows {
@@ -367,9 +355,7 @@ impl ImportSheet {
                 Some(StepState::Done) => glyph(Lucide::Check, palette.status_running)
                     .size(px(16.))
                     .into_any_element(),
-                Some(StepState::Running) => glyph(Lucide::LoaderCircle, palette.muted)
-                    .size(px(16.))
-                    .into_any_element(),
+                Some(StepState::Running) => status_glyph("mark", Lucide::LoaderCircle, palette.muted, px(16.)),
                 Some(StepState::Waiting) => div()
                     .size(px(16.))
                     .flex()
@@ -400,19 +386,18 @@ impl ImportSheet {
                     }
                 }
                 (Some(run), _) if run.state == StepState::Waiting => "Waiting".into(),
-                (_, Outcome::Link { .. }) => "Links to a project. Its repo is in several; pick one.".into(),
+                (_, Outcome::Link { several: true, .. }) => {
+                    "Links to a project. Its repo is in several; pick one.".into()
+                }
+                (_, Outcome::Link { .. }) => "Links to the project that lists its repo.".into(),
                 (_, Outcome::New { repo }) => format!("Becomes a new project with {}", repo.full_name).into(),
                 (_, Outcome::Stay(why)) => format!("Stays on this computer: {why}").into(),
             };
             let failed = run.is_some_and(|run| matches!(run.state, StepState::Failed(_)));
             let side: Option<AnyElement> = match (&row.outcome, review) {
-                (Outcome::Link { choices }, true) if checked => {
+                (Outcome::Link { choices, .. }, true) if checked => {
                     let pick = sheet.pick(&row.local);
-                    let name = choices
-                        .iter()
-                        .find(|(id, _)| Some(id) == pick.as_ref())
-                        .map(|(_, name)| name.clone())
-                        .unwrap_or_default();
+                    let (name, clickable) = crate::models::project_import::pick_label(choices, pick.as_deref());
                     let local = local.clone();
                     Some(
                         h_flex()
@@ -426,11 +411,11 @@ impl ImportSheet {
                             .border_color(palette.border)
                             .text_size(px(12.))
                             .text_color(palette.secondary)
-                            .when(choices.len() > 1, |pick| {
+                            .when(clickable, |pick| {
                                 pick.cursor_pointer().hover(|style| style.bg(palette.hover))
                             })
                             .child(name)
-                            .when(choices.len() > 1, |pick| {
+                            .when(clickable, |pick| {
                                 pick.child(glyph(Lucide::ChevronsUpDown, palette.icon).size(px(12.)))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -664,6 +649,10 @@ impl ImportSheet {
                 Phase::Finished if sheet.failed() > 0 => {
                     Some((Lucide::Info, format!("{done} of {} imported.", sheet.runs.len())))
                 }
+                Phase::Review if ready && sheet.unpicked() > 0 => Some((
+                    Lucide::Info,
+                    "Pick a project for each folder whose repo is in several.".into(),
+                )),
                 Phase::Review if ready && sheet.plan.movable() > 0 => Some((
                     Lucide::Info,
                     "Nothing here is deleted. Each folder becomes this computer's copy of its project.".into(),
@@ -694,7 +683,11 @@ impl ImportSheet {
                             .min_w(px(0.))
                             .gap(px(8.))
                             .items_start()
-                            .child(div().pt(px(2.5)).child(glyph(icon, palette.icon).size(px(12.))))
+                            .child(
+                                div()
+                                    .pt(px(2.5))
+                                    .child(status_glyph("mark", icon, palette.icon, px(12.))),
+                            )
                             .child(div().flex_1().min_w(px(0.)).child(text))
                     })),
             );
@@ -730,7 +723,7 @@ impl ImportSheet {
             phase => {
                 let running = phase == Phase::Running;
                 let count = sheet.checked.len();
-                let enabled = !running && !offline && count > 0;
+                let enabled = !running && !offline && count > 0 && sheet.unpicked() == 0;
                 let label = SharedString::from(if running {
                     "Importing…".to_string()
                 } else {

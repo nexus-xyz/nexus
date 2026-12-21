@@ -280,6 +280,7 @@ mod tests {
                 created_at: 1,
                 expires_at: 100,
                 counted: true,
+                next_turn_only: false,
             })
             .expect("message");
         // The message reads see only the message; a note never expires.

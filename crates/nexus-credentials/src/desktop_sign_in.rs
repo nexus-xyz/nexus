@@ -2,7 +2,8 @@
 //!
 //! Desktop keeps it in the OS credential store under [`KEYCHAIN_SERVICE`]: the Keychain on macOS, Credential Manager
 //! on Windows. On Linux it is the owner-only [`LINUX_FILE`] in Desktop's config folder, or the Secret Service with
-//! [`LINUX_KEYRING_FLAG`] on. A local agent gets it only where Gateway gives that agent no key of its own: Codex,
+//! [`LINUX_KEYRING_FLAG`] on. On Windows with [`AGENT_SANDBOX_FLAG`] on, it moves to the sealed [`WINDOWS_SEALED_FILE`],
+//! in a folder agents cannot read. A local agent gets it only where Gateway gives that agent no key of its own: Codex,
 //! Claude Code and OpenCode without a session token, Nexus's own agent and the built-in `nexus` MCP server without an
 //! agent tools token.
 
@@ -15,6 +16,11 @@ pub const KEYCHAIN_ACCOUNT: &str = "<gateway-url>";
 pub const LINUX_FILE: &str = "vault.json";
 /// The switch that moves the Linux sign-in from [`LINUX_FILE`] to the Secret Service.
 pub const LINUX_KEYRING_FLAG: &str = "NEXUS_DESKTOP_LINUX_KEYRING";
+/// The switch that runs local coding agents in a read sandbox, and on Windows moves the sign-in out of Credential
+/// Manager.
+pub const AGENT_SANDBOX_FLAG: &str = "NEXUS_DESKTOP_AGENT_SANDBOX";
+/// The Windows sealed file (DPAPI), in `%LOCALAPPDATA%/nexus-desktop-gpui/sealed`.
+pub const WINDOWS_SEALED_FILE: &str = "vault.bin";
 
 pub(super) struct DesktopSignIn;
 
@@ -26,6 +32,14 @@ impl CredentialKind for DesktopSignIn {
                 Holder::Device,
                 Delivery::File {
                     path: LINUX_FILE,
+                    mode: PRIVATE_FILE_MODE,
+                    pointer_env: None,
+                },
+            ),
+            (
+                Holder::Device,
+                Delivery::File {
+                    path: WINDOWS_SEALED_FILE,
                     mode: PRIVATE_FILE_MODE,
                     pointer_env: None,
                 },
