@@ -32,6 +32,11 @@ pub fn require_builtin_wire(agent: &str) -> crate::Result<()> {
     Ok(())
 }
 
+/// Custom thread IDs use canonical version 7 UUIDs.
+pub fn is_custom_thread_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version() == Some(uuid::Version::SortRand) && uuid.to_string() == id)
+}
+
 /// A validated session identity. The native conversation ID is separate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionIdentity {
@@ -139,6 +144,9 @@ pub(crate) use runtime::DispatchedApproval;
 pub(crate) use runtime::Processes;
 #[cfg(target_os = "linux")]
 pub use runtime::install_launch_setup;
+#[cfg(all(feature = "local-acp-test-support", any(target_os = "linux", target_os = "macos")))]
+#[doc(hidden)]
+pub use runtime::runtime_tests;
 pub use runtime::{LocalEvent, LocalProcess, StartLocal, launch_configured};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod memory_tools;
