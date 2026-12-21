@@ -1,3 +1,6 @@
+import { rememberConnector } from "@nexus/kit";
+rememberConnector({ name: "github", displayName: "GitHub" });
+rememberConnector({ name: "linear", purpose: "It reads your issues and projects; each change asks first." });
 import type { AgentMessage } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
 import { afterEdit, approvalCard, connectCards, EDIT_UNSENT, editChanges, editStart, endedView, lastSuggestions, ON_DESKTOP, phaseAfter, sessionCards, UNSENT, type PendingMessage } from "./assistant-cards";

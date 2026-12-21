@@ -111,125 +111,16 @@ const COLORED_MARKS: &[(&str, MarkFile, MarkFile, bool)] = &[
     ),
 ];
 
-/// Services' marks: the conversation's MCP calls and Settings › Connectors' rows. The first 16 are the exact paths and
-/// colours of Nexus UI's `session-timeline/mcp-marks.tsx` (simple-icons 16.35, CC0). Slack uses the same existing
-/// landing path. Marks remain their owners' trademarks.
-const CONNECTORS: &[(&str, &str, &[u8], Option<u32>)] = &[
-    ("Linear", "linear", held!("connectors/linear.svg"), Some(0x5E6AD2)),
-    ("Slack", "slack", held!("connectors/slack.svg"), Some(0xE3066A)),
-    ("GitHub", "github", held!("connectors/github.svg"), None),
-    ("Notion", "notion", held!("connectors/notion.svg"), None),
-    (
-        "Google Drive",
-        "googleDrive",
-        held!("connectors/googleDrive.svg"),
-        Some(0x4285F4),
-    ),
-    ("Gmail", "gmail", held!("connectors/gmail.svg"), Some(0xEA4335)),
-    (
-        "Google Calendar",
-        "googleCalendar",
-        held!("connectors/googleCalendar.svg"),
-        Some(0x4285F4),
-    ),
-    ("Vercel", "vercel", held!("connectors/vercel.svg"), None),
-    ("Figma", "figma", held!("connectors/figma.svg"), Some(0xF24E1E)),
-    ("Sentry", "sentry", held!("connectors/sentry.svg"), None),
-    ("Stripe", "stripe", held!("connectors/stripe.svg"), Some(0x635BFF)),
-    (
-        "Atlassian",
-        "atlassian",
-        held!("connectors/atlassian.svg"),
-        Some(0x0052CC),
-    ),
-    ("Jira", "jira", held!("connectors/jira.svg"), Some(0x0052CC)),
-    ("Confluence", "confluence", held!("connectors/confluence.svg"), None),
-    ("PostHog", "posthog", held!("connectors/posthog.svg"), None),
-    (
-        "Chrome DevTools",
-        "chrome",
-        held!("connectors/chrome.svg"),
-        Some(0x4285F4),
-    ),
-    // Settings › Connectors' other Gateway connectors: simple-icons 16.35 (CC0), padded to the same 28px box as the
-    // marks above. Salesforce, Microsoft Teams and Outlook have no simple-icons mark and keep a letter tile. Intercom
-    // and Zendesk draw in the text colour: their hex is lost on a light or a dark page. Airtable draws in the text
-    // colour too: its trademark guidelines say the logo is never modified, and the NOTICE calls the drawing unaltered.
-    ("Airtable", "airtable", held!("connectors/airtable.svg"), None),
-    ("Asana", "asana", held!("connectors/asana.svg"), Some(0xF06A6A)),
-    (
-        "Bitbucket",
-        "bitbucket",
-        held!("connectors/bitbucket.svg"),
-        Some(0x0052CC),
-    ),
-    (
-        "Cloudflare",
-        "cloudflare",
-        held!("connectors/cloudflare.svg"),
-        Some(0xF38020),
-    ),
-    ("Datadog", "datadog", held!("connectors/datadog.svg"), Some(0x632CA6)),
-    ("Dropbox", "dropbox", held!("connectors/dropbox.svg"), Some(0x0061FF)),
-    ("GitLab", "gitlab", held!("connectors/gitlab.svg"), Some(0xFC6D26)),
-    (
-        "Google Sheets",
-        "googleSheets",
-        held!("connectors/googleSheets.svg"),
-        Some(0x34A853),
-    ),
-    ("HubSpot", "hubspot", held!("connectors/hubspot.svg"), Some(0xFF7A59)),
-    ("Intercom", "intercom", held!("connectors/intercom.svg"), None),
-    ("Okta", "okta", held!("connectors/okta.svg"), Some(0x007DC1)),
-    (
-        "PagerDuty",
-        "pagerduty",
-        held!("connectors/pagerduty.svg"),
-        Some(0x06AC38),
-    ),
-    ("Postgres", "postgres", held!("connectors/postgres.svg"), Some(0x4169E1)),
-    (
-        "QuickBooks",
-        "quickbooks",
-        held!("connectors/quickbooks.svg"),
-        Some(0x2CA01C),
-    ),
-    ("Shopify", "shopify", held!("connectors/shopify.svg"), Some(0x7AB55C)),
-    (
-        "Snowflake",
-        "snowflake",
-        held!("connectors/snowflake.svg"),
-        Some(0x29B5E8),
-    ),
-    ("Zendesk", "zendesk", held!("connectors/zendesk.svg"), None),
-    ("Zoom", "zoom", held!("connectors/zoom.svg"), Some(0x0B5CFF)),
-];
-
 pub fn connector(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
-    CONNECTORS
-        .iter()
-        .find(|(app, _, _, _)| *app == name)
-        .map(connector_asset)
+    let (path, color) = nexus_desktop_core::agent_cards::connector_presentation(name)?.icon?;
+    Some((
+        format!("connector-path/{path}.svg").into(),
+        Some(gpui_kit::rgb(color).into()),
+    ))
 }
 
-/// A service's mark by a name a person typed (an MCP server's `linear`, `GitHub`): its display name or its asset id,
-/// any case. `connector` stays exact, for the names the app itself writes.
-pub fn connector_named(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
-    let name = name.trim();
-    CONNECTORS
-        .iter()
-        .find(|(app, id, _, _)| app.eq_ignore_ascii_case(name) || id.eq_ignore_ascii_case(name))
-        .map(connector_asset)
-}
+pub use connector as connector_named;
 
-fn connector_asset((_, id, _, color): &(&str, &str, &[u8], Option<u32>)) -> (SharedString, Option<gpui_kit::Hsla>) {
-    (
-        format!("connectors/{id}.svg").into(),
-        color.map(|color| gpui_kit::rgb(color).into()),
-    )
-}
-
-/// The brand colour for a tinted mark. The caller uses theme ink when this returns `None`.
 pub fn mark_color(maker: &str) -> Option<gpui_kit::Hsla> {
     let hex = match maker {
         "anthropic" => 0xD97757,
@@ -337,14 +228,16 @@ impl AssetSource for Assets {
                 .find(|(mark, _)| *mark == name)
                 .map(|(_, bytes)| Cow::Borrowed(*bytes)));
         }
-        if let Some(name) = path
-            .strip_prefix("connectors/")
-            .and_then(|file| file.strip_suffix(".svg"))
+        if let Some(data) = path
+            .strip_prefix("connector-path/")
+            .and_then(|s| s.strip_suffix(".svg"))
         {
-            return Ok(CONNECTORS
-                .iter()
-                .find(|(_, id, _, _)| *id == name)
-                .map(|(_, _, bytes, _)| Cow::Borrowed(*bytes)));
+            if !nexus_desktop_core::agent_cards::valid_icon_path(data) {
+                return Ok(None);
+            }
+            let svg =
+                format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{data}"/></svg>"#);
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
         }
         gpui_kit::assets::AllAssets.load(path)
     }

@@ -254,6 +254,15 @@ impl AgentPage {
         let (mut pane, read) = Pane::new(conversation.as_deref());
         // The Mac's thread draws text cards, so its asks let the agent prepare them (`text_card.rs`).
         pane.texts = nexus_desktop_core::agent_texts::TEXTS;
+        super::read(
+            cx,
+            ctx.gateway.query(nexus_client::connectors::CATALOG.into()),
+            |_, answer, _| {
+                if let Ok(value) = answer {
+                    nexus_desktop_core::agent_cards::remember_catalog(&value);
+                }
+            },
+        );
         let intro = pane.intro_call();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)

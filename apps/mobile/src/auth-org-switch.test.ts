@@ -125,9 +125,11 @@ it("revokes the old organization's push device on a switch, before its token goe
   await act(() => registerPushDevice(auth.artifacts!, "ios", "apns-token").then(() => undefined));
   const switched = asked.filter((line) => !line.startsWith("POST /v1/orgs/switch"));
   expect(switched).toEqual([
+    "GET /v1/connectors tok_0",
     "POST /v1/notifications/devices tok_0",
     "DELETE /v1/notifications/devices/ndv_tok_0 tok_0",
     "POST /v1/auth/logout tok_0",
+    "GET /v1/connectors tok_1",
     "POST /v1/notifications/devices tok_1",
   ]);
   asked = [];

@@ -1,3 +1,5 @@
+import { rememberConnector } from "@nexus/kit";
+rememberConnector({ name: "github", displayName: "GitHub" });
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";

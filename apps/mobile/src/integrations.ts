@@ -1,5 +1,13 @@
 import type { AgentWriteSetting, ChatWriteSetting, Connection, ConnectorAvailability, ConnectorRequest, ConnectorSummary } from "@nexus/kit";
 
+export function connectorRow(entry: Pick<ConnectorSummary, "displayName" | "purpose" | "category" | "description" | "icon" | "name">, access?: string) {
+  return {
+    label: entry.displayName || entry.name,
+    mark: entry.icon ?? null,
+    detail: [access, entry.category, entry.purpose || (!access && entry.description)].filter(Boolean).join(" · ") || undefined,
+  };
+}
+
 // Integrations on the phone (brand v5's P11·C): each connector's line, who may use it, and what it waits on from you.
 
 /**

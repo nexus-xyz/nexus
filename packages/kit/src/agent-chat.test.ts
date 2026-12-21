@@ -1,3 +1,5 @@
+import { rememberConnector } from "./connector-names";
+rememberConnector({ name: "linear", purpose: "It reads your issues and projects; each change asks first." });
 import { describe, expect, it } from "vitest";
 import { AGENT_TEXT_CHARS, AgentEventReader, agentProblem, agentWide, answerConnects, answerSuggestions, answerTexts, approvalsViewOf, connectLine, conversationListOf, createAgentClient, learningOf, memoryNoteOf, memoryViewOf, noteSourceText, readAgentStream, noticeErrand, rememberedNotes, safeUrl, type AgentEvent, type AgentMessage } from "./agent-chat";
 

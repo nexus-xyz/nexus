@@ -5,7 +5,7 @@ import { connectorLabel } from "@/activity";
 import { useAuth, useCore, useStored } from "@/auth";
 import { haptic } from "@/haptics";
 import { ConnectorMark } from "@/connector-mark";
-import { accountServices, accountsLine, askState, byOffer, canDo, canDoLine, connectorAction, integrationsOn, PREVIEW_NOTE, requestsCount, whoLine } from "@/integrations";
+import { connectorRow, accountServices, accountsLine, askState, byOffer, canDo, canDoLine, connectorAction, integrationsOn, PREVIEW_NOTE, requestsCount, whoLine } from "@/integrations";
 import { Empty, Footnote, LargeTitle, Loading, Page, Row, Section } from "@/list";
 import { CustomizeTabs, useCustomize } from "@/customize-tabs";
 import { openWeb } from "@/web-links";
@@ -88,8 +88,8 @@ export default function Integrations() {
           {accountServices(connections, connectorLabel).map((s) => (
             <Row
               key={s.connector}
-              leading={<ConnectorMark name={s.connector} />}
-              label={connectorLabel(s.connector)}
+              leading={<ConnectorMark mark={connectors?.find((c) => c.name === s.connector)?.icon} />}
+              label={connectors?.find((c) => c.name === s.connector)?.displayName || connectorLabel(s.connector)}
               detail={s.value === "Sign in again" ? "Nexus cannot use it until you sign in again." : canDoLine(canDo(s.connector, chat, mine), orgName ?? "")}
               value={s.value}
               valueTone={s.value === "Sign in again" ? "foreground" : undefined}
@@ -101,19 +101,15 @@ export default function Integrations() {
       <Section title={offered.length ? `Connectors · ${offered.length}` : "Connectors"} footer={customize && uiLink ? "Connect opens Nexus on the web in Safari." : "Connect accounts and choose who may use them on a computer."}>
         {connectors && !offered.length ? <Empty>No connectors on this Gateway yet.</Empty> : null}
         {offered.map((c) => {
+          const row = connectorRow(c, whoLine(availability.find((a) => a.name === c.name), c.usable, orgName ?? "", teamName));
           const action = connectorAction(c, connections);
           const openConnection = customize && uiLink && (action === "Connect" || action === "Sign in again");
           return (
             <Row
               key={c.name}
-              leading={<ConnectorMark name={c.name} />}
-              label={connectorLabel(c.name)}
-              detail={whoLine(
-                availability.find((a) => a.name === c.name),
-                c.usable,
-                orgName ?? "",
-                teamName,
-              ) ?? (c.description || undefined)}
+              leading={<ConnectorMark mark={row.mark} />}
+              label={row.label}
+              detail={row.detail}
               value={action ?? (admin ? undefined : askState(c, requests?.requests ?? []))}
               valueTone={openConnection || action === "Sign in again" ? "foreground" : undefined}
               href={openConnection ? undefined : { pathname: "/integration/[name]", params: { name: c.name } }}
@@ -128,9 +124,9 @@ export default function Integrations() {
           {preview.map((c) => (
             <Row
               key={c.name}
-              leading={<ConnectorMark name={c.name} />}
-              label={connectorLabel(c.name)}
-              detail={c.description || undefined}
+              leading={<ConnectorMark mark={c.icon} />}
+              label={c.displayName || connectorLabel(c.name)}
+              detail={[c.category, c.purpose || c.description].filter(Boolean).join(" · ") || undefined}
               href={{ pathname: "/integration/[name]", params: { name: c.name } }}
             />
           ))}

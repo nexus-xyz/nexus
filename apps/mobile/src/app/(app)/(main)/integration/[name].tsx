@@ -1,6 +1,7 @@
 import type { AgentWriteSetting, ChatWriteSetting, Connection, ConnectorAvailability, ConnectorDetail, ConnectorRequest, TeamSummary } from "@nexus/kit";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
+import { ConnectorMark } from "@/connector-mark";
 import { connectorLabel } from "@/activity";
 import { useAuth, useCore } from "@/auth";
 import { Fact } from "@/fact";
@@ -70,7 +71,7 @@ export default function Integration() {
     }
   };
 
-  const title = connectorLabel(name);
+  const title = connector?.displayName || connectorLabel(name);
   if (!connector) return error ? <Blank title={`Couldn't load ${title}`} body={error} tone="danger" /> : <Loading alone />;
   const org = orgName ?? "";
   // One this Gateway does not offer is off for everyone, whatever the organization chose: say only that.
@@ -81,7 +82,8 @@ export default function Integration() {
     <Page onRefresh={load}>
       <Stack.Screen options={{ title, headerTitle: "", headerBackButtonDisplayMode: "default" }} />
       <LargeTitle>{title}</LargeTitle>
-      {connector.description ? <Footnote>{connector.description}</Footnote> : null}
+      <ConnectorMark mark={connector.icon} />
+      <Footnote>{[connector.category, connector.purpose || connector.description].filter(Boolean).join(" · ")}</Footnote>
       <Section>
         {who ? <Fact label="Who may use it" value={who} /> : null}
         {A6 && connections.length ? <Fact label="What Nexus can do" value={canDoLine(canDo(name, chat, mine), org)} /> : null}

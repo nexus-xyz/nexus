@@ -20,7 +20,7 @@ fn catalog() -> Value {
             }
         },
         { "name": "notion", "description": "Pages.", "connects": ["user"], "form": null, "oauth": true, "usable": null },
-        { "name": "github", "description": "Its repositories.", "connects": [], "usable": false },
+        { "name": "github", "displayName":"GitHub", "description": "Its repositories.", "connects": [], "usable": false },
         { "name": "old-thing", "description": "Old.", "connects": ["user"], "offered": false },
         { "description": "no name, skipped" }
     ]})
@@ -142,7 +142,7 @@ fn groups_offered_tools_by_access_and_keeps_account_management() {
 #[test]
 fn gateway_managed_tools_are_visible_without_account_permissions() {
     let connectors = parse_connectors(&json!({ "connectors": [{
-        "name": "github", "offered": true, "usable": true, "connects": [],
+        "name": "github", "displayName":"GitHub", "offered": true, "usable": true, "connects": [],
         "operations": [
             { "name": "pulls", "summary": "List a repository's pull requests." },
             { "name": "issues" },
@@ -164,7 +164,7 @@ fn gateway_managed_tools_are_visible_without_account_permissions() {
 fn uncertain_access_never_looks_available() {
     for usable in [Value::Null, json!("true"), json!(1)] {
         let connectors = parse_connectors(&json!({ "connectors": [{
-            "name": "github", "offered": true, "usable": usable, "connects": []
+            "name": "github", "displayName":"GitHub", "offered": true, "usable": usable, "connects": []
         }] }));
         let groups = group_cards(&connectors, &[], None, Rights::default());
         assert_eq!(groups[0].0, Group::Unknown);
@@ -310,51 +310,17 @@ fn the_filter_matches_a_name_an_id_or_a_line() {
 }
 
 #[test]
-fn every_gateway_connector_has_a_logo_but_three() {
-    // The Gateway's connectors, by their catalogue ids.
-    let ids = [
-        "airtable",
-        "asana",
-        "bitbucket",
-        "cloudflare",
-        "confluence",
-        "datadog",
-        "dropbox",
-        "figma",
-        "github",
-        "gitlab",
-        "gmail",
-        "google-calendar",
-        "google-drive",
-        "google-sheets",
-        "hubspot",
-        "intercom",
-        "jira",
-        "linear",
-        "notion",
-        "okta",
-        "pagerduty",
-        "postgres",
-        "quickbooks",
-        "sentry",
-        "shopify",
-        "slack",
-        "snowflake",
-        "stripe",
-        "zendesk",
-        "zoom",
-    ];
-    for id in ids {
-        assert!(
-            crate::assets::connector(&connector_name(id)).is_some(),
-            "{id} reads as {} and has no mark",
-            connector_name(id)
-        );
-    }
-    // simple-icons carries no mark for these: their rows keep a letter tile.
-    for id in ["salesforce", "teams", "outlook"] {
-        assert!(crate::assets::connector(&connector_name(id)).is_none(), "{id}");
-    }
+fn unknown_connector_uses_catalog_metadata() {
+    let rows = parse_connectors(
+        &json!({"connectors":[{"name":"weather-db","displayName":"SkyDB","purpose":"Read forecasts","category":"Weather","icon":{"path":"M0 0L1 1Z","hex":"123456"}}]}),
+    );
+    let groups = group_cards(&rows, &[], None, Rights::default());
+    let row = &groups[0].1[0];
+    assert_eq!(row.name, "SkyDB");
+    assert_eq!(row.line, "Weather · Read forecasts");
+    assert_eq!(row.connector.presentation.icon, Some(("M0 0L1 1Z".into(), 0x123456)));
+    assert!(crate::assets::connector("weather-db").is_some());
+    assert!(!nexus_desktop_core::agent_cards::valid_icon_path("M0 0\"/>"));
 }
 
 #[test]

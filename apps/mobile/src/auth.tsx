@@ -1,3 +1,4 @@
+import { replaceConnectorCatalog } from "@nexus/kit";
 import { CoreError, createAgentClient, createArtifactsClient, createCoreClient, type AgentClient } from "@nexus/kit";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
@@ -279,6 +280,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => watch.unauthorized(signedToken)) : null),
     [loaded, signedGateway, signedToken, watch],
   );
+  useEffect(() => {
+    // Chat and consent events can arrive before Settings opens.
+    let active = true;
+    replaceConnectorCatalog([]);
+    void core?.connectors().then((result) => {
+      if (active && Array.isArray(result.connectors)) replaceConnectorCatalog(result.connectors);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [core]);
+
   const artifacts = useMemo(
     () =>
       !loaded

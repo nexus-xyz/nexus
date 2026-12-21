@@ -11,7 +11,7 @@ const connector = (name: string, more: Partial<ConnectorSummary> = {}): Connecto
 describe("Connect more", () => {
   it("lists what each account unlocks, the unconnected first, and leaves out what is off for the person", () => {
     const rows = connectRows(
-      [connector("linear"), connector("gmail"), connector("acme-crm"), connector("slack", { usable: false }), connector("jira", { connects: ["org"] })],
+      [connector("linear", { purpose: "List and track your open issues" }), connector("gmail", { purpose: "Summarize your mail and draft replies" }), connector("acme-crm"), connector("slack", { usable: false }), connector("jira", { connects: ["org"] })],
       [{ connector: "linear", scope: "user" }],
     );
     expect(rows.map((row) => [row.connector, row.connected])).toEqual([

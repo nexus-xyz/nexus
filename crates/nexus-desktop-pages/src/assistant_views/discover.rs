@@ -147,10 +147,14 @@ pub fn offers_of(catalog: &Value) -> Vec<Offer> {
         })
         .filter_map(|item| {
             let connector = item.get("name")?.as_str()?.trim().to_string();
+            nexus_desktop_core::agent_cards::remember_connector(item);
             let description = item.get("description").and_then(Value::as_str).unwrap_or_default();
             (!connector.is_empty()).then(|| Offer {
                 connector,
-                line: super::super::connectors::cards::short_line(description),
+                line: item["purpose"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| super::super::connectors::cards::short_line(description)),
             })
         })
         .collect()

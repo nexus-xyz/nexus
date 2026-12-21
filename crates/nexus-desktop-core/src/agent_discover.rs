@@ -55,28 +55,6 @@ pub const IDEAS: [Idea; 7] = [
     },
 ];
 
-/// What connecting each account unlocks (the kit's `CONNECTOR_UNLOCKS`); another reads its catalog line.
-pub fn unlocks_of(connector: &str, fallback: &str) -> String {
-    let known = match connector {
-        "asana" => "List and track your open tasks",
-        "confluence" => "Find pages and answer from them",
-        "github" => "Your pull requests, issues and reviews",
-        "gitlab" => "Your merge requests and issues",
-        "gmail" => "Summarize your mail and draft replies",
-        "google-calendar" => "Read your day and prep your meetings",
-        "google-drive" => "Find docs and answer from them",
-        "hubspot" => "Read your deals and contacts",
-        "jira" => "List and track your open issues",
-        "linear" => "List and track your open issues",
-        "notion" => "Find pages and answer from them",
-        "salesforce" => "Read your accounts and opportunities",
-        "slack" => "Read your channels and threads",
-        "zendesk" => "List your open tickets",
-        _ => fallback,
-    };
-    known.to_string()
-}
-
 /// A view of the Assistant a line of What's new opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -180,7 +158,7 @@ pub fn connect_rows(offers: &[Offer], mine: &[String]) -> Vec<ConnectRow> {
         .map(|offer| ConnectRow {
             connector: offer.connector.clone(),
             name: connector_name(&offer.connector),
-            unlocks: unlocks_of(&offer.connector, &offer.line),
+            unlocks: offer.line.clone(),
             connected: mine.contains(&offer.connector),
         })
         .collect();
@@ -265,12 +243,9 @@ mod tests {
             ["acme-crm", "linear", "github"]
         );
         assert_eq!(rows[0].line(), "Unlocks: Your accounts");
-        assert_eq!(rows[1].line(), "Unlocks: List and track your open issues");
-        assert_eq!(
-            rows[2].line(),
-            "Already connected: your pull requests, issues and reviews"
-        );
-        assert_eq!(rows[2].name, "GitHub");
+        assert_eq!(rows[1].line(), "Unlocks: Issues");
+        assert_eq!(rows[2].line(), "Already connected: repos");
+        assert_eq!(rows[2].name, "Github");
     }
 
     #[test]
