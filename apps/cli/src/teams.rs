@@ -1073,6 +1073,21 @@ pub const LEDGER_SPENT: &str = "Spent (by record date)";
 /// record date, so the label says which it is.
 pub const BUDGET_SPENT: &str = "Spent (budget counter)";
 
+/// `person=me`: only the caller's own calls, Breakdown's personal view. The report takes no other person.
+const PERSON_ME: &str = "me";
+
+/// The teams' roll-up the report asks for, as Usage's Overview and Breakdown ask for it: the top teams (`depth=1`,
+/// each with every team under it) unless `--depth` or `--under` says otherwise. `--depth all` asks for none: each
+/// team's own spend, every team a row.
+fn team_depth<'a>(by: &str, depth: Option<&'a str>, under: Option<&str>) -> Option<&'a str> {
+    match depth {
+        Some("all") => None,
+        Some(depth) => Some(depth),
+        None if by == "team" && under.is_none() => Some("1"),
+        None => None,
+    }
+}
+
 /// `nexus analytics` and `nexus spend --by`: usage over a date range, grouped, with totals and a daily line.
 pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
     // The usage file, one row per day, team, person, model, provider and product: no grouping applies.
@@ -1102,13 +1117,24 @@ pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
     if (cmd.args.flag_set("depth").is_some() || cmd.args.flag_set("under").is_some()) && by != "team" {
         return usage("--depth and --under roll teams up: use them with --by team.", None);
     }
+    let person = cmd.flag("person").map(String::from);
+    if person.as_deref().is_some_and(|person| person != PERSON_ME) {
+        return usage(
+            "--person on the table takes only `me`: your own usage.",
+            Some("For another person's usage, write the file: nexus analytics --csv --person <userId>."),
+        );
+    }
     let query = search(&[
         ("groupBy", Some(by.to_string())),
         ("from", from),
         ("to", cmd.flag("to").map(String::from)),
         ("team", cmd.flag("team").map(String::from)),
-        ("depth", cmd.flag("depth").map(String::from)),
+        (
+            "depth",
+            team_depth(by, cmd.flag("depth"), cmd.flag("under")).map(String::from),
+        ),
         ("under", cmd.flag("under").map(String::from)),
+        ("person", person),
     ]);
     let report = cmd.core.get(&format!("/v1/analytics/usage{query}"))?;
     if cmd.json {

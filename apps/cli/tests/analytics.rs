@@ -64,8 +64,37 @@ fn by_key(scope: &str, others: bool) -> Value {
     })
 }
 
+/// What Gateway answers for `groupBy=team`: Platform spent $10 itself and its child Web $20. With `depth=1` Platform
+/// rolls Web up and is $30, as the web's Overview and Breakdown show it; with no depth each team is its own spend.
+fn by_team(query: &str) -> Value {
+    let rolled = query.contains("depth=1");
+    let groups = if rolled {
+        vec![group(
+            "team_platform",
+            "Platform",
+            json!({ "slug": "platform" }),
+            30.0,
+            3,
+        )]
+    } else {
+        vec![
+            group("team_platform", "Platform", json!({ "slug": "platform" }), 10.0, 1),
+            group("team_web", "Web", json!({ "slug": "web" }), 20.0, 2),
+        ]
+    };
+    let mut report = json!({
+        "from": "2026-10-01", "to": "2026-10-28", "groupBy": "team", "scope": "org",
+        "totals": figures(30.0, 3), "groups": groups, "series": [],
+    });
+    if rolled {
+        report["depth"] = json!(1);
+    }
+    report
+}
+
 fn route(path: &str, query: &str) -> Response {
     match path {
+        "/v1/analytics/usage" if query.contains("groupBy=team") => answer(200, by_team(query)),
         // `--team mine` stands in for a member: Gateway then adds the others row.
         "/v1/analytics/usage" if query.contains("groupBy=key") => {
             let member = query.contains("team=mine");
@@ -266,6 +295,51 @@ fn depth_and_under_still_roll_up_teams_only() {
     assert_eq!(refused.code, 2, "{}", refused.out);
     assert!(refused.seen.is_empty());
     assert!(refused.err.contains("use them with --by team"), "{}", refused.err);
+}
+
+#[test]
+fn teams_roll_up_to_the_top_level_by_default_as_on_the_web() {
+    let table = run(&["analytics", "--from", "2026-10-01", "--to", "2026-10-28"]);
+    assert_eq!(table.code, 0, "{}{}", table.out, table.err);
+    assert_eq!(
+        table.seen,
+        vec!["/v1/analytics/usage?groupBy=team&from=2026-10-01&to=2026-10-28&depth=1"]
+    );
+    assert!(row(&table.out, "platform").contains("$30.00"), "{}", table.out);
+    assert!(!table.out.contains("$20.00"), "{}", table.out);
+    // `nexus spend --by team` reads the same report.
+    let spend = run(&["spend", "--by", "team", "--from", "2026-10-01", "--to", "2026-10-28"]);
+    assert_eq!(spend.seen, table.seen);
+}
+
+#[test]
+fn depth_all_shows_each_team_s_own_spend() {
+    let table = run(&["analytics", "--by", "team", "--depth", "all"]);
+    assert_eq!(table.code, 0, "{}{}", table.out, table.err);
+    assert_eq!(table.seen, vec!["/v1/analytics/usage?groupBy=team"]);
+    assert!(row(&table.out, "platform").contains("$10.00"), "{}", table.out);
+    assert!(row(&table.out, "web").contains("$20.00"), "{}", table.out);
+}
+
+#[test]
+fn under_asks_for_no_depth_of_its_own_and_an_explicit_depth_is_sent() {
+    let under = run(&["analytics", "--under", "platform"]);
+    assert_eq!(under.seen, vec!["/v1/analytics/usage?groupBy=team&under=platform"]);
+    let deeper = run(&["analytics", "--depth", "2"]);
+    assert_eq!(deeper.seen, vec!["/v1/analytics/usage?groupBy=team&depth=2"]);
+    let by_key = run(&["analytics", "--by", "key"]);
+    assert_eq!(by_key.seen, vec!["/v1/analytics/usage?groupBy=key"]);
+}
+
+#[test]
+fn person_me_asks_for_your_own_usage_and_no_other_person_is_sent() {
+    let mine = run(&["analytics", "--by", "key", "--person", "me"]);
+    assert_eq!(mine.code, 0, "{}{}", mine.out, mine.err);
+    assert_eq!(mine.seen, vec!["/v1/analytics/usage?groupBy=key&person=me"]);
+    let other = run(&["analytics", "--by", "key", "--person", "usr_ada"]);
+    assert_eq!(other.code, 2, "{}", other.out);
+    assert!(other.seen.is_empty());
+    assert!(other.err.contains("takes only `me`"), "{}", other.err);
 }
 
 #[test]

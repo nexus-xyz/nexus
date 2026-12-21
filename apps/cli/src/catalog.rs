@@ -1515,8 +1515,12 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ("analytics --from", "From this day (YYYY-MM-DD)"),
     ("analytics --team", "Only this team's usage"),
     (
+        "analytics --depth",
+        "With --by team: roll teams up to this level (default 1, the top teams, as on the web); all for each team's own spend",
+    ),
+    (
         "analytics --person",
-        "With --csv or --jsonl: only this person's usage (a user id)",
+        "me for only your own usage; with --csv or --jsonl, any person (a user id)",
     ),
     (
         "analytics --model",
@@ -2504,7 +2508,7 @@ pub fn command_catalog(version: &str) -> Value {
         }),
         command(lit(
             "analytics",
-            "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N] [--under T] [--person P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
+            "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
             "Usage by team, person, model, provider, key, product or day, with a daily series",
             &[
                 "nexus analytics --by team --days 7",
