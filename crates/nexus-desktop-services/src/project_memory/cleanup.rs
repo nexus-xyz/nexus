@@ -1,6 +1,11 @@
 //! A sign-out removes every cache on this computer, with its unsent changes and any copy set aside at a layout
 //! upgrade (D120). The app has one sign-in, so caches any earlier account or organization left go too. One entry that
-//! won't go doesn't keep the others; what failed is tried again a few times, until the next sign-in.
+//! won't go doesn't keep the others.
+//!
+//! A sign-out leaves a mark ([`PENDING`]) until every cache is gone. While it is there, no sync opens or restores
+//! any cache, of this account or another (`Target::open`): a cache that would not go never comes back with its
+//! notes and unsent changes, not even on a sign-in to the same account. Each open tries the cleanup again, and so does
+//! a background retry, past the next sign-in; the mark goes once nothing is left.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,29 +16,68 @@ use nexus_task::SpawnBoxed;
 use super::engine::backoff;
 use super::gate;
 
-/// How many times a failed removal is tried again.
+/// How many times a failed removal is tried again in the background.
 const RETRIES: u32 = 5;
 
+/// The mark a sign-out leaves in the cache folder until every cache is gone.
+const PENDING: &str = "sign-out-pending";
+
 /// Remove every cache under `root` now, under the cache gate with a new epoch, so no sync of the account that left
-/// opens one after it. What failed is tried again in the background while no new sign-in moved the epoch.
+/// opens one after it. What failed stays marked, and is tried again in the background, whatever sign-in comes next.
 pub fn sign_out(root: PathBuf) {
-    let (epoch, failed) = gate::advance(&root, |epoch| (epoch, remove_all(&root)));
+    let failed = gate::advance(&root, |_| begin(&root));
     if failed == 0 {
         return;
     }
-    log::warn!("project memory: {failed} caches were not removed at sign-out; trying again");
+    log::warn!("project memory: {failed} caches were not removed at sign-out; no cache opens until they are");
     crate::runtime::runtime().spawn_boxed(async move {
         for attempt in 1..=RETRIES {
             tokio::time::sleep(backoff(attempt).unwrap_or_default()).await;
-            match gate::within(&root, epoch, || remove_all(&root)) {
-                None | Some(0) => return,
-                Some(_) if attempt == RETRIES => {
-                    log::warn!("project memory: some caches could not be removed at sign-out");
-                }
-                Some(_) => {}
+            if gate::locked(|| cleared(&root)) {
+                return;
             }
         }
+        log::warn!("project memory: some caches could not be removed at sign-out; each sync start tries again");
     });
+}
+
+/// Mark the sign-out, then remove every cache; the mark goes when nothing failed. How many failed. Run under the gate.
+pub(super) fn begin(root: &Path) -> usize {
+    if let Err(error) = mark(root) {
+        log::warn!("project memory: the sign-out mark wasn't written: {}", error.kind());
+    }
+    let failed = remove_all(root);
+    if failed == 0 {
+        unmark(root);
+    }
+    failed
+}
+
+fn mark(root: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(root)?;
+    std::fs::write(root.join(PENDING), b"")
+}
+
+fn unmark(root: &Path) {
+    if let Err(error) = std::fs::remove_file(root.join(PENDING))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("project memory: the sign-out mark wasn't removed: {}", error.kind());
+    }
+}
+
+/// Whether no sign-out's cleanup is left under `root`, so a cache may open. With the mark there, the cleanup runs
+/// again first: true once nothing is left and the mark is gone. Run under the gate.
+pub(super) fn cleared(root: &Path) -> bool {
+    let mark = root.join(PENDING);
+    if !mark.exists() {
+        return true;
+    }
+    if remove_all(root) > 0 {
+        return false;
+    }
+    unmark(root);
+    !mark.exists()
 }
 
 /// Remove every account's caches and set-aside copies under `root`, going on past each failure. How many failed.
