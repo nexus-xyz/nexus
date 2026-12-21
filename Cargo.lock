@@ -6629,6 +6629,7 @@ dependencies = [
 name = "nexus-theme-rules"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde_json",
  "unicode-properties",
 ]
