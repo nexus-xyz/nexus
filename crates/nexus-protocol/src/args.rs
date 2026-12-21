@@ -10,7 +10,7 @@ use crate::open_enum;
 use crate::rows::{AgentModels, Org, Person, Project, SessionRow, SessionState};
 use crate::session::StoredEvent;
 use crate::turns::{Decision, OpenPrompt, Turn};
-use crate::wire::{Seq, Time};
+use crate::wire::{Seq, Time, Token};
 
 /// No fields: `{}`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -23,7 +23,7 @@ pub struct PingAnswer {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RefreshAuthArgs {
-    pub token: String,
+    pub token: Token,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
