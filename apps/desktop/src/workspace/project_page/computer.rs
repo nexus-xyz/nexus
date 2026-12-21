@@ -203,7 +203,8 @@ impl ProjectPage {
                 .child(glyph(icon, if on { palette.foreground } else { palette.icon }).size(px(14.)))
                 .child(label)
         };
-        let (here_id, cloud_id) = (id.clone(), id);
+        let (here_id, cloud_id, key_id) = (id.clone(), id.clone(), id);
+        let cloud_enabled = runs.blocked.is_none();
         let on_here = option(
             "project-here-runs-here",
             Lucide::Laptop,
@@ -217,14 +218,36 @@ impl ProjectPage {
                 Here::set_runs(workspace, &id, false, cx)
             });
         }));
+        // The keyboard changes it once it has the focus (Runs on's Set default… gives it): the arrows pick a side, Space
+        // and Enter take the other one.
+        let on_key = cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            let cloud = match event.keystroke.key.as_str() {
+                "left" => true,
+                "right" => false,
+                "space" | "enter" => !runs.cloud,
+                _ => return,
+            };
+            cx.stop_propagation();
+            if (cloud && !cloud_enabled) || cloud == runs.cloud {
+                return;
+            }
+            let id = key_id.clone();
+            this.here_do(window, cx, move |workspace, _, _, _, cx| {
+                Here::set_runs(workspace, &id, cloud, cx)
+            });
+        });
         let segmented = h_flex()
+            .id("project-here-runs")
             .debug_selector(|| "project-here-runs".into())
+            .track_focus(&self.runs_focus)
+            .on_key_down(on_key)
+            .focus(|style| style.shadow(vec![palette.focus_ring()]))
             .p(px(2.))
             .gap(px(2.))
             .rounded_full()
             .bg(palette.hover)
             .child({
-                let enabled = runs.blocked.is_none();
+                let enabled = cloud_enabled;
                 option(
                     "project-here-runs-cloud",
                     Lucide::Cloud,

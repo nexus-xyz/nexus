@@ -58,6 +58,50 @@ async fn a_gateway_error_that_heals_is_waited_out_not_failed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failure_only_a_person_can_fix_is_retried_three_times_at_most() {
+    let rig = still().await;
+    let inner = &rig.cloud.inner;
+    let owner = inner.owner().expect("signed in");
+    coming_up(inner, &rig.id, CloudStep::Start);
+    let stopped = inner.stop(owner, &rig.id, CloudStep::Start, CloudError::OverBudget);
+    let live = inner.live_get(&rig.id).expect("live");
+    assert_eq!(last(inner, &rig.id).retry, None, "the first failure is no retry");
+    let wakes = || {
+        rig.gateway
+            .calls()
+            .iter()
+            .filter(|call| call.path.ends_with("/wake"))
+            .count()
+    };
+    let before = wakes();
+
+    // A call right after the failure answers it at once: it does not wake the machine again.
+    let answer = rig.cloud.awake(&rig.id).await;
+    assert_eq!(answer.err(), Some(stopped.message.clone()));
+    assert_eq!(wakes(), before, "a call woke the machine right after a refusal");
+
+    // Every retry used: the same, however long after.
+    let later = Instant::now() + Duration::from_secs(3600);
+    for _ in 0..AUTO_RETRIES {
+        assert!(live.retries.take(later));
+    }
+    let answer = rig.cloud.awake(&rig.id).await;
+    assert_eq!(answer.err(), Some(stopped.message));
+    assert_eq!(wakes(), before, "a call woke the machine after its last retry");
+    inner.stop(owner, &rig.id, CloudStep::Start, CloudError::OverBudget);
+    assert_eq!(
+        last(inner, &rig.id).retry,
+        Some(AUTO_RETRIES),
+        "the line can say the retries ran out"
+    );
+
+    // Try again is the person's: the count starts over.
+    rig.cloud.retry(&rig.id).expect("try again");
+    assert_eq!(live.retries.used(), 0);
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_hello_fails_only_once_the_link_gives_up() {
     let rig = still().await;
     let inner = &rig.cloud.inner;

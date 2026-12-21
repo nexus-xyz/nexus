@@ -365,6 +365,8 @@ impl Workspace {
                 this.settle_code_stops(cx);
                 // A New session opened before this first read picks its row now that the projects are in.
                 this.settle_new_session(cx);
+                // The sessions are in: the launch's mark stops turning (`cold_start.rs`).
+                this.home_load.loaded();
                 if again {
                     this.refresh_code_overview(cx);
                 }

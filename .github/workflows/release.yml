@@ -357,6 +357,9 @@ jobs:
       NEXUS_UPDATER_BETA_PUBKEY: ${{ needs.plan.outputs.beta_pubkey }}
       # Nexus's own OAuth client. Without it the build signs in as the shared client of builds from source.
       NEXUS_DESKTOP_CLIENT_ID: ${{ vars.NEXUS_DESKTOP_CLIENT_ID }}
+      # Optional beta pilot. Neither value is a credential. The app uses the id from the signed-in account.
+      NEXUS_DESKTOP_BETA_BOARD_ORIGIN: ${{ inputs.channel == 'beta' && vars.NEXUS_DESKTOP_BETA_BOARD_ORIGIN || '' }}
+      NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256: ${{ inputs.channel == 'beta' && vars.NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256 || '' }}
       # The packaging scripts read the binaries and CEF from the app's own folder, not from the workspace's.
       CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
       CEF_PATH: ${{ github.workspace }}/apps/desktop/target/cef

@@ -6,7 +6,9 @@
 //! The first time an element is drawn it sits at its target (or at `from`, when given), so a row that loads with the
 //! page does not move. Frames are asked for only while the value moves.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::{
     AnyElement, App, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Window,

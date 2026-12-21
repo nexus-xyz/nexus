@@ -37,7 +37,9 @@ pub fn messages(id: &str) -> Vec<Message> {
             ("user", "Summarise this week's Gateway changes."),
             (
                 "assistant",
-                "Three things changed: chat history is kept per machine, catalog items have signed install links, and the referral handles are live in production.",
+                "Three things changed:\n\n- **Chat history** is kept per machine.\n- Catalog items have signed install \
+                 links.\n- Referral handles are live in production.\n\nPublish a skill from a terminal:\n\n```sh\nnexus \
+                 publish ./my-skill\n```",
             ),
         ],
         _ => &[

@@ -94,12 +94,26 @@ fn failed_preparation_reacquires_once_and_retry_requires_a_separate_approval() {
     block_on(async {
         let failed = Pending::load(&surface).await.unwrap();
         assert!(matches!(failed.state, State::PreparationFailed(2)));
-        let still_failed = failed.answer(&surface, Decision::Approve).await.unwrap();
+        let still_failed = failed
+            .answer(&surface, Decision::Approve)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert_eq!(*surface.prepared.borrow(), [1]);
-        let ready = still_failed.answer(&surface, Decision::Retry).await.unwrap();
+        let ready = still_failed
+            .answer(&surface, Decision::Retry)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert_eq!(*surface.prepared.borrow(), [1, 3]);
         assert!(surface.approved.borrow().is_empty());
-        assert!(ready.answer(&surface, Decision::Approve).await.is_none());
+        assert!(
+            ready
+                .answer(&surface, Decision::Approve)
+                .await
+                .expect("no save conflict")
+                .is_none()
+        );
         assert_eq!(*surface.approved.borrow(), [30]);
     });
 }
@@ -114,7 +128,13 @@ fn blocked_and_failed_preparations_allow_decline() {
         };
         block_on(async {
             let pending = Pending::load(&surface).await.unwrap();
-            assert!(pending.answer(&surface, Decision::Decline).await.is_none());
+            assert!(
+                pending
+                    .answer(&surface, Decision::Decline)
+                    .await
+                    .expect("no save conflict")
+                    .is_none()
+            );
             assert_eq!(*surface.declined.borrow(), [fresh]);
             assert!(surface.approved.borrow().is_empty());
         });
@@ -131,11 +151,40 @@ fn save_failure_reuses_the_prepared_save() {
     };
     block_on(async {
         let pending = Pending::load(&surface).await.unwrap();
-        let failed = pending.answer(&surface, Decision::Approve).await.unwrap();
+        let failed = pending
+            .answer(&surface, Decision::Approve)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert!(matches!(failed.state, State::SaveFailed(10)));
-        assert!(failed.answer(&surface, Decision::Approve).await.is_none());
+        assert!(
+            failed
+                .answer(&surface, Decision::Approve)
+                .await
+                .expect("no save conflict")
+                .is_none()
+        );
         assert_eq!(*surface.prepared.borrow(), [1]);
         assert_eq!(*surface.approved.borrow(), [10, 10]);
+    });
+}
+
+#[test]
+fn a_save_conflict_surfaces_the_reason_without_retrying() {
+    let conflict = ProfileConflict::Command("Saved peer".into());
+    let surface = Script {
+        reviews: RefCell::new([Some(1)].into()),
+        preparations: RefCell::new([Some(10)].into()),
+        saves: RefCell::new([Err(AcpProposalSaveError::Conflict(conflict.clone()))].into()),
+        ..Default::default()
+    };
+    block_on(async {
+        let pending = Pending::load(&surface).await.expect("load the proposal");
+        assert!(matches!(
+            pending.answer(&surface, Decision::Approve).await,
+            Err(reason) if reason == conflict
+        ));
+        assert_eq!(*surface.approved.borrow(), [10]);
     });
 }
 
@@ -151,8 +200,18 @@ fn loading_failure_keeps_the_origin_and_can_retry_until_the_proposal_is_gone() {
         let failed = Pending::load(&surface).await.unwrap();
         assert!(matches!(failed.state, State::LoadFailed(_)));
         assert_eq!(failed.origin.as_ref().unwrap().session_id, "session");
-        let ready = failed.answer(&surface, Decision::Retry).await.unwrap();
-        assert!(ready.answer(&surface, Decision::Decline).await.is_none());
+        let ready = failed
+            .answer(&surface, Decision::Retry)
+            .await
+            .expect("no save conflict")
+            .unwrap();
+        assert!(
+            ready
+                .answer(&surface, Decision::Decline)
+                .await
+                .expect("no save conflict")
+                .is_none()
+        );
         assert_eq!(*surface.declined.borrow(), [10]);
         surface.pending.set(false);
         assert!(Pending::load(&surface).await.is_none());
@@ -171,7 +230,11 @@ fn stale_or_changed_previews_load_a_fresh_review_before_approval() {
         };
         block_on(async {
             let pending = Pending::load(&surface).await.unwrap();
-            let replacement = pending.answer(&surface, Decision::Approve).await.unwrap();
+            let replacement = pending
+                .answer(&surface, Decision::Approve)
+                .await
+                .expect("no save conflict")
+                .unwrap();
             assert!(matches!(replacement.state, State::Ready(20)));
             assert_eq!(*surface.approved.borrow(), [10]);
         });
@@ -189,10 +252,18 @@ fn a_failed_preparation_without_a_fresh_review_can_only_retry() {
     block_on(async {
         let pending = Pending::load(&surface).await.unwrap();
         assert!(matches!(pending.state, State::LoadFailed(_)));
-        let pending = pending.answer(&surface, Decision::Decline).await.unwrap();
+        let pending = pending
+            .answer(&surface, Decision::Decline)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert!(matches!(pending.state, State::LoadFailed(_)));
         assert!(surface.declined.borrow().is_empty());
-        let pending = pending.answer(&surface, Decision::Retry).await.unwrap();
+        let pending = pending
+            .answer(&surface, Decision::Retry)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert!(matches!(pending.state, State::Ready(20)));
     });
 }
@@ -212,7 +283,13 @@ fn a_new_origin_cannot_receive_the_earlier_review() {
         assert!(matches!(pending.state, State::LoadFailed(_)));
         assert_eq!(pending.origin.as_ref().unwrap().session_id, "session");
         assert!(matches!(pending.state, State::LoadFailed(Some(42))));
-        assert!(pending.answer(&surface, Decision::Approve).await.is_some());
+        assert!(
+            pending
+                .answer(&surface, Decision::Approve)
+                .await
+                .expect("no save conflict")
+                .is_some()
+        );
         assert!(surface.approved.borrow().is_empty());
     });
 }
@@ -229,10 +306,18 @@ fn an_origin_read_error_offers_retry_when_the_proposal_still_exists() {
     block_on(async {
         let pending = Pending::load(&surface).await.unwrap();
         assert!(matches!(pending.state, State::LoadFailed(_)));
-        let pending = pending.answer(&surface, Decision::Approve).await.unwrap();
+        let pending = pending
+            .answer(&surface, Decision::Approve)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert!(surface.approved.borrow().is_empty());
         surface.origin_error.set(false);
-        let pending = pending.answer(&surface, Decision::Retry).await.unwrap();
+        let pending = pending
+            .answer(&surface, Decision::Retry)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert!(matches!(pending.state, State::Ready(20)));
         assert_eq!(pending.origin.unwrap().session_id, "session");
     });
@@ -248,7 +333,13 @@ fn an_unloadable_pending_ticket_can_be_declined() {
     block_on(async {
         let pending = Pending::load(&surface).await.unwrap();
         assert!(matches!(pending.state, State::LoadFailed(Some(42))));
-        assert!(pending.answer(&surface, Decision::Decline).await.is_none());
+        assert!(
+            pending
+                .answer(&surface, Decision::Decline)
+                .await
+                .expect("no save conflict")
+                .is_none()
+        );
         assert_eq!(*surface.declined.borrow(), [42]);
     });
 }
@@ -264,7 +355,11 @@ fn a_failed_decline_reloads_the_proposal() {
     };
     block_on(async {
         let pending = Pending::load(&surface).await.unwrap();
-        let replacement = pending.answer(&surface, Decision::Decline).await.unwrap();
+        let replacement = pending
+            .answer(&surface, Decision::Decline)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert!(matches!(replacement.state, State::Ready(20)));
         assert_eq!(*surface.declined.borrow(), [10]);
     });
@@ -282,7 +377,11 @@ fn a_stale_unloadable_decline_reloads_the_current_proposal() {
     };
     block_on(async {
         let pending = Pending::load(&surface).await.unwrap();
-        let replacement = pending.answer(&surface, Decision::Decline).await.unwrap();
+        let replacement = pending
+            .answer(&surface, Decision::Decline)
+            .await
+            .expect("no save conflict")
+            .unwrap();
         assert!(matches!(replacement.state, State::Ready(20)));
         assert_eq!(*surface.declined.borrow(), [42]);
     });
