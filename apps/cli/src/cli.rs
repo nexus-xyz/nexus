@@ -808,7 +808,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 .unwrap_or_else(|| ui_url(&config.url, &ctx.env_fn()));
             return search::search_command(&rest, &cmd, &ui);
         }
-        "analytics" => return teams::analytics_command(&cmd, None),
+        "analytics" => {
+            // The Usage tabs beside Overview and Breakdown: Coding agents, Cloud, Artifacts and Adoption.
+            if let Some(code) = rest.first().and_then(|tab| crate::usage_tabs::tab_command(tab, &cmd)) {
+                return code;
+            }
+            return teams::analytics_command(&cmd, None);
+        }
         "budget" => return teams::budget_command(&rest, &cmd),
         "budgets" => return budgets::budgets_command(&rest, &cmd),
         // Billing (Rust gateway, owners): the card on file through Stripe Checkout, an unpaid month, the statements.

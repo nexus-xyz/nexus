@@ -916,7 +916,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
             ),
             (
                 "analytics [--by team]",
-                "Usage by team, person, model, provider, key, product or day (--depth, --under, --from, --to)",
+                "Usage by team, person, model, provider, key, product or day (--depth, --under, --from, --to); also coding-agents, cloud, artifacts, adoption",
             ),
             (
                 "budget set|show org|team/<slug> …",
@@ -2508,10 +2508,12 @@ pub fn command_catalog(version: &str) -> Value {
         }),
         command(lit(
             "analytics",
-            "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
-            "Usage by team, person, model, provider, key, product or day, with a daily series",
+            "nexus analytics [coding-agents|cloud|artifacts|adoption] [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
+            "Usage by team, person, model, provider, key, product or day, with a daily series; coding-agents, cloud, artifacts and adoption read Usage's tabs of the same names",
             &[
                 "nexus analytics --by team --days 7",
+                "nexus analytics coding-agents --days 30",
+                "nexus analytics adoption --from 2026-12-01 --json",
                 "nexus analytics --by model --json",
                 "nexus analytics --csv --days 30 > usage.csv",
                 "nexus analytics --jsonl --team web --out usage.jsonl",

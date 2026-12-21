@@ -600,10 +600,12 @@
     },
     {
       "name": "analytics",
-      "usage": "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N] [--under T] [--person P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
-      "description": "Usage by team, person, model, provider, key, product or day, with a daily series",
+      "usage": "nexus analytics [coding-agents|cloud|artifacts|adoption] [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
+      "description": "Usage by team, person, model, provider, key, product or day, with a daily series; coding-agents, cloud, artifacts and adoption read Usage's tabs of the same names",
       "examples": [
         "nexus analytics --by team --days 7",
+        "nexus analytics coding-agents --days 30",
+        "nexus analytics adoption --from 2026-12-01 --json",
         "nexus analytics --by model --json",
         "nexus analytics --csv --days 30 > usage.csv",
         "nexus analytics --jsonl --team web --out usage.jsonl"
@@ -636,8 +638,8 @@
         },
         {
           "name": "--depth",
-          "value": "<N>",
-          "description": "How many levels of teams to show or roll up"
+          "value": "<N|all>",
+          "description": "With --by team: roll teams up to this level (default 1, the top teams, as on the web); all for each team's own spend"
         },
         {
           "name": "--under",
@@ -646,8 +648,8 @@
         },
         {
           "name": "--person",
-          "value": "<P>",
-          "description": "With --csv or --jsonl: only this person's usage (a user id)"
+          "value": "<me|P>",
+          "description": "me for only your own usage; with --csv or --jsonl, any person (a user id)"
         },
         {
           "name": "--model",

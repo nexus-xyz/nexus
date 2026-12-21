@@ -1040,7 +1040,7 @@ const GROUPS: &[(&str, &str)] = &[
 
 /// `--from`, or the first of the last `--days` days up to `--to` (default today). With `file`, an unreadable `--to`
 /// gives no `from`: the file's request sends `--to` as typed, and Gateway's 400 names it.
-fn from_days(cmd: &Cmd, file: bool) -> Result<Option<String>> {
+pub(crate) fn from_days(cmd: &Cmd, file: bool) -> Result<Option<String>> {
     let from = cmd.args.flag_set("from").map(String::from);
     if from.is_none()
         && let Some(days_text) = cmd.args.flag_set("days")
