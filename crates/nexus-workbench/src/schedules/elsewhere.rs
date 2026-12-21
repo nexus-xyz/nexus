@@ -64,8 +64,10 @@ pub fn delete(store: &Store, scope: &str, id: &str) -> Result<()> {
 
 /// [`delete`], with `wait` between the change and its check.
 pub(crate) fn delete_then(store: &Store, scope: &str, id: &str, wait: impl FnOnce()) -> Result<()> {
-    if find(store, scope, id)?.is_none() {
-        return Err("That schedule no longer exists.".into());
+    match find(store, scope, id)? {
+        None => return Err("That schedule no longer exists.".into()),
+        Some(schedule) if schedule.moved.is_some() => return Err(super::MOVED.into()),
+        Some(_) => {}
     }
     store.delete_schedule(id)?;
     wait();

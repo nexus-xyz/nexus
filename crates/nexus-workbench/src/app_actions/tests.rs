@@ -602,7 +602,7 @@ fn a_schedule_on_a_project_that_is_gone_still_turns_off() {
 #[test]
 fn schedule_delete_undoes_once_and_brings_it_back_turned_off() {
     let bench = bench();
-    let id = bench.schedule(None);
+    let id = bench.schedule(Some("a"));
     let deleted = bench
         .run("schedule.delete", json!({"schedule_id": id}))
         .expect("deleted");
@@ -615,6 +615,66 @@ fn schedule_delete_undoes_once_and_brings_it_back_turned_off() {
     assert_eq!(twice.map_err(|error| error.code).err(), Some(OrchCode::BadInput));
     let forged = bench.run("schedule.restore", json!({"undo_token": "sd_made_up"}));
     assert_eq!(forged.map_err(|error| error.code).err(), Some(OrchCode::BadInput));
+}
+
+/// An agent deletes its own kind of schedule at once; the person's own only through the action that asks them, as
+/// `cancel_schedule` leaves the person's schedules to them. Turning off stays open for every schedule.
+#[test]
+fn deleting_the_persons_schedule_asks_the_person_first() {
+    let bench = bench();
+    let id = bench.schedule(None);
+    let refused = bench.run("schedule.delete", json!({"schedule_id": id}));
+    assert_eq!(
+        refused.map_err(|error| error.code).err(),
+        Some(OrchCode::NotYourSession)
+    );
+    assert_eq!(bench.enabled(&id), Some(true), "still there");
+    assert_eq!(
+        action("schedule.delete").map(|action| action.tier),
+        Some(Tier::Reversible)
+    );
+    assert_eq!(
+        action("schedule.delete_person").map(|action| action.tier),
+        Some(Tier::Confirm)
+    );
+    assert_eq!(
+        action("schedule.pause").map(|action| action.tier),
+        Some(Tier::Reversible)
+    );
+    // The card names it; once the person said yes, it goes, and its undo brings it back turned off.
+    let card = schedules::delete_card(
+        &bench.workbench,
+        &bench.targets(),
+        json!({"schedule_id": id}).as_object().expect("an object"),
+    )
+    .expect("a card");
+    assert!(card.0.contains("Triage the new issues"), "{}", card.0);
+    let deleted = bench
+        .run("schedule.delete_person", json!({"schedule_id": id}))
+        .expect("deleted");
+    assert_eq!(bench.enabled(&id), None);
+    bench.undo(&deleted);
+    assert_eq!(bench.enabled(&id), Some(false));
+}
+
+/// A schedule that moved to a local bot is not deleted here: its bot would run on, listed nowhere.
+#[test]
+fn a_schedule_that_moved_to_a_local_bot_is_not_deleted_here() {
+    let bench = bench();
+    let id = bench.schedule(Some("a"));
+    let mut schedule = bench.workbench.schedule_view_of(&id).expect("listed").schedule;
+    schedule.moved = Some(crate::schedules::to_bots::Moved {
+        bot_id: "bot_1".into(),
+        trigger_id: "tr_1".into(),
+        at: 0,
+    });
+    bench.workbench.store().save_schedule(SCOPE, &schedule).expect("moved");
+    for id_ in ["schedule.delete", "schedule.delete_person"] {
+        let refused = bench.run(id_, json!({"schedule_id": id})).expect_err("refused");
+        assert!(refused.message.contains("local bot"), "{id_}: {}", refused.message);
+    }
+    assert!(bench.workbench.delete_schedule(&id).is_err());
+    assert!(bench.enabled(&id).is_some(), "still listed");
 }
 
 #[test]

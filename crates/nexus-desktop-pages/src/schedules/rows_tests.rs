@@ -88,18 +88,16 @@ fn the_read_only_page_still_offers_turn_off_and_delete() {
     hooked.webhook = true;
     assert_eq!(controls(&hooked, false, true), vec![TurnOff, Delete]);
     assert!(controls(&hooked, true, true).contains(&NewToken));
-    // A schedule that moved to a local bot opens where it runs, and is never turned on here.
+    // A schedule that moved to a local bot runs as the bot's trigger: only Open where it runs, where the person turns
+    // the trigger off or deletes it. No Delete here, which would leave the bot running unlisted, and no Turn on.
     let mut moved = off.clone();
     moved.moved = Some(nexus_workbench::schedules::to_bots::Moved {
         bot_id: "bot_1".into(),
         trigger_id: "tr_1".into(),
         at: THURSDAY,
     });
-    assert_eq!(
-        controls(&moved, true, true),
-        vec![OpenBot, RunNow, Edit, Webhook, Delete]
-    );
-    assert_eq!(controls(&moved, false, false), vec![Delete]);
+    assert_eq!(controls(&moved, true, true), vec![OpenBot]);
+    assert_eq!(controls(&moved, false, true), vec![OpenBot]);
 }
 
 #[test]

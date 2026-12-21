@@ -118,7 +118,7 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "session.delete" => format!("deleted “{}”", result["title"].as_str().unwrap_or_default()),
         "schedule.open" => "opened Settings › Schedules".to_string(),
         "schedule.pause" => format!("turned off {}", some(count("changed"), "schedule")),
-        "schedule.delete" => format!(
+        "schedule.delete" | "schedule.delete_person" => format!(
             "deleted the schedule “{}”",
             result["title"].as_str().unwrap_or_default()
         ),

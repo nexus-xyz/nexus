@@ -36,6 +36,8 @@ pub const MAX_RUNS_PER_DAY: u32 = 48;
 pub const DEFAULT_RUNS_PER_DAY: u32 = 12;
 /// A run this late was missed: the app was closed or the computer slept through its time.
 pub const LATE_MS: i64 = 5 * 60_000;
+/// Why a schedule that moved to a local bot is not deleted here: its bot runs it now.
+pub const MOVED: &str = "It runs as a local bot now. Turn it off or delete it on the bot's page: deleting it here would leave the bot running.";
 /// The runs a schedule remembers, newest first.
 const KEPT_RUNS: usize = 20;
 
@@ -461,8 +463,11 @@ impl Workbench {
         Ok(self.schedule_view(schedule))
     }
 
+    /// Deletes schedule `id`. One that moved to a local bot is refused ([`MOVED`]): its bot would run on, unlisted.
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
-        self.schedule_in_scope(id)?;
+        if self.schedule_in_scope(id)?.moved.is_some() {
+            return Err(MOVED.into());
+        }
         self.store().delete_schedule(id)
     }
 

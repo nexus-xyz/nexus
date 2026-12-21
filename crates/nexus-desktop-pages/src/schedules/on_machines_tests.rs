@@ -42,6 +42,23 @@ async fn a_servers_schedules_list_and_change_on_its_host() {
     let off = toggle(machines.clone(), "m1".into(), "s_1".into()).await;
     assert!(off.is_ok_and(|view| !view.schedule.enabled));
 
+    // A host from before `wb_schedule_pause` still turns it off, with a save.
+    let on_again = toggle(machines.clone(), "m1".into(), "s_1".into()).await;
+    assert!(on_again.is_ok_and(|view| view.schedule.enabled));
+    if let Ok(mut host) = fake.host.lock() {
+        host.no_schedule_pause = true;
+        host.calls.clear();
+    }
+    let off = toggle(machines.clone(), "m1".into(), "s_1".into()).await;
+    assert!(
+        off.is_ok_and(|view| !view.schedule.enabled),
+        "an older host turns it off too"
+    );
+    if let Ok(mut host) = fake.host.lock() {
+        assert!(host.calls.iter().any(|call| call == "wb_schedule_save"));
+        host.no_schedule_pause = false;
+    }
+
     assert_eq!(delete(machines.clone(), "m1".into(), "s_2".into()).await, Ok(()));
     let listed = read(machines.clone()).await;
     assert_eq!(listed[0].schedules.len(), 1);

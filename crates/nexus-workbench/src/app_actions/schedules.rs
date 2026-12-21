@@ -163,13 +163,54 @@ pub(super) fn pause(
     })
 }
 
+/// `schedule.delete`: a schedule an agent added. One the person added goes through `schedule.delete_person`, which asks
+/// the person first, as `cancel_schedule` leaves the person's own schedules to them.
 pub(super) fn delete(
     workbench: &Workbench,
     targets: &dyn Targets,
     args: &Map<String, Value>,
 ) -> Result<Outcome, OrchError> {
+    delete_one(workbench, targets, args, false)
+}
+
+/// `schedule.delete_person`: any schedule, once the person said yes on the card ([`delete_card`]).
+pub(super) fn delete_person(
+    workbench: &Workbench,
+    targets: &dyn Targets,
+    args: &Map<String, Value>,
+) -> Result<Outcome, OrchError> {
+    delete_one(workbench, targets, args, true)
+}
+
+/// What the person's card asks before `schedule.delete_person`, found before anything waits.
+pub(super) fn delete_card(
+    workbench: &Workbench,
+    targets: &dyn Targets,
+    args: &Map<String, Value>,
+) -> Result<(String, String), OrchError> {
     let id = text(args, "schedule_id")?.ok_or_else(|| bad("schedule_id is required."))?;
     let schedule = find(workbench, targets, id, false)?;
+    Ok((
+        format!("Delete the schedule “{}”?", schedule.title),
+        "It stops running and leaves Settings › Schedules. Undo brings it back, turned off.".to_string(),
+    ))
+}
+
+fn delete_one(
+    workbench: &Workbench,
+    targets: &dyn Targets,
+    args: &Map<String, Value>,
+    confirmed: bool,
+) -> Result<Outcome, OrchError> {
+    let id = text(args, "schedule_id")?.ok_or_else(|| bad("schedule_id is required."))?;
+    let schedule = find(workbench, targets, id, false)?;
+    if !confirmed && schedule.created_by.is_none() {
+        return Err(OrchError::new(
+            OrchCode::NotYourSession,
+            "The person added that schedule: delete it with schedule.delete_person, which asks them first, or turn \
+             it off with schedule.pause.",
+        ));
+    }
     workbench.delete_schedule(&schedule.id)?;
     let token = format!("sd_{}", uuid::Uuid::new_v4().simple());
     {

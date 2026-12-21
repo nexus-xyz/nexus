@@ -52,6 +52,8 @@ pub struct Host {
     pub refuse_memory: bool,
     /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save`, `wb_schedule_pause` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
+    /// An older host, which does not know `wb_schedule_pause`.
+    pub no_schedule_pause: bool,
     events: Vec<Value>,
     events_reads: Vec<(String, i64)>,
     /// A durable event logged after catch-up and visible in the next reply refresh page.
@@ -385,6 +387,7 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             }
             Ok(saved.clone())
         }
+        "wb_schedule_pause" if host.no_schedule_pause => Err("Unknown command wb_schedule_pause.".into()),
         "wb_schedule_pause" => {
             let saved = host
                 .schedules

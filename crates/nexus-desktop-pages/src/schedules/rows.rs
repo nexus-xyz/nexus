@@ -76,15 +76,16 @@ pub(crate) enum Control {
 
 /// The buttons a row shows, in order. The person can always turn off a schedule that is on, and delete any: also
 /// while another app runs them (`owned` false). Turning on, Run now, editing and the webhook need this build to run
-/// them. A schedule that moved to a local bot is not turned on here: its bot runs it.
+/// them. A schedule that moved to a local bot runs as that bot's trigger: it has only Open where it runs, where the
+/// person turns the trigger off or deletes it. Deleting the row here would leave the bot running, unlisted.
 pub(crate) fn controls(schedule: &Schedule, owned: bool, opens_bots: bool) -> Vec<Control> {
-    let mut controls = Vec::new();
-    if schedule.moved.is_some() && opens_bots {
-        controls.push(Control::OpenBot);
+    if schedule.moved.is_some() {
+        return if opens_bots { vec![Control::OpenBot] } else { Vec::new() };
     }
+    let mut controls = Vec::new();
     if schedule.enabled {
         controls.push(Control::TurnOff);
-    } else if owned && schedule.moved.is_none() {
+    } else if owned {
         controls.push(Control::TurnOn);
     }
     if owned {

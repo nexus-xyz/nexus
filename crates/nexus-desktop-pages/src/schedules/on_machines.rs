@@ -94,14 +94,25 @@ pub(crate) fn toggle(machines: Arc<Machines>, machine: String, id: String) -> Re
             .into_iter()
             .find(|view| view.schedule.id == id)
             .ok_or_else(|| "That schedule is gone.".to_string())?;
-        // Off only flips `enabled`, so it works whatever the project's state there.
+        // Off only flips `enabled`, so it works whatever the project's state there. A host from before
+        // `wb_schedule_pause` does not know it: it turns the schedule off with a save, as it always did.
         if now.schedule.enabled {
-            return on_server::<ScheduleView>(&machines, &machine, "wb_schedule_pause", json!({ "scheduleId": id }))
-                .await;
+            let paused =
+                on_server::<ScheduleView>(&machines, &machine, "wb_schedule_pause", json!({ "scheduleId": id })).await;
+            match paused {
+                Err(error) if older_host(&error) => {}
+                paused => return paused,
+            }
         }
         let args = json!({ "scheduleId": id, "schedule": super::toggled(&now.schedule) });
         on_server::<ScheduleView>(&machines, &machine, "wb_schedule_save", args).await
     })
+}
+
+/// The host answered that it does not know the command ([`crate::project_host::OLDER_HOST`], as the relay words
+/// `nexus_workbench::api`'s "Unknown command"): it is older than this app.
+fn older_host(error: &str) -> bool {
+    error == crate::project_host::OLDER_HOST || error.contains("Unknown command wb_schedule_pause")
 }
 
 /// Deletes schedule `id` on machine `machine`.

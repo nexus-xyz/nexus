@@ -411,10 +411,18 @@ pub const CATALOG: &[Action] = &[
     },
     Action {
         id: "schedule.delete",
-        summary: "Delete a scheduled session. Its undo brings it back turned off.",
+        summary: "Delete a schedule an agent added. Its undo brings it back turned off.",
         args: schedules::id_args,
         tier: Tier::Reversible,
         runs: Runs::Store(schedules::delete),
+        ui: None,
+    },
+    Action {
+        id: "schedule.delete_person",
+        summary: "Delete a schedule the person added. The person confirms first; undo brings it back turned off.",
+        args: schedules::id_args,
+        tier: Tier::Confirm,
+        runs: Runs::Store(schedules::delete_person),
         ui: None,
     },
     Action {

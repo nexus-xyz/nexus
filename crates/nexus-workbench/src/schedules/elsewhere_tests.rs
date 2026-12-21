@@ -62,6 +62,23 @@ fn a_pause_here_reaches_the_owner_and_survives_its_racing_write() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A schedule that moved to a local bot keeps its row: deleting it would leave the bot running, listed nowhere.
+#[test]
+fn a_moved_schedule_is_not_deleted_from_here() {
+    let (dir, owner, here) = stores();
+    let mut moved = saved(&owner, false);
+    moved.moved = Some(crate::schedules::to_bots::Moved {
+        bot_id: "bot_1".into(),
+        trigger_id: "tr_1".into(),
+        at: 0,
+    });
+    owner.save_schedule(SCOPE, &moved).expect("moved");
+    let refused = delete_then(&here, SCOPE, "s_1", || panic!("no delete"));
+    assert_eq!(refused, Err(crate::schedules::MOVED.to_string()));
+    assert!(read(&owner).is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_delete_here_stays_deleted_when_the_owner_wrote_the_row_back() {
     let (dir, owner, here) = stores();
