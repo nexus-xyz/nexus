@@ -5914,6 +5914,7 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-board-client",
  "nexus-browser",
  "nexus-client",
  "nexus-cloud",

@@ -87,6 +87,69 @@ async fn starts_from_a_cursor() {
 }
 
 #[tokio::test]
+async fn a_clean_eof_with_no_events_still_waits_before_reconnecting() {
+    let empty = || Answer::Stream {
+        chunks: Vec::new(),
+        end: true,
+    };
+    let server = Server::start(vec![empty(), empty(), unauthorized()]).await;
+    let board = Board::new(&server.url, "test").expect("board");
+    let mut stream = Box::pin(board.events(None, Some("cursor-1".into())));
+    let start = std::time::Instant::now();
+    assert!(matches!(stream.next().await, Some(Err(Error::Unauthorized(_)))));
+    // 500 ms and then 1 s. A successful handshake alone must not reset the delay.
+    assert!(start.elapsed() >= Duration::from_millis(1500));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|r| r.header("last-event-id") == Some("cursor-1")));
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn a_success_status_alone_is_not_an_event_stream() {
+    for (status, content_type) in [(200, "text/html"), (204, "text/event-stream")] {
+        let server = Server::start(vec![Answer::Full {
+            status,
+            content_type,
+            body: vec![],
+        }])
+        .await;
+        let board = Board::new(&server.url, "test").expect("board");
+        let mut feed = Box::pin(board.events(None, None));
+        assert!(matches!(feed.next().await, Some(Err(Error::Transport(_)))));
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_timeout_or_rate_limit_keeps_the_cursor_and_recovers() {
+    for status in [408, 429] {
+        let event = Answer::Full {
+            status: 200,
+            content_type: "text/event-stream; charset=utf-8",
+            body: posted("402").into_bytes(),
+        };
+        let server = Server::start(vec![Answer::json(status, json!({})), event]).await;
+        let board = Board::new(&server.url, "test").expect("board");
+        let mut feed = Box::pin(board.events(None, Some("401".into())));
+        let error = feed.next().await.expect("failure").expect_err("transient error");
+        assert!(!error.is_final());
+        assert_eq!(
+            feed.next()
+                .await
+                .expect("resumed feed")
+                .expect("event after retry")
+                .cursor,
+            "402"
+        );
+        assert_eq!(server.requests()[1].header("last-event-id"), Some("401"));
+    }
+    for status in [400, 401, 403, 404, 409, 422, 501] {
+        assert!(Error::from_answer(status, b"").is_final());
+    }
+}
+
+#[tokio::test]
 async fn an_empty_successful_response_waits_before_reconnecting() {
     let empty = Answer::Stream {
         chunks: vec![],
@@ -101,4 +164,32 @@ async fn an_empty_successful_response_waits_before_reconnecting() {
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].header("last-event-id"), Some("700"));
+}
+
+#[tokio::test]
+async fn a_fallback_page_and_a_partial_event_do_not_reset_reconnect_delays() {
+    let fallback = Answer::Full {
+        status: 200,
+        content_type: "text/html",
+        body: b"<html>Sign in</html>".to_vec(),
+    };
+    let truncated = Answer::Stream {
+        chunks: vec!["id: unconfirmed\ndata: incomplete".into()],
+        end: true,
+    };
+    let server = Server::start(vec![fallback, truncated, unauthorized()]).await;
+    let client = Board::new(&server.url, "t0k").expect("board");
+    let mut events = Box::pin(client.events(None, Some("700".into())));
+    assert!(matches!(events.next().await, Some(Err(Error::Transport(_)))));
+    let start = tokio::time::Instant::now();
+    assert!(matches!(events.next().await, Some(Err(Error::Unauthorized(_)))));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(1500));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.header("last-event-id") == Some("700"))
+    );
+    assert!(events.next().await.is_none());
 }
