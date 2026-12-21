@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { Alert, AppState } from "react-native";
 import { useAuth } from "./auth";
 import { loadDeviceKey } from "./device-key";
+import { COMPUTER_SESSIONS_ON_PHONE } from "./phone-sessions";
 import { ACT_ELSEWHERE, answersNotice, CANCEL_ELSEWHERE, cancelResetBody, dismissBody, noticeText, phoneSigner, resetText, shownNotices, shownReset, type PhoneSigner } from "./device-notices";
 import { forgetDevices, readDevices } from "./remote-cache";
 import { shownError } from "./shown-error";
@@ -21,12 +22,13 @@ const shown = new Set<string>();
 /**
  * The person's new devices and an admin's reset of their devices, read when the app opens, comes to the front, or a
  * push about a device lands. Each shows once as a system alert. This phone answers with its own trusted device's key;
- * a phone with no such key says to act from a trusted computer.
+ * a phone with no such key says to act from a trusted computer. None while the phone shows no computer sessions
+ * (`phone-sessions.ts`): the devices list then gives this phone no key and no control to guard.
  */
 export function useDeviceNotices(): void {
   const { core } = useAuth();
   useEffect(() => {
-    if (!core) return;
+    if (!core || !COMPUTER_SESSIONS_ON_PHONE) return;
     let current = true;
     let running = false;
     // A push tap that comes while a read runs, or before the app is in front, waits for the next check.
