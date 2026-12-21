@@ -956,6 +956,8 @@ impl Workspace {
         let launch_motion = self.launch_motion.clone();
         // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
         let voice = self.code_state.voice.set_aside();
+        // Leaving New session forgets its section pick (`set_view`): the start keeps the one it was sent with.
+        let section = self.groups.section_pending.clone();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.open_chat
@@ -965,6 +967,7 @@ impl Workspace {
             pending.cloud = Some(start.clone());
         }
         let draft = view.id.clone();
+        self.groups.section_pending = section;
         self.hold_section_start(&draft, None);
         self.set_view(View::Code(view), cx);
         self.code_state.voice.bring_back(voice, &draft, cx);
