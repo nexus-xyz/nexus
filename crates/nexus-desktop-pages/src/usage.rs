@@ -40,6 +40,8 @@ pub(super) fn build_locked(cx: &mut App) -> AnyView {
             .child(
                 parts::tab_row(palette).flex_wrap().gap(px(8.)).children(
                     TABS.iter()
+                        // The preview has no grants: Cloud and Artifacts stay out, as they do for a member.
+                        .filter(|(tab, _)| org::tab_shown(*tab, |_| false))
                         .map(|(tab, label)| page::usage_tab(*tab, label, *tab == Tab::Limits, palette, None)),
                 ),
             )
