@@ -9,7 +9,6 @@ use std::time::Duration;
 use futures::channel::mpsc;
 use futures::future::{Either, select};
 use futures::{FutureExt, StreamExt};
-use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::{ClientHello, PROTOCOL_VERSION};
 use nexus_protocol::{ClientFrame, ServerFrame, ServerHello};
 
@@ -40,13 +39,6 @@ enum Waited<T> {
     Reconnect,
     /// The app closed the client, or dropped every handle.
     Close,
-}
-
-/// The server's answer to the hello.
-enum Answer {
-    Accepted(Socket, ServerHello),
-    /// The close comes after it.
-    Refused(Socket, Box<ErrorObject>),
 }
 
 /// How a connection ended.
@@ -177,8 +169,8 @@ impl Driver {
             loop {
                 match poll_fn(|cx| socket.poll(cx, &mut outbox)).await {
                     Some(Incoming::Text(text)) => match read_answer(&text) {
-                        Ok(ServerFrame::Hello { hello }) => return Ok(Answer::Accepted(socket, hello)),
-                        Ok(ServerFrame::Error { error, .. }) => return Ok(Answer::Refused(socket, Box::new(error))),
+                        Ok(ServerFrame::Hello { hello }) => return Ok((socket, Ok(hello))),
+                        Ok(ServerFrame::Error { error, .. }) => return Ok((socket, Err(Box::new(error)))),
                         _ => return Err(End::default()),
                     },
                     Some(Incoming::Activity) => {}
@@ -190,8 +182,8 @@ impl Driver {
         let timeout = self.runtime.sleep(self.config.timings.connect);
         Box::pin(async move {
             let (mut socket, error, timeout) = match select(pin!(opening), timeout).await {
-                Either::Left((Ok(Answer::Refused(socket, error)), timeout)) => (socket, error, timeout),
-                Either::Left((Ok(Answer::Accepted(socket, hello)), _)) => return Ok((socket, hello)),
+                Either::Left((Ok((socket, Ok(hello))), _)) => return Ok((socket, hello)),
+                Either::Left((Ok((socket, Err(error))), timeout)) => (socket, error, timeout),
                 Either::Left((Err(end), _)) => return Err(end),
                 Either::Right(_) => return Err(End::default()),
             };
