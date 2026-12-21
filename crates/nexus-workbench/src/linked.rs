@@ -466,8 +466,11 @@ fn mode_label(mode: PermissionMode) -> &'static str {
 
 /// Inherit only when no effort was selected. A different agent can have a different range.
 fn child_effort(agent: SessionAgent, selected: Option<Effort>, parent: &ThreadSummary) -> Option<Effort> {
+    // A child can use a different model. Persistent needs an explicit choice on a supported model.
     selected.or_else(|| {
-        if agent == parent.agent {
+        if parent.effort == Some(Effort::Persistent) {
+            None
+        } else if agent == parent.agent {
             parent.effort
         } else {
             effort_across(agent, None, parent.effort)
@@ -717,7 +720,7 @@ impl Workbench {
 
     /// Starts a subsession of `parent_id` that the person asked for from the app ("Run in a subsession" on their
     /// message), with `prompt` as its first message ([`SPAWNED_BY_PERSON`], which says what changed from design
-    /// decision D4). It runs the parent's agent, model and effort, with permissions bounded by
+    /// decision D4). It inherits the parent's agent, model and non-Persistent effort, with permissions bounded by
     /// every ancestor, in a worktree of its own made from the repository the parent works in. It passes the same
     /// admission as [`Workbench::start_child`] and is refused for the same reasons, with the same codes; it asks no
     /// consent (the person asked), joins no group, and its first message is the person's.
@@ -735,7 +738,7 @@ impl Workbench {
             prompt: prompt.to_string(),
             title: None,
             model: p.model.clone(),
-            effort: p.effort,
+            effort: None,
             permission_mode: None,
             key: None,
             project: None,
@@ -1813,6 +1816,9 @@ mod tests {
         assert_eq!(effort_under(Some(Low), Some(High)), Some(Low));
         // Under an explicit effort, the model's default is that effort.
         assert_eq!(effort_under(None, Some(Low)), Some(Low));
+        assert_eq!(effort_under(None, Some(Persistent)), None);
+        assert_eq!(effort_under(Some(Persistent), Some(Persistent)), Some(Persistent));
+        assert_eq!(effort_under(Some(Persistent), Some(Ultra)), Some(Ultra));
         // Under the model's default, a lower effort only.
         assert_eq!(effort_under(Some(Low), None), Some(Low));
         assert_eq!(effort_under(Some(Medium), None), Some(Medium));
@@ -1839,6 +1845,7 @@ mod tests {
         assert_eq!(effort_across(Claude, Some(Max), Some(Minimal)), Some(Low));
         // Codex's ultra is above it: no ceiling, and the default stays the default.
         assert_eq!(effort_across(Claude, None, Some(Ultra)), None);
+        assert_eq!(effort_across(Claude, None, Some(Persistent)), None);
         assert_eq!(effort_across(Claude, Some(Max), Some(Ultra)), Some(Max));
         // Under an ancestor on its default, as for the same agent.
         assert_eq!(effort_across(Codex, Some(High), None), None);
@@ -1857,7 +1864,7 @@ mod tests {
         }
         assert_eq!(effort_across(Grok, None, Some(Disabled)), Some(Low));
         assert_eq!(effort_across(Grok, Some(High), Some(Minimal)), Some(Low));
-        for above in [Max, Ultra] {
+        for above in [Max, Ultra, Persistent] {
             assert_eq!(effort_across(Grok, None, Some(above)), None);
             assert_eq!(effort_across(Grok, Some(High), Some(above)), Some(High));
             assert_eq!(effort_across(Grok, Some(Xhigh), Some(above)), Some(Xhigh));
@@ -1875,7 +1882,7 @@ mod tests {
         }
         assert_eq!(effort_across(Antigravity, None, Some(Disabled)), Some(Low));
         assert_eq!(effort_across(Antigravity, Some(High), Some(Minimal)), Some(Low));
-        for above in [Max, Ultra] {
+        for above in [Max, Ultra, Persistent] {
             assert_eq!(effort_across(Antigravity, None, Some(above)), None);
             assert_eq!(effort_across(Antigravity, Some(High), Some(above)), Some(High));
         }
