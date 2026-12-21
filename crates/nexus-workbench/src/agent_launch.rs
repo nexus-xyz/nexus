@@ -4,6 +4,7 @@ pub mod gateway;
 
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
+use crate::harness::harness;
 use crate::provider::{
     CliSubscriptionProvider, LaunchContext, LaunchRoute, LocalProviders, LocalProvidersOptIn, OfferContext, Prepared,
     Provider,
@@ -119,7 +120,9 @@ fn provider_model(agent: SessionAgent, model: &str) -> String {
 
 /// The model the agent should run, by Gateway's rules, as the desktop app and `nexus claude` decide it.
 pub async fn choose_model(client: &Client, agent: SessionAgent, asked: Option<&str>) -> Result<Option<String>, String> {
-    crate::local_acp::require_builtin(agent)?;
+    if !harness(agent).uses_gateway_model_policy() {
+        return Err("Gateway model selection is unavailable for this agent.".into());
+    }
     let name = agent.as_str();
     if agents::is_auto_name(asked) {
         let check = client
@@ -173,7 +176,7 @@ pub(crate) async fn check_grok_subscription(
     mut env: HashMap<String, String>,
 ) -> Result<(), String> {
     nexus_local_agents::grok::subscription_env(&mut env);
-    tokio::task::spawn_blocking(move || nexus_local_agents::grok::check_subscription(&program, &cwd, &env))
+    nexus_task::spawn_blocking(move || nexus_local_agents::grok::check_subscription(&program, &cwd, &env))
         .await
         .map_err(|_| "Could not verify Grok subscription settings.".to_owned())?
 }
@@ -572,6 +575,7 @@ pub async fn local_subscription(
         nexus_agent_memory::tools::SHARING_ENV.into(),
         request.memory_sharing.as_str().into(),
     );
+    crate::project_memory_launch::extend_env(&request.thread_id, &mut env);
     let mut launch = crate::Launch {
         attribution: None,
         spawn: crate::process::Spawn {
@@ -662,7 +666,7 @@ pub(crate) async fn check_local_subscription(
     // A login probe can outlive a stop request. Only the actual agent gets its launcher token.
     let mut spawn = spawn.clone();
     remove_mcp_grants(&mut spawn.env);
-    let checked = tokio::task::spawn_blocking(move || {
+    let checked = nexus_task::spawn_blocking(move || {
         nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
@@ -695,6 +699,19 @@ pub struct OpenedSession {
     pub agent_token: AgentKey,
 }
 
+/// The longest conversation Gateway accepts when it opens a session.
+const MAX_CONVERSATION_BYTES: usize = 128;
+
+/// The thread a session names as its conversation: Gateway keys a provider's conversation token on it, so one thread
+/// keeps one conversation across launches. A thread ID Gateway would refuse is left out, and the session opens as
+/// before.
+fn conversation_of(thread_id: &str) -> Option<&str> {
+    (!thread_id.is_empty()
+        && thread_id.len() <= MAX_CONVERSATION_BYTES
+        && thread_id.bytes().all(|byte| byte.is_ascii_graphic()))
+    .then_some(thread_id)
+}
+
 /// Checks the payer and model, then opens the one Gateway session for this launch.
 pub async fn open_session(
     client: &Client,
@@ -715,6 +732,9 @@ pub async fn open_session(
         "via": request.via.as_str(),
         "model": model,
     });
+    if let Some(conversation) = conversation_of(&request.thread_id) {
+        body["conversation"] = json!(conversation);
+    }
     if facts.usage_data
         && (request.via == Via::Subscription || matches!(request.agent, SessionAgent::Claude | SessionAgent::Codex))
     {
@@ -888,7 +908,7 @@ pub async fn launch(
         None
     };
     // The person's switch is a `git config` run: read on a blocking thread, not on the launch's.
-    if tokio::task::spawn_blocking(move || nexus_client::commit_trailer::enabled_in(&probe))
+    if nexus_task::spawn_blocking(move || nexus_client::commit_trailer::enabled_in(&probe))
         .await
         .unwrap_or(false)
     {
@@ -911,11 +931,45 @@ pub async fn launch(
 #[path = "agent_launch/tools_key_tests.rs"]
 mod tools_key_tests;
 
+#[cfg(test)]
+mod conversation_tests {
+    use super::conversation_of;
+
+    #[test]
+    fn a_conversation_is_a_short_printable_thread_id() {
+        let longest = "x".repeat(128);
+        assert_eq!(conversation_of("t_a1"), Some("t_a1"));
+        assert_eq!(conversation_of(&longest), Some(longest.as_str()));
+        let longer = "x".repeat(129);
+        for refused in ["", "t a", "t\n", "t\u{e9}", longer.as_str()] {
+            assert_eq!(conversation_of(refused), None, "{refused:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "agent_launch/test_gateway.rs"]
+pub(crate) mod test_gateway;
+
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
+    pub(crate) use super::test_gateway::fake_gateway;
     use super::*;
     use nexus_agents::Agent;
     use nexus_client::agents::{LaunchOptions, Route};
+
+    #[tokio::test]
+    async fn gateway_model_choice_refuses_custom_acp() {
+        let (url, server) =
+            fake_gateway(|path, _| -> Option<(u16, Value)> { panic!("custom ACP reached Gateway at {path}") }).await;
+        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        assert!(
+            choose_model(&client, SessionAgent::Acp, None)
+                .await
+                .is_err_and(|error| error.contains("Gateway model selection"))
+        );
+        server.abort();
+    }
 
     fn local_request(agent: SessionAgent) -> crate::LaunchRequest {
         crate::LaunchRequest {
@@ -1204,68 +1258,6 @@ pub(crate) mod tests {
         assert!(args.iter().any(|arg| arg.contains("explicit.json")));
         assert!(!dir.join("probed").exists());
         std::fs::remove_dir_all(dir).expect("remove temporary directory");
-    }
-
-    pub(crate) async fn fake_gateway<R: Into<Option<(u16, Value)>>>(
-        handler: impl Fn(&str, &str) -> R + Send + Sync + 'static,
-    ) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let handler = std::sync::Arc::new(handler);
-        let task = tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let handler = handler.clone();
-                tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    let mut header_end = None;
-                    let mut content_len = 0usize;
-                    while let Ok(n) = stream.read(&mut chunk).await {
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..n]);
-                        if header_end.is_none()
-                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                        {
-                            header_end = Some(pos + 4);
-                            let head = String::from_utf8_lossy(&buf[..pos]);
-                            for line in head.lines() {
-                                if let Some((k, v)) = line.split_once(':')
-                                    && k.eq_ignore_ascii_case("content-length")
-                                {
-                                    content_len = v.trim().parse().unwrap_or(0);
-                                }
-                            }
-                        }
-                        if let Some(end) = header_end
-                            && buf.len() >= end + content_len
-                        {
-                            break;
-                        }
-                    }
-                    let Some(end) = header_end else { return };
-                    let head = String::from_utf8_lossy(&buf[..end]);
-                    let path = head
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("/");
-                    let body = String::from_utf8_lossy(&buf[end..buf.len().min(end + content_len)]);
-                    let Some((status, payload)) = handler(path, &body).into() else {
-                        return;
-                    };
-                    let json = payload.to_string();
-                    let resp = format!(
-                        "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
-                        json.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes()).await;
-                });
-            }
-        });
-        (format!("http://{addr}"), task)
     }
 
     pub(crate) fn auto_request(via: Via) -> crate::LaunchRequest {

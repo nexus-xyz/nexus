@@ -2,6 +2,65 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
+#[test]
+fn sandbox_launch_decision_requires_a_working_tool_and_absolute_home() {
+    let home = std::env::temp_dir();
+    for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+        let error = launch_decision(
+            true,
+            Os::Linux,
+            SessionAgent::Acp,
+            Some(&home),
+            |_| false,
+            || Err::<(), _>(kind.into()),
+        )
+        .expect_err("a tool error must stop the launch");
+        assert_eq!(error.kind(), kind);
+    }
+    for home in [None, Some(Path::new("relative/home"))] {
+        assert!(
+            launch_decision(
+                true,
+                Os::Windows,
+                SessionAgent::Acp,
+                home,
+                |_| false,
+                || -> io::Result<()> { panic!("home must be valid before probing the tool") },
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn sandbox_launch_decision_preserves_the_explicit_exemptions() {
+    for (enabled, os, agent) in [
+        (false, Os::Linux, SessionAgent::Acp),
+        (true, Os::Linux, SessionAgent::Nexus),
+        (true, Os::Mac, SessionAgent::Codex),
+    ] {
+        let decision = launch_decision(
+            enabled,
+            os,
+            agent,
+            None,
+            |_| false,
+            || -> io::Result<()> { panic!("an exempt launch must not probe the tool") },
+        );
+        assert!(decision.expect("the exemption allows launch").is_none());
+    }
+    let home = std::env::temp_dir();
+    let decision = launch_decision(
+        true,
+        Os::Mac,
+        SessionAgent::Claude,
+        Some(&home),
+        |_| true,
+        || -> io::Result<()> { panic!("Claude keeps its own sandbox") },
+    );
+    assert!(matches!(decision, Ok(Some((_, Sandbox::Claude)))));
+}
+
 /// A folder with a closed part, an open folder inside it, and a file outside.
 struct Tree {
     root: PathBuf,
@@ -23,7 +82,7 @@ impl Tree {
         Plan {
             closed: vec![self.root.join("closed")],
             open: vec![self.root.join("closed").join("open")],
-            files: Vec::new(),
+            ..Plan::default()
         }
     }
 
@@ -170,28 +229,22 @@ fn cat(path: &Path) -> Spawn {
     }
 }
 
-/// Whether this system can sandbox here: always on macOS, with a working `bwrap` on Linux.
+/// Whether this system can start the sandbox.
 #[cfg(unix)]
 fn can_sandbox() -> bool {
     #[cfg(target_os = "linux")]
-    if bwrap().is_none() {
-        eprintln!("no working bwrap here: the Linux sandbox test is skipped");
+    if trusted_bwrap(BWRAP_PATHS.map(Path::new)).next().is_none() {
+        eprintln!("Sandbox test skipped. No bubblewrap at a trusted system path.");
         return false;
     }
+    tool().expect("start the sandbox with the system tool");
     true
 }
 
-/// Whether bwrap gives the sandbox its own processes here: in some containers it cannot.
-#[cfg(target_os = "linux")]
-fn own_processes() -> bool {
-    if !can_sandbox() {
-        return false;
-    }
-    if bwrap().is_some_and(|(_, processes)| processes == policy::Processes::Shared) {
-        eprintln!("bwrap could not make its own process namespace and /proc here: the test is skipped");
-        return false;
-    }
-    true
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_tool_starts() {
+    tool().expect("sandbox-exec must run on macOS");
 }
 
 #[cfg(unix)]
@@ -223,7 +276,7 @@ fn a_sandboxed_command_cannot_read_a_closed_folder() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sandboxed_command_gets_its_own_pid_namespace_and_proc() {
-    if !own_processes() {
+    if !can_sandbox() {
         return;
     }
     let tree = Tree::new("pid");
@@ -313,9 +366,14 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         env: Default::default(),
         cwd: tree.root.clone(),
     };
-    let wrapped = wrap_with(&agent, SessionAgent::Antigravity, "own", &tree.root)
-        .expect("prepare sandbox")
-        .expect("sandbox available");
+    let wrapped = wrap_with(
+        &agent,
+        SessionAgent::Antigravity,
+        "own",
+        &tree.root,
+        Sandbox::Desktop(tool().expect("sandbox available")),
+    )
+    .expect("prepare sandbox");
     let mut agent = command(&wrapped)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -392,7 +450,7 @@ fn a_sandbox_starts_inside_the_sandbox() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sandbox_with_its_own_processes_starts_inside_the_sandbox() {
-    if !own_processes() {
+    if !can_sandbox() {
         return;
     }
     assert_nested_starts(
@@ -406,8 +464,8 @@ fn a_sandbox_with_its_own_processes_starts_inside_the_sandbox() {
 fn a_restricted_command_cannot_read_a_closed_folder() {
     let tree = Tree::new("restricted");
     let plan = tree.plan();
-    close_folders(&plan);
-    close_folders(&plan);
+    close_folders(&plan).expect("protect the closed folders");
+    close_folders(&plan).expect("keep the existing entries");
     let listing = nexus_workbench::process::command("icacls")
         .arg(tree.root.join("closed"))
         .output()
@@ -434,6 +492,18 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
     assert_eq!(std::fs::read_to_string(tree.secret()).expect("read"), "closed words");
 }
 
+#[cfg(windows)]
+#[test]
+fn sandbox_folder_error_names_the_path_it_could_not_protect() {
+    let file = tempfile::NamedTempFile::new().expect("fixture file");
+    let plan = Plan {
+        closed: vec![file.path().to_owned()],
+        ..Plan::default()
+    };
+    let error = close_folders(&plan).expect_err("a file cannot serve as a protected folder");
+    assert!(error.to_string().contains(&file.path().display().to_string()));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_plan_excludes_local_service_credentials() {
@@ -452,12 +522,147 @@ fn the_plan_excludes_local_service_credentials() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn only_the_bus_rule_hides_its_address() {
-    let runtime = Path::new("/run/user/1000");
+fn a_linux_sandbox_drops_dbus_addresses_and_activation_variables() {
+    let bus_env = [
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fixture/bus"),
+        ("DBUS_STARTER_ADDRESS", "unix:path=/fixture/starter"),
+        ("DBUS_STARTER_BUS_TYPE", "session"),
+    ];
+    let spawn = Spawn {
+        program: "/bin/true".into(),
+        args: Vec::new(),
+        env: bus_env
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect(),
+        cwd: std::env::temp_dir(),
+    };
+    let wrapped = sandboxed_with(spawn, &Plan::default(), "/usr/bin/bwrap".into());
+    for (key, _) in bus_env {
+        assert!(!wrapped.env.contains_key(key));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bubblewrap_checks_the_file_and_both_directory_paths() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let fixture = tempfile::tempdir().expect("fixture directory");
+    let root = fixture.path().canonicalize().expect("resolve fixture directory");
+    let store = root.join("store");
+    let bin = store.join("package/bin");
+    let launchers = root.join("launchers");
+    fs::create_dir_all(&bin).expect("binary directory");
+    fs::create_dir(&launchers).expect("launcher directory");
+    let binary = bin.join("bwrap");
+    fs::write(&binary, "").expect("fixture file");
+    fs::set_permissions(&binary, Permissions::from_mode(0o755)).expect("fixture file permissions");
+    fs::set_permissions(&store, Permissions::from_mode(0o1775)).expect("sticky ancestor");
+    let launcher = launchers.join("bwrap");
+    symlink(&binary, &launcher).expect("system launcher link");
+
+    // Set fixture ownership for the decision without changing host ownership.
+    assert_eq!(resolve_bwrap(&launcher, &|_, _| 0), Some(binary.clone()));
+    for untrusted in [&binary, &launchers] {
+        assert!(
+            resolve_bwrap(&launcher, &|path, _| if path == untrusted { 1000 } else { 0 }).is_none(),
+            "{} is user-owned",
+            untrusted.display(),
+        );
+    }
+    fs::set_permissions(&store, Permissions::from_mode(0o2775)).expect("group-writable ancestor");
+    assert!(resolve_bwrap(&launcher, &|_, _| 0).is_none());
+    fs::set_permissions(&store, Permissions::from_mode(0o1775)).expect("sticky ancestor");
+    fs::set_permissions(&bin, Permissions::from_mode(0o1775)).expect("group-writable launcher directory");
+    assert!(resolve_bwrap(&launcher, &|_, _| 0).is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_bus_address_list_closes_each_filesystem_socket() {
+    use std::os::unix::net::UnixListener;
+
+    let temp = tempfile::tempdir().expect("test runtime");
+    let first = temp.path().join("one,1");
+    let second = temp.path().join("two");
+    let _first = UnixListener::bind(&first).expect("test listener");
+    let _second = UnixListener::bind(&second).expect("test listener");
     let mut plan = Plan::default();
-    plan.files.push(runtime.join("token"));
-    assert!(!hides_session_bus(&plan, Some(runtime)));
-    plan.files.push(runtime.join("bus"));
-    assert!(hides_session_bus(&plan, Some(runtime)));
-    assert!(!hides_session_bus(&plan, None));
+    let addresses = format!(
+        "unix:path={}/one%2C1,guid=0123456789abcdef0123456789abcdef;unix:path={}",
+        temp.path().display(),
+        second.display(),
+    );
+    assert!(!add_session_bus_paths(&mut plan, &addresses));
+    assert_eq!(plan.files, [first.clone(), second.clone()]);
+    for non_path in [
+        "unix:abstract=/tmp/bus",
+        "unix:tmpdir=/tmp",
+        "tcp:host=localhost,port=5555",
+    ] {
+        assert!(add_session_bus_paths(&mut plan, &format!("{addresses};{non_path}")));
+    }
+    assert_eq!(plan.files, [first, second]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    // Run this test again inside the sandbox to connect without any extra test tools.
+    const RUNTIME: &str = "NEXUS_TEST_SANDBOX_RUNTIME";
+    const NAME: &str = "agent_sandbox::tests::a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets";
+    const CHECKED: &str = "checked runtime sockets";
+    let closed = ["bus", "systemd/private"];
+    let open = "other.sock";
+    if let Some(runtime) = std::env::var_os(RUNTIME) {
+        let runtime = PathBuf::from(runtime);
+        for socket in closed {
+            assert!(
+                UnixStream::connect(runtime.join(socket)).is_err(),
+                "{socket} was reachable"
+            );
+        }
+        UnixStream::connect(runtime.join(open)).expect("other runtime sockets stay reachable");
+        println!("{CHECKED}");
+        return;
+    }
+
+    if !can_sandbox() {
+        return;
+    }
+
+    let temp = tempfile::tempdir().expect("test runtime parent");
+    let runtime = temp.path().join("runtime");
+    std::fs::create_dir_all(runtime.join("systemd")).expect("systemd folder");
+    let _listeners = [closed[0], closed[1], open].map(|socket| {
+        let path = runtime.join(socket);
+        let listener = UnixListener::bind(&path).expect("test listener");
+        UnixStream::connect(&path).expect("socket is reachable before sandboxing");
+        listener
+    });
+    let vars = |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.display().to_string());
+    let plan = policy::plan(Os::Linux, temp.path(), &vars, None, false, None, None);
+    let spawn = Spawn {
+        program: std::env::current_exe().expect("test binary"),
+        args: ["--exact", NAME, "--nocapture"].map(String::from).to_vec(),
+        env: [(RUNTIME.into(), runtime.display().to_string())].into(),
+        cwd: temp.path().to_path_buf(),
+    };
+    let wrapped = sandboxed(spawn, &plan);
+    let output = command(&wrapped)
+        .env_clear()
+        .envs(&wrapped.env)
+        .current_dir(&wrapped.cwd)
+        .output()
+        .expect("run the socket test inside bubblewrap");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains(CHECKED),
+        "{stdout}\n{stderr}"
+    );
 }

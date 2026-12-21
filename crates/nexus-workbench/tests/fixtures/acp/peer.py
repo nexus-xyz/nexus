@@ -1,12 +1,15 @@
 """Launch 'load --stdio' or 'fresh'. Send a script name in the final user text block.
 
 Set ACP_TRACE to a temporary JSONL path for ordered input and key presence.
-No tool runs. Each prompt that asks for permission waits for its matching reply.
+The memory script calls the loopback MCP endpoint.
+Each prompt that asks for permission waits for its matching reply.
 The descendant script starts a child before the first delta and ignores cancel.
 The child records orphaned if the peer dies without stopping its process group.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import http.client
 import json
 import os
 from pathlib import Path
@@ -15,16 +18,28 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
+
+
+OUTPUT_LOCK = threading.Lock()
+
+
+def write_output(text):
+    with OUTPUT_LOCK:
+        sys.stdout.write(text)
+        sys.stdout.flush()
 
 
 def send(**message):
-    print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+    with OUTPUT_LOCK:
+        print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
 
 
 def final_frame(**message):
-    sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **message)))
-    sys.stdout.flush()
-    os.close(sys.stdout.fileno())
+    with OUTPUT_LOCK:
+        sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **message)))
+        sys.stdout.flush()
+        os.close(sys.stdout.fileno())
     trace(stdout_closed=os.getpid())
 
 
@@ -53,8 +68,7 @@ def prompt(session, request, script, turn):
     if script == "exit":
         sys.exit(17)
     if script == "oversized":
-        sys.stdout.write("x" * (1024 * 1024 + 1))
-        sys.stdout.flush()
+        write_output("x" * (1024 * 1024 + 1))
         return None
     if script in ("ignore-cancel", "descendant"):
         return None
@@ -64,7 +78,7 @@ def prompt(session, request, script, turn):
             usage["cost"] = dict(amount=0.01, currency="USD")
         update(session, "usage_update", **usage)
     if script == "invalid-json":
-        print("{invalid JSON", flush=True)
+        write_output("{invalid JSON\n")
     text(session, "second")
     tool = dict(toolCallId=f"read-{turn}", title="Read sample", kind="read",
                 status="pending")
@@ -94,8 +108,9 @@ def prompt(session, request, script, turn):
         batch += frame("usage_update", used=12, size=1024) * 16
         batch += frame("tool_call_update", toolCallId=tool["toolCallId"], status="completed")
         assert len(batch) <= 4096
-        written = os.write(sys.stdout.fileno(), batch)
-        assert written == len(batch)
+        with OUTPUT_LOCK:
+            written = os.write(sys.stdout.fileno(), batch)
+            assert written == len(batch)
     if script == "parallel-approval":
         other = dict(tool, toolCallId=f"other-{turn}")
         update(session, "tool_call", **other)
@@ -142,7 +157,8 @@ def prompt(session, request, script, turn):
             text(session, " after exit")
             sys.exit(23)
         if script == "close-output":
-            os.close(sys.stdout.fileno())
+            with OUTPUT_LOCK:
+                os.close(sys.stdout.fileno())
             trace(stdout_closed=os.getpid())
         else:
             text(session, " late")
@@ -196,27 +212,39 @@ if __name__ == "__main__":
     sys.exit(0)
 
 
+def open_descriptors():
+    import errno
+    import fcntl
+    import resource
+
+    # Probe without opening a directory descriptor in the child.
+    _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    limit = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
+    opened = []
+    for fd in range(limit):
+        try:
+            fcntl.fcntl(fd, fcntl.F_GETFD)
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise
+        else:
+            opened.append(fd)
+    return opened
+
+
 def run(load):
     if sys.argv[1:] != (["--stdio"] if load else []):
         sys.exit(2)
     keys = ("ACP_SAMPLE", "NEXUS_SESSION_ID", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
             "NEXUS_API_KEY", "NEXUS_APP_TOKEN", "NEXUS_MCP_ADDRESS",
             "SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS", "UNRELATED_ACP_PARENT")
-    trace(pid=os.getpid(), env={key: key in os.environ for key in keys})
-    if private := os.getenv("ACP_PRIVATE_FILE"):
-        try:
-            Path(private).read_bytes()
-        except (FileNotFoundError, PermissionError):
-            pass
-        else:
-            raise AssertionError("Desktop vault was visible")
-    if empty := os.getenv("ACP_EMPTY_FILE"):
-        try:
-            assert Path(empty).read_bytes() == b"", "CLI credential file was visible"
-        except PermissionError:
-            pass
-    if public := os.getenv("ACP_PUBLIC_FILE"):
-        assert Path(public).read_text() == "project fixture", "Project file was hidden"
+    startup = dict(pid=os.getpid(), env={key: key in os.environ for key in keys})
+    if os.getenv("ACP_REPORT_FDS"):
+        startup["open_fds"] = open_descriptors()
+    trace(**startup)
+    if config := os.getenv("ACP_EXPECTED_CONFIG"):
+        assert os.getenv("NEXUS_CONFIG") == config, "Unexpected CLI config path"
+        assert not Path(config).exists(), "CLI config holds saved settings"
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     with ExitStack() as stack:
         serve(load, stack)
@@ -225,18 +253,42 @@ def run(load):
 def flood(session):
     update = dict(sessionId=session, update=dict(sessionUpdate="usage_update", used=12, size=1024))
     line = json.dumps(dict(jsonrpc="2.0", method="session/update", params=update)).encode() + b"\n"
-    # Each batch fits Linux PIPE_BUF, so concurrent protocol writes cannot interleave.
     batch = line * 16
-    os.write(sys.stdout.fileno(), batch)
+
+    def write_batch():
+        with OUTPUT_LOCK:
+            remaining = memoryview(batch)
+            while remaining:
+                written = os.write(sys.stdout.fileno(), remaining)
+                remaining = remaining[written:]
+
+    write_batch()
     trace(flood_started=True)
     while True:
-        os.write(sys.stdout.fileno(), batch)
+        write_batch()
+
+
+def memory_request(server, method, params):
+    url = urlsplit(server["url"])
+    assert url.scheme == "http" and url.hostname == "127.0.0.1"
+    headers = {entry["name"]: entry["value"] for entry in server["headers"]}
+    headers["Content-Type"] = "application/json"
+    client = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+    try:
+        client.request("POST", url.path, json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)), headers)
+        response = client.getresponse()
+        body = response.read()
+        return response.status, json.loads(body) if response.status == 200 else None
+    finally:
+        client.close()
 
 
 def serve(load, stack):
     session = "sample"
     turn = 0
     pending = None
+    servers = []
+    memory = bool(os.getenv("ACP_MEMORY"))
     signal.alarm(30)
     for line in sys.stdin:
         signal.alarm(30)
@@ -251,7 +303,8 @@ def serve(load, stack):
                     "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
                 }
             if method in ("session/new", "session/load"):
-                assert params["mcpServers"] == []
+                if not memory:
+                    assert params["mcpServers"] == []
                 assert "_meta" not in params
         if method == "initialize":
             if os.getenv("ACP_REFUSE_OPEN"):
@@ -260,9 +313,13 @@ def serve(load, stack):
             if gate := os.getenv("ACP_OPEN_GATE"):
                 while not os.path.exists(gate):
                     time.sleep(0.01)
-            send(id=request, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=load)))
+            capabilities = dict(loadSession=load)
+            if memory:
+                capabilities["mcpCapabilities"] = {"http": True}
+            send(id=request, result=dict(protocolVersion=1, agentCapabilities=capabilities))
         elif method == "session/new":
-            session = "sample"
+            servers = params["mcpServers"]
+            session = f"sample-{os.getpid()}" if os.getenv("ACP_UNIQUE_NATIVE") else "sample"
             send(id=request, result=dict(sessionId=session))
             if os.getenv("ACP_FLOOD_OUTPUT"):
                 threading.Thread(target=flood, args=(session,), daemon=True).start()
@@ -274,6 +331,77 @@ def serve(load, stack):
         elif method == "session/prompt":
             turn += 1
             script = params["prompt"][-1].get("text")
+            if script == "process-id":
+                text(session, str(os.getpid()))
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
+            if script == "session-id":
+                text(session, os.getenv("NEXUS_SESSION_ID", "missing session ID"))
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
+            actions = {
+                "session-find": ("find_app_action", {"query": "current session"}),
+                "session-find-unrelated": ("find_app_action", {"query": "publish widget"}),
+                "session-find-null": ("find_app_action", {"query": None}),
+                "session-find-number": ("find_app_action", {"query": 1}),
+                "session-current": ("do_app_action", {"id": "session.current"}),
+                "session-other": ("do_app_action", {"id": "session.rename"}),
+                "session-target": ("do_app_action", {"id": "session.current", "args": {"id": "another-session"}}),
+                "memory-recall": ("recall", {}),
+            }
+            if script in actions:
+                assert len(servers) == 1
+                name, args = actions[script]
+                status, body = memory_request(servers[0], "tools/call", {"name": name, "arguments": args})
+                trace(memory_status=status, memory_response=body)
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
+            if script in ("memory-list", "memory-remember", "memory-unknown", "memory-parallel"):
+                assert len(servers) == 1
+                server = servers[0]
+                assert server["name"] == "nexus_app" and server["type"] == "http"
+                if script == "memory-parallel":
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        listed = pool.submit(memory_request, server, "tools/list", {})
+                        recalled = pool.submit(memory_request, server, "tools/call", {"name": "recall"})
+                        status, body = 200, [listed.result()[0], recalled.result()[0]]
+                elif script == "memory-list":
+                    status, body = memory_request(server, "tools/list", {})
+                else:
+                    name = "start_session" if script == "memory-unknown" else "remember"
+                    status, body = memory_request(server, "tools/call", {
+                        "name": name, "arguments": {"text": "Memory from the local ACP peer"},
+                    })
+                trace(memory_status=status, memory_response=body)
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
+            if script in ("detached-descendant", "exit-with-detached-output"):
+                holds_output = script == "exit-with-detached-output"
+                stdout = None if holds_output else subprocess.DEVNULL
+                if not holds_output:
+                    # The exec preserves SIG_IGN, so the child needs SIGKILL.
+                    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                try:
+                    # Bound the child's lifetime even if the runner fails to stop it.
+                    child = subprocess.Popen(
+                        [sys.executable, "-I", "-c",
+                         "import sys, time; print('ready', file=sys.stderr, flush=True); time.sleep(15)"],
+                        start_new_session=True, stdin=subprocess.DEVNULL,
+                        stdout=stdout, stderr=subprocess.PIPE)
+                finally:
+                    if not holds_output:
+                        signal.signal(signal.SIGTERM, previous)
+                # Popen can return before exec makes the child's environment readable.
+                with child.stderr as ready:
+                    if ready.readline() != b"ready\n":
+                        raise RuntimeError("detached descendant did not start")
+                trace(detached_pid=child.pid, run_mark=os.getenv("NEXUS_RUN"))
+                send(id=request, result=dict(stopReason="end_turn"))
+                if holds_output:
+                    while not Path("release-exit").exists():
+                        time.sleep(0.01)
+                    return
+                continue
             if script == "descendant":
                 start_child(stack)
             pending = prompt(session, request, script, turn)

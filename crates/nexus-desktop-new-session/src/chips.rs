@@ -39,11 +39,56 @@ pub fn where_chip(
     hinted_chip(id, icon, label, hint, open, frosted, icon_only, palette)
 }
 
+/// What a where-line chip shows before its words: its icon, or a state that stands in for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipMark {
+    Icon(Lucide),
+    /// A check runs: the turning ring.
+    Checking,
+    /// The pick can't go on as it is: the alert, in the warning colour. Its hint says why.
+    Attention,
+}
+
+impl ChipMark {
+    fn render(self, id: &'static str, palette: Palette) -> AnyElement {
+        match self {
+            ChipMark::Icon(icon) => glyph(icon, palette.muted).size(px(14.)).into_any_element(),
+            ChipMark::Checking => div()
+                .debug_selector(move || format!("{id}-checking"))
+                .child(nexus_desktop_ui::motion::loader(
+                    SharedString::from(format!("{id}-checking")),
+                    px(14.),
+                    palette.muted,
+                ))
+                .into_any_element(),
+            ChipMark::Attention => div()
+                .debug_selector(move || format!("{id}-attention"))
+                .child(glyph(Lucide::CircleAlert, palette.warning).size(px(14.)))
+                .into_any_element(),
+        }
+    }
+}
+
 /// [`where_chip`] whose hover and accessible name are `hint`, when the label alone does not say it all (`place.rs`).
 #[allow(clippy::too_many_arguments)]
 pub fn hinted_chip(
     id: &'static str,
     icon: Lucide,
+    label: SharedString,
+    hint: SharedString,
+    open: Option<bool>,
+    frosted: bool,
+    icon_only: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    marked_chip(id, ChipMark::Icon(icon), label, hint, open, frosted, icon_only, palette)
+}
+
+/// [`hinted_chip`] with `mark` before its words: a check's ring, or the alert of a pick that can't go on.
+#[allow(clippy::too_many_arguments)]
+pub fn marked_chip(
+    id: &'static str,
+    mark: ChipMark,
     label: SharedString,
     hint: SharedString,
     open: Option<bool>,
@@ -76,7 +121,7 @@ pub fn hinted_chip(
         .line_height(px(18.))
         .text_color(palette.muted)
         .when(open == Some(true), |chip| chip.bg(palette.hover))
-        .child(glyph(icon, palette.muted).size(px(14.)))
+        .child(mark.render(id, palette))
         .role(if open.is_some() || id == "launch-repo" {
             Role::Button
         } else {

@@ -44,8 +44,11 @@ opencode = ["nexus-client/mcp"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok"]
 memory-mcp = ["nexus-client/mcp"]
+# Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
+local-acp-test-support = ["dep:tempfile", "tokio/test-util"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-importers = { path = "../nexus-importers" }
 nexus-credentials.workspace = true
 base64 = "=0.22.1"
@@ -74,7 +77,8 @@ tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "process"
 futures = "=0.3.34"
 # The browser's purchase rule (src/browser_routing/purchase.rs): prices as pages write them. The app's version.
 regex = "=1.13.1"
-rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled", "functions"] }
+rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled", "functions", "hooks"] }
+unicase = "=2.10.0"
 uuid = { version = "=1.28.0", features = ["v4", "v5", "v7"] }
 # The loopback MCP server the agents call for linked sessions (src/orchestra/): HTTP/1 only, the versions the app's
 # lockfile already has.
@@ -91,6 +95,9 @@ sha2 = "=0.11.1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 # This computer's IANA time zone, for a schedule moved to a bot's `time` trigger (`schedules::to_bots`).
 iana-time-zone = "=0.1.65"
+
+# Used by ACP fixtures when Desktop runs the tests from another crate.
+tempfile = { version = "=3.27.0", optional = true }
 
 [build-dependencies]
 serde_json = "=1.0.157"

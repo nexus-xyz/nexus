@@ -13,9 +13,10 @@ license = "MIT"
 [features]
 default = ["grok"]
 grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
-test-support = []
+test-support = ["nexus-desktop-gateway/test-support", "nexus-desktop-services/test-support"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
 # `mcp`: the built-in Nexus MCP server Code sessions get (`crates/nexus-desktop-services/src/mcp.rs`).
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
@@ -92,6 +93,7 @@ tempfile = "=3.27.0"
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
+rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).

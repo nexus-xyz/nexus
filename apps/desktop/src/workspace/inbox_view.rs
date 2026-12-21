@@ -339,7 +339,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn set_inbox_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+    pub(super) fn set_inbox_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         if self.inbox_state.filter == filter {
             return;
         }
@@ -399,22 +399,19 @@ impl Workspace {
                     })
                     .unwrap_or_else(|| "This computer".into());
                 let context = format!("{} · {machine_name}", project.name);
-                if matches!(session.status, Status::NeedsYou | Status::Failed) {
+                let status = self.session_status(session, cx);
+                if matches!(status, Status::NeedsYou | Status::Failed) {
                     let mut entry = inbox::code_entry(
                         &session.id,
                         &session.title,
-                        session.status == Status::Failed,
+                        status == Status::Failed,
                         session.activity.listed_at.unwrap_or(session.updated_at),
                     );
                     entry.id = format!(
                         "code:{}:{}:{}:{}",
                         session.machine.as_deref().unwrap_or("local"),
                         session.id,
-                        if session.status == Status::Failed {
-                            "error"
-                        } else {
-                            "waiting"
-                        },
+                        if status == Status::Failed { "error" } else { "waiting" },
                         entry.at_ms.unwrap_or(0)
                     );
                     entry.context = context;

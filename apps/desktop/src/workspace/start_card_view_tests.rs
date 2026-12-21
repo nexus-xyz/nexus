@@ -47,6 +47,58 @@ fn assert_one_row(cx: &mut VisualTestContext) {
     assert!(line <= chip, "the line is {line}px, the chip {chip}px");
 }
 
+/// × is the card's way out: it closes the request before the card is armed, and while an answer hangs on "Saving…".
+#[gpui_kit::test]
+fn close_ends_the_request_before_arming_and_while_an_answer_hangs(cx: &mut TestAppContext) {
+    let answers = with_runner(cx, true, |workspace, cx, _| {
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        workspace.update(cx, |workspace, _| {
+            let lead = &mut workspace.projects[0].sessions[0];
+            for id in ["c_1", "c_2"] {
+                lead.start_choices.push(StartChoice {
+                    id: id.into(),
+                    title: "Run the e2e suite".into(),
+                    prompt: "Run the e2e suite".into(),
+                    agent: SessionAgent::Codex,
+                    via: None,
+                    model: None,
+                    permission_mode: PermissionMode::Default,
+                    workspace: "/repo".into(),
+                    can_remember: true,
+                    cross_project: false,
+                    review: None,
+                    location: Some(Location::Local),
+                    cloud: false,
+                });
+            }
+        });
+        // Drawn inside key dispatch, never presented: the answers are not armed, so Esc answers nothing.
+        dirty(cx);
+        cx.simulate_keystrokes("escape");
+        let close = cx.debug_bounds("start-dismiss").expect("× is drawn").center();
+        cx.simulate_click(close, Modifiers::none());
+        cx.run_until_parked();
+        // The host removes the first request; the second card arms and its answer hangs.
+        workspace.update(cx, |workspace, _| {
+            workspace.projects[0].sessions[0].start_choices.remove(0);
+        });
+        draw(cx);
+        present(cx);
+        click(cx, "start-new");
+        let close = cx.debug_bounds("start-dismiss").expect("× is drawn").center();
+        cx.simulate_click(close, Modifiers::none());
+        cx.run_until_parked();
+    });
+    assert_eq!(
+        answers,
+        vec![
+            json!({"threadId":"lead","requestId":"c_1"}),
+            json!({"threadId":"lead","requestId":"c_2","choice":"new","remember":false,"location":"local"}),
+            json!({"threadId":"lead","requestId":"c_2"}),
+        ]
+    );
+}
+
 #[gpui_kit::test]
 fn a_cloud_request_opens_on_cloud_and_new_session_sends_it(cx: &mut TestAppContext) {
     let answers = with_card(cx, |workspace, cx| {

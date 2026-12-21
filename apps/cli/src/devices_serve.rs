@@ -11,9 +11,13 @@
 //! (`nexus devices control`). Under approvals it admits only the phones this computer granted with a connection code
 //! (`nexus devices phone`, the desktop's Connect phone and Approve phone), and under Gateway's trust any of the person's
 //! trusted devices, as the desktop does. When the desktop app answers the phone on this computer, the service waits.
+//! While the desktop app does not run and a run was vouched for on its computer, the service's link host carries its
+//! sessions under the desktop's computer, and starts none there (`device_link/away.rs`). On a computer with no desktop
+//! app, the person's yes to Remote control installs and starts it, and taking the yes back removes it (`opt_in.rs`).
 
 mod host;
 pub mod install;
+pub mod opt_in;
 mod phone;
 #[cfg(all(test, unix))]
 mod tests;
@@ -26,7 +30,6 @@ use std::time::Duration;
 use nexus_client::e2e::DeviceKey;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::api::Api;
-use nexus_workbench::computer::ClientTransport as _;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::session_sync::control_loop::{cli_control_in, set_granted_control};
 use nexus_workbench::session_sync::{Backend as _, GatewayBackend, KeyStore};
@@ -68,8 +71,6 @@ pub struct Places {
     pub home: PathBuf,
     /// The desktop app's store on this computer, when it has one.
     pub desktop: Option<PathBuf>,
-    /// Whether the mailbox loops run beside the link (`NEXUS_LEGACY_MAILBOX`), as the CLI's environment says.
-    pub legacy_mailbox: bool,
 }
 
 impl Places {
@@ -85,7 +86,6 @@ impl Places {
             keys: crate::session_log::keys_path(ctx),
             home,
             desktop,
-            legacy_mailbox: nexus_workbench::device_link::legacy_mailbox(&|name| ctx.var(name)),
         }
     }
 
@@ -120,21 +120,30 @@ fn folders(store: &Path) -> Vec<nexus_workbench::event::Project> {
         .unwrap_or_default()
 }
 
+/// The line for a service with no folder.
+const NO_FOLDERS: &str =
+    "It has no folders yet. Run `nexus devices folders add <folder>` so your phone can start sessions there.";
+/// How to start the service where no service manager starts it at login (Windows).
+const BY_HAND: &str = "To start sessions here from your phone, run `nexus devices serve`.";
+
 /// Where the service stands on this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Status {
     pub installed: bool,
     pub running: bool,
     pub folders: usize,
+    /// The desktop app keeps a store here: it answers the phone, and a yes installs no service.
+    pub desktop: bool,
 }
 
 impl Status {
     pub fn of(ctx: &crate::Context) -> Status {
-        let dir = dir(ctx);
+        let places = Places::of(ctx);
         Status {
-            installed: install::Manager::here().is_some_and(|manager| install::installed(manager, &home(ctx))),
-            running: running(&dir),
-            folders: folders(&dir.join(STORE_FILE)).len(),
+            installed: install::Manager::here().is_some_and(|manager| install::installed(manager, &places.home)),
+            running: running(&places.dir),
+            folders: folders(&places.store()).len(),
+            desktop: places.desktop.is_some(),
         }
     }
 
@@ -153,63 +162,25 @@ impl Status {
                 "{} `nexus devices serve` starts at login, and it is not running now.",
                 style.info
             ),
-            (false, false) => style.dim(
-                "To start sessions here from your phone, run `nexus devices serve`, or `nexus devices serve --install` to start it at login.",
-            ),
+            (false, false) if self.desktop => {
+                style.dim("The Nexus desktop app starts sessions on this computer for your phone while it runs.")
+            }
+            (false, false) if install::Manager::here().is_none() => style.dim(BY_HAND),
+            (false, false) => style.dim("To start sessions here from your phone, run `nexus devices control on`."),
         }];
         if (self.running || self.installed) && self.folders == 0 {
-            lines.push(style.dim(
-                "It has no folders yet. Run `nexus devices folders add <folder>` so your phone can start sessions there.",
-            ));
+            lines.push(style.dim(NO_FOLDERS));
         }
         lines
     }
 }
 
-/// The line `nexus auth login` may print under Gateway's trust. It suggests the service and installs nothing.
-pub fn sign_in_hint(ctx: &crate::Context, style: &Style) -> Option<String> {
-    let status = Status::of(ctx);
-    (!status.installed && !status.running)
-        .then(|| style.dim("To start sessions on this computer from your phone, run `nexus devices serve --install`."))
-}
-
-/// The desktop app's computer on this machine: the id its presence names, from its store.
-pub fn desktop_computer(store: &Path) -> Option<String> {
-    let db = rusqlite::Connection::open_with_flags(
-        store,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    db.query_row("select computer_id from computer_identity where id=1", [], |row| {
-        row.get(0)
-    })
-    .ok()
-}
-
-/// Whether Gateway's verified presences (`ClientTransport::computers`) show `desktop` awake with phone control on.
-pub fn desktop_serves(computers: &Value, desktop: &str, now: i64) -> bool {
-    computers["computers"].as_array().into_iter().flatten().any(|presence| {
-        presence["computerId"].as_str() == Some(desktop)
-            && presence["enabled"].as_bool() == Some(true)
-            && presence["expiresAt"].as_i64().is_some_and(|expires| expires > now)
-    })
-}
-
-/// Asks once whether the desktop app answers the phone here. None: Gateway did not say, so nothing changes.
-async fn desktop_check(host: &ServeHost, places: &Places) -> Option<bool> {
-    let desktop = places.desktop.as_deref();
-    // Without the mailbox the desktop's record no longer expires: its link host's lock says whether it runs.
-    if !places.legacy_mailbox {
-        return Some(desktop.is_some_and(nexus_workbench::device_link::host_running));
-    }
-    let Some(desktop) = desktop.and_then(desktop_computer) else {
-        return Some(false);
-    };
-    let computers = tokio::time::timeout(Duration::from_secs(10), host.backend().computers())
-        .await
-        .ok()?
-        .ok()?;
-    Some(desktop_serves(&computers, &desktop, nexus_workbench::now_ms()))
+/// Whether the desktop app answers the phone here: its link host's lock is held.
+fn desktop_check(places: &Places) -> bool {
+    places
+        .desktop
+        .as_deref()
+        .is_some_and(nexus_workbench::device_link::host_running)
 }
 
 /// What the service says when the desktop app starts or stops answering the phone.
@@ -280,7 +251,12 @@ fn config(host: &ServeHost, places: &Places) -> Config {
         subsessions: false,
         // A phone connects with a signed decision, and its approval grants it this computer (`phone.rs`).
         remote_pairing_preview: true,
-        legacy_mailbox: places.legacy_mailbox,
+        // While the desktop app does not run, the service hosts its computer when a run was vouched for there.
+        desktop_link: places
+            .desktop
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|data| data.join(nexus_workbench::device_link::LINK_DIR)),
         ..Config::default()
     }
 }
@@ -383,6 +359,11 @@ pub fn link_line(state: &nexus_workbench::device_link::LinkState) -> String {
     format!("Remote control link: {}.", state.describe())
 }
 
+/// The question for a device that asks to control this computer, and the command that answers yes.
+pub fn ask_line(ask: &nexus_workbench::session_sync::control::ControlAsk) -> String {
+    format!("{} Allow it: nexus devices phone grant {}", ask.title(), ask.device_id)
+}
+
 /// Runs the service until `stop` turns true, then stops its agents the way quitting the desktop app does.
 pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<bool>, say: &dyn Fn(&str)) {
     let (wb, host) = (&serving.workbench, &serving.host);
@@ -391,7 +372,7 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
         Err(error) => return say(&error),
     };
     let _ = follow_switch(places, host, &ours);
-    if desktop_check(host, places).await == Some(true) && host.set_serving(false) {
+    if desktop_check(places) && host.set_serving(false) {
         say(YIELDS);
     }
     wb.end_lost_sessions().await;
@@ -404,9 +385,8 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
     let desktop = async {
         loop {
             tokio::time::sleep(DESKTOP_CHECK).await;
-            if let Some(serves) = desktop_check(host, places).await
-                && host.set_serving(!serves)
-            {
+            let serves = desktop_check(places);
+            if host.set_serving(!serves) {
                 say(if serves { YIELDS } else { RESUMES });
             }
         }
@@ -447,6 +427,22 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             }
         }
     };
+    // "Allow … to control this computer?": each new request, once.
+    let asked = async {
+        let mut shown: HashSet<String> = HashSet::new();
+        loop {
+            tokio::time::sleep(LINK_CHECK).await;
+            // An unreadable state shows no request: asking is display only, and a grant needs the person's command.
+            let Ok(settings) = wb.code_control() else {
+                continue;
+            };
+            for ask in &settings.asks {
+                if shown.insert(format!("{}\n{}", ask.device_id, ask.asked_at)) {
+                    say(&ask_line(ask));
+                }
+            }
+        }
+    };
     let loops = async {
         tokio::join!(
             wb.run_session_sync_until_shutdown(),
@@ -455,7 +451,8 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             desktop,
             started,
             upkeep,
-            linked
+            linked,
+            asked
         )
     };
     tokio::select! {
@@ -606,7 +603,9 @@ fn serve(cmd: &Cmd) -> Result<i32> {
     let gateway = cmd.config.url.clone();
     let name = crate::devices::device_name(ctx);
     runtime.block_on(async {
-        let host = connect(&gateway, &token, device, &places, ctx).await.map_err(CliError::new)?;
+        let host = connect(&gateway, &token, device, &places, ctx)
+            .await
+            .map_err(CliError::new)?;
         let serving = open(host, &places, &name).await.map_err(CliError::new)?;
         let info = serving.api.computer_info().await.map_err(CliError::new)?;
         if !info.available {
@@ -617,7 +616,7 @@ fn serve(cmd: &Cmd) -> Result<i32> {
             )
             .into());
         }
-        if ctx.interactive && desktop_check(&serving.host, &places).await == Some(true) {
+        if ctx.interactive && desktop_check(&places) {
             serving.workbench.shutdown().await;
             return Err(CliError::hint(
                 "The Nexus desktop app answers your phone on this computer, so this service does not start.",
@@ -639,9 +638,7 @@ fn serve(cmd: &Cmd) -> Result<i32> {
         ));
         let count = folders(&places.store()).len();
         if count == 0 {
-            cmd.out(style.dim(
-                "It has no folders yet. Run `nexus devices folders add <folder>` so your phone can start sessions there.",
-            ));
+            cmd.out(style.dim(NO_FOLDERS));
         } else {
             cmd.out(style.dim(&format!(
                 "{count} folder{} (`nexus devices folders`). Phone control: `nexus devices control`.",
@@ -718,6 +715,8 @@ fn install_command(cmd: &Cmd) -> Result<i32> {
     let path = write_service(ctx, manager, &home(ctx), &program)
         .map_err(|error| CliError::new(format!("Could not write the service file: {error}")))?;
     install::start(manager, &path).map_err(CliError::new)?;
+    // The person installed it: taking Remote control back no longer removes it.
+    opt_in::adopt(&dir(ctx));
     if cmd.json {
         return Ok(cmd.print(&json!({ "installed": true, "path": path, "status": Status::of(ctx).json() })));
     }
@@ -731,9 +730,7 @@ fn install_command(cmd: &Cmd) -> Result<i32> {
         dir(ctx).join("serve.log").display()
     )));
     if folders(&dir(ctx).join(STORE_FILE)).is_empty() {
-        cmd.out(cmd.style.dim(
-            "It has no folders yet. Run `nexus devices folders add <folder>` so your phone can start sessions there.",
-        ));
+        cmd.out(cmd.style.dim(NO_FOLDERS));
     }
     Ok(0)
 }

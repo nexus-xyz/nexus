@@ -269,6 +269,35 @@ pub fn archive_with_subsessions(archived: bool, open_below: usize) -> bool {
     !archived && open_below > 0
 }
 
+/// The Archive page's tree choice: "With its 1 subsession", "With its 3 subsessions".
+pub fn archive_tree_label(open_below: usize) -> String {
+    let noun = if open_below == 1 { "subsession" } else { "subsessions" };
+    format!("With its {open_below} {noun}")
+}
+
+/// The hint beside "Only this session": what it leaves in the list. "1 subsession stays", "3 subsessions stay".
+pub fn archive_alone_hint(open_below: usize) -> String {
+    let rest = if open_below == 1 {
+        "subsession stays"
+    } else {
+        "subsessions stay"
+    };
+    format!("{open_below} {rest}")
+}
+
+/// The Archive page's note under its choices: what the tree choice does besides archiving, only what is true.
+/// `running` counts the sessions in the tree that still run; `cloud` says whether one of them is a cloud session.
+pub fn archive_tree_note(running: usize, cloud: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if running > 0 {
+        parts.push(format!("With subsessions stops the {running} still running first."));
+    }
+    if cloud {
+        parts.push("Cloud sessions are deleted with their machines.".to_string());
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 /// "1 subsession runs", "3 subsessions run".
 pub fn running_text(running: usize) -> String {
     let verb = if running == 1 {

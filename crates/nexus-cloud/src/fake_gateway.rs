@@ -188,6 +188,7 @@ fn from_boat(error: &Error) -> (u16, Value) {
         Error::RateLimited { .. } => refusal(429, "rate_limited", &error.to_string()),
         Error::Api { status, code, message } => refusal(*status, code, message),
         Error::Unauthorized(_) => refusal(502, "provider_error", "The cloud provider refused Nexus's key."),
+        Error::LocalHost(cause) => refusal(502, "provider_error", cause.message()),
         Error::Network(message) | Error::Other(message) => refusal(502, "provider_error", message),
     }
 }
@@ -223,13 +224,13 @@ impl FakeGateway {
             plan_runs: Mutex::new(None),
         });
         let serving = shared.clone();
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     continue;
                 };
                 let shared = serving.clone();
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let service = service_fn(move |request| {
                         let shared = shared.clone();
                         async move {
@@ -434,7 +435,7 @@ fn connect(shared: &Arc<Shared>, mut request: Request<Incoming>) -> Response<Ful
     let accept = derive_accept_key(header("sec-websocket-key").unwrap_or_default().as_bytes());
     let upgrade = hyper::upgrade::on(&mut request);
     let shared = shared.clone();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let Ok(upgraded) = upgrade.await else { return };
         let mut ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
         let mut greeted = false;

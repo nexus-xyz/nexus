@@ -69,10 +69,12 @@ fn the_last_turn_model_is_the_latest_one_this_agent_named() {
 
 #[test]
 fn a_session_on_the_default_names_a_model_before_the_agent_lists_its_models() {
-    use nexus_workbench::event::SessionAgent::Claude;
-    let label = super::chip_model_label;
+    let label = |catalog: &[_], picked, waiting, ran| super::chip_model_label(catalog, picked, waiting, ran);
     // After a restart: no catalog yet, the default picked, and a turn that ran on Sonnet.
-    assert_eq!(label(&[], None, false, Some("claude-sonnet-5-5"), Claude), "Sonnet 5.5");
+    assert_eq!(
+        label(&[], None, false, Some("claude-sonnet-5-5")).as_deref(),
+        Some("Sonnet 5.5")
+    );
     // The catalog arrives: the chip keeps the model the session ran on.
     let catalog = vec![nexus_workbench::agent_models::Model {
         id: "default".into(),
@@ -83,24 +85,21 @@ fn a_session_on_the_default_names_a_model_before_the_agent_lists_its_models() {
         fast: false,
     }];
     assert_eq!(
-        label(&catalog, None, false, Some("claude-sonnet-5-5"), Claude),
-        "Sonnet 5.5"
+        label(&catalog, None, false, Some("claude-sonnet-5-5")).as_deref(),
+        Some("Sonnet 5.5")
     );
     // A pick back to the default, waiting for the next turn, names the default.
     assert_eq!(
-        label(&catalog, None, true, Some("claude-sonnet-5-5"), Claude),
-        "Opus 5.5"
+        label(&catalog, None, true, Some("claude-sonnet-5-5")).as_deref(),
+        Some("Opus 5.5")
     );
     // A pick names its model; no turn and no catalog leave only the agent.
     assert_eq!(
-        label(&[], Some("claude-haiku-5-5"), false, Some("claude-sonnet-5-5"), Claude),
-        "Haiku 5.5"
+        label(&[], Some("claude-haiku-5-5"), false, Some("claude-sonnet-5-5")).as_deref(),
+        Some("Haiku 5.5")
     );
-    assert_eq!(label(&catalog, None, false, None, Claude), "Opus 5.5");
-    assert_eq!(
-        label(&[], None, false, None, Claude),
-        nexus_workbench::driver::label(Claude)
-    );
+    assert_eq!(label(&catalog, None, false, None).as_deref(), Some("Opus 5.5"));
+    assert_eq!(label(&[], None, false, None), None);
 }
 
 #[test]

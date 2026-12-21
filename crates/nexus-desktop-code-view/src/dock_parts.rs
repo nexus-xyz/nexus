@@ -72,25 +72,23 @@ pub fn last_turn_model(blocks: &[Block], agent: SessionAgent) -> Option<&str> {
 
 /// The model name on a session's chip. A pick names its model. A session on the agent's default names the model its
 /// last turn `ran` on, so the chip reads the same before and after the agent lists its models. A pick back to the
-/// default that waits for the next turn names the default. The agent's name shows only when nothing names a model.
+/// default that waits for the next turn names the default. None when nothing names a model: the chip shows the agent.
 pub fn chip_model_label(
     catalog: &[nexus_workbench::agent_models::Model],
     picked: Option<&str>,
     waiting: bool,
     ran: Option<&str>,
-    agent: SessionAgent,
-) -> String {
+) -> Option<String> {
     if let Some(id) = picked {
-        return session_model_label(catalog, id);
+        return Some(session_model_label(catalog, id));
     }
     let ran = || ran.map(|id| session_model_label(catalog, id));
     let default = || nexus_desktop_sessions::code::default_model_name(catalog);
-    let named = if waiting {
+    if waiting {
         default().or_else(ran)
     } else {
         ran().or_else(default)
-    };
-    named.unwrap_or_else(|| nexus_workbench::driver::label(agent).to_string())
+    }
 }
 
 /// The chip label for a session's model: match the agent's catalog by id or resolved id so a routed provider id like
