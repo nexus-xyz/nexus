@@ -37,6 +37,66 @@ fn update(peer: &mut Driver, update: Value) -> Vec<Out> {
 }
 
 #[test]
+fn locationless_read_uses_the_tool_title_and_raw_input() {
+    for (locations, title, name) in [
+        (Value::Null, "  skill_view: sample  ", "skill_view: sample"),
+        (json!([{ "path": "" }]), "  ", "read"),
+    ] {
+        let mut peer = in_turn();
+        let raw_input = json!({ "skill": "sample" });
+        let mut call = tool("skill");
+        call["title"] = json!(title);
+        call["rawInput"] = raw_input.clone();
+        if !locations.is_null() {
+            call["locations"] = locations;
+        }
+        let mut notification = call.clone();
+        notification["sessionUpdate"] = json!("tool_call");
+        let out = update(&mut peer, notification);
+        assert!(out.iter().any(|event| matches!(event,
+            Out::Event(WbEvent::Tool { name: actual, input, .. }) if actual == name && input == &raw_input
+        )));
+
+        let out = frame(&mut peer, ask(json!("skill"), call));
+        let input = approval_input(&out);
+        assert_eq!(input["rawInput"], raw_input);
+        assert!(input.get("locations").is_none());
+
+        let out = update(
+            &mut peer,
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "skill", "status": "completed",
+                "locations": [{ "path": "sample.txt" }],
+            }),
+        );
+        assert!(
+            !out.iter()
+                .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
+        );
+        assert!(out.iter().any(|event| matches!(event,
+            Out::Event(WbEvent::ToolResult { id, .. }) if id == "skill"
+        )));
+    }
+}
+
+#[test]
+fn read_with_a_location_keeps_its_file_path() {
+    let mut peer = in_turn();
+    let locations = json!([{ "path": "sample.txt", "line": 1 }]);
+    let mut call = tool("read");
+    call["locations"] = locations.clone();
+    let mut notification = call.clone();
+    notification["sessionUpdate"] = json!("tool_call");
+    let out = update(&mut peer, notification);
+    assert!(out.iter().any(|event| matches!(event,
+        Out::Event(WbEvent::Tool { name, input, .. })
+            if name == "Read" && input == &json!({ "file_path": "sample.txt" })
+    )));
+    let out = frame(&mut peer, ask(json!("read"), call));
+    assert_eq!(approval_input(&out)["locations"], locations);
+}
+
+#[test]
 fn conflicting_edit_snapshots_cancel_the_ask_and_any_visible_approval() {
     let edit = |text: &str| {
         json!({
