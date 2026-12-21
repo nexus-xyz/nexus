@@ -14,11 +14,17 @@ use super::SharedMemory;
 use crate::palette::Palette;
 use crate::ui;
 
+/// What a page action says when the cache it was for is no longer there to change.
+const GONE: &str = "This project's memory is gone from this computer.";
+
 /// One synced project, as the page shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ProjectNotes {
     pub name: String,
     pub cache: PathBuf,
+    /// The cache file the page read ([`ProjectCache::instance`]). A review action settles in that file only, never in
+    /// one a sign-out and a new sign-in made at the same path since.
+    pub instance: String,
     pub notes: Vec<NoteRow>,
     pub review: Vec<ReviewRow>,
 }
@@ -99,9 +105,13 @@ pub(super) fn still_ready(projects: Vec<ProjectNotes>, ready: &[(String, PathBuf
 }
 
 /// One project's page, read in one transaction. None without read access: nothing shows, drafts included, and the
-/// drafts stay in the outbox.
+/// drafts stay in the outbox. None too while a sign-out's cleanup is unfinished ([`ProjectCache::open_fenced`]), and
+/// for a file emptied for removal.
 pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNotes>> {
-    let Some(opened) = ProjectCache::open_existing(&cache)? else {
+    let Some(opened) = ProjectCache::open_fenced(&cache)? else {
+        return Ok(None);
+    };
+    let Some(instance) = opened.instance()? else {
         return Ok(None);
     };
     let Some(page) = opened.review_page()? else {
@@ -132,6 +142,7 @@ pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNot
     Ok(Some(ProjectNotes {
         name,
         cache,
+        instance,
         notes,
         review,
     }))
@@ -168,11 +179,21 @@ pub(super) fn review_row(op: &Op, current: Option<&ProjectNote>, write: bool) ->
     }
 }
 
-/// Settle `op_id` in `cache` as the person chose; answers what the page says.
-pub(super) fn settle(cache: &std::path::Path, op_id: &str, shown: Option<i64>, choice: Settle) -> io::Result<String> {
-    let Some(mut opened) = ProjectCache::open_existing(cache)? else {
-        return Ok("This project's memory is gone from this computer.".into());
+/// Settle `op_id` in `cache` as the person chose; answers what the page says. It acts only on the file the page read
+/// (`instance`), and not while a sign-out's cleanup is unfinished.
+pub(super) fn settle(
+    cache: &std::path::Path,
+    instance: &str,
+    op_id: &str,
+    shown: Option<i64>,
+    choice: Settle,
+) -> io::Result<String> {
+    let Some(mut opened) = ProjectCache::open_fenced(cache)? else {
+        return Ok(GONE.into());
     };
+    if opened.instance()?.as_deref() != Some(instance) {
+        return Ok(GONE.into());
+    }
     Ok(match choice {
         Settle::KeepMine => match opened.keep_mine(op_id, shown)? {
             Kept::Queued(_) => "Your edit is queued again.".into(),
@@ -196,8 +217,8 @@ pub(super) fn settle(cache: &std::path::Path, op_id: &str, shown: Option<i64>, c
 /// elsewhere, it shows again and waits in review with the reason. A deleted note is never brought back, so the page
 /// asks first. Answers a line only when nothing could happen.
 pub(super) fn delete(cache: &std::path::Path, note_id: &str, seen: &Seen) -> io::Result<Option<String>> {
-    let Some(mut opened) = ProjectCache::open_existing(cache)? else {
-        return Ok(Some("This project's memory is gone from this computer.".into()));
+    let Some(mut opened) = ProjectCache::open_fenced(cache)? else {
+        return Ok(Some(GONE.into()));
     };
     opened.delete_confirmed(note_id, seen)?;
     Ok(None)
@@ -345,9 +366,13 @@ impl SharedMemory {
         }
     }
 
-    fn settle_review(&mut self, cache: PathBuf, row: &ReviewRow, choice: Settle, cx: &mut Context<Self>) {
+    fn settle_review(&mut self, project: &ProjectNotes, row: &ReviewRow, choice: Settle, cx: &mut Context<Self>) {
+        let (cache, instance) = (project.cache.clone(), project.instance.clone());
         let (op_id, shown) = (row.op_id.clone(), row.shown);
-        self.operate(move |_, _| settle(&cache, &op_id, shown, choice).map(Some), cx);
+        self.operate(
+            move |_, _| settle(&cache, &instance, &op_id, shown, choice).map(Some),
+            cx,
+        );
     }
 
     /// Each synced project's notes, with its edits in review first.
@@ -365,13 +390,11 @@ impl SharedMemory {
         for (index, project) in self.snapshot.project_memory.iter().enumerate() {
             let review = project.review.iter().enumerate().map(|(row_index, row)| {
                 let choice = |label: &'static str, key: &str, choice: Settle, cx: &mut Context<Self>| {
-                    let (cache, row) = (project.cache.clone(), row.clone());
+                    let (project, row) = (project.clone(), row.clone());
                     let selector = format!("project-memory-{index}-{row_index}-{key}");
                     ui::ghost_button(SharedString::from(selector.clone()), label, palette)
                         .debug_selector(move || selector.clone())
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.settle_review(cache.clone(), &row, choice, cx)),
-                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.settle_review(&project, &row, choice, cx)))
                 };
                 let actions = h_flex()
                     .gap_2()

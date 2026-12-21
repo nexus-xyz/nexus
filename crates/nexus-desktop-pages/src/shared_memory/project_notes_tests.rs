@@ -82,9 +82,23 @@ fn an_edit_in_review_offers_what_can_still_happen_to_it() {
     let deleted = row(&project.review, "Deleted elsewhere since this edit.");
     assert_eq!((deleted.keep, deleted.save_as_new), (false, true));
 
-    let kept = settle(&path, &changed.op_id, changed.shown, Settle::KeepMine).expect("keep");
+    let kept = settle(
+        &path,
+        &project.instance,
+        &changed.op_id,
+        changed.shown,
+        Settle::KeepMine,
+    )
+    .expect("keep");
     assert_eq!(kept, "Your edit is queued again.");
-    let saved = settle(&path, &deleted.op_id, deleted.shown, Settle::SaveAsNew).expect("save as new");
+    let saved = settle(
+        &path,
+        &project.instance,
+        &deleted.op_id,
+        deleted.shown,
+        Settle::SaveAsNew,
+    )
+    .expect("save as new");
     assert!(saved.starts_with("Saved as a new note"));
 
     let cache = ProjectCache::open(&path).expect("reopen");
@@ -113,7 +127,14 @@ fn keeping_an_edit_on_a_version_the_page_never_showed_does_not_send_it() {
         )
         .expect("a newer change");
     drop(cache);
-    let _ = settle(&path, &changed.op_id, changed.shown, Settle::KeepMine).expect("keep");
+    let _ = settle(
+        &path,
+        &project.instance,
+        &changed.op_id,
+        changed.shown,
+        Settle::KeepMine,
+    )
+    .expect("keep");
     let cache = ProjectCache::open(&path).expect("reopen");
     let sent = {
         let mut cache = cache;
@@ -452,4 +473,40 @@ fn a_revoked_project_leaves_the_page_while_another_keeps_syncing() {
         assert_eq!(shown, vec![beta.clone()], "Atlas is gone at once, Beta stays");
     }
     assert_eq!(still_ready(vec![atlas, beta.clone()], &ready), vec![beta]);
+}
+
+/// #2083 item 4: a review action queued before a sign-out finds the cleanup unfinished, or a new cache at the same
+/// path, and changes nothing. The page reads nothing from the old cache either.
+#[test]
+fn a_review_action_never_reaches_a_cache_a_sign_out_left_or_a_new_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let project = load("Atlas".into(), path.clone()).expect("read").expect("a cache");
+    let changed = row(&project.review, "Changed elsewhere since this edit.").clone();
+    let note = project.notes[0].clone();
+
+    // A sign-out starts and its removal fails: the mark stays, and so does the old cache.
+    let mark = ProjectCache::sign_out_mark(dir.path());
+    std::fs::write(&mark, b"").expect("mark");
+    let gone = "This project's memory is gone from this computer.";
+    let answer = settle(&path, &project.instance, &changed.op_id, changed.shown, Settle::Discard);
+    assert_eq!(answer.expect("discard"), gone);
+    let answer = super::project_notes::delete(&path, &note.note_id, &note.seen).expect("delete");
+    assert_eq!(answer.as_deref(), Some(gone));
+    assert_eq!(load("Atlas".into(), path.clone()).expect("read"), None);
+    assert_eq!(
+        ProjectCache::open(&path).expect("open").review().expect("review").len(),
+        2
+    );
+
+    // The cleanup finishes and the same account signs in again: a new cache at the same path.
+    std::fs::remove_file(&mark).expect("unmark");
+    ProjectCache::remove(&path).expect("remove");
+    let path = cache_with_review(dir.path());
+    let answer = settle(&path, &project.instance, &changed.op_id, changed.shown, Settle::Discard);
+    assert_eq!(answer.expect("discard"), gone);
+    assert_eq!(
+        ProjectCache::open(&path).expect("open").review().expect("review").len(),
+        2
+    );
 }

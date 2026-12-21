@@ -358,6 +358,21 @@ impl ProjectCache {
         }))
     }
 
+    /// [`Self::open_existing`], fenced against a sign-out (#2083): nothing opens while its cleanup is unfinished, and a
+    /// cache that a sign-out marked while it opened is dropped unread. The agent tools and the Memory page open caches
+    /// this way. A read or write that already runs when a sign-out starts still finishes.
+    pub fn open_fenced(path: &Path) -> io::Result<Option<Self>> {
+        if Self::sign_out_pending(path) {
+            return Ok(None);
+        }
+        let Some(cache) = Self::open_existing(path)? else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        tests::after_open();
+        Ok((!Self::sign_out_pending(path)).then_some(cache))
+    }
+
     /// This cache file's own ID, made when the file is made. A session's tools bind to it, so after a sign-out and a
     /// new sign-in they never reach the new file by its old path. None once the file was emptied for removal.
     pub fn instance(&self) -> io::Result<Option<String>> {

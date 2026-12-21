@@ -78,7 +78,7 @@ impl ProjectMemory {
         let bound = env(PROJECT_INSTANCE_ENV)
             .filter(|instance| !instance.is_empty())
             .or_else(|| {
-                ProjectCache::open_existing(&cache)
+                ProjectCache::open_fenced(&cache)
                     .ok()
                     .flatten()
                     .and_then(|cache| cache.instance().ok().flatten())
@@ -125,13 +125,14 @@ impl ProjectMemory {
     }
 
     /// The cache as it is now, opened once per call. None when the app removed it, never made it, or made another one
-    /// since, and while a sign-out's cleanup is unfinished. Its writes pass the same deadline and write admission as
-    /// the session's local notes (`store`), inside their transaction.
+    /// since, and while a sign-out's cleanup is unfinished, even one that started while it opened
+    /// ([`ProjectCache::open_fenced`]). Its writes pass the same deadline and write admission as the session's local
+    /// notes (`store`), inside their transaction.
     pub(crate) fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
-        if self.pending || ProjectCache::sign_out_pending(&self.cache) {
+        if self.pending {
             return None;
         }
-        let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
+        let cache = ProjectCache::open_fenced(&self.cache).ok().flatten()?;
         let instance = cache.instance().ok().flatten()?;
         (*self.bound == *instance).then(|| cache.guarded(store.write_guard()).until(store.deadline()))
     }
