@@ -29,7 +29,33 @@ pub fn run(cx: &mut gpui_kit::App) {
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     gpui_kit::platform::web_init();
+    report_panics();
     // web_init logs at debug, which floods the console with renderer detail.
     log::set_max_level(log::LevelFilter::Info);
     gpui_kit::platform::single_threaded_web().run(run);
+}
+
+/// After a panic the app cannot go on. The page's boot.js shows a Reload panel; this hook asks it to, through
+/// `globalThis.__nexusFatal`. The hook GPUI's web platform set first still writes the panic to the console.
+#[cfg(target_family = "wasm")]
+fn report_panics() {
+    use wasm_bindgen::JsCast;
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        let fatal = js_sys::Reflect::get(&js_sys::global(), &"__nexusFatal".into())
+            .ok()
+            .and_then(|fatal| fatal.dyn_into::<js_sys::Function>().ok());
+        if let Some(fatal) = fatal {
+            fatal.call1(&wasm_bindgen::JsValue::NULL, &info.to_string().into()).ok();
+        }
+    }));
+}
+
+/// Panics on purpose, so the browser tests can check the state a panic leaves (boot.js keeps it as
+/// `__nexusPanicForTest`).
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn panic_for_test() {
+    panic!("panic_for_test");
 }

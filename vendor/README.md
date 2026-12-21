@@ -13,6 +13,8 @@ The copies omit upstream examples, benches, tests, and their manifest entries.
 Nexus adds Linux notification regression tests. Every other change has a comment that starts with "Nexus":
 
 - `gpui/src/app.rs`: a write counter lets delayed Copy actions detect newer clipboard writes from the app.
+- `gpui/Cargo.toml`: in WebAssembly, `image` builds the PNG, JPEG, GIF and WebP decoders only. The others are
+  native only. They took 0.7 MB of the web app's bundle (`apps/web`), and a browser page has no use for them.
 - `gpui/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
 - `gpui/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
   `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
@@ -202,8 +204,11 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   published device lives in a `thread_local` there in place of the `static Mutex`. Nothing on the web publishes one yet.
 - `gpui_platform_web/Cargo.toml`: GPUI's browser platform, for `apps/web`. Upstream pins `unicode-properties` to
   exactly 0.1.3; the copy takes any 0.1 from 0.1.3, so the workspace resolves with `nexus-theme-rules`, which needs
-  0.1.5. Its code is unchanged. `apps/web` turns off GPUI Kit's `web-threads` feature, so this crate builds without
+  0.1.5. `apps/web` turns off GPUI Kit's `web-threads` feature, so this crate builds without
   `wasm_thread` (nightly Rust only) and the page needs no cross-origin isolation headers.
+- `gpui_platform_web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
+  `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
+  Reload button in place of the raw error text.
 
 The D3D11 renderer is its own crate in 0.3.0 (`gpui_renderer_d3d11`), so the Windows changes live there.
 `gpui_platform` is not patched.
