@@ -10,20 +10,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::cloud_keep_awake::{self as api, Change, Keep, Settings};
 
-<<<<<<< HEAD
 use super::keep_awake_cloud_now::Now;
-=======
->>>>>>> origin/main
 use super::{Ctx, Verb, fetch, palette, ui};
 use crate::palette::Palette;
 
 #[cfg(test)]
 #[path = "keep_awake_cloud_tests.rs"]
-<<<<<<< HEAD
 pub(crate) mod tests;
-=======
-mod tests;
->>>>>>> origin/main
 
 /// The switches, in the page's order, with their name and what they cover.
 const KEEPS: [(Keep, &str, &str); 6] = [
@@ -175,19 +168,12 @@ pub(crate) enum State {
 }
 
 pub(crate) struct CloudKeepAwake {
-<<<<<<< HEAD
     pub(crate) ctx: Ctx,
     pub(crate) state: State,
     pub(crate) saving: bool,
     pub(crate) problem: Option<String>,
     /// The machines and what holds them (`keep_awake_cloud_now.rs`).
     pub(crate) now: Now,
-=======
-    ctx: Ctx,
-    pub(crate) state: State,
-    pub(crate) saving: bool,
-    pub(crate) problem: Option<String>,
->>>>>>> origin/main
 }
 
 impl CloudKeepAwake {
@@ -197,24 +183,15 @@ impl CloudKeepAwake {
             state: State::Loading,
             saving: false,
             problem: None,
-<<<<<<< HEAD
             now: Now::default(),
         };
         tab.load(cx);
         tab.follow_machines(cx);
-=======
-        };
-        tab.load(cx);
->>>>>>> origin/main
         tab
     }
 
     /// The account that opened the page is still the signed-in one.
-<<<<<<< HEAD
     pub(crate) fn current(&self) -> bool {
-=======
-    fn current(&self) -> bool {
->>>>>>> origin/main
         self.ctx.gateway.current()
     }
 
@@ -421,15 +398,8 @@ impl Render for CloudKeepAwake {
         }
         let body = match &self.state {
             State::Loading => v_flex().child(ui::note("Loading your cloud machine settings…", palette)),
-<<<<<<< HEAD
             // This Gateway keeps no settings: only the machines show.
             State::NotOffered => v_flex(),
-=======
-            State::NotOffered => v_flex().child(ui::note(
-                "Your Gateway does not keep cloud machine settings yet.",
-                palette,
-            )),
->>>>>>> origin/main
             State::Failed(error) => v_flex()
                 .gap(px(12.))
                 .child(ui::error_line(error.clone(), palette))
@@ -444,13 +414,9 @@ impl Render for CloudKeepAwake {
                 self.settings(&settings, palette, cx)
             }
         };
-<<<<<<< HEAD
         let first = matches!(self.state, State::NotOffered);
         let now = self.now_group(first, palette, cx);
         body.children(now).children(
-=======
-        body.children(
->>>>>>> origin/main
             self.problem
                 .clone()
                 .map(|problem| ui::error_line(problem, palette).mt(px(12.))),
