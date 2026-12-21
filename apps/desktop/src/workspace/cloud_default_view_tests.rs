@@ -9,7 +9,8 @@ mod test_backend;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use nexus_cloud::desktop::{ClaudeAccount, CloudAvailability, GithubAccount};
-use nexus_desktop_new_session::machine_menu::{DefaultPlace, SetDefault};
+use nexus_desktop_new_session::host::NewSessionHost as _;
+use nexus_desktop_new_session::machine_menu::{DefaultPlace, MachinePick, SetDefault};
 use serde_json::json;
 
 use super::cloud_default::{InProject, RunDefault, Why};
@@ -118,8 +119,8 @@ fn open_runs_on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     }
 }
 
-/// A project whose setup was never checked: Runs on tags Cloud as the default and checks it, with no line and no
-/// button that sends the person to Setup first. Its footer holds Set default….
+/// A project whose setup was never checked: Runs on tags Cloud as the default, with no line that sends the person to
+/// Setup first. Its footer holds Set default….
 #[gpui_kit::test]
 fn runs_on_never_sends_the_person_to_setup_first(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.
@@ -127,20 +128,12 @@ fn runs_on_never_sends_the_person_to_setup_first(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = window(cx);
     gateway_ready(&workspace, &backend, "ok", "unknown", cx);
     open_in(&workspace, "f-pay", cx);
-    open_runs_on(&workspace, cx);
-    assert!(
-        cx.debug_bounds("launch-set-default-why").is_none(),
-        "no line keeps the session here"
-    );
-    assert!(
-        cx.debug_bounds("launch-set-default").is_some(),
-        "Set default… in the footer"
-    );
+    // What Runs on draws (`machine_menu_tests` draws each part): Cloud tagged, Set default… with no line.
     let default = workspace.update(cx, |workspace, cx| workspace.menu_default(cx));
     assert_eq!(
         default,
         (Some(DefaultPlace::Cloud), SetDefault::Shown { why: None }),
-        "Cloud carries the tag"
+        "Cloud carries the tag, and no line keeps the session here"
     );
 }
 
@@ -153,8 +146,10 @@ fn set_default_opens_this_computer_on_where_new_sessions_run(cx: &mut TestAppCon
     gateway_ready(&workspace, &backend, "ok", "unknown", cx);
     open_in(&workspace, "f-web", cx);
     open_runs_on(&workspace, cx);
-    let button = cx.debug_bounds("launch-set-default").expect("Set default…").center();
-    cx.simulate_click(button, gpui_kit::Modifiers::none());
+    // The pick Set default… sends (`machine_menu_tests` clicks it).
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.pick_machine(MachinePick::SetDefault, window, cx)
+    });
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, window, cx| {
         assert!(workspace.overlay.launch_menu().is_none(), "Runs on closed");
