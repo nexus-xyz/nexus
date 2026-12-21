@@ -21,8 +21,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::hook;
-use super::keys::Keys;
 use super::transcript::{Seen, Transcript};
+use crate::agent_pty::Relay;
+use crate::agent_pty::keys::Keys;
 use crate::session_log::Performed;
 
 /// How long the terminal takes a paste before its Enter, and an Esc before the next key.
@@ -158,51 +159,6 @@ impl Control {
     /// The hook socket listens, or stopped.
     pub fn serving(&self, on: bool) {
         self.0.serving.store(on, Ordering::SeqCst);
-    }
-
-    /// The terminal runs, and `writer` is its input.
-    pub fn terminal(&self, writer: Box<dyn Write + Send>) {
-        *lock(&self.0.input) = Some(Input {
-            writer,
-            keys: Keys::default(),
-        });
-    }
-
-    /// The terminal ended: nothing more is typed, every open approval expires, and the session reads as ended.
-    pub fn closed(&self) {
-        self.0.ended.store(true, Ordering::SeqCst);
-        lock(&self.0.input).take();
-        self.expire_all();
-    }
-
-    /// Claude's TUI turned bracketed paste on or off.
-    pub fn paste(&self, on: bool) {
-        self.0.paste.store(on, Ordering::SeqCst);
-    }
-
-    /// The person's keys: noted, then passed to the terminal.
-    pub fn typed(&self, bytes: &[u8]) -> std::io::Result<()> {
-        let mut input = lock(&self.0.input);
-        let Some(input) = input.as_mut() else {
-            return Ok(());
-        };
-        {
-            let mut state = lock(&self.0.state);
-            let dialog = state.dialog();
-            let pressed = input.keys.feed(bytes, dialog);
-            if dialog
-                && pressed.key
-                && let Some(asked) = state.asked.iter_mut().find(|asked| asked.local != Local::Decided)
-            {
-                asked.local = if pressed.decisive {
-                    Local::Decided
-                } else {
-                    Local::Touched
-                };
-            }
-        }
-        input.writer.write_all(bytes)?;
-        input.writer.flush()
     }
 
     /// One hook call from Claude Code.
@@ -594,6 +550,51 @@ impl Performer for Control {
                 .await
                 .unwrap_or_else(|_| Err("The terminal session could not take that command.".into()))
         })
+    }
+}
+
+impl Relay for Control {
+    fn terminal(&self, writer: Box<dyn Write + Send>) {
+        *lock(&self.0.input) = Some(Input {
+            writer,
+            keys: Keys::default(),
+        });
+    }
+
+    /// Nothing more is typed, every open approval expires, and the session reads as ended.
+    fn closed(&self) {
+        self.0.ended.store(true, Ordering::SeqCst);
+        lock(&self.0.input).take();
+        self.expire_all();
+    }
+
+    fn paste(&self, on: bool) {
+        self.0.paste.store(on, Ordering::SeqCst);
+    }
+
+    /// A key in an open dialog marks its approval as answered at the computer.
+    fn typed(&self, bytes: &[u8]) -> std::io::Result<()> {
+        let mut input = lock(&self.0.input);
+        let Some(input) = input.as_mut() else {
+            return Ok(());
+        };
+        {
+            let mut state = lock(&self.0.state);
+            let dialog = state.dialog();
+            let pressed = input.keys.feed(bytes, dialog);
+            if dialog
+                && pressed.key
+                && let Some(asked) = state.asked.iter_mut().find(|asked| asked.local != Local::Decided)
+            {
+                asked.local = if pressed.decisive {
+                    Local::Decided
+                } else {
+                    Local::Touched
+                };
+            }
+        }
+        input.writer.write_all(bytes)?;
+        input.writer.flush()
     }
 }
 

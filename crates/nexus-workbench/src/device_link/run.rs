@@ -242,7 +242,7 @@ impl Computer for ThreadRun {
             crate::computer::link_request::refusal_reply(
                 &body,
                 "unavailable",
-                "To start sessions here from your phone, run `nexus devices serve` on this computer.",
+                "To start sessions here from your phone, run `nexus devices control on` on this computer.",
             )
         })
     }

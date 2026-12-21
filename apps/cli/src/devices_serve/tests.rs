@@ -602,13 +602,18 @@ fn the_status_says_how_to_start_it_and_when_it_has_no_folder() {
         installed: false,
         running: false,
         folders: 0,
+        desktop: false,
     };
     assert_eq!(off.lines(&style).len(), 1);
-    assert!(off.lines(&style)[0].contains("nexus devices serve --install"));
+    // A yes to Remote control starts it: no step by hand.
+    assert!(off.lines(&style)[0].contains("run `nexus devices control on`"));
+    let desktop = Status { desktop: true, ..off };
+    assert!(desktop.lines(&style)[0].contains("desktop app starts sessions"));
     let running = Status {
         installed: true,
         running: true,
         folders: 0,
+        desktop: false,
     };
     let lines = running.lines(&style);
     assert!(lines[0].contains("This computer answers your phone"));

@@ -14,6 +14,7 @@ license = "MIT"
 
 [dependencies]
 serde_json = { version = "1.0", features = ["preserve_order"] }
-# A theme's name takes letters and numbers of any script (`\p{L}`, `\p{N}`), as the server checks it. No pattern
+# A theme's name takes letters and numbers of any script (`\p{L}`, `\p{N}`), and so does an international host name
+# in a layout's page. No pattern
 # engine and no URL parser: they made the WebAssembly build four times larger.
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }

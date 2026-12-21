@@ -521,6 +521,28 @@ impl Runs {
         }
     }
 
+    pub fn approve_request(
+        &self,
+        thread: String,
+        request: String,
+        decision: Decision,
+        message: Option<String>,
+        suggestion: Option<usize>,
+    ) -> oneshot::Receiver<Result<Value, String>> {
+        if nexus_workbench::local_acp::is_custom_thread_id(&thread)
+            && let Runs::Here(runner) = self
+        {
+            return runner.approve_custom_request(thread, request, decision, message, suggestion);
+        }
+        self.call(
+            "wb_approve",
+            json!({
+                "threadId": thread, "requestId": request, "decision": decision,
+                "suggestion": suggestion, "message": message, "answers": null,
+            }),
+        )
+    }
+
     pub fn approve(
         &self,
         thread_id: String,
@@ -808,11 +830,27 @@ impl Runs {
 
     /// Make a session and send its first message. On a server, a new worktree's branch takes this computer's branch
     /// prefix, which a host does not keep.
-    pub fn create(&self, draft: String, mut new: NewSession) {
+    pub fn create(&self, draft: String, new: NewSession) {
+        self.create_with_profile(draft, new, None);
+    }
+
+    pub fn create_with_profile(
+        &self,
+        draft: String,
+        mut new: NewSession,
+        profile: Option<nexus_workbench::acp_profile::ProfileId>,
+    ) {
         let relay = match self {
-            Runs::Here(runner) => return runner.create(draft, new),
+            Runs::Here(runner) => return runner.create_with_profile(draft, new, profile),
             Runs::There(relay) => relay,
         };
+        if profile.is_some() {
+            let _ = relay.events.unbounded_send(CodeEvent::StartFailed {
+                draft,
+                error: nexus_workbench::local_acp::LOCAL_ONLY.into(),
+            });
+            return;
+        }
         if new.provider.is_some() {
             let _ = relay.events.unbounded_send(CodeEvent::StartFailed {
                 draft,

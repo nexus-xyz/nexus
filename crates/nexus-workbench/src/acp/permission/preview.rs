@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde_json::Map;
 
 use super::{Value, field};
+use crate::acp::usable_file_path;
 
 type Field = (&'static str, fn(&Value) -> bool);
 
@@ -64,7 +65,15 @@ impl ToolSnapshot {
 
     pub(in crate::acp) fn approval_input(&self) -> Value {
         // Keep raw input nested so command previews cannot hide the other fields.
-        Value::Object(self.fields.clone())
+        let mut fields = self.fields.clone();
+        // Keep the reported locations in the snapshot for approval comparisons.
+        if let Some(Value::Array(locations)) = fields.get_mut("locations") {
+            locations.retain(|location| usable_file_path(location).is_some());
+            if locations.is_empty() {
+                fields.remove("locations");
+            }
+        }
+        Value::Object(fields)
     }
 
     fn observe_status(&mut self, frame: &Value) -> bool {
@@ -149,7 +158,7 @@ fn tool_kind(value: &Value) -> bool {
 }
 
 fn location(value: &Value) -> bool {
-    nonempty_string(value, "path")
+    field(value, "path").is_some()
         && provided(value, "line").is_none_or(|line| line.as_u64().is_some_and(|line| u32::try_from(line).is_ok()))
 }
 

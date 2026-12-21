@@ -24,6 +24,8 @@ mod decline;
 mod origin;
 mod queue;
 pub(super) mod runtime_owner;
+#[cfg(all(feature = "test-support", target_os = "linux"))]
+pub use runtime_owner::picker_fixture::PickerFixture;
 mod save;
 use crate::backend::SESSION_AUTH_TRANSITION;
 pub use decline::AcpProposalDecline;
@@ -571,7 +573,6 @@ impl CodeRunner {
                     execution.current()
                         && composer_account.current()
                         && composer_account.url() == gateway
-                        && account.personal
                         && sign_in.gateway == gateway
                         && scope.as_str() == expected
                 })?;

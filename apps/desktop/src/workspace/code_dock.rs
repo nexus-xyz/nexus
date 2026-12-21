@@ -38,6 +38,22 @@ pub(super) use crate::ui::menu::menu_layer;
 use crate::ui::tooltip::Tip as _;
 
 pub(super) use crate::agents::agent_name;
+
+pub(super) fn code_model_chip_label(
+    session: &CodeSession,
+    model: Option<&str>,
+    catalog: &[nexus_workbench::agent_models::Model],
+) -> String {
+    let agent_label = || super::session_peek::session_agent_label(session, nexus_workbench::driver::label).to_owned();
+    if session.agent == SessionAgent::Acp {
+        return agent_label();
+    }
+    match model {
+        Some(id) => session_model_label(catalog, id),
+        // The model Default runs, else the agent while its models are read.
+        None => crate::code::default_model_name(catalog).unwrap_or_else(agent_label),
+    }
+}
 pub(super) use crate::models::agent_questions::{
     PLAN_TOOL, QUESTION_TOOL, Question, next_step, plan_of, question_answers, question_receipt, question_values,
     questions_of,
@@ -923,6 +939,7 @@ impl Workspace {
             })
             .collect();
         let thread = view.id.clone();
+        let can_steer = self.code_can_steer();
         // While one is rewritten in the composer (`queued_edit.rs`), it says so in its place and the others rest: dimmed,
         // their actions off, until Save or Cancel.
         let classic = !crate::paths::minimal_composer();
@@ -951,7 +968,11 @@ impl Workspace {
                     )
                     .child(
                         queue_actions(ON_QUEUE_LINE)
-                            .child(text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default())
+                            .when(can_steer, |actions| {
+                                actions.child(
+                                    text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default(),
+                                )
+                            })
                             .child(icon_button(("queued-edit", ix), Lucide::Pencil, palette).cursor_default())
                             .child(icon_button(("queued-take-back", ix), Lucide::X, palette).cursor_default()),
                     );
@@ -996,19 +1017,21 @@ impl Workspace {
                         .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| this.drop_queued(drag, seq, cx)))
                         .child(
                             queue_actions(ON_QUEUE_LINE)
-                                .child(
-                                    text_button(("queued-steer", ix), tr("Send now"), false, palette).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if !this.begin_queue_action(seq) {
-                                                return;
-                                            }
-                                            if let Some(runs) = this.runs(&steer) {
-                                                runs.queue_steer(steer.clone(), seq);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ),
-                                )
+                                .when(can_steer, |actions| {
+                                    actions.child(
+                                        text_button(("queued-steer", ix), tr("Send now"), false, palette).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if !this.begin_queue_action(seq) {
+                                                    return;
+                                                }
+                                                if let Some(runs) = this.runs(&steer) {
+                                                    runs.queue_steer(steer.clone(), seq);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .child(
                                     icon_button(("queued-edit", ix), Lucide::Pencil, palette)
                                         .tip_icon(tr("Edit"))
@@ -1182,13 +1205,7 @@ impl Workspace {
         };
         let shown = session.picker_values();
         let catalog = self.agent_catalog(session.agent);
-        let model_label: SharedString = match &shown.model {
-            Some(id) => session_model_label(&catalog, id).into(),
-            // The model Default runs, else the agent while its models are read: never a bare "Default model".
-            None => crate::code::default_model_name(&catalog)
-                .unwrap_or_else(|| nexus_workbench::driver::label(session.agent).to_string())
-                .into(),
-        };
+        let model_label: SharedString = code_model_chip_label(session, shown.model.as_deref(), &catalog).into();
         let efforts = self.session_efforts(session);
         let fast = self.session_has_fast(session);
         let effort_label: SharedString = match shown.effort {
@@ -1318,7 +1335,11 @@ impl Workspace {
         let complete = !questions.is_empty() && answered == questions.len();
         let name: SharedString = self
             .code_session()
-            .map(|session| agent_name(session.agent).into())
+            .map(|session| {
+                super::session_peek::session_agent_label(session, agent_name)
+                    .to_owned()
+                    .into()
+            })
             .unwrap_or_else(|| tr("The agent"));
         let blocks = input.get("isBlocking").and_then(Value::as_bool) != Some(false);
         let stepped = questions.len() > 1;
@@ -1563,7 +1584,11 @@ impl Workspace {
     ) -> AnyElement {
         let name: SharedString = self
             .code_session()
-            .map(|session| agent_name(session.agent).into())
+            .map(|session| {
+                super::session_peek::session_agent_label(session, agent_name)
+                    .to_owned()
+                    .into()
+            })
             .unwrap_or_else(|| tr("The agent"));
         let plan = plan_of(input);
         let title = plan_title(plan);

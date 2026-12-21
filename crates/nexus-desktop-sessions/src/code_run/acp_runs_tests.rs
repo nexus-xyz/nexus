@@ -45,7 +45,7 @@ impl SessionFixture {
         }
     }
 
-    fn outside(&self, enabled: bool, keep_running: bool) -> GpuiOutside {
+    pub(in crate::code_run) fn outside(&self, enabled: bool, keep_running: bool) -> GpuiOutside {
         let machine = Arc::new(GpuiMachine {
             host: self.bound.host.clone(),
             home: self.bound.dir.path().into(),
@@ -77,7 +77,7 @@ impl SessionFixture {
         .await
     }
 
-    async fn change_profiles<T: Send + 'static>(
+    pub(in crate::code_run) async fn change_profiles<T: Send + 'static>(
         &self,
         change: impl FnOnce(LocalScope, &mut Profiles) -> Result<T, String> + Send + 'static,
     ) -> T {
