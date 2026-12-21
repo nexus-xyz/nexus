@@ -522,6 +522,11 @@ export type SessionRow = {
   archived: boolean;
   createdAt: Time;
   updatedAt: Time;
+  /**
+   * When a person last acted on it: made it, or sent it a message or a command. What an agent does never changes it.
+   * Absent: use `createdAt`.
+   */
+  actedAt?: Time | null;
 };
 
 export type SessionState = "starting" | "running" | "stopped" | "failed" | (string & {});

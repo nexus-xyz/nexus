@@ -218,7 +218,8 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 {"id": "cs_…", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": true,
  "openPrompts": 1, "queued": 0, "where": {"kind": "cloud", "machine": "cm_…"}, "org": "…", "project": "…",
  "agent": "claude", "model": null, "parent": null, "archived": false,
- "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z"}
+ "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z",
+ "actedAt": "2026-12-21T06:55:00Z"}
 ```
 
 - `id` is opaque. Do not parse it.
@@ -226,6 +227,12 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 - `state` is `starting`, `running`, `stopped` or `failed`. `stopped` and `failed` are final.
 - `where.kind` is `cloud`, `local` or `server`. Read an unknown kind as "other".
 - `parent` is the session that started this one, when an agent delegated it.
+- `updatedAt` moves with any change, an agent's work included.
+- `actedAt` is when a person last acted on the session: they made it, or sent it a message or a command.
+  Sort by it to keep a list still while agents work.
+  - It moves when the server accepts the message, also when the message waits in the queue.
+  - These never change it: an agent's work, a message from another session, an answer to a prompt, a stop, a rename.
+  - When it is absent, use `createdAt`.
 
 ## Subscriptions
 
