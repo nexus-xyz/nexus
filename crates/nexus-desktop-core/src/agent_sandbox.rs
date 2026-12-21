@@ -27,13 +27,7 @@
 //!   `/dev/null` over each closed file, and the open folders bound back. Bubblewrap isolates SysV IPC and POSIX
 //!   message queues. It leaves `/dev/shm` and memfd shared for Chromium, PipeWire, and Wayland. X11 MIT-SHM can
 //!   fall back to the X11 socket. Rootless Docker and Podman, display input, and localhost SSH sit outside this protection.
-//!   The agent gets its own process namespace, so it cannot reach other processes' files
-//!   through `/proc`. Where bwrap cannot make its own process namespace and `/proc`, the agent shares the host's
-//!   ([`Processes::Shared`]): it can then still reach closed folders through other processes, and the app logs it
-//!   once. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
-//!   unsandboxed, and the app logs it once. Landlock is not used: it only grants access below chosen folders, so
-//!   closing `~/.nexus` would mean listing every other entry of the home folder, and closing everything the agent
-//!   creates there later.
+//!   The agent gets its own process namespace and `/proc`. Desktop stops the launch if bubblewrap cannot create them.
 //! - Windows: a restricted token (`nexus_process_tree::restricted`), and a deny entry for `NT AUTHORITY\RESTRICTED`
 //!   on each closed folder ([`icacls_args`]). The person's own processes never carry that SID, so the entry changes
 //!   nothing for them.
@@ -66,14 +60,12 @@
 //! Session history, transcripts, and the memory store remain readable and writable.
 //!
 //! Desktop leaves the sandbox off by default.
-//! Desktop runs agents without this sandbox if the system's sandbox tool is unavailable.
-//! On Linux, Desktop also runs agents without this sandbox if its bubblewrap checks fail.
+//! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
 //! Version, login, and plan probes run the agent program outside the sandbox.
 //!
 //! The app's shared terminal tools and Nexus's own agent run outside this sandbox.
 //! On Linux, the display server remains accessible.
 //! On Linux, some local sockets remain reachable.
-//! Bubblewrap may share the host's process namespace and `/proc`.
 //! Bubblewrap masks paths that exist at launch.
 //! On Windows, the sandbox adds read denies to protected folders.
 //! Requested-secret folders remain readable on Windows.
@@ -279,40 +271,24 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
     profile
 }
 
-/// Which processes a bubblewrap sandbox sees.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Processes {
-    /// Its own process namespace and `/proc`: other processes and their files under `/proc` are out of reach.
-    Own,
-    /// The host's processes and `/proc`, where bwrap could not make its own (some containers). The folder sandbox
-    /// applies, but `/proc` is shared, so the agent can still reach closed folders through other processes.
-    Shared,
-}
-
-/// Which processes a sandbox gets, from the probes: [`Processes::Own`] when `own_works`, else [`Processes::Shared`]
-/// when `shared_works()`, else `None` (no sandbox). `shared_works` runs only when `own_works` is false.
-pub fn choose(own_works: bool, shared_works: impl FnOnce() -> bool) -> Option<Processes> {
-    if own_works {
-        Some(Processes::Own)
-    } else if shared_works() {
-        Some(Processes::Shared)
-    } else {
-        None
-    }
-}
-
-/// bubblewrap's arguments before `--` and the command. The sandbox gets its own IPC namespace and, with
-/// [`Processes::Own`], its own process namespace. Bubblewrap binds the file system as it is, covers each closed
-/// folder with an empty tmpfs and binds each open folder back. Mask runtime folders and files after the open binds.
+/// Bubblewrap's sandbox gets its own IPC and process namespaces. It binds the file system as it is, covers each
+/// closed folder with an empty tmpfs and binds each open folder back. Mask runtime paths after the open binds.
 /// List only paths that exist so bubblewrap does not create them on the host.
-pub fn bwrap_args(plan: &Plan, processes: Processes, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
+pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let mut args: Vec<String> = ["--dev-bind", "/", "/", "--unshare-ipc"].map(String::from).to_vec();
-    if processes == Processes::Own {
-        // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
-        args.extend(["--unshare-pid", "--proc", "/proc"].map(String::from));
-    }
-    args.push("--die-with-parent".into());
+    // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
+    let mut args = [
+        "--dev-bind",
+        "/",
+        "/",
+        "--unshare-ipc",
+        "--unshare-pid",
+        "--proc",
+        "/proc",
+        "--die-with-parent",
+    ]
+    .map(String::from)
+    .to_vec();
     for dir in plan.closed.iter().filter(|dir| exists(dir)) {
         args.extend(["--tmpfs".into(), text(dir)]);
     }

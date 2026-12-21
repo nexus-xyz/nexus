@@ -170,25 +170,11 @@ fn cat(path: &Path) -> Spawn {
     }
 }
 
-/// Whether this system can sandbox here: always on macOS, with a working `bwrap` on Linux.
+/// Whether this system can start the sandbox.
 #[cfg(unix)]
 fn can_sandbox() -> bool {
-    #[cfg(target_os = "linux")]
-    if tool().is_none() {
-        eprintln!("no working bwrap here: the Linux sandbox test is skipped");
-        return false;
-    }
-    true
-}
-
-/// Whether bwrap gives the sandbox its own processes here: in some containers it cannot.
-#[cfg(target_os = "linux")]
-fn own_processes() -> bool {
-    if !can_sandbox() {
-        return false;
-    }
-    if tool().is_some_and(|(_, processes)| processes == policy::Processes::Shared) {
-        eprintln!("bwrap could not make its own process namespace and /proc here: the test is skipped");
+    if let Err(error) = tool() {
+        eprintln!("Sandbox test skipped. {error}");
         return false;
     }
     true
@@ -223,7 +209,7 @@ fn a_sandboxed_command_cannot_read_a_closed_folder() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sandboxed_command_gets_its_own_pid_namespace_and_proc() {
-    if !own_processes() {
+    if !can_sandbox() {
         return;
     }
     let tree = Tree::new("pid");
@@ -313,9 +299,7 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         env: Default::default(),
         cwd: tree.root.clone(),
     };
-    let wrapped = wrap_with(&agent, SessionAgent::Antigravity, "own", &tree.root)
-        .expect("prepare sandbox")
-        .expect("sandbox available");
+    let wrapped = wrap_with(&agent, SessionAgent::Antigravity, "own", &tree.root).expect("prepare sandbox");
     let mut agent = command(&wrapped)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -392,7 +376,7 @@ fn a_sandbox_starts_inside_the_sandbox() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sandbox_with_its_own_processes_starts_inside_the_sandbox() {
-    if !own_processes() {
+    if !can_sandbox() {
         return;
     }
     assert_nested_starts(
@@ -467,14 +451,21 @@ fn a_linux_sandbox_drops_dbus_addresses_and_activation_variables() {
             .collect(),
         cwd: std::env::temp_dir(),
     };
-    let wrapped = sandboxed_with(
-        spawn,
-        &Plan::default(),
-        (Path::new("/usr/bin/bwrap"), policy::Processes::Own),
-    );
+    let wrapped = sandboxed_with(spawn, &Plan::default(), "/usr/bin/bwrap".into());
     for (key, _) in bus_env {
         assert!(!wrapped.env.contains_key(key));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bubblewrap_requires_root_ownership_and_protected_permissions() {
+    for mode in [0o100755, 0o40755, 0o104755] {
+        assert!(root_owned_and_protected(0, mode));
+    }
+    assert!(!root_owned_and_protected(1000, 0o755));
+    assert!(!root_owned_and_protected(0, 0o775));
+    assert!(!root_owned_and_protected(0, 0o757));
 }
 
 #[cfg(target_os = "linux")]
