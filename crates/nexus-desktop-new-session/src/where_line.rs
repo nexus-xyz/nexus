@@ -22,7 +22,7 @@ use crate::section_chip::render_section_chip;
 
 /// What the where line shows, as the window works it out.
 pub struct WhereLook {
-    /// No project: the line reads "No project", "No branch" and the machine.
+    /// No project: the line reads "No project" and the machine. Nothing is cloned, so it shows no branch chip.
     pub plain: bool,
     /// The project chip's words.
     pub project: SharedString,
@@ -160,17 +160,6 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
     let section_chip = look
         .section
         .map(|icon_only| render_section_chip(host, look.project.clone(), side, frosted, icon_only, palette, cx));
-    // No project: nothing is cloned, so there is no branch to pick.
-    let branch_chip = plain.then(|| {
-        context_chip(
-            "launch-branch",
-            Lucide::GitBranch,
-            "No branch".into(),
-            None,
-            frosted,
-            palette,
-        )
-    });
     let default_label = look.default_label;
     let machine_chip = look.machine.map(|place| {
         let hint = place.full_name();
@@ -226,7 +215,6 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
         // What and where sit together; the workspace follows.
         .child(project_chip)
         .children(section_chip)
-        .children(branch_chip)
         .children(machine_chip)
         .when_some(look.control_reason, |row, reason| {
             row.child(

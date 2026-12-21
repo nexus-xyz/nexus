@@ -51,7 +51,7 @@ use nexus_desktop_core::notify::Notifier;
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::Workbench;
 use nexus_workbench::event::{ThreadSummary, Worktree};
-use nexus_workbench::source_host::Host;
+use nexus_workbench::source_host::{Host, HostOfRepo};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
