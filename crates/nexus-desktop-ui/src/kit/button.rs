@@ -115,8 +115,9 @@ impl Button {
     }
 }
 
-/// How strong the text ink is in Secondary's hover fill in dark: twice its rest fill (`selected`, 8% white).
-const SECONDARY_HOVER_INK: f32 = 0.16;
+/// How strong the text ink is in Secondary's hover fill in dark: three times its rest fill (`selected`, 8% white).
+/// 16% matched the old `thumb` on the window and still read weak; 24% is a clear step that stays quiet.
+const SECONDARY_HOVER_INK: f32 = 0.24;
 
 /// Secondary's hover fill. Light: `thumb`, a solid grey a clear step under the soft rest fill. Dark: the text ink at
 /// `SECONDARY_HOVER_INK`, so the step up reads the same on the window, a card or a dialog. Dark `thumb` (#3A3A3D) was
