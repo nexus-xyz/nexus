@@ -120,7 +120,7 @@ impl Workspace {
         }
         // Before the projects are read (the launch lands as soon as the account is known), "no project" may be wrong:
         // `settle_new_session` picks again once they are, while the screen is still untouched.
-        self.new_session_unsettled = !self.code_list.loaded;
+        self.home_load.unsettled = !self.code_list.loaded;
         self.groups.pending = None;
         let fresh = !matches!(self.view, View::NewCode);
         self.open_new_code(window, cx);
@@ -168,10 +168,10 @@ impl Workspace {
     /// later click show the same row. Only while nothing was typed, attached or opened there yet. The list's read
     /// calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
     pub(super) fn settle_new_session(&mut self, cx: &mut Context<Self>) {
-        if !self.new_session_unsettled || !self.code_list.loaded {
+        if !self.home_load.unsettled || !self.code_list.loaded {
             return;
         }
-        self.new_session_unsettled = false;
+        self.home_load.unsettled = false;
         if !matches!(self.view, View::NewCode) || self.groups.pending.is_some() {
             return;
         }
@@ -1116,21 +1116,26 @@ impl Workspace {
 
     /// The launch head (`wb-new-title`): the Nexus AI mark, then the question, centred over the composer.
     /// The same with or without a project, as the Nexus app's `new-session.tsx` and the web's home.
+    /// At a cold start the mark spins in and turns while the window loads, and the question rises in after it
+    /// (`cold_start.rs`).
     pub(super) fn render_launch_head(&self, palette: Palette) -> impl IntoElement {
+        let mark = match self.home_load.mark() {
+            Some(mark) => mark.clone().into_any_element(),
+            None => maker_mark("nexus", super::cold_start::MARK, palette).into_any_element(),
+        };
+        let question = div()
+            .mt(px(8.))
+            .text_size(px(20.))
+            .line_height(px(28.))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(palette.foreground)
+            .text_center()
+            .child("What should we build?");
         v_flex()
             .w_full()
             .items_center()
-            .child(maker_mark("nexus", 32., palette))
-            .child(
-                div()
-                    .mt(px(8.))
-                    .text_size(px(20.))
-                    .line_height(px(28.))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(palette.foreground)
-                    .text_center()
-                    .child("What should we build?"),
-            )
+            .child(mark)
+            .child(self.home_load.rise(question, super::cold_start::Rise::Heading))
     }
 
     /// The where line under the classic composer's box (Settings › Appearance › Minimal composer off), full width. None
@@ -3036,19 +3041,22 @@ impl Workspace {
                     .child(self.render_launch_head(palette))
                     // On Cloud, the setup card or the repository picker stands in for the composer until they are done.
                     .child(
-                        div()
-                            .mt(px(20.))
-                            .w_full()
-                            .child(match self.render_cloud_instead(palette, cx) {
-                                Some(instead) => instead,
-                                // Who pays is in the model panel, so the plan's usage stays by the composer.
-                                None => v_flex()
-                                    .w_full()
-                                    .gap(px(8.))
-                                    .children(self.render_usage_warning(palette, cx))
-                                    .child(self.composer.element())
-                                    .into_any_element(),
-                            }),
+                        self.home_load.rise(
+                            div()
+                                .mt(px(20.))
+                                .w_full()
+                                .child(match self.render_cloud_instead(palette, cx) {
+                                    Some(instead) => instead,
+                                    // Who pays is in the model panel, so the plan's usage stays by the composer.
+                                    None => v_flex()
+                                        .w_full()
+                                        .gap(px(8.))
+                                        .children(self.render_usage_warning(palette, cx))
+                                        .child(self.composer.element())
+                                        .into_any_element(),
+                                }),
+                            super::cold_start::Rise::Composer,
+                        ),
                     )
                     // The where line is the composer's strip, under its box (`composer_strip.rs`), or 8px under a
                     // classic box.
