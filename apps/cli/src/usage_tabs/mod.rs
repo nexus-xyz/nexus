@@ -8,7 +8,8 @@
 //!   out, title included.
 //! - A route this Gateway does not serve (404, or 405 `method_not_allowed`) says so: an older Gateway lacks the
 //!   read. It is not called unmeasured.
-//! - A read that failed prints "Did not load" with Gateway's message. The verb's first read failing fails the verb.
+//! - A read that failed prints "Did not load" with Gateway's message. The verb's first read failing fails the verb,
+//!   except Cloud, which keeps its machine figures when spend fails and fails on a 403, as its tab does.
 //! - `--json` prints one object: each read's body as Gateway sent it (its `null` figures kept), `null` for an
 //!   unserved route, and `{"error": {"status", "code", "message"}}` for a read that failed.
 
@@ -41,8 +42,26 @@ pub const TABS: &[(&str, &str)] = &[
 
 pub const DID_NOT_LOAD: &str = "Did not load";
 
+/// The report's filters and file flags, which the tabs' reads do not take: each tab reads the whole organization
+/// over `--from`, `--to` or `--days`, as the web's tab does.
+const REPORT_ONLY: &[&str] = &[
+    "by", "team", "depth", "under", "person", "model", "provider", "product", "cursor", "out", "csv", "jsonl",
+];
+
 /// `nexus analytics <tab>`, or `None` when `tab` names no tab.
 pub fn tab_command(tab: &str, cmd: &Cmd) -> Option<Result<i32>> {
+    if !TABS.iter().any(|(name, _)| *name == tab) {
+        return None;
+    }
+    if let Some(flag) = REPORT_ONLY
+        .iter()
+        .find(|name| cmd.args.flag(name).is_some() || cmd.args.has(name))
+    {
+        return Some(crate::error::usage(
+            format!("--{flag} does not apply to nexus analytics {tab}: it reads the whole organization."),
+            Some("Give the span with --from, --to or --days."),
+        ));
+    }
     Some(match tab {
         "coding-agents" => coding_agents::command(cmd),
         "cloud" => cloud::command(cmd),
@@ -141,12 +160,10 @@ pub fn read_first(cmd: &Cmd, path: &str) -> Result<Read> {
 }
 
 /// `from` and `to` as `nexus analytics` takes them (`--from`, `--to`, `--days`), then `extra`: the route's path with
-/// its query. No span sends none, and Gateway's default applies, as for `nexus analytics`.
+/// its query. No span sends the current UTC month to date, as the web's tab and `nexus analytics` do.
 pub fn span_path(cmd: &Cmd, route: &str, extra: &[(&str, &str)]) -> Result<String> {
-    let mut query: Vec<(&str, Option<String>)> = vec![
-        ("from", crate::teams::from_days(cmd, false)?),
-        ("to", cmd.flag("to").map(String::from)),
-    ];
+    let (from, to) = crate::teams::report_span(cmd)?;
+    let mut query: Vec<(&str, Option<String>)> = vec![("from", from), ("to", to)];
     query.extend(extra.iter().map(|(key, value)| (*key, Some(value.to_string()))));
     Ok(format!("{route}{}", search(&query)))
 }

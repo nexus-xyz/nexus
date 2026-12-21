@@ -56,8 +56,10 @@ fn adoption_lines(cmd: &Cmd, adoption: &Read) -> Vec<String> {
     let rows = days.iter().rev().map(|day| day_row(day, &products)).collect();
     lines.extend(table(style, &columns, rows));
     if counted {
+        // Out of the days Gateway counted engineers on, not every day of the range.
+        let measured = days.iter().filter(|day| n_opt(day, "engineers").is_some()).count();
         lines.push(String::new());
-        lines.push(style.dim(&format!("{active} of {} days with an active engineer", days.len())));
+        lines.push(style.dim(&format!("{active} of {measured} days with an active engineer")));
     }
     lines
 }
@@ -89,7 +91,14 @@ fn day_row(day: &Value, products: &[String]) -> (String, Vec<Option<String>>) {
             .find(|product| s(product, "product") == Some(slug.as_str()));
         cells.push(figures.and_then(|product| count(product, "engineers")));
     }
-    cells.push(Some(locale(a(day, "people").len() as f64)));
-    cells.push(Some(locale(a(day, "subscription").len() as f64)));
+    cells.push(route_count(day, "people"));
+    cells.push(route_count(day, "subscription"));
     (key_text(day, "day"), cells)
+}
+
+/// The people Gateway listed on a route that day; `None` (a gap, not 0) when the day carries no list for it.
+fn route_count(day: &Value, route: &str) -> Option<String> {
+    day.get(route)
+        .and_then(Value::as_array)
+        .map(|people| locale(people.len() as f64))
 }

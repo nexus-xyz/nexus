@@ -1067,6 +1067,25 @@ pub(crate) fn from_days(cmd: &Cmd, file: bool) -> Result<Option<String>> {
     Ok(from)
 }
 
+/// The report's span, as Usage asks for it: `--from`, `--to` and `--days` when given, else the current month in UTC
+/// from its 1st to today (Usage's default view, the budget's month).
+pub(crate) fn report_span(cmd: &Cmd) -> Result<(Option<String>, Option<String>)> {
+    if ["from", "to", "days"]
+        .iter()
+        .all(|name| cmd.args.flag_set(name).is_none())
+    {
+        let (from, to) = month_to_date(now_ms());
+        return Ok((Some(from), Some(to)));
+    }
+    Ok((from_days(cmd, false)?, cmd.flag("to").map(String::from)))
+}
+
+/// The UTC month of `now_ms` from its 1st to that day, as `YYYY-MM-DD` dates.
+fn month_to_date(now_ms: f64) -> (String, String) {
+    let today: String = iso(now_ms).chars().take(10).collect();
+    (format!("{}01", today.get(..8).unwrap_or_default()), today)
+}
+
 /// Usage's spend: the ledger's records summed by the day each was recorded (UTC), as `/v1/analytics/usage` reports it.
 pub const LEDGER_SPENT: &str = "Spent (by record date)";
 /// A budget's counter for its current period, which admission checks against the cap. It is not Usage's spend by
@@ -1113,7 +1132,7 @@ pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
             None,
         );
     }
-    let from = from_days(cmd, false)?;
+    let (from, to) = report_span(cmd)?;
     if (cmd.args.flag_set("depth").is_some() || cmd.args.flag_set("under").is_some()) && by != "team" {
         return usage("--depth and --under roll teams up: use them with --by team.", None);
     }
@@ -1127,7 +1146,7 @@ pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
     let query = search(&[
         ("groupBy", Some(by.to_string())),
         ("from", from),
-        ("to", cmd.flag("to").map(String::from)),
+        ("to", to),
         ("team", cmd.flag("team").map(String::from)),
         (
             "depth",
@@ -1146,10 +1165,11 @@ pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
 
 pub fn usage_lines(style: &Style, report: &Value) -> Vec<String> {
     let totals = report.get("totals").cloned().unwrap_or(Value::Null);
-    let scope = if s(report, "scope") == Some("org") {
-        "the whole organization"
-    } else {
-        "your usage and your teams'"
+    let scope = match s(report, "scope") {
+        Some("org") => "the whole organization",
+        // `person=me`: only your own calls, as Breakdown's "Person: You".
+        Some("own") => "your own usage",
+        _ => "your usage and your teams'",
     };
     let group_by = js_string(report.get("groupBy"));
     let under = report.get("under").filter(|u| crate::json::truthy(u));
@@ -1636,6 +1656,17 @@ pub fn budget_command(args: &[String], cmd: &Cmd) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_span_is_the_utc_month_to_date() {
+        let ms = parse_ms("2026-12-17T23:59:00Z").unwrap_or_default();
+        assert_eq!(month_to_date(ms), ("2026-12-01".to_string(), "2026-12-17".to_string()));
+        let first = parse_ms("2026-01-01T00:00:00Z").unwrap_or_default();
+        assert_eq!(
+            month_to_date(first),
+            ("2026-01-01".to_string(), "2026-01-01".to_string())
+        );
+    }
 
     #[test]
     fn sparklines_and_numbers() {

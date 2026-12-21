@@ -265,8 +265,11 @@ fn asked_for_cloud_spend(run: &Run, span: &str, group_by: &str) -> bool {
     })
 }
 
-fn has_no_span(path: &str) -> bool {
-    !(path.contains("from=") || path.contains("?to=") || path.contains("&to="))
+/// The span the verbs send with no span flag: the current UTC month, from its 1st to today, as the web's tab.
+fn month_query() -> String {
+    let today = time::OffsetDateTime::now_utc().date();
+    let first = today.replace_day(1).unwrap_or(today);
+    format!("from={first}&to={today}")
 }
 
 // ---------------------------------------------------------------- cloud
@@ -294,19 +297,19 @@ fn cloud_reads_each_route_over_the_span_and_starts_with_the_spend() {
 }
 
 #[test]
-fn cloud_with_no_span_flags_sends_no_from_or_to() {
+fn cloud_with_no_span_flags_sends_the_current_month() {
     let table = run(&["analytics", "cloud"], healthy);
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
+    let month = month_query();
     for path in [
-        "/v1/analytics/usage?groupBy=product",
-        "/v1/analytics/cloud?groupBy=day",
-        "/v1/analytics/cloud?groupBy=person",
+        format!("/v1/analytics/usage?{month}&groupBy=product"),
+        format!("/v1/analytics/cloud?{month}&groupBy=day"),
+        format!("/v1/analytics/cloud?{month}&groupBy=person"),
     ] {
-        assert!(asked(&table, path), "{path} not in {:?}", table.seen);
+        assert!(asked(&table, &path), "{path} not in {:?}", table.seen);
     }
-    assert!(asked_for_cloud_spend(&table, "", "person"), "{:?}", table.seen);
-    assert!(asked_for_cloud_spend(&table, "", "team"), "{:?}", table.seen);
-    assert!(table.seen.iter().all(|path| has_no_span(path)), "{:?}", table.seen);
+    assert!(asked_for_cloud_spend(&table, &month, "person"), "{:?}", table.seen);
+    assert!(asked_for_cloud_spend(&table, &month, "team"), "{:?}", table.seen);
 }
 
 #[test]
@@ -395,24 +398,6 @@ fn a_failed_secondary_cloud_read_prints_did_not_load_and_the_rest_stands() {
 }
 
 #[test]
-fn a_failed_first_cloud_read_fails_the_verb() {
-    let table = run(
-        &over_span(&["analytics", "cloud"]),
-        but(
-            "/v1/analytics/usage",
-            "groupBy=product",
-            500,
-            json!({
-                "error": { "message": "boom", "type": "internal_error" },
-            }),
-        ),
-    );
-    assert_ne!(table.code, 0, "{}{}", table.out, table.err);
-    assert!(table.err.contains("boom"), "{}", table.err);
-    assert!(!table.out.contains("Cloud spend"), "{}", table.out);
-}
-
-#[test]
 fn a_spend_body_that_does_not_name_cloud_compute_is_not_cloud_spend() {
     // A Gateway that ignores `product` answers every product's spend, with no `product` field, or another one.
     let ignored = json!({
@@ -480,11 +465,11 @@ fn artifacts_reads_one_route_over_the_span_with_the_top_ten() {
 }
 
 #[test]
-fn artifacts_with_no_span_flags_sends_no_from_or_to() {
+fn artifacts_with_no_span_flags_sends_the_current_month() {
     let table = run(&["analytics", "artifacts"], healthy);
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert!(asked(&table, "/v1/analytics/artifacts?top=10"), "{:?}", table.seen);
-    assert!(table.seen.iter().all(|path| has_no_span(path)), "{:?}", table.seen);
+    let path = format!("/v1/analytics/artifacts?{}&top=10", month_query());
+    assert!(asked(&table, &path), "{path} not in {:?}", table.seen);
 }
 
 #[test]

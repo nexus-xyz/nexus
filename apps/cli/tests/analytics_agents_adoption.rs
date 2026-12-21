@@ -339,6 +339,13 @@ fn sorted(mut paths: Vec<String>) -> Vec<String> {
     paths
 }
 
+/// The span the verbs send with no span flag: the current UTC month, from its 1st to today, as the web's tab.
+fn month_query() -> String {
+    let today = time::OffsetDateTime::now_utc().date();
+    let first = today.replace_day(1).unwrap_or(today);
+    format!("from={first}&to={today}")
+}
+
 fn span_query() -> String {
     format!("from={FROM}&to={TO}")
 }
@@ -368,19 +375,20 @@ fn coding_agents_reads_its_six_routes_over_the_span_with_the_sessions_by_day_fir
 }
 
 #[test]
-fn coding_agents_sends_no_from_or_to_when_no_span_is_given() {
+fn coding_agents_sends_the_current_month_when_no_span_is_given() {
     let table = run(&["analytics", "coding-agents"], served());
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert_eq!(table.seen[0], format!("{SESSIONS}?groupBy=day"));
+    let month = month_query();
+    assert_eq!(table.seen[0], format!("{SESSIONS}?{month}&groupBy=day"));
     assert_eq!(
         sorted(table.seen.clone()),
         sorted(vec![
-            format!("{SESSIONS}?groupBy=day"),
-            format!("{SESSIONS}?groupBy=agent"),
-            format!("{SESSIONS}?groupBy=via"),
-            format!("{PULL_REQUESTS}?groupBy=agent"),
-            format!("{SUBSCRIPTION}?groupBy=agent"),
-            ADOPTION.to_string(),
+            format!("{SESSIONS}?{month}&groupBy=day"),
+            format!("{SESSIONS}?{month}&groupBy=agent"),
+            format!("{SESSIONS}?{month}&groupBy=via"),
+            format!("{PULL_REQUESTS}?{month}&groupBy=agent"),
+            format!("{SUBSCRIPTION}?{month}&groupBy=agent"),
+            format!("{ADOPTION}?{month}"),
         ])
     );
 }
@@ -397,15 +405,15 @@ fn coding_agents_tiles_show_sessions_rate_median_and_the_distinct_active_enginee
 }
 
 #[test]
-fn coding_agents_tables_add_a_running_column_of_started_less_the_outcomes() {
+fn coding_agents_tables_add_a_no_outcome_yet_column_of_started_less_the_outcomes() {
     let table = run(&["analytics", "coding-agents"], served());
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
     let agents = section(&table.out, "By agent");
-    assert!(agents[0].contains("Running"), "{agents:?}");
-    // 12 started, 3 succeeded, 1 failed, 1 interrupted, none lost: 7 running. No other figure of the row is 7.
+    assert!(agents[0].contains("No outcome yet"), "{agents:?}");
+    // 12 started, 3 succeeded, 1 failed, 1 interrupted, none lost: 7 with no outcome yet. No other figure of the row is 7.
     assert!(has_cell(row_with(&agents, &["claude"]), "7"), "{agents:?}");
     let routes = section(&table.out, "By access route");
-    assert!(routes[0].contains("Running"), "{routes:?}");
+    assert!(routes[0].contains("No outcome yet"), "{routes:?}");
     assert!(has_cell(row_with(&routes, &["nexus", "gateway"]), "3"), "{routes:?}");
     assert!(
         has_cell(row_with(&routes, &["subscription", "own plan"]), "4"),
@@ -598,10 +606,39 @@ fn adoption_reads_one_route_over_the_span() {
 }
 
 #[test]
-fn adoption_sends_no_from_or_to_when_no_span_is_given() {
+fn adoption_sends_the_current_month_when_no_span_is_given() {
     let table = run(&["analytics", "adoption"], served());
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert_eq!(table.seen, vec![ADOPTION.to_string()]);
+    assert_eq!(table.seen, vec![format!("{ADOPTION}?{}", month_query())]);
+}
+
+#[test]
+fn adoption_leaves_a_route_with_no_list_out_and_counts_only_measured_days() {
+    let days = vec![
+        json!({ "day": "2026-12-01", "engineers": 2, "products": [{ "product": "core", "engineers": 2 }], "people": [] }),
+        json!({ "day": "2026-12-02", "people": [] }),
+    ];
+    let table = run(
+        &["analytics", "adoption", "--from", FROM, "--to", TO],
+        vec![ok(ADOPTION, None, adoption("org", days))],
+    );
+    assert_eq!(table.code, 0, "{}{}", table.out, table.err);
+    // No `subscription` list on either day: the column stays out instead of printing 0.
+    assert!(!table.out.contains("Own subscription"), "{}", table.out);
+    // One day carries an engineers figure: coverage is out of that day, not the range's two.
+    assert!(
+        table.out.contains("1 of 1 days with an active engineer"),
+        "{}",
+        table.out
+    );
+}
+
+#[test]
+fn adoption_rejects_the_report_s_filters() {
+    let table = run(&["analytics", "adoption", "--person", "me"], served());
+    assert_eq!(table.code, 2, "{}", table.out);
+    assert!(table.seen.is_empty(), "{:?}", table.seen);
+    assert!(table.err.contains("--person does not apply"), "{}", table.err);
 }
 
 #[test]

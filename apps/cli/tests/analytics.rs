@@ -98,7 +98,19 @@ fn route(path: &str, query: &str) -> Response {
         // `--team mine` stands in for a member: Gateway then adds the others row.
         "/v1/analytics/usage" if query.contains("groupBy=key") => {
             let member = query.contains("team=mine");
-            answer(200, by_key(if member { "member" } else { "org" }, member))
+            answer(
+                200,
+                by_key(
+                    if query.contains("person=me") {
+                        "own"
+                    } else if member {
+                        "member"
+                    } else {
+                        "org"
+                    },
+                    member,
+                ),
+            )
         }
         _ => answer(
             404,
@@ -181,6 +193,26 @@ fn run(argv: &[&str]) -> Run {
         err: capture.0.err.borrow().join("\n"),
         seen,
     }
+}
+
+/// The span the report sends with no span flag: the current UTC month, from its 1st to today, as the web's Usage.
+fn month_query() -> String {
+    let today = time::OffsetDateTime::now_utc().date();
+    let first = today.replace_day(1).unwrap_or(today);
+    format!("from={first}&to={today}")
+}
+
+/// A member's own usage: `person=me` comes back as `scope: own`, headed as your own usage.
+#[test]
+fn person_me_is_headed_as_your_own_usage() {
+    let mine = run(&["analytics", "--by", "key", "--person", "me"]);
+    assert_eq!(mine.code, 0, "{}{}", mine.out, mine.err);
+    let head = mine.out.lines().next().unwrap_or_default();
+    assert!(
+        head.contains("your own usage") || mine.out.contains("your own usage"),
+        "{}",
+        mine.out
+    );
 }
 
 /// The row of the table that starts with `label`.
@@ -316,7 +348,10 @@ fn teams_roll_up_to_the_top_level_by_default_as_on_the_web() {
 fn depth_all_shows_each_team_s_own_spend() {
     let table = run(&["analytics", "--by", "team", "--depth", "all"]);
     assert_eq!(table.code, 0, "{}{}", table.out, table.err);
-    assert_eq!(table.seen, vec!["/v1/analytics/usage?groupBy=team"]);
+    assert_eq!(
+        table.seen,
+        vec![format!("/v1/analytics/usage?groupBy=team&{}", month_query())]
+    );
     assert!(row(&table.out, "platform").contains("$10.00"), "{}", table.out);
     assert!(row(&table.out, "web").contains("$20.00"), "{}", table.out);
 }
@@ -324,18 +359,33 @@ fn depth_all_shows_each_team_s_own_spend() {
 #[test]
 fn under_asks_for_no_depth_of_its_own_and_an_explicit_depth_is_sent() {
     let under = run(&["analytics", "--under", "platform"]);
-    assert_eq!(under.seen, vec!["/v1/analytics/usage?groupBy=team&under=platform"]);
+    assert_eq!(
+        under.seen,
+        vec![format!(
+            "/v1/analytics/usage?groupBy=team&{}&under=platform",
+            month_query()
+        )]
+    );
     let deeper = run(&["analytics", "--depth", "2"]);
-    assert_eq!(deeper.seen, vec!["/v1/analytics/usage?groupBy=team&depth=2"]);
+    assert_eq!(
+        deeper.seen,
+        vec![format!("/v1/analytics/usage?groupBy=team&{}&depth=2", month_query())]
+    );
     let by_key = run(&["analytics", "--by", "key"]);
-    assert_eq!(by_key.seen, vec!["/v1/analytics/usage?groupBy=key"]);
+    assert_eq!(
+        by_key.seen,
+        vec![format!("/v1/analytics/usage?groupBy=key&{}", month_query())]
+    );
 }
 
 #[test]
 fn person_me_asks_for_your_own_usage_and_no_other_person_is_sent() {
     let mine = run(&["analytics", "--by", "key", "--person", "me"]);
     assert_eq!(mine.code, 0, "{}{}", mine.out, mine.err);
-    assert_eq!(mine.seen, vec!["/v1/analytics/usage?groupBy=key&person=me"]);
+    assert_eq!(
+        mine.seen,
+        vec![format!("/v1/analytics/usage?groupBy=key&{}&person=me", month_query())]
+    );
     let other = run(&["analytics", "--by", "key", "--person", "usr_ada"]);
     assert_eq!(other.code, 2, "{}", other.out);
     assert!(other.seen.is_empty());
