@@ -2944,7 +2944,10 @@ impl Workspace {
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(palette.faint)
-                        .child(format!("{project} · {}", label(session.agent))),
+                        .child(format!(
+                            "{project} · {}",
+                            super::session_peek::session_agent_label(session, label)
+                        )),
                 )
                 .child(div().flex_1())
                 .child(
