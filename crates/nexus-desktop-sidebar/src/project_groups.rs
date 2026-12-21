@@ -707,6 +707,50 @@ fn is_zero(value: &u64) -> bool {
 mod tests {
     use super::*;
 
+    /// The names serde reads `T`'s fields by: the derive hands them to `deserialize_struct`, which answers them here.
+    fn serde_fields<T: serde::de::DeserializeOwned>() -> Vec<String> {
+        struct Names;
+        impl<'de> serde::Deserializer<'de> for Names {
+            type Error = serde::de::value::Error;
+            fn deserialize_any<V: serde::de::Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+                Err(serde::de::Error::custom("not a struct"))
+            }
+            fn deserialize_struct<V: serde::de::Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Self::Error> {
+                Err(serde::de::Error::custom(fields.join(",")))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+                unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+            }
+        }
+        let error = T::deserialize(Names)
+            .err()
+            .expect("serde asks for a struct")
+            .to_string();
+        error.split(',').map(str::to_string).collect()
+    }
+
+    /// A handle rename's move merges the new handle's picks by field name (`org_rename::PICK_GROUP_FIELDS`). A field
+    /// added to `Groups` goes in one of its two lists, or the move may take groups the person made for picks.
+    #[test]
+    fn the_rename_move_knows_every_field_of_the_groups() {
+        use nexus_desktop_services::org_rename::{OTHER_GROUP_FIELDS, PICK_GROUP_FIELDS};
+        let mut listed: Vec<String> = PICK_GROUP_FIELDS
+            .iter()
+            .chain(OTHER_GROUP_FIELDS)
+            .map(|name| name.to_string())
+            .collect();
+        listed.sort_unstable();
+        let mut fields = serde_fields::<Groups>();
+        fields.sort_unstable();
+        assert_eq!(fields, listed);
+    }
+
     #[test]
     fn a_chat_lives_in_one_place() {
         let mut groups = Groups::default();

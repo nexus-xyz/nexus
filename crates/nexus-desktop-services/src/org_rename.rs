@@ -13,7 +13,8 @@
 //! - the plan account each agent uses there (`org_accounts` in the shared settings) and the last organization;
 //! - unsent review comments (`diffCommentDrafts` in this build's settings).
 //!
-//! Data that is already under the new handle wins: a move never replaces it.
+//! Data that is already under the new handle wins: a move never replaces it. One exception: new-handle groups that
+//! hold only folder picks, saved before the move ran, join the moved groups, and their picks win for their folders.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -238,7 +239,37 @@ pub fn carry_settings(rename: &Rename) {
     crate::paths::rename_diff_comment_scope(&format!("{gateway}|{from}"), &format!("{gateway}|{to}"));
 }
 
-/// Move the sidebar's groups of `from` to `to`. Groups of `to` that hold anything are kept, and `from` stays as it is.
+/// The fields of the sidebar's groups (`nexus_desktop_sidebar::project_groups::Groups`) that hold folder picks and the
+/// closed import offers. A window can save these under the new handle before the move runs, and the move lays them on
+/// the old handle's groups ([`merge_picks`]). A test in the sidebar crate keeps this list and [`OTHER_GROUP_FIELDS`]
+/// in step with `Groups`.
+pub const PICK_GROUP_FIELDS: &[&str] = &[
+    "gateway_links",
+    "gateway_linked_at",
+    "gateway_link_revs",
+    "gateway_drops",
+    "pick_rev",
+    "import_dismissed",
+];
+
+/// The other fields of the sidebar's groups. New-handle groups with any of these set are the person's own, and stay.
+pub const OTHER_GROUP_FIELDS: &[&str] = &[
+    "projects",
+    "filed",
+    "session_order",
+    "sections",
+    "in_section",
+    "project_order",
+    "gateway_order",
+    "mixed_order",
+    "gateway_pins",
+    "gateway_hidden",
+    "gateway_run_here",
+    "gateway_machines",
+];
+
+/// Move the sidebar's groups of `from` to `to`. Groups of `to` that hold only folder picks, saved before the move ran,
+/// join the moved ones ([`merge_picks`]). Groups of `to` that hold anything else are kept, and `from` stays as it is.
 fn move_groups(file: &Path, from: &str, to: &str) -> Result<bool, String> {
     let Some(mut all) = read_object(file)? else {
         return Ok(false);
@@ -246,14 +277,98 @@ fn move_groups(file: &Path, from: &str, to: &str) -> Result<bool, String> {
     let Some(old) = all.get(from).cloned() else {
         return Ok(false);
     };
-    if all.get(to).is_some_and(|groups| !empty_groups(groups)) {
-        log::warn!("org rename {from} -> {to}: both handles have sidebar groups; the new handle's stay");
-        return Ok(false);
-    }
-    all.insert(to.to_owned(), old);
+    let moved = match all.get(to) {
+        None => old,
+        Some(new) if empty_groups(new) => old,
+        Some(new) if picks_only(new) => merge_picks(old, new),
+        Some(_) => {
+            log::warn!("org rename {from} -> {to}: both handles have sidebar groups; the new handle's stay");
+            return Ok(false);
+        }
+    };
+    all.insert(to.to_owned(), moved);
     all.remove(from);
     write_json(file, &all)?;
     Ok(true)
+}
+
+/// Groups that hold folder picks and nothing else a first read wouldn't have. A field this build doesn't know makes
+/// them the person's own.
+fn picks_only(groups: &Value) -> bool {
+    let Some(fields) = groups.as_object() else {
+        return false;
+    };
+    fields.iter().all(|(name, value)| {
+        PICK_GROUP_FIELDS.contains(&name.as_str())
+            || (OTHER_GROUP_FIELDS.contains(&name.as_str())
+                && empty_groups(&Value::Object([(name.clone(), value.clone())].into_iter().collect())))
+    })
+}
+
+/// The old handle's groups with the new handle's picks on top. Those were made after the rename, so each wins for its
+/// folder, and their revisions follow the old ones: the old counter plus their own.
+fn merge_picks(old: Value, new: &Value) -> Value {
+    let Value::Object(mut merged) = old else {
+        return new.clone();
+    };
+    let counter = |groups: &serde_json::Map<String, Value>| groups.get("pick_rev").and_then(Value::as_u64).unwrap_or(0);
+    let base = counter(&merged);
+    let empty = serde_json::Map::new();
+    let new = new.as_object().unwrap_or(&empty);
+    let map = |groups: &serde_json::Map<String, Value>, name: &str| {
+        groups.get(name).and_then(Value::as_object).cloned().unwrap_or_default()
+    };
+    let (mut links, mut linked_at, mut revs, mut drops) = (
+        map(&merged, "gateway_links"),
+        map(&merged, "gateway_linked_at"),
+        map(&merged, "gateway_link_revs"),
+        map(&merged, "gateway_drops"),
+    );
+    let shifted = |rev: &Value| Value::from(base + rev.as_u64().unwrap_or(0));
+    for (folder, project) in map(new, "gateway_links") {
+        drops.remove(&folder);
+        linked_at.remove(&folder);
+        revs.remove(&folder);
+        links.insert(folder, project);
+    }
+    for (folder, at) in map(new, "gateway_linked_at") {
+        linked_at.insert(folder, at);
+    }
+    for (folder, rev) in map(new, "gateway_link_revs") {
+        revs.insert(folder, shifted(&rev));
+    }
+    for (folder, rev) in map(new, "gateway_drops") {
+        links.remove(&folder);
+        linked_at.remove(&folder);
+        revs.remove(&folder);
+        drops.insert(folder, shifted(&rev));
+    }
+    let mut dismissed: Vec<Value> = merged
+        .get("import_dismissed")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for scope in new
+        .get("import_dismissed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !dismissed.contains(scope) {
+            dismissed.push(scope.clone());
+        }
+    }
+    for (name, value) in [
+        ("gateway_links", Value::Object(links)),
+        ("gateway_linked_at", Value::Object(linked_at)),
+        ("gateway_link_revs", Value::Object(revs)),
+        ("gateway_drops", Value::Object(drops)),
+        ("import_dismissed", Value::Array(dismissed)),
+        ("pick_rev", Value::from(base + counter(new))),
+    ] {
+        merged.insert(name.to_owned(), value);
+    }
+    Value::Object(merged)
 }
 
 /// Groups as a first read leaves them: no projects, nothing filed, and only the default section.

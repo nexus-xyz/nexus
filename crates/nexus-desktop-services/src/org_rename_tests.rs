@@ -146,6 +146,57 @@ fn the_new_handles_own_sections_stay_but_a_first_reads_empty_ones_give_way() {
     assert_eq!(all["old"]["projects"][0]["id"], "p1");
 }
 
+/// The first sign-in after the rename didn't move the groups (Gateway didn't answer), and a window saved folder picks
+/// under the new handle meanwhile. A later sign-in's move still brings the old groups, with those picks on top.
+#[test]
+fn a_move_retried_at_a_later_sign_in_keeps_the_picks_saved_under_the_new_handle() {
+    let (_temp, dirs) = dirs();
+    let groups = dirs.own.join(GROUPS_FILE);
+    let old = r#"{"projects":[{"id":"p1"}],"filed":{"c1":"plain:p1"},
+      "sections":[{"id":"default","name":"General"},{"id":"s2","name":"Q4"}],
+      "gateway_links":{"l-a":"prj_old","l-k":"prj_keep"},"gateway_link_revs":{"l-a":3,"l-k":1},
+      "gateway_linked_at":{"l-a":10,"l-k":5},"gateway_drops":{"l-c":2},"pick_rev":3,"import_dismissed":["s1"]}"#;
+    let new = r#"{"projects":[],"filed":{},"sections":[{"id":"default","name":"General"}],
+      "gateway_links":{"l-a":"prj_new","l-c":"prj_c"},"gateway_link_revs":{"l-a":1,"l-c":2},
+      "gateway_linked_at":{"l-a":20,"l-c":21},"gateway_drops":{"l-k":3},"pick_rev":3,"import_dismissed":["s1","s2"]}"#;
+    std::fs::write(&groups, format!(r#"{{"old":{old},"new":{new}}}"#)).expect("test setup");
+
+    assert!(carry(&dirs, &rename("old", "new")).shown);
+
+    let all = json(&groups);
+    assert!(all.get("old").is_none());
+    let moved = &all["new"];
+    assert_eq!(moved["sections"][1]["id"], "s2", "the old handle's sections came");
+    assert_eq!(moved["filed"]["c1"], "plain:p1");
+    // The picks made under the new handle win for their folders, after every old revision.
+    assert_eq!(moved["gateway_links"]["l-a"], "prj_new");
+    assert_eq!(moved["gateway_links"]["l-c"], "prj_c");
+    assert!(
+        moved["gateway_links"].get("l-k").is_none(),
+        "dropped under the new handle"
+    );
+    assert_eq!(moved["gateway_link_revs"]["l-a"], 4);
+    assert_eq!(moved["gateway_link_revs"]["l-c"], 5);
+    assert_eq!(moved["gateway_linked_at"]["l-a"], 20);
+    assert!(moved["gateway_drops"].get("l-c").is_none());
+    assert_eq!(moved["gateway_drops"]["l-k"], 6);
+    assert_eq!(moved["pick_rev"], 6);
+    assert_eq!(moved["import_dismissed"], serde_json::json!(["s1", "s2"]));
+}
+
+/// New-handle groups with a field this build doesn't know are the person's own: the move leaves both as they are.
+#[test]
+fn new_handle_groups_with_an_unknown_field_stay_as_they_are() {
+    let (_temp, dirs) = dirs();
+    let groups = dirs.own.join(GROUPS_FILE);
+    let new = r#"{"gateway_links":{"l-a":"prj_new"},"pick_rev":1,"later_field":{"x":1}}"#;
+    std::fs::write(&groups, format!(r#"{{"old":{SECTIONS},"new":{new}}}"#)).expect("test setup");
+    assert!(!carry(&dirs, &rename("old", "new")).shown);
+    let all = json(&groups);
+    assert_eq!(all["new"], serde_json::from_str::<Value>(new).expect("test setup"));
+    assert_eq!(all["old"]["projects"][0]["id"], "p1");
+}
+
 #[test]
 fn the_first_sign_in_lists_other_handles_and_later_ones_use_the_record() {
     let (_temp, dirs) = dirs();
