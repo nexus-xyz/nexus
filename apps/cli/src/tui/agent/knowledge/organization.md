@@ -34,7 +34,10 @@ Under Gateway's device trust, signing in trusts it and Phone control is on. Unde
 - With it on, the phone can message a terminal session, stop its turn and answer approvals.
 - An approval shows in the terminal and on the phone; the first answer wins.
 - If this cannot start, the agent runs as before; one line says the phone only reads it.
-- Unsent text in Claude Code refuses a phone's message. A closed terminal reads as offline.
+- Unsent text in Claude Code or Antigravity refuses a phone's message. A closed terminal reads as offline.
+- In `nexus agy`, the phone sends only after the person sends a message at the computer in that run.
+  agy may first ask whether it trusts the folder, and the phone must not answer that.
+- In `nexus agy`, the phone allows a request once or denies it. A denial also ends agy's turn, as Esc does.
 - Without the desktop app, `nexus devices serve` starts phone sessions in `nexus devices folders`; under approvals, only for `nexus devices phone` phones.
 
 ## Roles
