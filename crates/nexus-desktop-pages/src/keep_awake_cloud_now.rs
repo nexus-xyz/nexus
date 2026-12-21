@@ -172,11 +172,7 @@ fn dot(tone: Tone, palette: Palette) -> Hsla {
 }
 
 /// The Now card: one row per machine, its button drawn by `button` (None while another action runs).
-pub(crate) fn card(
-    rows: &[Row],
-    palette: Palette,
-    mut button: impl FnMut(&Row, Action) -> AnyElement,
-) -> Div {
+pub(crate) fn card(rows: &[Row], palette: Palette, mut button: impl FnMut(&Row, Action) -> AnyElement) -> Div {
     if rows.is_empty() {
         return v_flex().child(ui::note("You have no cloud machines.", palette));
     }
@@ -239,7 +235,9 @@ impl CloudKeepAwake {
         fetch(cx, request, |this, result, cx| match result {
             Ok(answer) => {
                 let machines = Machine::list(&answer);
-                this.now.holds.retain(|id, _| machines.iter().any(|m| &m.id == id && m.awake()));
+                this.now
+                    .holds
+                    .retain(|id, _| machines.iter().any(|m| &m.id == id && m.awake()));
                 this.read_holds(&machines, cx);
                 this.now.machines = Some(machines);
             }
