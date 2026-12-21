@@ -55,6 +55,8 @@ vi.mock("./code-reader", () => ({ useReader: fixture.reader }));
 vi.mock("./code-pairing", () => ({ Pairing: () => null }));
 vi.mock("./phone-connect", () => ({ connectPhone: fixture.paired, PhoneConnectionScopeError: class extends Error {} }));
 vi.mock("./haptics", () => ({ haptic: vi.fn() }));
+// Pairing runs only while the phone shows computer sessions; these cover it until it is removed (`phone-sessions.ts`).
+vi.mock("./phone-sessions", async (importOriginal) => ({ ...await importOriginal<typeof import("./phone-sessions")>(), COMPUTER_SESSIONS_ON_PHONE: true }));
 vi.mock("./icon", () => ({ Icon: () => null }));
 vi.mock("./app-sign-in", () => ({ isSignInReturn: (url: string) => url.startsWith("nexus://auth/callback") }));
 vi.mock("./theme", () => ({ font: {}, mono: "mono", text: {}, useTheme: () => ({}) }));

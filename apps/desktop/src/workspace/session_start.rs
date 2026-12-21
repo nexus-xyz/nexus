@@ -220,6 +220,36 @@ impl Workspace {
         .detach();
     }
 
+    /// × on the start card: the request ends with no session, and the agent hears at once (`wb_session_start_dismiss`).
+    fn dismiss_session_start(&mut self, target: &Rc<ActionTarget>, cx: &mut Context<Self>) {
+        let Some(session) = self.code_session() else { return };
+        if session.id != target.session || !session.start_choices.iter().any(|c| c.id == target.request) {
+            return;
+        }
+        let Some(runs) = self.runs(&target.session) else { return };
+        let id = target.session.clone();
+        let read = runs.call(
+            "wb_session_start_dismiss",
+            serde_json::json!({ "threadId": target.session, "requestId": target.request }),
+        );
+        cx.spawn(async move |this, cx| {
+            let result = read
+                .await
+                .unwrap_or_else(|_| Err("Closing the card was lost. Try again.".into()));
+            if let Err(problem) = result {
+                let _ = this.update(cx, |this, cx| {
+                    if let View::Code(view) = &mut this.view
+                        && view.id == id
+                    {
+                        view.start_card.problem = Some(problem.into());
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn render_session_start(
         &self,
         view: &super::code_view::CodeView,
@@ -452,10 +482,13 @@ impl Workspace {
                         palette,
                     )))
                     .when(count > 1, |row| row.child(format!("{count} requests")))
-                    .child(answer(
-                        answer_button("start-dismiss", "×", false, !sending, palette),
-                        StartAnswer::Here,
-                    )),
+                    // Always a way out: × answers nothing, so it needs no arming and works while an answer is stuck.
+                    .child({
+                        let target = target.clone();
+                        answer_button("start-dismiss", "×", false, true, palette)
+                            .debug_selector(|| "start-dismiss".into())
+                            .on_click(cx.listener(move |this, _, _, cx| this.dismiss_session_start(&target, cx)))
+                    }),
             )
             .child(div().font_weight(FontWeight::MEDIUM).child(choice.title.clone()))
             .child(div().text_color(palette.muted).child(format!(

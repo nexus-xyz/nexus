@@ -51,7 +51,9 @@ pub(super) use nexus_desktop_new_session::form::{
     default_name, listed_pick_in, plan_only, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::{ModelPanelHost, NewSessionHost};
-use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, render_machine_menu};
+use nexus_desktop_new_session::machine_menu::{
+    DefaultPlace, MachineMenu, MachinePick, SetDefault, render_machine_menu,
+};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
 use nexus_desktop_new_session::model_panel::{
@@ -120,7 +122,7 @@ impl Workspace {
         }
         // Before the projects are read (the launch lands as soon as the account is known), "no project" may be wrong:
         // `settle_new_session` picks again once they are, while the screen is still untouched.
-        self.new_session_unsettled = !self.code_list.loaded;
+        self.home_load.unsettled = !self.code_list.loaded;
         self.groups.pending = None;
         let fresh = !matches!(self.view, View::NewCode);
         self.open_new_code(window, cx);
@@ -168,10 +170,10 @@ impl Workspace {
     /// later click show the same row. Only while nothing was typed, attached or opened there yet. The list's read
     /// calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
     pub(super) fn settle_new_session(&mut self, cx: &mut Context<Self>) {
-        if !self.new_session_unsettled || !self.code_list.loaded {
+        if !self.home_load.unsettled || !self.code_list.loaded {
             return;
         }
-        self.new_session_unsettled = false;
+        self.home_load.unsettled = false;
         if !matches!(self.view, View::NewCode) || self.groups.pending.is_some() {
             return;
         }
@@ -828,7 +830,7 @@ impl Workspace {
         self.open_new_code(window, cx);
         self.code_form.project = None;
         // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
-        // The project's own default applies afresh, as "Cloud by default for this project" does.
+        // The project's own default applies afresh, as picking the place tagged "Default" in Runs on does.
         self.leave_plain();
         self.leave_cloud(cx);
         self.cloud_ui.missing = None;
@@ -1116,21 +1118,26 @@ impl Workspace {
 
     /// The launch head (`wb-new-title`): the Nexus AI mark, then the question, centred over the composer.
     /// The same with or without a project, as the Nexus app's `new-session.tsx` and the web's home.
+    /// At a cold start the mark spins in and turns while the window loads, and the question rises in after it
+    /// (`cold_start.rs`).
     pub(super) fn render_launch_head(&self, palette: Palette) -> impl IntoElement {
+        let mark = match self.home_load.mark() {
+            Some(mark) => mark.clone().into_any_element(),
+            None => maker_mark("nexus", super::cold_start::MARK, palette).into_any_element(),
+        };
+        let question = div()
+            .mt(px(8.))
+            .text_size(px(20.))
+            .line_height(px(28.))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(palette.foreground)
+            .text_center()
+            .child("What should we build?");
         v_flex()
             .w_full()
             .items_center()
-            .child(maker_mark("nexus", 32., palette))
-            .child(
-                div()
-                    .mt(px(8.))
-                    .text_size(px(20.))
-                    .line_height(px(28.))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(palette.foreground)
-                    .text_center()
-                    .child("What should we build?"),
-            )
+            .child(mark)
+            .child(self.home_load.rise(question, super::cold_start::Rise::Heading))
     }
 
     /// The where line under the classic composer's box (Settings › Appearance › Minimal composer off), full width. None
@@ -1275,28 +1282,27 @@ impl Workspace {
         render_where_line(self, look, palette, cx)
     }
 
-    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
+    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window. The
+    /// project's default (`cloud_default.rs`) tags its place and adds Set default…; No project has none.
     fn machine_menu(&self, cx: &mut Context<Self>) -> MachineMenu {
+        let (default, set_default) = if self.new_plain() {
+            (None, SetDefault::Hidden)
+        } else {
+            self.menu_default(cx)
+        };
         MachineMenu {
             place: run_place::place(self, cx),
-            // The project's default row is checked instead of Cloud while the session follows it.
-            following: !self.new_plain() && self.default_chip(cx).is_some(),
+            default,
             servers: run_place::server_rows(self, cx),
             running: run_place::running_rows(self, cx),
             cloud_closed: cloud_closed(self.cloud_ui.account.as_ref()),
+            set_default,
         }
     }
 
-    /// "Runs on" with the project's own choice (`projects_mode.rs`, `cloud_default.rs`) after Cloud.
     fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.machine_menu(cx);
-        let default_row = (!self.new_plain())
-            .then(|| {
-                let row = self.default_row(cx);
-                super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
-            })
-            .flatten();
-        render_machine_menu(self, &menu, default_row, palette, cx)
+        render_machine_menu(self, &menu, palette, cx)
     }
 
     /// Run the new session on this computer (None) or on server `server`: its latest project, as a server's + does.
@@ -3053,19 +3059,22 @@ impl Workspace {
                     .child(self.render_launch_head(palette))
                     // On Cloud, the setup card or the repository picker stands in for the composer until they are done.
                     .child(
-                        div()
-                            .mt(px(20.))
-                            .w_full()
-                            .child(match self.render_cloud_instead(palette, cx) {
-                                Some(instead) => instead,
-                                // Who pays is in the model panel, so the plan's usage stays by the composer.
-                                None => v_flex()
-                                    .w_full()
-                                    .gap(px(8.))
-                                    .children(self.render_usage_warning(palette, cx))
-                                    .child(self.composer.element())
-                                    .into_any_element(),
-                            }),
+                        self.home_load.rise(
+                            div()
+                                .mt(px(20.))
+                                .w_full()
+                                .child(match self.render_cloud_instead(palette, cx) {
+                                    Some(instead) => instead,
+                                    // Who pays is in the model panel, so the plan's usage stays by the composer.
+                                    None => v_flex()
+                                        .w_full()
+                                        .gap(px(8.))
+                                        .children(self.render_usage_warning(palette, cx))
+                                        .child(self.composer.element())
+                                        .into_any_element(),
+                                }),
+                            super::cold_start::Rise::Composer,
+                        ),
                     )
                     // The where line is the composer's strip, under its box (`composer_strip.rs`), or 8px under a
                     // classic box.
@@ -3172,6 +3181,10 @@ impl NewSessionHost for Workspace {
                 self.run_picked(false, cx);
                 self.run_on(None, window, cx);
             }
+            // Cloud tagged "Default": the session follows the project's default again, as it does with no pick.
+            MachinePick::Cloud if !self.new_plain() && self.menu_default(cx).0 == Some(DefaultPlace::Cloud) => {
+                self.pick_project_default(window, cx)
+            }
             MachinePick::Cloud => {
                 if !self.new_plain() {
                     self.run_picked(true, cx);
@@ -3188,6 +3201,8 @@ impl NewSessionHost for Workspace {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
                 return;
             }
+            // The page takes the focus, on where new sessions run.
+            MachinePick::SetDefault => return self.open_default_setting(window, cx),
         }
         // The picked row is gone, and a keyboard pick had the focus on it: the person goes on typing.
         if self.overlay.launch_menu().is_none() {
