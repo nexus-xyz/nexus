@@ -199,14 +199,28 @@ pub(super) fn delete(cache: &std::path::Path, note_id: &str, seen: &Seen) -> io:
     let Some(mut opened) = ProjectCache::open_existing(cache)? else {
         return Ok(Some("This project's memory is gone from this computer.".into()));
     };
-    opened.delete_seen(note_id, seen)?;
+    opened.delete_confirmed(note_id, seen)?;
     Ok(None)
 }
 
+/// The note Delete opened on, as (cache, note ID, version shown).
+pub(super) type Target = (std::path::PathBuf, String, Seen);
+
+/// Takes the confirm when `clicked`, the target of the confirm button that was drawn, is still the one being confirmed.
+/// A click on a confirm drawn before another row's Delete took over finds another target, and does nothing.
+pub(super) fn take_confirmed(confirming: &mut Option<Target>, clicked: &Target) -> Option<Target> {
+    if confirming.as_ref() == Some(clicked) {
+        confirming.take()
+    } else {
+        None
+    }
+}
+
 impl SharedMemory {
-    /// Delete the note being confirmed, as the page showed it when Delete opened.
-    fn delete_note(&mut self, cx: &mut Context<Self>) {
-        let Some((cache, note_id, seen)) = self.confirming_note.take() else {
+    /// Delete `clicked`, the note its confirm showed, as the page showed it when Delete opened.
+    fn delete_note(&mut self, clicked: &Target, cx: &mut Context<Self>) {
+        let Some((cache, note_id, seen)) = take_confirmed(&mut self.confirming_note, clicked) else {
+            log::info!("memory page: a confirm drawn for another note was clicked; nothing deleted");
             return;
         };
         self.operate(move |_, _| delete(&cache, &note_id, &seen), cx);
@@ -226,7 +240,7 @@ impl SharedMemory {
             return actions;
         }
         // The version Delete opened on: the confirm shows while the row still shows it, and deletes that one.
-        let target = (cache.to_path_buf(), note.note_id.clone(), note.seen.clone());
+        let target: Target = (cache.to_path_buf(), note.note_id.clone(), note.seen.clone());
         let button = |label: &'static str, name: &str, primary: bool| {
             let selector = format!("{key}-{name}");
             let id = SharedString::from(selector.clone());
@@ -254,7 +268,7 @@ impl SharedMemory {
             )
             .child(
                 button("Delete for everyone", "confirm", true)
-                    .on_click(cx.listener(|this, _, _, cx| this.delete_note(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.delete_note(&target, cx))),
             )
     }
 

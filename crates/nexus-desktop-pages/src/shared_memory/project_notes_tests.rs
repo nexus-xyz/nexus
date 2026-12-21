@@ -242,6 +242,21 @@ fn a_confirm_deletes_the_version_it_showed_not_a_newer_one() {
     );
 }
 
+/// A confirm drawn for note `a` and clicked after `b`'s Delete took over deletes nothing: neither `a` nor `b`.
+#[test]
+fn a_confirm_drawn_for_another_note_deletes_nothing() {
+    use super::project_notes::{Target, take_confirmed};
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = synced(dir.path(), Access::Write);
+    let target = |id: &str| -> Target { (path.clone(), id.into(), shown(&path, id).expect("shown").seen) };
+    let (a, b) = (target("a"), target("b"));
+    let mut confirming = Some(b.clone());
+    assert_eq!(take_confirmed(&mut confirming, &a), None, "a's stale click");
+    assert_eq!(confirming.as_ref(), Some(&b), "b's confirm stays open");
+    assert_eq!(take_confirmed(&mut confirming, &b), Some(b));
+    assert_eq!(confirming, None);
+}
+
 #[test]
 fn a_delete_waits_while_an_edit_of_the_note_is_in_review() {
     let dir = tempfile::tempdir().expect("temp dir");
