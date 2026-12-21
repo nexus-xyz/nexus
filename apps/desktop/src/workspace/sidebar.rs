@@ -520,7 +520,7 @@ impl Workspace {
                         let disclosure = h_flex()
                             .id("board-disclosure")
                             .debug_selector(|| "board-disclosure".into())
-                            .aria_label(hint.clone())
+                            .tip_icon(hint)
                             .tab_index(0)
                             .size(px(24.))
                             .flex_none()
@@ -528,7 +528,6 @@ impl Workspace {
                             .rounded(px(crate::tokens::radius::CONTROL))
                             .hover(move |style| style.bg(palette.hover))
                             .focus_visible(move |style| style.shadow(vec![palette.focus_ring()]))
-                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx))
                             .child(glyph(chevron, palette.icon).size(px(14.)))
                             .on_click(sb.on(|sb, _, _, cx| {
                                 cx.stop_propagation();
