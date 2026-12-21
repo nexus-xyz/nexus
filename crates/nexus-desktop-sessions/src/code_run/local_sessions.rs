@@ -79,9 +79,12 @@ impl LocalSessions {
 
     /// Read launch availability from the same registry view as outside access.
     pub async fn profiles(&self) -> Result<Vec<super::AcpProfileStatus>, String> {
-        let profiles = self.custom_enabled().ok_or(LOCAL_ONLY)?.profiles().await?;
-        self.custom_enabled().ok_or(LOCAL_ONLY)?;
-        Ok(profiles)
+        let keep_running = self.keep_running.clone();
+        self.acp
+            .as_ref()
+            .ok_or(LOCAL_ONLY)?
+            .profiles_guarded(Arc::new(move || !keep_running()))
+            .await
     }
 
     pub async fn list(&self) -> Result<Vec<LocalSession>, String> {

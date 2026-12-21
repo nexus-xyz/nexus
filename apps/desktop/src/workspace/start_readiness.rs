@@ -119,7 +119,7 @@ impl Workspace {
                 session.profile_name.is_none() && session.via == nexus_workbench::event::Via::Nexus
             }),
             View::NewCode => {
-                self.selected_profile(cx).is_none()
+                crate::workspace::acp_picker::selected_profile(self, cx).is_none()
                     && self.code_form.effective_via() == nexus_workbench::event::Via::Nexus
             }
             View::Chat => true,

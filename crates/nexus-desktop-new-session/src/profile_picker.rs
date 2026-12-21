@@ -15,6 +15,8 @@ pub struct ProfileRow {
 pub struct ProfilePicker {
     pub rows: Vec<ProfileRow>,
     pub reading: Option<Task<()>>,
+    pub validating: Option<Task<()>>,
+    pub explicit: bool,
 }
 
 pub fn launchable_rows(profiles: Vec<AcpProfileStatus>) -> Vec<ProfileRow> {
@@ -28,6 +30,14 @@ pub fn launchable_rows(profiles: Vec<AcpProfileStatus>) -> Vec<ProfileRow> {
         .collect();
     rows.sort_by_cached_key(|row| (row.label.to_lowercase(), row.id.to_string()));
     rows
+}
+
+pub fn matching(rows: &[ProfileRow], query: &str) -> Vec<ProfileRow> {
+    let query = query.trim().to_lowercase();
+    rows.iter()
+        .filter(|row| row.label.to_lowercase().contains(&query))
+        .cloned()
+        .collect()
 }
 
 pub fn remembered_row<'a>(rows: &'a [ProfileRow], remembered: &Value) -> Option<&'a ProfileRow> {
@@ -112,10 +122,63 @@ mod tests {
     }
 
     #[test]
-    fn launch_controls_follow_the_harness() {
-        let custom = launch_options(SessionAgent::Acp);
-        assert!(!custom.model && !custom.effort && !custom.mode && !custom.workspace);
-        let codex = launch_options(SessionAgent::Codex);
-        assert!(codex.model && codex.effort && codex.mode && codex.workspace);
+    fn explicit_builtin_picks_replace_the_remembered_profile() {
+        use crate::form::CodeForm;
+        use nexus_workbench::project_defaults::ProjectDefaults;
+
+        let profile = ProfileRow {
+            id: ProfileId::generate(),
+            label: "Peer".into(),
+        };
+        let mut form = CodeForm::default();
+        form.profile_picker.rows.push(profile.clone());
+        let picks: [fn(&mut CodeForm); 5] = [
+            |form| form.pick_builtin_agent(SessionAgent::Codex),
+            |form| form.pick_catalog_model(Some("sonnet".into())),
+            |form| form.pick_plan(SessionAgent::Codex),
+            |form| form.pick_local_provider(nexus_providers::InstanceId::new("provider".into())),
+            CodeForm::pick_auto_any,
+        ];
+        for pick in picks {
+            form.remember_profile(Some(profile.id));
+            pick(&mut form);
+            assert!(remembered_row(&form.profile_picker.rows, &form.remembered).is_none());
+        }
+
+        form.remember_profile(Some(profile.id));
+        form.apply_defaults(ProjectDefaults {
+            agent: Some(SessionAgent::Codex),
+            ..Default::default()
+        });
+        assert_eq!(form.agent, SessionAgent::Codex);
+        assert!(form.selected_profile().is_none());
+        form.apply_defaults(ProjectDefaults::default());
+        assert_eq!(form.selected_profile().map(|row| row.id), Some(profile.id));
+    }
+
+    #[test]
+    fn matching_profiles_preserves_label_order() {
+        let rows = launchable_rows(vec![
+            AcpProfileStatus {
+                id: ProfileId::generate(),
+                name: "Zulu peer".into(),
+                reason: None,
+            },
+            AcpProfileStatus {
+                id: ProfileId::generate(),
+                name: "Alpha PEER".into(),
+                reason: None,
+            },
+            AcpProfileStatus {
+                id: ProfileId::generate(),
+                name: "Another agent".into(),
+                reason: None,
+            },
+        ]);
+        let matches = matching(&rows, "  pEER ");
+        assert_eq!(
+            matches.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
+            ["Alpha PEER", "Zulu peer"]
+        );
     }
 }

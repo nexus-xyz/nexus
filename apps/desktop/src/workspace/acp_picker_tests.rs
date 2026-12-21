@@ -149,13 +149,30 @@ async fn approved_profile_runs_the_composer_and_its_approval_card(cx: &mut TestA
             ["Fixture Peer"]
         );
         assert!((0..list.items_len()).any(|ix| list.items.item(ix) == Some(PanelItem::Profile(0))));
+        let pinned = list.panel.rows[0].clone();
+        assert!(workspace.code_form.toggle_favorite(&pinned));
+        let first_profile = workspace.launch_list(cx).panel.rows.len();
+        assert!(workspace.launch_list(cx).panel.calm);
+        workspace
+            .composer
+            .edit(cx, |composer, _| composer.picker.cursor = first_profile);
+        assert!(!workspace.cursor_on_all_models(cx));
+        workspace
+            .composer
+            .edit(cx, |composer, _| composer.picker.cursor = first_profile + 1);
+        assert!(workspace.cursor_on_all_models(cx));
+        assert!(workspace.code_form.toggle_favorite(&pinned));
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
         workspace.run_panel_event(PanelEvent::Click(list.panel.rows.len()), window, cx);
-        assert_eq!(workspace.selected_profile(cx).map(|row| row.id), Some(profile));
-        let options = workspace.composer_launch_options(cx);
+        assert_eq!(
+            crate::workspace::acp_picker::selected_profile(workspace, cx).map(|row| row.id),
+            Some(profile)
+        );
+        let options = crate::workspace::acp_picker::composer_launch_options(workspace, cx);
         assert!(!options.model && !options.effort && !options.mode && !options.workspace);
     });
     type_and_send(&workspace, cx, "session-id", false);
+    wait_for_view(cx, &workspace, |workspace| matches!(workspace.view, View::Code(_))).await;
     let (draft, id) = runtime().block_on(async {
         tokio::time::timeout(WAIT, async {
             loop {
@@ -232,15 +249,25 @@ async fn approved_profile_runs_the_composer_and_its_approval_card(cx: &mut TestA
     runtime().block_on(PickerFixture::revoke(&runner, profile));
     workspace.update(cx, |workspace, cx| {
         workspace.view = View::NewCode;
-        workspace.refresh_profile_picker(cx);
+        assert_eq!(
+            crate::workspace::acp_picker::selected_profile(workspace, cx).map(|row| row.id),
+            Some(profile)
+        );
     });
+    type_and_send(&workspace, cx, "Keep this draft", false);
     wait_for_view(cx, &workspace, |workspace| {
-        workspace.code_form.profile_picker.reading.is_none()
+        workspace.code_form.profile_picker.validating.is_none()
     })
     .await;
     workspace.update(cx, |workspace, cx| {
-        assert!(workspace.selected_profile(cx).is_none());
+        assert!(crate::workspace::acp_picker::selected_profile(workspace, cx).is_none());
         assert_eq!(workspace.launch_list(cx).panel.rows, builtin_rows);
         assert_eq!(workspace.code_form.agent, SessionAgent::Codex);
+        assert!(matches!(workspace.view, View::NewCode));
+        assert_eq!(workspace.composer.text.read(cx).value(), "Keep this draft");
+        assert_eq!(
+            workspace.composer.state(cx).note.as_deref(),
+            Some(nexus_workbench::local_acp::PROFILE_APPROVAL_REQUIRED)
+        );
     });
 }

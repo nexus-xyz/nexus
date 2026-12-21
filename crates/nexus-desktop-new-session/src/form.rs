@@ -67,6 +67,7 @@ pub fn listed_pick_in(catalog: &[nexus_workbench::agent_models::Model], model: O
 pub struct LaunchList {
     pub panel: nexus_desktop_models::code_picker::Panel<SessionAgent>,
     pub profiles: Vec<crate::profile_picker::ProfileRow>,
+    pub selected_profile: Option<nexus_workbench::acp_profile::ProfileId>,
     pub items: nexus_desktop_models::code_picker::PanelList,
     /// The group each row lists under: the last group above it, or a pinned row's own agent.
     pub sources: Vec<nexus_desktop_models::code_picker::Source>,
@@ -311,7 +312,32 @@ impl Default for CodeForm {
 }
 
 impl CodeForm {
+    pub fn selected_profile(&self) -> Option<&crate::profile_picker::ProfileRow> {
+        let overrides_profile = self.defaults.agent.is_some() || self.defaults.model.is_some();
+        (!overrides_profile || self.profile_picker.explicit)
+            .then(|| crate::profile_picker::remembered_row(&self.profile_picker.rows, &self.remembered))
+            .flatten()
+    }
+
+    pub fn remember_profile(&mut self, id: Option<nexus_workbench::acp_profile::ProfileId>) {
+        self.profile_picker.explicit = id.is_some();
+        self.profile_picker.validating = None;
+        if crate::profile_picker::remember(&mut self.remembered, id) {
+            self.save_picks();
+        }
+    }
+
+    pub fn pick_builtin_agent(&mut self, agent: SessionAgent) {
+        if agent != SessionAgent::Acp {
+            self.remember_profile(None);
+            self.take_agent(agent);
+        }
+    }
+
     pub fn begin_first_provider(&mut self, id: Option<nexus_providers::InstanceId>) {
+        if id.is_some() {
+            self.remember_profile(None);
+        }
         self.first_provider = id.map(FirstProvider::Loading);
     }
 
@@ -409,6 +435,7 @@ impl CodeForm {
     }
 
     pub fn pick_catalog_model(&mut self, model: Option<String>) {
+        self.remember_profile(None);
         if self.server_models().is_some() {
             self.provider = None;
         }
@@ -417,6 +444,7 @@ impl CodeForm {
     }
 
     pub fn pick_local_provider(&mut self, id: nexus_workbench::provider::InstanceId) {
+        self.remember_profile(None);
         self.provider = Some(id);
         if self.server_models().is_some() {
             self.model = None;
@@ -497,6 +525,7 @@ impl CodeForm {
     }
 
     pub fn apply_defaults(&mut self, defaults: ProjectDefaults) {
+        self.profile_picker.explicit = false;
         let first = CodeForm::default();
         let remembered = &self.remembered;
         let agent = defaults
@@ -796,6 +825,7 @@ impl CodeForm {
     /// "Auto · any agent": Gateway picks the agent too, on Auto. Remembered. Auto runs on Gateway, so the pick drops a
     /// saved local provider.
     pub fn pick_auto_any(&mut self) {
+        self.remember_profile(None);
         self.provider = None;
         self.auto_any = true;
         self.model = Some(nexus_desktop_models::code_picker::AUTO.into());
@@ -857,6 +887,7 @@ impl CodeForm {
         if agent == SessionAgent::Acp {
             return;
         }
+        self.remember_profile(None);
         self.provider = None;
         if self.provider_selection_error().is_some() {
             self.first_provider = Some(FirstProvider::Selected);

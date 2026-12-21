@@ -195,9 +195,12 @@ impl Workspace {
     /// Send the composer's text to the open Code session, or start a new one with it. `queued`: while the session's turn
     /// runs, the message waits for it to end (a chip in the dock) instead of joining it.
     pub(super) fn submit_code(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(profile) = super::acp_picker::selected_profile(self, cx).map(|row| row.id) {
+            super::acp_picker::validate_send(self, profile, prompt, queued, window, cx);
+            return;
+        }
         if self.is_local()
             && matches!(self.view, View::NewCode)
-            && self.selected_profile(cx).is_none()
             && let Some(id) = self.code_form.provider.clone()
             && let Some(runner) = self.runner.as_ref()
             && self.local_code_blocker().is_none()
@@ -254,12 +257,18 @@ impl Workspace {
         self.submit_code_checked(prompt, queued, window, cx);
     }
 
-    fn compose_code_prompt(&self, text: &str) -> String {
+    pub(super) fn compose_code_prompt(&self, text: &str) -> String {
         let prompt = super::stacked_replies::message(self.pending_replies(), text);
         nexus_workbench::diff_comment::prompt_text(self.pending_diff_comments(), &prompt)
     }
 
-    fn submit_code_checked(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_code_checked(
+        &mut self,
+        prompt: String,
+        queued: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.submit_code_in(prompt, queued, None, window, cx);
     }
 
@@ -272,7 +281,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let profile = self.selected_profile(cx).map(|row| row.id);
+        let profile = crate::workspace::acp_picker::selected_profile(self, cx).map(|row| row.id);
         let queued = queued || !self.code_can_steer();
         // No project on this computer: the session runs in the empty workspace, made first when missing, whatever
         // project was picked before.
@@ -289,7 +298,11 @@ impl Workspace {
                     .await
                     .unwrap_or_else(|_| Err("This computer's runner stopped.".into()));
                 this.update_in(cx, |this, window, cx| {
-                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.cloud_ui.on {
+                    if !matches!(this.view, View::NewCode)
+                        || !this.code_form.plain
+                        || this.cloud_ui.on
+                        || super::acp_picker::selected_profile(this, cx).map(|row| row.id) != profile
+                    {
                         return;
                     }
                     match made {
@@ -346,9 +359,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if profile.is_none() {
-            self.note_setup_start();
-        }
+        self.note_setup_start(cx);
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
             self.cancel_dictation();
@@ -478,7 +489,7 @@ impl Workspace {
                     cx.notify();
                     return;
                 };
-                if self.composer_launch_options(cx).workspace
+                if crate::workspace::acp_picker::composer_launch_options(self, cx).workspace
                     && self.code_form.review.on
                     && self.code_form.review.number.is_none()
                 {
@@ -553,7 +564,9 @@ impl Workspace {
         }
         self.code_form.starting = Some(view.id.clone());
         // New session's Speed Fast goes to the session once it is made (`runs.rs`).
-        let fast = profile.is_none() && matches!(self.view, View::NewCode) && self.form_fast();
+        let fast = nexus_workbench::driver::fast_allowed(new.agent, new.via)
+            && matches!(self.view, View::NewCode)
+            && self.form_fast();
         self.code_form.fast_start = fast.then(|| view.id.clone());
         // Fast is for this session only: the next one starts at Standard.
         self.code_form.fast = false;

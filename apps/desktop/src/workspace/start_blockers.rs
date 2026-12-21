@@ -136,9 +136,6 @@ impl Workspace {
         if !matches!(self.view, View::NewCode) {
             return Vec::new();
         }
-        if self.selected_profile(cx).is_some() {
-            return Vec::new();
-        }
         if self.code_form.agent == SessionAgent::Acp {
             return vec![Item {
                 title: "Custom ACP unavailable".into(),
@@ -147,6 +144,9 @@ impl Workspace {
                 actions: Vec::new(),
                 step: None,
             }];
+        }
+        if !super::acp_picker::uses_desktop_launch_setup(self, cx) {
+            return Vec::new();
         }
         if self.is_local() && (self.code_form.provider_loading() || self.code_form.provider_validation.is_some()) {
             return vec![Item {
@@ -463,15 +463,13 @@ impl Workspace {
     }
 
     pub(super) fn start_blocked(&self, cx: &App) -> bool {
-        self.selected_profile(cx).is_none()
-            && (self.plan_login_waiting()
-                || self.auto_agent_pending()
-                || self.plans_off_stops_start()
-                || !self.start_blocker_items(cx).is_empty())
+        (super::acp_picker::uses_desktop_launch_setup(self, cx)
+            && (self.plan_login_waiting() || self.auto_agent_pending() || self.plans_off_stops_start()))
+            || !self.start_blocker_items(cx).is_empty()
     }
 
     pub(super) fn render_start_blockers(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.selected_profile(cx).is_some() {
+        if !super::acp_picker::uses_desktop_launch_setup(self, cx) && self.code_form.agent != SessionAgent::Acp {
             return None;
         }
         let items = self.start_blocker_items(cx);

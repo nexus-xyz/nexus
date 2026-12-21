@@ -56,7 +56,7 @@ impl Workspace {
                     )
                 })
                 .chain(
-                    self.profile_picker_rows(&self.composer.state(cx).picker.query, cx)
+                    crate::workspace::acp_picker::profile_picker_rows(self, &self.composer.state(cx).picker.query, cx)
                         .into_iter()
                         .map(|row| format!("acp:{}", row.id)),
                 )
@@ -72,7 +72,7 @@ impl Workspace {
             return;
         }
         let picked = self.composer.state(cx).picker.cursor_on_open.then(|| {
-            if let Some(row) = self.selected_profile(cx) {
+            if let Some(row) = crate::workspace::acp_picker::selected_profile(self, cx) {
                 return format!("acp:{}", row.id);
             }
             let (agent, model) = self.picked_pair();

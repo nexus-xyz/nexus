@@ -103,9 +103,20 @@ impl AcpRunner {
     }
 
     pub async fn profiles(&self) -> Result<Vec<AcpProfileStatus>, String> {
+        self.profiles_guarded(Arc::new(|| true)).await
+    }
+
+    pub(super) async fn profiles_guarded(&self, current: Guard) -> Result<Vec<AcpProfileStatus>, String> {
         let adapter = self.adapter.clone();
         self.runtime
-            .spawn_blocking_boxed(move || adapter.with_profile_read(profile_status))
+            .spawn_blocking_boxed(move || {
+                let unavailable = || nexus_workbench::local_acp::LOCAL_ONLY.to_owned();
+                if !current() {
+                    return Err(unavailable());
+                }
+                let profiles = adapter.with_profile_read(profile_status)?;
+                current().then_some(profiles).ok_or_else(unavailable)
+            })
             .await
             .map_err(|_| UNAVAILABLE)?
     }

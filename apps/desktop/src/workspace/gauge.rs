@@ -296,9 +296,11 @@ impl Workspace {
         let session = self.code_session().is_some();
         let payer = if session {
             self.session_payer()?
-        } else if self.selected_profile(cx).is_some() {
-            GaugePayer::Profile
         } else {
+            let behavior = harness(super::acp_picker::launch_agent(self, cx));
+            if !behavior.uses_desktop_launch_setup() && !behavior.reads_plan_usage() && behavior.accounts().is_none() {
+                return None;
+            }
             self.home_payer(cx)
         };
         let tier = self.composer.state(cx).layout.strip;

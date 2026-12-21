@@ -317,6 +317,11 @@ pub trait Harness: Sync {
     fn native_model(&self, id: &str) -> String;
     /// Whether the machine supplies installed model information for this harness.
     fn reads_model_catalog(&self) -> bool;
+    /// Whether Desktop runs its built-in install and sign-in checks before launch.
+    fn uses_desktop_launch_setup(&self) -> bool {
+        true
+    }
+
     /// Whether the composer offers a worktree or pull request checkout.
     fn offers_workspace_choice(&self) -> bool {
         true

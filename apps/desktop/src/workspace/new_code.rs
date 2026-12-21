@@ -62,92 +62,13 @@ use nexus_desktop_new_session::model_rows::{
     render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
 };
 use nexus_desktop_new_session::panel_state::{self, PanelEffect, PanelEvent, PanelView, Place as PanelPlace};
-use nexus_desktop_new_session::profile_picker::{self, LaunchOptions, ProfileRow};
 use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
-use nexus_workbench::acp_profile::ProfileId;
 
 mod who_pays;
 
 /// How many of the project's sessions show under the composer.
 const RECENTS: usize = 3;
-
-impl Workspace {
-    fn offers_profiles(&self, cx: &App) -> bool {
-        matches!(self.view, View::NewCode)
-            && matches!(
-                super::run_place::place(self, cx),
-                nexus_desktop_new_session::place::RunPlace::ThisComputer
-            )
-            && self.code_list.custom_epoch.is_some()
-            && self.sidebar_epoch(self.sidebar_session_source().as_ref()) == self.code_list.custom_epoch
-    }
-
-    pub(super) fn refresh_profile_picker(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.view, View::NewCode) || self.code_form.profile_picker.reading.is_some() {
-            return;
-        }
-        let Some(sessions) = self.sidebar_session_source() else {
-            return;
-        };
-        let Some(epoch) = self.sidebar_epoch(Some(&sessions)) else {
-            return;
-        };
-        self.code_form.profile_picker.reading = Some(cx.spawn(async move |this, cx| {
-            let rows = profile_picker::launchable_rows(sessions.profiles().await.unwrap_or_default());
-            if let Err(error) = this.update(cx, |this, cx| {
-                if this.sidebar_epoch(this.sidebar_session_source().as_ref()) == Some(epoch) {
-                    this.code_form.profile_picker.reading = None;
-                    this.code_form.profile_picker.rows = rows;
-                    cx.notify();
-                }
-            }) {
-                log::debug!("The profile picker closed: {error}");
-            }
-        }));
-    }
-
-    pub(super) fn selected_profile(&self, cx: &App) -> Option<&ProfileRow> {
-        self.offers_profiles(cx)
-            .then(|| profile_picker::remembered_row(&self.code_form.profile_picker.rows, &self.code_form.remembered))
-            .flatten()
-    }
-
-    pub(super) fn profile_picker_rows(&self, query: &str, cx: &App) -> Vec<ProfileRow> {
-        if !self.offers_profiles(cx) {
-            return Vec::new();
-        }
-        let query = query.trim().to_lowercase();
-        self.code_form
-            .profile_picker
-            .rows
-            .iter()
-            .filter(|row| row.label.to_lowercase().contains(&query))
-            .cloned()
-            .collect()
-    }
-
-    pub(super) fn composer_launch_options(&self, cx: &App) -> LaunchOptions {
-        let agent = self
-            .selected_profile(cx)
-            .map_or(self.code_form.agent, |_| SessionAgent::Acp);
-        profile_picker::launch_options(agent)
-    }
-
-    pub(super) fn remember_profile(&mut self, profile: Option<ProfileId>) {
-        if profile_picker::remember(&mut self.code_form.remembered, profile) {
-            self.code_form.save_picks();
-        }
-    }
-
-    pub(super) fn pick_profile(&mut self, profile: ProfileId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.offers_profiles(cx) && self.code_form.profile_picker.rows.iter().any(|row| row.id == profile) {
-            self.remember_profile(Some(profile));
-            self.close_launch_menu(cx);
-            self.focus_composer(window, cx);
-        }
-    }
-}
 
 impl Workspace {
     pub(super) fn session_pick_org(&self, cx: &App) -> Option<String> {
@@ -309,7 +230,7 @@ impl Workspace {
         }
         self.code_form.project = self.opening_project();
         self.code_form.use_project();
-        self.refresh_profile_picker(cx);
+        crate::workspace::acp_picker::refresh_profile_picker(self, cx);
         // Read the repository's bases now: a repository with no commit offers the project folder, not a worktree.
         self.read_bases(cx);
         self.code_form.starting = None;
@@ -450,10 +371,12 @@ impl Workspace {
                 None => missing = Some(MissingRepo::new(&repo.host, &repo.path)),
             }
         }
-        if let Some(agent) = link.agent
-            && agent != self.code_form.agent
-        {
-            self.code_form.take_agent(agent);
+        if let Some(agent) = link.agent {
+            if agent != self.code_form.agent {
+                self.code_form.pick_builtin_agent(agent);
+            } else {
+                self.code_form.remember_profile(None);
+            }
         }
         if let Some(model) = link.model {
             self.code_form.effort = effort::effort_after_model_change(
@@ -1118,7 +1041,7 @@ impl Workspace {
         if self.overlay.launch_menu() == Some(LaunchMenu::Model) {
             // The model menu shares the chat model menu's search: empty, focused, and the cursor on the picked row.
             self.load_local_provider_choices(cx);
-            self.refresh_profile_picker(cx);
+            crate::workspace::acp_picker::refresh_profile_picker(self, cx);
             self.prepare_model_search(window, cx);
         } else if self.overlay.launch_menu().is_none() && menu == LaunchMenu::Model {
             self.focus_composer(window, cx);
@@ -1303,7 +1226,7 @@ impl Workspace {
         let (workspace_pick, _) = run_place::workspace_picks(self);
         let git = project.is_some_and(|project| project.branch.is_some());
         let cloud = self.cloud_ui.on;
-        let options = self.composer_launch_options(cx);
+        let options = crate::workspace::acp_picker::composer_launch_options(self, cx);
         let workspace = (git && !cloud && options.workspace).then(|| {
             let host = self.review_host();
             let label: String = match (form.review.on, form.review.number) {
@@ -1653,8 +1576,8 @@ impl Workspace {
             return div().into_any_element();
         }
         let tier = self.composer.state(cx).layout.strip;
-        let profile = self.selected_profile(cx);
-        let options = self.composer_launch_options(cx);
+        let profile = crate::workspace::acp_picker::selected_profile(self, cx);
+        let options = crate::workspace::acp_picker::composer_launch_options(self, cx);
         let agent = profile.map_or(form.agent, |_| SessionAgent::Acp);
         let model: SharedString = profile
             .map_or_else(|| self.launch_chip_model(), |row| row.label.clone())
@@ -1984,7 +1907,7 @@ impl Workspace {
         let picker = &self.composer.state(cx).picker;
         let query = picker.query.as_str();
         let searching = !query.trim().is_empty();
-        let profiles = self.profile_picker_rows(query, cx);
+        let (profiles, selected_profile) = super::acp_picker::launch_profiles(self, query, cx);
         // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
         // Gateway's models that can't be picked stay listed, dim, wherever the panel lists Gateway's catalog: a blocked
@@ -2058,6 +1981,7 @@ impl Workspace {
         LaunchList {
             names: RowNames::read(&catalogs, plain),
             profiles,
+            selected_profile,
             panel,
             items,
             sources,
@@ -2075,8 +1999,10 @@ impl Workspace {
 
     /// The calm panel's "More models" row, after the pinned models: the cursor is on it.
     pub(super) fn cursor_on_all_models(&self, cx: &App) -> bool {
-        let panel = self.launch_panel(cx);
-        panel.calm && self.composer.state(cx).picker.cursor == panel.rows.len()
+        let list = self.launch_list(cx);
+        let cursor = self.composer.state(cx).picker.cursor;
+        list.item_of_cursor(cursor).and_then(|ix| list.items.item(ix))
+            == Some(super::code_picker::PanelItem::MoreModels)
     }
 
     /// "More models": the panel lists every model, by source.
@@ -2133,7 +2059,6 @@ impl Workspace {
         // A row of OpenCode's Gateway set runs on the organization's budget, one of its own providers on its plan: the
         // pick sets who pays with the model (`opencode_rows::pick_via`).
         let via = super::opencode_rows::pick_via(row.agent, self.opencode_sets(), self.launch_row_source(&row));
-        self.remember_profile(None);
         self.code_form.auto_any = false;
         if self.code_form.agent != row.agent {
             self.code_form.take_agent(row.agent);
@@ -2178,7 +2103,6 @@ impl Workspace {
         if !self.offers_auto_any() {
             return;
         }
-        self.remember_profile(None);
         self.code_form.pick_auto_any();
         self.refresh_auto_route(cx);
         self.overlay.close_launch_menu();
@@ -2244,8 +2168,9 @@ impl Workspace {
     pub(super) fn panel_places(&self, cx: &App) -> (Vec<PanelPlace>, Option<usize>) {
         let panel = self.launch_panel(cx);
         let missing = self.missing_panel_rows(cx).len();
-        let profiles = self.profile_picker_rows(&self.composer.state(cx).picker.query, cx);
-        let in_use = match self.selected_profile(cx) {
+        let profiles =
+            crate::workspace::acp_picker::profile_picker_rows(self, &self.composer.state(cx).picker.query, cx);
+        let in_use = match crate::workspace::acp_picker::selected_profile(self, cx) {
             Some(profile) => profiles
                 .iter()
                 .position(|row| row.id == profile.id)
@@ -2266,7 +2191,8 @@ impl Workspace {
     /// before they call in.
     pub(super) fn run_panel_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.launch_rows(cx);
-        let profiles = self.profile_picker_rows(&self.composer.state(cx).picker.query, cx);
+        let profiles =
+            crate::workspace::acp_picker::profile_picker_rows(self, &self.composer.state(cx).picker.query, cx);
         let missing = self.missing_panel_rows(cx);
         let (places, in_use) = self.panel_places(cx);
         let cursor = self.composer.state(cx).picker.cursor;
@@ -2287,7 +2213,7 @@ impl Workspace {
                 if let Some(row) = rows.get(ix).cloned() {
                     self.use_model_row(row, matches!(effect, PanelEffect::UseAndClose(_)), window, cx);
                 } else if let Some(row) = ix.checked_sub(rows.len()).and_then(|ix| profiles.get(ix)) {
-                    self.pick_profile(row.id, window, cx);
+                    crate::workspace::acp_picker::pick_profile(self, row.id, window, cx);
                 }
             }
             Some(PanelEffect::Fix(ix)) => {
@@ -2495,7 +2421,7 @@ impl Workspace {
                     runs_by: None,
                     mark: Some(maker_mark(harness_mark(SessionAgent::Acp), 13., palette)),
                     favorite: false,
-                    picked: self.selected_profile(cx).is_some_and(|row| row.id == profile.id),
+                    picked: launch.selected_profile == Some(profile.id),
                 };
                 render_model_row(self, launch.panel.rows.len() + ix, look, palette, cx)
             }
@@ -2543,7 +2469,7 @@ impl Workspace {
             (source == super::code_picker::Source::Plans || row.agent.coding().is_some()).then(|| label(row.agent));
         let picked = launch.picked.get(&row.agent).and_then(|model| model.as_deref());
         let picked =
-            self.selected_profile(cx).is_none() && self.launch_row_picked_in(row, launch.session.as_ref(), picked);
+            launch.selected_profile.is_none() && self.launch_row_picked_in(row, launch.session.as_ref(), picked);
         let maker = if launch.plain {
             let model = row.model.as_deref();
             let catalog_maker = model
@@ -3064,6 +2990,7 @@ impl Workspace {
         }
         // The art behind the window marks this screen, and its "Background" button is last, over the scrolling column,
         // so it takes its clicks.
+        let recents_margin = px(if self.offer_setup_line(cx) { 32. } else { 40. });
         let (art, background) = self.render_backdrop(palette, cx);
         let root = v_flex().relative().size_full().child(art);
         let root = root.child(
@@ -3108,16 +3035,14 @@ impl Workspace {
                         self.render_home_read_only(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
                     )
-                    .children(self.render_recents(palette, cx).map(|recents| {
-                        div()
-                            .mt(px(if self.offer_setup_line() { 32. } else { 40. }))
-                            .child(recents)
-                    }))
-                    .children(self.render_starters(palette, cx).map(|starters| {
-                        div()
-                            .mt(px(if self.offer_setup_line() { 32. } else { 40. }))
-                            .child(starters)
-                    })),
+                    .children(
+                        self.render_recents(palette, cx)
+                            .map(|recents| div().mt(recents_margin).child(recents)),
+                    )
+                    .children(
+                        self.render_starters(palette, cx)
+                            .map(|starters| div().mt(recents_margin).child(starters)),
+                    ),
             ),
         );
         root.child(background).into_any_element()

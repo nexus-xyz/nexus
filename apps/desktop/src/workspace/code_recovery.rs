@@ -119,7 +119,6 @@ impl Workspace {
             return false;
         }
         self.code_form.profile_picker = Default::default();
-        self.refresh_profile_picker(cx);
         for project in &mut self.projects {
             project.sessions.retain(|row| row.profile_name.is_none());
         }
@@ -141,6 +140,7 @@ impl Workspace {
             self.clear_chat(cx);
             self.set_view(View::NewCode, cx);
         }
+        crate::workspace::acp_picker::refresh_profile_picker(self, cx);
         cx.notify();
         true
     }

@@ -97,6 +97,10 @@ impl Harness for Acp {
         false
     }
 
+    fn uses_desktop_launch_setup(&self) -> bool {
+        false
+    }
+
     fn offers_workspace_choice(&self) -> bool {
         false
     }
