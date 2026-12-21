@@ -1473,36 +1473,70 @@ impl Store {
         Ok(())
     }
 
-    /// The scope's schedules ([`crate::schedules`]), oldest first. A row that no longer reads (written by a later
-    /// app) is left out, not a broken list.
-    pub fn schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
+    /// Every schedule of the scope ([`crate::schedules`]), oldest first. A row a newer Nexus wrote, which this build
+    /// cannot read, is listed too ([`crate::schedules::newer`]): the person always sees each schedule.
+    pub fn listed_schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
         let mut statement = self
             .db
-            .prepare_cached("select body from schedules where scope = ?1")
+            .prepare_cached("select id, project_id, body from schedules where scope = ?1")
             .map_err(sql)?;
         let rows = statement
-            .query_map([scope], |row| row.get::<_, String>(0))
+            .query_map([scope], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
             .map_err(sql)?;
         let mut schedules: Vec<Schedule> = rows
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(sql)?
             .iter()
-            .filter_map(|body| serde_json::from_str(body).ok())
+            .map(|(id, project, body)| crate::schedules::newer::read(id, project, body))
             .collect();
         schedules.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         Ok(schedules)
     }
 
-    /// Schedule `id` and its scope.
-    pub fn schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
-        let row: Option<(String, String)> = self
+    /// The scope's schedules this build reads whole, the ones it may run, oldest first. A row a newer Nexus wrote is
+    /// only in [`Store::listed_schedules`].
+    pub fn schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
+        let mut schedules = self.listed_schedules(scope)?;
+        schedules.retain(|schedule| !schedule.newer);
+        Ok(schedules)
+    }
+
+    /// Schedule `id` and its scope, also when a newer Nexus wrote it ([`Schedule::newer`]).
+    pub fn listed_schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
+        let row: Option<(String, String, String)> = self
             .db
-            .query_row("select scope, body from schedules where id = ?1", [id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .query_row(
+                "select scope, project_id, body from schedules where id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
             .optional()
             .map_err(sql)?;
-        Ok(row.and_then(|(scope, body)| Some((scope, serde_json::from_str(&body).ok()?))))
+        Ok(row.map(|(scope, project, body)| (scope, crate::schedules::newer::read(id, &project, &body))))
+    }
+
+    /// Schedule `id` and its scope, when this build reads it whole.
+    pub fn schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
+        Ok(self.listed_schedule(id)?.filter(|(_, schedule)| !schedule.newer))
+    }
+
+    /// Turns schedule `id` off in its stored JSON: only `enabled` and `nextRunAt` change. Fields this build does not
+    /// know stay as they are, so the same patch works on a row a newer Nexus wrote.
+    pub fn pause_schedule(&self, id: &str) -> Result<()> {
+        self.db
+            .execute(
+                "update schedules set body = json_set(body, '$.enabled', json('false'), '$.nextRunAt', null)
+                 where id = ?1",
+                [id],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// The local bot runs this app holds in `scope` ([`crate::schedules::local_bots`]), oldest claim first.
@@ -1545,8 +1579,12 @@ impl Store {
         Ok(())
     }
 
-    /// Saves the schedule; its webhook token stays as it was.
+    /// Saves the schedule; its webhook token stays as it was. One a newer Nexus wrote is refused: this build holds only
+    /// part of it, and a whole save would drop the rest.
     pub fn save_schedule(&self, scope: &str, schedule: &Schedule) -> Result<()> {
+        if schedule.newer {
+            return Err(crate::schedules::NEWER.into());
+        }
         let body = serde_json::to_string(schedule).map_err(sql)?;
         self.db
             .execute(
