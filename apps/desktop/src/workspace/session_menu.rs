@@ -114,6 +114,9 @@ impl Workspace {
 
     /// Where session `session` runs, for its menu's rows (`session_menu_offer::offer`).
     fn menu_place(&self, session: &CodeSession) -> MenuPlace {
+        if session.profile_name.is_some() {
+            return MenuPlace::Custom;
+        }
         let Some(machine) = session.machine.as_deref() else {
             return MenuPlace::Here;
         };
@@ -962,10 +965,10 @@ impl Workspace {
                 let (title_terminal, title_git, title_move, title_subsessions, title_stop, title_remove_worktree) =
                     match title {
                         Some(title) => (
-                            Some(title.terminal),
-                            Some(title.git),
-                            Some(title.move_to),
-                            title.subsessions,
+                            offer.engine_actions.then_some(title.terminal),
+                            offer.engine_actions.then_some(title.git),
+                            offer.engine_actions.then_some(title.move_to),
+                            title.subsessions.filter(|_| offer.engine_actions),
                             Some(title.stop),
                             title.remove_worktree,
                         ),
@@ -1124,7 +1127,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if offer.read && !session.archived {
+                if offer.engine_actions && !session.archived {
                     organize.push(
                         item(
                             "snooze",
@@ -1139,7 +1142,7 @@ impl Workspace {
                         .into_any_element(),
                     );
                 }
-                if offer.read && snoozed {
+                if offer.engine_actions && snoozed {
                     organize.push(
                         item("wake", None, "Unsnooze".into())
                             .on_click(update(UpdateArgs {
@@ -1150,7 +1153,7 @@ impl Workspace {
                     );
                 }
                 // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
-                if offer.read && !session.archived && !session.settled {
+                if offer.engine_actions && !session.archived && !session.settled {
                     organize.push(
                         item("settle", None, "Settle".into())
                             .on_click({
@@ -1164,7 +1167,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if offer.read && session.settled {
+                if offer.engine_actions && session.settled {
                     organize.push(
                         item("keep", None, "Keep in list".into())
                             .on_click(update(UpdateArgs {
@@ -1179,7 +1182,7 @@ impl Workspace {
                 // Each needs the session's events or files, which only its machine has before it is read.
                 let mut branch_out = Vec::new();
                 branch_out.extend(title_move);
-                if offer.read {
+                if offer.engine_actions {
                     branch_out.push(
                         item("fork", None, "Fork…".into())
                             .on_click(cx.listener({
@@ -1196,7 +1199,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if let Some(source_id) = source.filter(|_| offer.read) {
+                if let Some(source_id) = source.filter(|_| offer.engine_actions) {
                     let fork = id.clone();
                     branch_out.push(
                         item("send-back", None, "Send back to source".into())
@@ -1207,7 +1210,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if offer.read && move_offered {
+                if offer.engine_actions && move_offered {
                     branch_out.push(
                         item("move-worktree", None, "Move to a new worktree…".into())
                             .opacity(if move_blocked.is_some() { 0.45 } else { 1.0 })
@@ -1221,7 +1224,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if offer.read {
+                if offer.engine_actions {
                     branch_out.push(
                         item("share-artifact", None, "Share as artifact…".into())
                             .on_click({

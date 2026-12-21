@@ -544,10 +544,7 @@ impl CodeReader {
             Ok(threads) => threads,
             Err(error) => return (Err(error.clone()), Err(error)),
         };
-        let sessions = match local.list_from(threads).await {
-            Ok(sessions) => sessions,
-            Err(error) => return (Err(error.clone()), Err(error)),
-        };
+        let sessions = local.list_from(threads, Some(epoch)).await;
         let admitted = local.sidebar_epoch(self.scope.as_str()) == Some(epoch);
         let mut names = HashMap::new();
         let threads = sessions

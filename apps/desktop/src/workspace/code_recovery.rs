@@ -410,6 +410,9 @@ impl Workspace {
         let older = std::mem::take(&mut view.older);
         let read = cx.background_executor().spawn(async move {
             if let Some(sessions) = local_sessions {
+                if !older && loaded && matches!(sessions.has_events_after(id.clone(), last_seq).await, Ok(false)) {
+                    return Some(Ok((None, None)));
+                }
                 return Some(
                     sessions
                         .transcript(id, start, older)
@@ -439,6 +442,9 @@ impl Workspace {
                     return;
                 }
                 if custom && epoch != this.sidebar_epoch(this.sidebar_session_source().as_ref()) {
+                    if let View::Code(view) = &mut this.view {
+                        view.reading = None;
+                    }
                     this.poll_custom_sidebar(false, cx);
                     return;
                 }

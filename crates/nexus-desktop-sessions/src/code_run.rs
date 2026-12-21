@@ -147,6 +147,8 @@ pub enum CodeEvent {
     Changed,
     /// The local ACP owner began or finished changing its admission.
     LocalAcpAdmissionChanged,
+    /// Only custom ACP history changed.
+    LocalAcpHistoryChanged,
     /// Session `thread_id`, here or on another machine, took message `message_id` (`Runs::send`). The UI also reads
     /// the store again.
     Sent { thread_id: String, message_id: String },

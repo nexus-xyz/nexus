@@ -1122,15 +1122,10 @@ impl Workspace {
                 Some((watcher, changes)) => (Some(watcher), Some(changes)),
                 None => (None, None),
             };
-            let local_acp = crate::services::config::local_acp_enabled();
             loop {
-                let net = if changes.is_some() && !local_acp {
-                    CODE_NET
-                } else {
-                    CODE_POLL
-                };
+                let net = if changes.is_some() { CODE_NET } else { CODE_POLL };
                 let timer = cx.background_executor().timer(crate::wakeups::pace(net, cx));
-                let history_changed = match &mut changes {
+                match &mut changes {
                     Some(changes) => {
                         futures::select_biased! {
                             changed = changes.next().fuse() => {
@@ -1140,21 +1135,15 @@ impl Workspace {
                                 // A write comes as several events: take them as one.
                                 cx.background_executor().timer(CODE_SETTLE).await;
                                 while changes.try_recv().is_ok() {}
-                                true
                             }
-                            _ = timer.fuse() => false
+                            _ = timer.fuse() => {}
                         }
                     }
-                    None => {
-                        timer.await;
-                        true
-                    }
-                };
+                    None => timer.await,
+                }
                 let read = this.update(cx, |this, cx| {
                     if this.runner.is_none() && !this.connection_open() {
-                        this.refresh_code(cx);
-                    } else if local_acp {
-                        this.poll_custom_sidebar(history_changed, cx);
+                        this.refresh_code(cx)
                     }
                 });
                 if read.is_err() {
@@ -2424,7 +2413,10 @@ impl Workspace {
 
     /// The window got the focus: what the unfocused polls skipped, read now.
     fn activated(&mut self, cx: &mut Context<Self>) {
-        if self.runner.is_none() {
+        if let Some(runner) = &self.runner {
+            runner.refresh_acp_sidebar_admission();
+            self.poll_custom_sidebar(false, cx);
+        } else {
             self.refresh_code(cx);
         }
         if let Some(account) = self.account_gateway() {

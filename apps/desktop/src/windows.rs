@@ -75,6 +75,7 @@ pub fn reach(event: &CodeEvent) -> Reach {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
         | CodeEvent::LocalAcpAdmissionChanged
+        | CodeEvent::LocalAcpHistoryChanged
         | CodeEvent::Sent { .. }
         | CodeEvent::SendStep(_)
         | CodeEvent::Agents(_)

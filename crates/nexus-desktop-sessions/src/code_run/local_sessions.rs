@@ -16,7 +16,7 @@ use crate::{attachments::Draft, services::browser_calls::Guard};
 pub(super) const EXPIRED: &str = "This command's original source authority expired.";
 const LOCAL_SETTINGS: &str = "This setting is unavailable for custom ACP sessions.";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LocalSession {
     /// A saved custom session can outlive the profile ID format this version understands.
     pub identity: Option<SessionIdentity>,
@@ -79,32 +79,52 @@ impl LocalSessions {
 
     pub async fn list(&self) -> Result<Vec<LocalSession>, String> {
         let (threads, _, _) = self.engine.sessions().await?;
-        self.list_from(threads).await
+        Ok(self.list_from(threads, None).await)
     }
 
     /// A window reads built-ins from its own scope, including any account-free rows it already shows.
-    pub(crate) async fn list_from(&self, threads: Vec<ThreadSummary>) -> Result<Vec<LocalSession>, String> {
-        let mut sessions = threads
+    pub(crate) async fn list_from(
+        &self,
+        threads: Vec<ThreadSummary>,
+        sidebar_epoch: Option<uuid::Uuid>,
+    ) -> Vec<LocalSession> {
+        let mut sessions: Vec<_> = threads
             .into_iter()
-            .map(LocalSession::builtin)
-            .collect::<Result<Vec<_>, _>>()?;
-        self.append_custom(&mut sessions, |session| session).await;
-        Ok(sessions)
+            .map(|summary| {
+                let identity = SessionIdentity::new(summary.agent, None)
+                    .map_err(|error| {
+                        log::warn!("Could not identify built-in session {}: {error}", summary.id);
+                    })
+                    .ok();
+                LocalSession { identity, summary, profile_name: None }
+            })
+            .collect();
+        sessions.extend(self.custom_rows(sidebar_epoch).await);
+        sessions
     }
 
-    pub(crate) async fn append_custom<T>(&self, sessions: &mut Vec<T>, map: impl Fn(LocalSession) -> T) {
-        if let Some(acp) = self.custom_enabled() {
-            match acp.session_rows().await {
-                Ok(rows) if self.custom_enabled().is_some() => sessions.extend(rows.into_iter().map(map)),
-                Err(error) if error != LOCAL_ONLY => log::warn!("Could not list local ACP sessions: {error}"),
-                _ => {}
-            }
+    pub(crate) async fn custom_rows(&self, sidebar_epoch: Option<uuid::Uuid>) -> Vec<LocalSession> {
+        let Some(acp) = self.custom_enabled() else {
+            return Vec::new();
+        };
+        match acp.session_rows(sidebar_epoch).await {
+            Ok(rows) if self.custom_enabled().is_some() => return rows,
+            Err(error) if error != LOCAL_ONLY => log::warn!("Could not list local ACP sessions: {error}"),
+            _ => {}
         }
+        Vec::new()
     }
 
-    /// The owner admitted for this window. Check the ticket again before publishing a background read.
+    /// The in-memory ticket for the account admitted in this window's scope.
     pub fn sidebar_epoch(&self, scope: &str) -> Option<uuid::Uuid> {
-        self.custom_enabled()?.sidebar_epoch(scope)
+        self.acp.as_ref()?.sidebar_epoch(scope)
+    }
+
+    pub async fn has_events_after(&self, id: String, after: i64) -> Result<bool, String> {
+        self.custom_for(&id)?
+            .ok_or(LOCAL_ONLY)?
+            .read_history(move |history| history.has_events_after(&id, after))
+            .await
     }
 
     pub(super) async fn delete_custom(&self, id: String) -> Result<(), String> {

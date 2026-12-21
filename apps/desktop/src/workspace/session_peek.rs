@@ -440,20 +440,6 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn the_session_agent_label_uses_the_profile_when_it_has_one() {
-        use nexus_workbench::event::SessionAgent;
-
-        let mut session = super::super::session_keys::tests::session("thread");
-        session.agent = SessionAgent::Codex;
-        let builtin = super::super::code_title::code_meter::agent_name;
-        assert_eq!(session_agent_label(&session, builtin), builtin(SessionAgent::Codex));
-
-        session.agent = SessionAgent::Acp;
-        session.profile_name = Some("Local review".into());
-        assert_eq!(session_agent_label(&session, builtin), "Local review");
-    }
-
-    #[test]
     fn the_first_card_waits_and_a_press_closes_it() {
         let now = Instant::now();
         let mut peek = Peek::default();

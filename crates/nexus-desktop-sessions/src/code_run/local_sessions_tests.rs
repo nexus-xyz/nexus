@@ -93,6 +93,7 @@ impl Pair {
             Arc::new(move || service.load(Ordering::SeqCst))
         };
         let layer = LocalSessions::new(engine, Some(fixture.runner.clone()), keep_running);
+        assert!(fixture.runner.check_sidebar_admission(layer.keep_running.as_ref()));
         let builtin_identity = SessionIdentity::new(SessionAgent::Antigravity, None).unwrap();
         let custom_identity = SessionIdentity::Acp(fixture.approve("load", false).await);
         let builtin = layer
@@ -298,7 +299,9 @@ async fn sidebar_reads_a_custom_session_created_after_the_first_read() {
     let reader = pair.sidebar_reader();
     let profile = pair.fixture.approve("load", false).await;
     let (before, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let history = pair.fixture.bound.wb.local_acp_history_changes();
     let id = pair.fixture.start(profile, "New custom session").await;
+    assert!(history.has_changed().unwrap());
     let (after, _) = reader.sidebar_overview(Some(&pair.layer)).await;
     let count = |projects: Vec<crate::code::CodeProject>| {
         projects
@@ -354,6 +357,14 @@ async fn sidebar_commands_pin_rename_archive_and_delete_custom_history() {
     let db = rusqlite::Connection::open(pair.db_path()).unwrap();
     db.execute("update custom_threads set profile='unreadable' where id=?1", [id])
         .unwrap();
+    runs.update_session_answer(UpdateArgs {
+        thread_id: id.clone(),
+        pinned: Some(false),
+        ..UpdateArgs::default()
+    })
+    .await
+    .unwrap()
+    .unwrap();
     let (projects, _) = reader.sidebar_overview(Some(&pair.layer)).await;
     let row = projects
         .unwrap()
@@ -602,7 +613,13 @@ async fn switching_accounts_withdraws_the_custom_row() {
     let switch = pair.fixture.bound.switch("account B");
     assert_ne!(pair.layer.sidebar_epoch(&scope), Some(first));
     switch.await.unwrap().unwrap();
+    pair.fixture
+        .runner
+        .check_sidebar_admission(pair.layer.keep_running.as_ref());
     assert_ne!(pair.layer.sidebar_epoch(&scope).unwrap(), first);
+    let rows = pair.layer.list().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].summary.id, pair.builtin.summary.id);
     assert!(pair.layer.sidebar_epoch("different scope").is_none());
     let (projects, archived) = reader.sidebar_overview(Some(&pair.layer)).await;
     assert!(
@@ -639,7 +656,15 @@ async fn switching_to_service_mode_withdraws_custom_sessions_from_the_retained_l
     let scope = pair.fixture.bound.host.scope();
     assert!(pair.layer.sidebar_epoch(&scope).is_some());
     pair.service.store(true, Ordering::SeqCst);
+    assert!(
+        pair.fixture
+            .runner
+            .check_sidebar_admission(pair.layer.keep_running.as_ref())
+    );
     assert!(pair.layer.sidebar_epoch(&scope).is_none());
+    let rows = pair.layer.list().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].summary.id, pair.builtin.summary.id);
     assert_eq!(reader.sidebar_overview(Some(&pair.layer)).await, reader.overview());
     assert!(pair.layer.resolve(&pair.custom.summary.id).await.is_err());
     pair.finish().await;
