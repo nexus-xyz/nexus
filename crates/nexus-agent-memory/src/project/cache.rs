@@ -269,6 +269,13 @@ impl ProjectCache {
         access(&self.db)
     }
 
+    /// [`Self::access`], and whether memory is off ([`Self::memory_off`]), read in one transaction: a tool that routes
+    /// a call by access says off exactly when off is why it routed there.
+    pub fn access_and_off(&self) -> io::Result<(Access, bool)> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        Ok((access(&tx)?, meta(&tx, "memory_off")?.is_some()))
+    }
+
     /// Store what Gateway said the person may do (`GET /memory`), as read by a sync pass that started at
     /// `generation`: an answer from before a purge can't bring access back. When it becomes read-only, the edits
     /// waiting to be sent go to review: Gateway would refuse them.

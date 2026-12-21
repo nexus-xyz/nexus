@@ -447,6 +447,32 @@ fn a_toggle_during_a_call_never_makes_its_answer_disagree_with_what_it_did() {
         "{refused}"
     );
     assert_eq!(refused.matches("Project memory is off").count(), 1, "{refused}");
+
+    // Judge #2274 r1 item 1: a default-scope save routed to the local notes because memory was off, and memory on
+    // again before the answer: the answer still says why it stayed local.
+    toggle(&cache, false)();
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let saved = tools
+        .call("remember", &json!({"text": "Routed here"}))
+        .expect("saved here");
+    assert_ne!(saved["scope"], "project");
+    assert!(
+        saved["projectMemory"]
+            .as_str()
+            .is_some_and(|notice| notice.starts_with("Project memory is off for this project (Atlas)")),
+        "{saved}"
+    );
+
+    // The same for an unversioned forget of a project note that off hid: it goes to the local notes, and says why.
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let answer = match tools.call("forget", &json!({"id": "p1"})) {
+        Ok(answer) => answer.to_string(),
+        Err(error) => error,
+    };
+    assert!(
+        answer.contains("Project memory is off for this project (Atlas)"),
+        "{answer}"
+    );
 }
 
 /// The Memory page waits for an edit in review before it deletes (`ProjectCache::delete_confirmed`); an agent's forget

@@ -254,7 +254,12 @@ impl Session {
         }
         match name {
             "remember" => {
-                let writable = cache.as_deref().and_then(|cache| cache.access().ok()) == Some(Access::Write);
+                // The routing reads off with access: a default-scope note kept locally because memory is off says so.
+                let state = cache.as_deref().and_then(|cache| cache.access_and_off().ok());
+                if let Some((_, off)) = state {
+                    seen.set(Some(off));
+                }
+                let writable = state.map(|(access, _)| access) == Some(Access::Write);
                 match scope {
                     Some("project") => Some(self.remember_in_project(project, cache, args, seen)),
                     None if writable => Some(self.remember_in_project(project, cache, args, seen)),
@@ -277,7 +282,11 @@ impl Session {
                     (Some(cache), Some(version)) => (cache, version),
                     (None, Some(_)) => return Some(Err(UNAVAILABLE.into())),
                     (cache, None) => {
-                        cache?.note(id).ok().flatten()?;
+                        // Whether the ID is a project note, read with off: one hidden by off goes to the local notes,
+                        // and the answer says why.
+                        let (notes, off) = cache?.notes_and_off().ok()?;
+                        seen.set(Some(off));
+                        notes.iter().find(|view| view.note.id == id)?;
                         let done = if name == "edit" { "edited" } else { "deleted" };
                         return Some(Ok(
                             json!({"id": id, (done): false, "scope": "project", "message": NEEDS_VERSION}),
