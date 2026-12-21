@@ -5,10 +5,10 @@
 mod calls;
 mod watches;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use futures::channel::{mpsc, oneshot};
+use futures::channel::oneshot;
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::hello::{Limits, ServerKind};
@@ -22,7 +22,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::client::CallError;
 use crate::config::Timings;
 use crate::reconnect::Waits;
-use crate::watch::WatchItem;
+use crate::watch::Items;
 
 use calls::Pending;
 use watches::Watched;
@@ -30,23 +30,31 @@ use watches::Watched;
 /// Names a subscription for the client's lifetime. The server's `sub` changes with each connection.
 pub(crate) type WatchKey = u64;
 
-type Items<P> = mpsc::UnboundedSender<WatchItem<P>>;
-
 /// What a handle asks of the driver.
 #[derive(Debug)]
 pub(crate) enum Command {
     Call(CallCommand),
     Watch(WatchCommand),
     Unwatch(WatchKey),
+    /// The app read everything that waited for it on a subscription that had too much.
+    CaughtUp(WatchKey),
     Reconnect,
     Close,
 }
 
-#[derive(Debug)]
 pub(crate) struct CallCommand {
     pub call: String,
     pub args: Map<String, Value>,
     pub reply: oneshot::Sender<Result<Map<String, Value>, CallError>>,
+}
+
+/// Leaves the arguments out: they hold a person's words.
+impl std::fmt::Debug for CallCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallCommand")
+            .field("call", &self.call)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -77,22 +85,30 @@ pub(crate) enum Subject {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Broken;
 
+/// A `ping` that waits for its answer.
+#[derive(Debug, Clone, Copy)]
+struct Ping {
+    id: CallId,
+    sent: Duration,
+}
+
 /// The open connection.
 #[derive(Debug)]
 struct Link {
     limits: Limits,
     /// When the last frame or WebSocket ping came.
     heard: Duration,
-    /// The `ping` that waits for its answer.
-    ping: Option<CallId>,
+    ping: Option<Ping>,
     subs: HashMap<SubId, WatchKey>,
+    /// The `watch…` calls that timed out. Their answers can still come, each with a subscription nobody wants.
+    late_watches: HashSet<CallId>,
     /// The server's clock at `now` 0 of ours, to read `expiresAt`.
     clock: Option<OffsetDateTime>,
     /// When to get a new token.
     refresh_at: Option<Duration>,
 }
 
-#[derive(Debug)]
+// No `Debug`: the frames hold tokens and a person's words.
 pub(crate) struct Connection {
     timings: Timings,
     next_id: CallId,
@@ -124,6 +140,7 @@ impl Connection {
             heard: now,
             ping: None,
             subs: HashMap::new(),
+            late_watches: HashSet::new(),
             clock,
             refresh_at: None,
         };
@@ -157,7 +174,7 @@ impl Connection {
         self.fail_calls();
     }
 
-    /// The app does not hold the subscription any more, or asks for a new one.
+    /// The app asks for a new subscription.
     pub(crate) fn watch(&mut self, command: WatchCommand, now: Duration) {
         self.watches.insert(command.key, Watched::new(command.subject));
         self.start_watch(command.key, now);
@@ -175,12 +192,17 @@ impl Connection {
         match serde_json::from_str(text) {
             Ok(ServerFrame::Ok { id, ok }) => self.answered(id, Ok(ok), now),
             Ok(ServerFrame::Error { id: Some(id), error }) => self.answered(id, Err(Box::new(error)), now),
-            Ok(ServerFrame::Push(push)) => self.pushed(push, now),
+            Ok(ServerFrame::Push(push)) => self.pushed(push, text.len(), now),
             // A second hello, or an error about no call: the close that follows says what to do.
             Ok(ServerFrame::Hello { .. } | ServerFrame::Error { id: None, .. }) => {}
             // A later server may send a frame this version does not know. Text that is not JSON is a broken connection.
-            Err(_) if serde_json::from_str::<Map<String, Value>>(text).is_ok() => {}
-            Err(_) => return Err(Broken),
+            Err(why) => {
+                let frame: Map<String, Value> = serde_json::from_str(text).map_err(|_| Broken)?;
+                let answers = frame.contains_key("ok") || frame.contains_key("error");
+                if let Some(id) = frame.get("id").and_then(Value::as_u64).filter(|_| answers) {
+                    self.answered_unreadably(id, &why);
+                }
+            }
         }
         Ok(())
     }
@@ -197,10 +219,7 @@ impl Connection {
             .as_ref()
             .is_some_and(|link| link.ping_at().is_some_and(|at| at <= now))
         {
-            let id = self.ping(now);
-            if let Some(link) = &mut self.link {
-                link.ping = Some(id);
-            }
+            self.ping(now);
         }
         Ok(())
     }
@@ -243,6 +262,11 @@ impl Link {
         self.ping
             .is_none()
             .then(|| self.heard + self.ping_interval().mul_f64(1.25))
+    }
+
+    /// The time for the `ping`'s answer is up. Returns whether something else came since: then the server is there.
+    fn heard_since_ping(&mut self) -> bool {
+        self.ping.take().is_some_and(|ping| self.heard > ping.sent)
     }
 
     /// When to refresh a token that ends at `expires`: `refresh_before` earlier, or halfway for a short-lived one.
