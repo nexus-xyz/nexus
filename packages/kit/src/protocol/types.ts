@@ -207,6 +207,10 @@ export type Limits = {
   pingIntervalMs: number;
   /** The server closes a connection that reads nothing, or answers no ping, for this long. */
   quietTimeoutMs: number;
+  /** The first reconnect waits a random time up to this. Each later wait may be twice as long. */
+  reconnectBaseMs: number;
+  /** No reconnect waits longer than this. A connection that stays up this long starts the waits over. */
+  reconnectMaxMs: number;
   /** More calls in a minute get `rate_limited`. */
   callsPerMinute?: number | null;
   /** More subscriptions on the connection get `subscription_limit`. */
