@@ -107,6 +107,38 @@ fn deepening(dest: &Path) -> bool {
     DEEPENING.lock().is_ok_and(|running| running.iter().any(|d| d == dest))
 }
 
+/// The clones of a machine's own setup whose history waits for that setup to end ([`HistoryAfterSetup`]).
+static AFTER_SETUP: Mutex<Vec<Deferred>> = Mutex::new(Vec::new());
+
+/// A clone's history fetch, put off: what [`spawn_deepen`] takes.
+struct Deferred {
+    dest: PathBuf,
+    path: String,
+    github_https: bool,
+    auth: Option<GithubAuth>,
+}
+
+/// Held while a machine's own setup runs in these clones. Their history, which their clone left waiting, is fetched
+/// once this goes. The setup hands the clones to its own OS user for its run ([`crate::setup_user`]): a fetch as the
+/// host's user meanwhile fails on files it no longer owns.
+pub struct HistoryAfterSetup(pub Vec<PathBuf>);
+
+impl Drop for HistoryAfterSetup {
+    fn drop(&mut self) {
+        let Ok(mut all) = AFTER_SETUP.lock() else {
+            return;
+        };
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|deferred| self.0.contains(&deferred.dest));
+        *all = rest;
+        drop(all);
+        for deferred in mine {
+            spawn_deepen(deferred.dest, deferred.path, deferred.github_https, deferred.auth);
+        }
+    }
+}
+
 /// Makes clones shallow and blobless while `marker` exists (a cloud machine's host passes its `cloud.json`); None turns
 /// it off.
 pub fn blobless_when(marker: Option<PathBuf>) {
@@ -253,10 +285,23 @@ fn git_command_with(path: &str, github_https: bool, auth: Option<&GithubAuth>, l
 
 /// After a shallow clone at `dest`: `origin`'s other branches are tracked now, so a fetch of a base branch or a switch
 /// to another branch finds them, and the history is fetched in the background. The session never waits for it, and a
-/// failure is only logged: the clone works without it.
+/// failure is only logged: the clone works without it. A clone signed in with `auth` is a machine's own setup's
+/// ([`clone_with`], [`warm`]): its history waits until that setup ends ([`HistoryAfterSetup`]).
 fn deepen_in_background(dest: PathBuf, path: String, github_https: bool, auth: Option<GithubAuth>) {
     if let Err(error) = track_all_branches(&dest, &path) {
         eprintln!("nexus-workbench: clone {}: {error}", dest.display());
+    }
+    if auth.is_some()
+        && let Ok(mut waiting) = AFTER_SETUP.lock()
+    {
+        waiting.retain(|deferred| deferred.dest != dest);
+        waiting.push(Deferred {
+            dest,
+            path,
+            github_https,
+            auth,
+        });
+        return;
     }
     spawn_deepen(dest, path, github_https, auth);
 }
@@ -2099,6 +2144,52 @@ mod tests {
             .err()
             .unwrap_or_default();
         assert!(error.contains("could not fetch its history"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A machine's own setup hands its clone to the setup's user: the clone's history is fetched only once the setup
+    /// ends, never as the host's user in the meantime (#2192). A clone of the person's own fetches it at once.
+    #[test]
+    fn a_setup_clones_history_waits_for_the_setup_to_end() {
+        let root = temp("after-setup");
+        let repo = origin(&root);
+        git_in(&repo, &["commit", "--quiet", "--allow-empty", "-m", "two"]);
+        let source = format!("file://{}", repo.display());
+        let path = std::env::var("PATH").unwrap_or_default();
+        let shallow_clone = |name: &str| {
+            let args = [
+                "clone",
+                "--quiet",
+                "--depth=1",
+                "--single-branch",
+                "--no-tags",
+                &source,
+                name,
+            ];
+            git_in(&root, &args);
+            root.join(name)
+        };
+        let shallow = |dest: &Path| git::git(dest, &["rev-parse", "--is-shallow-repository"]).as_deref() == Ok("true");
+        let settled = |dest: &Path| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while deepening(dest) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        let setups = shallow_clone("setups");
+        let setup = HistoryAfterSetup(vec![setups.clone()]);
+        deepen_in_background(setups.clone(), path.clone(), false, GithubAuth::new("token"));
+        settled(&setups);
+        assert!(shallow(&setups), "no fetch while the setup has the clone");
+        drop(setup);
+        settled(&setups);
+        assert!(!shallow(&setups), "the history arrives once the setup ended");
+
+        let persons = shallow_clone("persons");
+        deepen_in_background(persons.clone(), path, false, None);
+        settled(&persons);
+        assert!(!shallow(&persons));
         let _ = std::fs::remove_dir_all(&root);
     }
 
