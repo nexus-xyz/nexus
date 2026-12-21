@@ -120,7 +120,7 @@ pub(crate) fn acp_commands(update: &Value) -> Option<Vec<String>> {
 
 /// A probe uses the same executable, account folder and work directory as the launch. It sends only initialization
 /// and inventory requests, and never creates a turn. An ACP inventory needs a session and is handled by the driver.
-async fn probe(kind: SkillProbe, mut spawn: Spawn) -> Result<Inventory> {
+pub(crate) async fn probe(kind: SkillProbe, mut spawn: Spawn) -> Result<Inventory> {
     let _slot = PROBES
         .acquire()
         .await

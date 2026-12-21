@@ -3827,7 +3827,10 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
         )
         .await;
         for (agent, models) in agents.iter_mut().zip(models) {
-            agent.models = models;
+            match models {
+                Ok(models) => agent.models = models,
+                Err(error) => agent.problem = Some(error),
+            }
         }
         let _ = answer.send(agents.to_vec());
     });

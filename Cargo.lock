@@ -6557,6 +6557,7 @@ dependencies = [
 name = "nexus-local-agents"
 version = "0.1.0"
 dependencies = [
+ "log",
  "nexus-agent-memory",
  "nexus-agents",
  "nexus-credentials",

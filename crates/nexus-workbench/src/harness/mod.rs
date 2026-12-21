@@ -15,7 +15,7 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via}
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
-mod acp_http;
+pub(crate) mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;

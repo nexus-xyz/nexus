@@ -1,13 +1,15 @@
 //! Lets the host protect a probe before the caller configures its pipes and process lifetime.
 
+use std::collections::HashSet;
 use std::io;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use crate::Agent;
 
 /// Replaces a probe command. The boolean says whether the command inherits its parent's environment.
 /// The caller configures stdin, stdout, stderr and the deadline on the returned command.
+/// `Ok(None)` means the host's policy permits this agent to run without wrapping.
 pub type Wrap = fn(Agent, &Command, bool) -> io::Result<Option<Command>>;
 
 static WRAP: OnceLock<Wrap> = OnceLock::new();
@@ -24,8 +26,14 @@ pub fn command(agent: Agent, command: Command, inherit_env: bool) -> io::Result<
             Ok(Some(protected)) => return Ok(protected),
             Ok(None) => {}
             Err(error) => {
-                // Version and model discovery expose an optional reading, with no error field.
-                eprintln!("Nexus could not check {}. {error}", agent.entry().identity.name);
+                static REPORTED: LazyLock<Mutex<HashSet<Agent>>> = LazyLock::new(Mutex::default);
+                let first = REPORTED.lock().unwrap_or_else(|held| held.into_inner()).insert(agent);
+                if first {
+                    log::warn!(
+                        "Nexus could not prepare the sandbox for {}. {error}",
+                        agent.entry().identity.name
+                    );
+                }
                 return Err(error);
             }
         }

@@ -1,5 +1,5 @@
 //! The hook an app installs to sandbox agent launches and probes. A probe uses the same folder policy as a session,
-//! with every session's secrets folder closed. A hook error stops the command.
+//! with every session's secrets folder closed on Linux and macOS. A hook error stops the command.
 
 use std::borrow::Cow;
 use std::io;
@@ -29,37 +29,59 @@ pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: Option<
     Ok(wrap(spawn, agent, thread)?.map_or(Cow::Borrowed(spawn), Cow::Owned))
 }
 
-/// Starts a short-lived agent probe with piped input and output.
-pub(crate) fn spawn_probe(spawn: &Spawn, agent: SessionAgent) -> io::Result<tokio::process::Child> {
-    crate::process::spawn(wrapped(spawn, agent, None)?.as_ref())
+/// Prepares an account command before the caller decides how to handle process errors.
+pub fn prepare_probe(spawn: &Spawn, agent: SessionAgent) -> io::Result<Cow<'_, Spawn>> {
+    wrapped(spawn, agent, None)
 }
 
+/// Starts an agent check or account command with piped input and output.
+pub fn spawn_probe(spawn: &Spawn, agent: SessionAgent) -> io::Result<tokio::process::Child> {
+    crate::process::spawn(prepare_probe(spawn, agent)?.as_ref())
+}
+
+/// `Ok(None)` keeps the original command when the host's sandbox policy permits it.
 fn wrap_probe_command(agent: nexus_agents::Agent, command: &Command, inherit_env: bool) -> io::Result<Option<Command>> {
-    let mut env = if inherit_env {
-        std::env::vars_os()
-            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-            .collect()
-    } else {
-        std::collections::HashMap::new()
-    };
-    for (key, value) in command.get_envs() {
-        let key = as_text(key)?;
+    let mut environment = std::collections::HashMap::new();
+    let entries = inherit_env
+        .then(std::env::vars_os)
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key, Some(value)))
+        .chain(
+            command
+                .get_envs()
+                .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned))),
+        );
+    for (key, value) in entries {
+        let key = as_text(&key, || "an environment variable name".into())?;
         if cfg!(windows) {
-            env.retain(|name, _| !name.eq_ignore_ascii_case(&key));
+            environment.retain(|name: &String, _| !name.eq_ignore_ascii_case(&key));
         }
         if let Some(value) = value {
-            env.insert(key, as_text(value)?);
+            environment.insert(key.clone(), as_text(&value, || format!("the value of {key}"))?);
         } else {
-            env.remove(&key);
+            environment.remove(&key);
         }
     }
     let spawn = Spawn {
         program: command.get_program().into(),
-        args: command.get_args().map(as_text).collect::<io::Result<_>>()?,
-        cwd: command
-            .get_current_dir()
-            .map_or_else(std::env::current_dir, |cwd| Ok(cwd.into()))?,
-        env,
+        args: command
+            .get_args()
+            .enumerate()
+            .map(|(index, arg)| as_text(arg, || format!("argument {}", index + 1)))
+            .collect::<io::Result<_>>()?,
+        cwd: command.get_current_dir().map_or_else(
+            || {
+                std::env::current_dir().map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        "Nexus could not find the current folder. Open the project folder again and retry.",
+                    )
+                })
+            },
+            |cwd| Ok(cwd.into()),
+        )?,
+        env: environment,
     };
     let agent = SessionAgent::try_from(agent).map_err(|agent| {
         io::Error::other(format!(
@@ -79,11 +101,14 @@ fn wrap_probe_command(agent: nexus_agents::Agent, command: &Command, inherit_env
     Ok(Some(command))
 }
 
-fn as_text(value: &std::ffi::OsStr) -> io::Result<String> {
+fn as_text(value: &std::ffi::OsStr, item: impl FnOnce() -> String) -> io::Result<String> {
     value.to_str().map(str::to_owned).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Nexus cannot check this agent inside the sandbox with its current launch settings.",
+            format!(
+                "Nexus cannot pass {} to the sandbox. Use a value encoded as UTF-8.",
+                item()
+            ),
         )
     })
 }
@@ -110,11 +135,11 @@ mod tests {
                 }
                 #[cfg(unix)]
                 Some(PROBE_PROGRAM) => {
-                    assert_eq!(agent, SessionAgent::Claude);
                     assert_eq!(thread, None, "a probe must leave all session secrets closed");
                     if spawn.env.contains_key("BLOCK_PROBE") {
                         return Err(io::Error::other("cannot prepare sandbox"));
                     }
+                    assert_eq!(agent, SessionAgent::Claude);
                     let mut spawn = spawn.clone();
                     spawn.env.insert("SANDBOXED".into(), "1".into());
                     Ok(Some(spawn))
@@ -147,7 +172,7 @@ mod tests {
         crate::process::write_fake_script(
             &program,
             r#"#!/bin/sh
-printf 'started' > probe-started
+printf 'started' > "$0.started"
 test "$SANDBOXED" = 1 && test "$FIXTURE_PROFILE" = own || exit 1
 if [ "$1" = --version ]; then
     printf '9.9.9\n'
@@ -177,6 +202,50 @@ fi
         let error = nexus_local_agents::check_login(nexus_agents::Agent::Claude, &program, &env, folder.path())
             .expect_err("sandbox preparation failed");
         assert_eq!(error, "cannot prepare sandbox");
-        assert!(!folder.path().join("probe-started").exists());
+        assert!(!program.with_extension("started").exists());
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sandbox_error_stops_version_model_skill_and_capability_probes() {
+        let (folder, program) = probe_fixture();
+        let env = [("BLOCK_PROBE".into(), "1".into())].into();
+        let claude = nexus_agents::Agent::Claude;
+        let found = nexus_local_agents::local_with(claude, Some(&program), &env, folder.path());
+        assert_eq!(found.problem.as_deref(), Some("cannot prepare sandbox"));
+        let models = nexus_local_agents::agents::local(claude)
+            .models(&program, "", None, Some(&env))
+            .await;
+        assert_eq!(
+            models.expect_err("model probe blocked").to_string(),
+            "cannot prepare sandbox"
+        );
+        let spec = Spawn {
+            program: program.clone(),
+            args: Vec::new(),
+            env,
+            cwd: folder.path().into(),
+        };
+        let skills = crate::code_skills::probe(crate::harness::SkillProbe::Claude, spec.clone()).await;
+        assert!(
+            skills
+                .expect_err("skills probe blocked")
+                .contains("cannot prepare sandbox")
+        );
+        let capability = crate::harness::acp_http::check_http(SessionAgent::Antigravity, &spec).await;
+        assert_eq!(capability.err().as_deref(), Some("cannot prepare sandbox"));
+        assert!(!program.with_extension("started").exists());
+    }
+    #[cfg(all(unix, feature = "grok"))]
+    #[test]
+    fn grok_inspection_distinguishes_sandbox_errors_from_unavailable_readings() {
+        use nexus_local_agents::grok::{CheckError, check_subscription_within};
+        let (folder, program) = probe_fixture();
+        let env = [("BLOCK_PROBE".into(), "1".into())].into();
+        let deadline = std::time::Duration::from_secs(1);
+        let sandbox = check_subscription_within(&program, folder.path(), &env, deadline);
+        assert!(matches!(sandbox, Err(CheckError::Sandbox(error)) if error.to_string() == "cannot prepare sandbox"));
+        let unavailable = check_subscription_within(&folder.path().join("missing"), folder.path(), &env, deadline);
+        assert!(matches!(unavailable, Err(CheckError::Unverified(_))));
+        assert!(!program.with_extension("started").exists());
     }
 }

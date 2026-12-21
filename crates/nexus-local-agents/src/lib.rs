@@ -83,6 +83,8 @@ pub struct LocalAgent {
     /// The plan's name as the agent gives it (`max`, `team`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 impl LocalAgent {
@@ -698,6 +700,7 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
             installation: None,
             login: None,
             plan: None,
+            problem: None,
         };
     };
     // The agent's own folder first: an npm-installed agent is a Node script next to its `node`.
@@ -706,7 +709,9 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
     let path = std::env::join_paths(path_dirs)
         .map(|joined| joined.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let mut problem = None;
     let version = probe::command(agent, agent_command(&bin, &["--version"], &path, env, agent), true)
+        .map_err(|error| problem = Some(error.to_string()))
         .ok()
         .and_then(|command| run_with_deadline(command, STATUS_TIMEOUT))
         .filter(|(status, _, _)| *status == Some(0))
@@ -727,6 +732,9 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
             Err(_) => (None, None),
             Ok(command) => {
                 let output = probe::command(agent, command, true)
+                    .map_err(|error| {
+                        problem.get_or_insert_with(|| error.to_string());
+                    })
                     .ok()
                     .and_then(|command| run_status(agent, command));
                 let (login, plan) = read_check(agent, output.as_ref());
@@ -748,6 +756,7 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
         }),
         login,
         plan,
+        problem,
     }
 }
 
@@ -768,13 +777,24 @@ pub fn login_with(
     env: &HashMap<String, String>,
     cwd: &Path,
 ) -> Option<(Login, Option<String>, Option<String>)> {
+    try_login_with(agent, bin, env, cwd).ok().flatten()
+}
+
+/// Reads the sign-in and returns sandbox preparation failures.
+pub fn try_login_with(
+    agent: Agent,
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> Result<Option<LoginReading>, String> {
     let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
     if let Some(login) = settled_login_in(agent, home.map(String::as_str), &|name| env.get(name).cloned()) {
-        return Some((login, None, None));
+        return Ok(Some((login, None, None)));
     }
-    let output = status_output(agent, bin, env, cwd)?;
-    Some(checked_login(agent, output.as_ref()))
+    Ok(status_output_checked(agent, bin, env, cwd)?.map(|output| checked_login(agent, output.as_ref())))
 }
+
+type LoginReading = (Login, Option<String>, Option<String>);
 
 /// What a sign-in check gave: the agent's answer, or no answer at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -813,6 +833,7 @@ fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<
 
 type StatusOutput = (Option<i32>, String, String);
 
+#[cfg(test)]
 fn status_output(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<Option<StatusOutput>> {
     status_output_checked(agent, bin, env, cwd).ok().flatten()
 }
@@ -944,16 +965,25 @@ pub fn antigravity_models(
     env: &HashMap<String, String>,
     cwd: &Path,
 ) -> Option<Vec<(String, String)>> {
+    try_antigravity_models(bin, version, env, cwd).ok().flatten()
+}
+
+fn try_antigravity_models(
+    bin: &Path,
+    version: Option<&str>,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> std::io::Result<Option<Vec<(String, String)>>> {
     if version
         .and_then(read_version)
         .is_none_or(|version| older_than(&version, ANTIGRAVITY_MODELS_SINCE))
     {
-        return None;
+        return Ok(None);
     }
     // Set to bill an API key: no session starts, so no models are listed.
     let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
     if settled_login(Agent::Antigravity, home.map(String::as_str)).is_some() {
-        return None;
+        return Ok(None);
     }
     let entry = Agent::Antigravity.entry();
     let mut clean = env.clone();
@@ -967,17 +997,21 @@ pub fn antigravity_models(
         .unwrap_or_default();
     let lookup = |name: &str| clean.get(name).cloned();
     let mut command = command_with(bin, &["models"], &clean, cwd);
-    without_browser(&mut command, &path, &lookup)?;
-    let (status, stdout, _) = run_until(
-        probe::command(Agent::Antigravity, command, false).ok()?,
+    if without_browser(&mut command, &path, &lookup).is_none() {
+        return Ok(None);
+    }
+    let Some((status, stdout, _)) = run_until(
+        probe::command(Agent::Antigravity, command, false)?,
         ANTIGRAVITY_MODELS_TIMEOUT,
         entry.sign_in.status_sign_in_prompt,
         DeadlineAction::Retire,
-    )?;
+    ) else {
+        return Ok(None);
+    };
     if status != Some(0) {
-        return None;
+        return Ok(None);
     }
-    read_antigravity_models(&stdout)
+    Ok(read_antigravity_models(&stdout))
 }
 
 /// `agy models`' lines, `id<TAB>label`; `None` when it lists none.
@@ -1009,16 +1043,23 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
             installation: None,
             login: None,
             plan: None,
+            problem: None,
         };
     };
+    let mut problem = None;
     let version = probe::command(agent, command_with(bin, &["--version"], env, cwd), false)
+        .map_err(|error| problem = Some(error.to_string()))
         .ok()
         .and_then(|command| run_with_deadline(command, STATUS_TIMEOUT))
         .filter(|(status, _, _)| *status == Some(0))
         .and_then(|(_, stdout, _)| read_version(&stdout));
-    let (login, plan) = match login_with(agent, bin, env, cwd) {
-        None => (None, None),
-        Some((login, plan, _)) => (Some(login), plan),
+    let (login, plan) = match try_login_with(agent, bin, env, cwd) {
+        Ok(Some((login, plan, _))) => (Some(login), plan),
+        Ok(None) => (None, None),
+        Err(error) => {
+            problem.get_or_insert(error);
+            (None, None)
+        }
     };
     LocalAgent {
         agent: agent.as_str().into(),
@@ -1028,6 +1069,7 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
         installation: None,
         login,
         plan,
+        problem,
     }
 }
 

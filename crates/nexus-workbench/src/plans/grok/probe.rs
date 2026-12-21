@@ -418,6 +418,12 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
         }
         _ => return Some(ProbeReply::Failed),
     }
+    {
+        let cache = cache();
+        if cache.open != 0 || cache.known_unsupported(binary) {
+            return None;
+        }
+    }
     let spawn = match crate::agent_sandbox::wrapped(&spawn, SessionAgent::Grok, None) {
         Ok(spawn) => spawn,
         Err(error) => return Some(ProbeReply::Refused(error.to_string())),

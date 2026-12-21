@@ -13,13 +13,13 @@ pub const FAST_TIER: &str = "priority";
 
 /// None on older binaries, invalid output or a timeout: callers retain the Gateway policy as their fallback.
 pub async fn discover(program: &Path, path: &str) -> Option<Vec<Model>> {
-    discover_with_env(program, path, None).await
+    discover_with_env(program, path, None).await.ok().flatten()
 }
 pub(crate) async fn discover_with_env(
     program: &Path,
     path: &str,
     env: Option<&std::collections::HashMap<String, String>>,
-) -> Option<Vec<Model>> {
+) -> std::io::Result<Option<Vec<Model>>> {
     // Refresh first so new models appear without a desktop release. Offline clients use Codex's bundled catalog.
     for (args, deadline) in [
         (vec!["debug", "models"], Duration::from_secs(3)),
@@ -30,7 +30,7 @@ pub(crate) async fn discover_with_env(
             command.env_clear().envs(env);
         }
         command.args(args).env("PATH", path);
-        let mut command = output::async_probe(crate::Agent::Codex, command, env.is_none()).ok()?;
+        let mut command = output::async_probe(crate::Agent::Codex, command, env.is_none())?;
         let output = command
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -40,10 +40,10 @@ pub(crate) async fn discover_with_env(
             && output.status.success()
             && let Some(models) = parse(&String::from_utf8_lossy(&output.stdout))
         {
-            return Some(models);
+            return Ok(Some(models));
         }
     }
-    None
+    Ok(None)
 }
 
 fn parse(text: &str) -> Option<Vec<Model>> {

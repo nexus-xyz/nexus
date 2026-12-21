@@ -266,6 +266,7 @@ async fn agent_choices(
 ) -> (AgentChoices, Login) {
     let agent = info.agent;
     let installed = info.path.is_some();
+    let mut problem = info.problem.clone();
     let mut auth_env = profile_env(agent, env, profiles);
     let login = if let (Some(program), Some(client_agent)) = (info.path.as_ref(), agent.coding()) {
         let program = PathBuf::from(program);
@@ -274,13 +275,18 @@ async fn agent_choices(
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let probe_env = auth_env.clone();
-        nexus_task::spawn_blocking(move || {
-            // An agent without a sign-in check (`None`) cannot be verified here either.
-            nexus_client::local_agents::login_with(client_agent, &program, &probe_env, &cwd)
-                .map_or(Login::Unknown, |(login, _, _)| login)
+        match nexus_task::spawn_blocking(move || {
+            nexus_client::local_agents::try_login_with(client_agent, &program, &probe_env, &cwd)
         })
         .await
-        .unwrap_or(Login::Unknown)
+        {
+            Ok(Ok(Some((login, _, _)))) => login,
+            Ok(Err(error)) => {
+                problem.get_or_insert(error);
+                Login::Unknown
+            }
+            _ => Login::Unknown,
+        }
     } else {
         Login::Unknown
     };
@@ -291,9 +297,16 @@ async fn agent_choices(
     }
     let path = auth_env.get("PATH").map(String::as_str).unwrap_or_default();
     let discovered = if let (Some(program), Some(coding)) = (info.path.as_deref(), agent.coding()) {
-        nexus_local_agents::agents::local(coding)
+        match nexus_local_agents::agents::local(coding)
             .models(Path::new(program), path, info.version.as_deref(), Some(&auth_env))
             .await
+        {
+            Ok(models) => models,
+            Err(error) => {
+                problem.get_or_insert_with(|| error.to_string());
+                None
+            }
+        }
     } else {
         None
     };
@@ -324,6 +337,12 @@ async fn agent_choices(
                 models: models.clone(),
                 default_model: None,
             });
+        }
+    }
+    if let Some(problem) = problem {
+        for route in &mut routes {
+            route.detail = Some(problem.clone());
+            route.state = Availability::Unavailable;
         }
     }
     (
