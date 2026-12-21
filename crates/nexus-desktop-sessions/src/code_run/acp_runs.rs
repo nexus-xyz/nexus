@@ -32,7 +32,7 @@ pub struct AcpProfileStatus {
     pub name: String,
     pub command_label: String,
     pub reason: Option<&'static str>,
-    pub icon: Option<Arc<gpui_kit::RenderImage>>,
+    pub icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 impl AcpProfileStatus {

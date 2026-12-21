@@ -128,7 +128,7 @@ impl Render for ReviewCard {
             .content
             .icon
             .as_ref()
-            .map(|icon| nexus_desktop_ui::profile_mark::mark("", Some(icon), 16., palette));
+            .map(|icon| nexus_desktop_ui::profile_mark::artwork(icon, 16.).into_any_element());
         let built = render_action_card(action, &target, &self.content.request, 1, palette, mark)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.key(&key_target, event, window, cx);

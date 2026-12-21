@@ -576,7 +576,7 @@ impl CodeReader {
     fn overview_from(
         &self,
         threads: Result<Vec<nexus_workbench::event::ThreadSummary>, String>,
-        mut profiles: HashMap<String, (String, Option<std::sync::Arc<gpui_kit::RenderImage>>)>,
+        mut profiles: HashMap<String, (String, Option<nexus_desktop_ui::profile_mark::ProfileImage>)>,
     ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
         let threads = match threads {
             Ok(threads) => threads,

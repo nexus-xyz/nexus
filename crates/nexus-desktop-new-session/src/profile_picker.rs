@@ -10,7 +10,7 @@ pub struct ProfileRow {
     pub id: ProfileId,
     pub label: String,
     pub command_label: String,
-    pub icon: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    pub icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 #[derive(Default)]

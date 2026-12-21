@@ -1,8 +1,7 @@
-use gpui_kit::{RenderImage, SharedString};
+use gpui_kit::SharedString;
 use nexus_desktop_services::paths::LOCAL_ACP_DIR;
 use nexus_workbench::acp_profile::{Declaration, REVIEW_WARNING, setup::Preview};
 use nexus_workbench::app_actions::{ActionRequest, acp_setup};
-use std::sync::Arc;
 use uuid::Uuid;
 
 use super::state::{Decision, Pending, State};
@@ -12,7 +11,7 @@ pub(crate) struct CardContent {
     pub(crate) origin: Option<String>,
     pub(crate) request: ActionRequest,
     pub(crate) proposal_json: Option<SharedString>,
-    pub(crate) icon: Option<Arc<RenderImage>>,
+    pub(crate) icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
     load_failed: bool,
     actions: &'static [(&'static str, Decision)],
 }

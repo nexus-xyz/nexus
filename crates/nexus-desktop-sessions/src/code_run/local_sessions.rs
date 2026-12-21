@@ -22,7 +22,7 @@ pub struct LocalSession {
     pub identity: Option<SessionIdentity>,
     pub summary: ThreadSummary,
     pub profile_name: Option<String>,
-    pub profile_icon: Option<Arc<gpui_kit::RenderImage>>,
+    pub profile_icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 impl LocalSession {
