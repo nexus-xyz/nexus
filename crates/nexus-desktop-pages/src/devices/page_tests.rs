@@ -196,6 +196,7 @@ fn a_revoked_computer_registers_again_under_its_name_with_a_new_key(cx: &mut Tes
     let body = registration.body.clone().expect("a body");
     assert_eq!(body["name"], "Studio Mac");
     assert_ne!(body["encryptionKey"].as_str(), Some(&*key.0));
+    gateway.pending.lock().unwrap().push(registration);
     refuse_the_rest(&gateway, cx);
 }
 
