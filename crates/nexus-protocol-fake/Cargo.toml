@@ -1,0 +1,18 @@
+# A fake core protocol server for tests: a fake clock and a fake engine, in memory, with no I/O. It plays every
+# conformance scenario in crates/nexus-protocol/conformance. Its TypeScript twin is packages/kit/src/protocol/fake-server.ts.
+[package]
+name = "nexus-protocol-fake"
+description = "An in-memory Nexus core protocol server with a fake clock, for tests."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+nexus-protocol.workspace = true
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+
+[lints]
+workspace = true

@@ -6576,6 +6576,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-protocol-fake"
+version = "0.1.0"
+dependencies = [
+ "nexus-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-providers"
 version = "0.1.0"
 dependencies = [
