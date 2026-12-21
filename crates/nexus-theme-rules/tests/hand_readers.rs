@@ -12,6 +12,31 @@ fn an_https_host_is_read_only_in_its_plain_form() {
     assert_eq!(host(" HTTPS://ArXiv.ORG:443?q#f ").as_deref(), Some("arxiv.org"));
     assert_eq!(host("https://my_host.example.").as_deref(), Some("my_host.example."));
     assert_eq!(host("https://10.0.0.1:8443/").as_deref(), Some("10.0.0.1"));
+    // An international name, in Unicode letters or in punycode.
+    assert_eq!(
+        host("https://b\u{fc}cher.example/").as_deref(),
+        Some("b\u{fc}cher.example")
+    );
+    assert_eq!(
+        host("https://B\u{dc}CHER.example").as_deref(),
+        Some("b\u{fc}cher.example")
+    );
+    assert_eq!(
+        host("https://xn--bcher-kva.example").as_deref(),
+        Some("xn--bcher-kva.example")
+    );
+    assert_eq!(
+        host("https://XN--nxasmq6b.example").as_deref(),
+        Some("xn--nxasmq6b.example")
+    );
+    assert_eq!(
+        host("https://\u{65e5}\u{672c}.example").as_deref(),
+        Some("\u{65e5}\u{672c}.example")
+    );
+    assert_eq!(
+        host("https://\u{939}\u{93f}\u{902}\u{926}\u{940}.example").as_deref(),
+        Some("\u{939}\u{93f}\u{902}\u{926}\u{940}.example")
+    );
     for refused in [
         "http://arxiv.org",
         "javascript:alert(1)",
@@ -23,8 +48,14 @@ fn an_https_host_is_read_only_in_its_plain_form() {
         "https://arxiv.org:99999",
         "https://a..b",
         "https://%61rxiv.org",
-        "https://xn--nxasmq6b.example",
-        "https://b\u{fc}cher.example",
+        "https://b%C3%BCcher.example",
+        "https://xn--.example",
+        "https://xn--b\u{fc}cher.example",
+        "https://b\u{fc}cher\u{3002}example",
+        "https://\u{2603}.example",
+        "https://b\u{fc}cher .example",
+        "https:b\u{fc}cher.example",
+        "https://b\u{fc}cher.example\\x",
         "https://1.2.3",
         "https://0x7f.0.0.1",
         "https://010.0.0.1",

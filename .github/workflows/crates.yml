@@ -27,6 +27,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   # Every crate in crates/: the workspace minus the two apps, which have their own workflows.
   CRATES: --workspace --exclude nexus-desktop-gpui --exclude nexus-cli
+  # The oldest toolchain the theme rules (nexus-theme-rules, nexus-theme-rules-wasm) build with: their rust-version.
+  THEME_RULES_RUST: "1.94"
 
 jobs:
   # Whether this change touches CI_PATHS. The required checks must report on every pull request and merge group, so
@@ -87,17 +89,25 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt
         run: cargo fmt --all -- --check
-      # CI builds every crate with rust-toolchain.toml's toolchain only, so that is the one rust-version a crate can claim.
+      # CI builds every crate with rust-toolchain.toml's toolchain, so that is the rust-version a crate claims. The theme
+      # rules are the exception: other workspaces depend on them by git and build with an older toolchain, so they claim
+      # THEME_RULES_RUST, and the next step builds them with it.
       - name: rust-version equals rust-toolchain.toml
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           wrong="$(cargo metadata --locked --no-deps --format-version 1 \
-            | jq -r --arg want "$channel" '.packages[] | select(.rust_version != $want) | "\(.name): \(.rust_version // "none")"')"
+            | jq -r --arg want "$channel" --arg rules "$THEME_RULES_RUST" '.packages[]
+              | select(.rust_version != (if (.name | IN("nexus-theme-rules", "nexus-theme-rules-wasm")) then $rules else $want end))
+              | "\(.name): \(.rust_version // "none")"')"
           if [[ -n "$wrong" ]]; then
-            echo "::error::Every crate's rust-version must be $channel, rust-toolchain.toml's channel. Set rust-version.workspace = true:"
+            echo "::error::Every crate's rust-version must be $channel, rust-toolchain.toml's channel (the theme rules: $THEME_RULES_RUST). Set rust-version.workspace = true:"
             echo "$wrong"
             exit 1
           fi
+      - name: the theme rules build with their rust-version
+        run: |
+          rustup toolchain install "$THEME_RULES_RUST" --profile minimal --no-self-update
+          cargo +"$THEME_RULES_RUST" check --locked -p nexus-theme-rules -p nexus-theme-rules-wasm
       # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
       - name: cargo clippy
         run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings
