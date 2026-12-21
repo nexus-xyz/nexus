@@ -1,0 +1,23 @@
+[package]
+name = "nexus-client-core"
+description = "The Nexus API's portable client core: Gateway's paths, request and answer types, errors and the chat stream decoder, with the HTTP transport behind a trait. No I/O of its own: it builds for every target, WebAssembly included."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = ["crates-io"]
+license = "MIT"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+
+# Portable only: no tokio, no reqwest, no TLS. A transport (reqwest in `nexus-client`, `fetch` in the browser) brings
+# its own.
+[dependencies]
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

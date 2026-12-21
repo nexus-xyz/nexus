@@ -5,7 +5,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use nexus_desktop_core::chat_width::ChatWidth;
+use nexus_desktop_values::chat_width::ChatWidth;
 
 /// Where the interface's choices are kept. A save that can be refused answers why, for the person.
 pub trait Saved: Send + Sync {

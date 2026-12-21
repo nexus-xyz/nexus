@@ -6,14 +6,14 @@ use crate::gateway::Failure;
 pub fn explain(failure: &Failure, online: bool) -> String {
     match failure {
         Failure::SignedOut => "Your sign-in ended. Sign in again to keep going.".to_string(),
+        Failure::Dropped => dropped(online).to_string(),
         Failure::Other(message) if is_network(message) => network(online).to_string(),
         // Gateway's own sentence.
         Failure::Other(message) => message.clone(),
     }
 }
 
-/// The sentence when an answer stops before its end. Native builds stream nothing.
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+/// The sentence when an answer stops before its end.
 pub fn dropped(online: bool) -> &'static str {
     if online {
         "The connection dropped before the answer finished. Send again to retry."
@@ -55,6 +55,18 @@ mod tests {
         // Firefox and Safari word it differently.
         let firefox = Failure::Other("TypeError: NetworkError when attempting to fetch resource.".into());
         assert_eq!(explain(&firefox, true), network(true));
+    }
+
+    #[test]
+    fn a_dropped_answer_says_to_send_again() {
+        assert_eq!(
+            explain(&Failure::Dropped, true),
+            "The connection dropped before the answer finished. Send again to retry."
+        );
+        assert_eq!(
+            explain(&Failure::Dropped, false),
+            "You went offline before the answer finished. Reconnect, then send again."
+        );
     }
 
     #[test]
