@@ -42,6 +42,11 @@ each disk image with `package.sh` (`CARGO_BUILD_TARGET` picks the arch). Each Ma
 universal app would carry CEF twice. `feed.py` refuses a release without every package, and the Homebrew cask gives
 each arch its own `url` and `sha256` (`on_arm`, `on_intel`).
 
+Each package also has a thin package, `nexus-desktop-<version>-<platform>-thin.<ext>`: the same package without CEF's
+files. It is signed, listed in `SHA256SUMS` and in `latest.json` under `thin`, with the CEF id it needs. Builds with
+thin updates take it when their installed CEF has that id. Older builds ignore it and read `platforms`, the full
+package. No person installs a thin package by hand.
+
 Each package also has a debug file: its binary's line tables and symbols, split off before the binary is stripped.
 They name a crash's or a hang's frames without a rebuild. They are signed and listed in `SHA256SUMS`, but they are
 not in `latest.json`, and no installer holds them.
