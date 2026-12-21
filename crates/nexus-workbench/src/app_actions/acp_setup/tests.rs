@@ -260,6 +260,20 @@ impl Fixture {
         setup_rights::with_desktop_input(Some(COMPOSER.into()), self.wb.send(CALLER, "Set up a custom ACP agent"))
             .await
             .expect("direct composer turn");
+        // A send can return while the previous turn's checkpoint delays delivery.
+        let live = self.wb.live(CALLER).expect("live run");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !live
+                .state()
+                .turns
+                .front()
+                .is_some_and(|turn| turn.phase == TurnPhase::Active)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("composer turn reached the peer");
     }
 
     fn approved_profile(&self, scope: &str) -> (ProfileId, Profile) {
