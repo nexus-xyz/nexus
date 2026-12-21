@@ -44,8 +44,79 @@ fn a_run_whose_attempts_did_not_start_says_why_and_how_often_it_tried() {
         )
     );
     assert_eq!(
-        expired(Value::Null, 3),
+        expired(json!("cloud_provider_error"), 3),
         said("It did not start", "The cloud provider failed. It tried 3 times.")
+    );
+    assert_eq!(
+        expired(Value::Null, 3),
+        said("It did not start", "Its cloud machine did not start. It tried 3 times.")
+    );
+    assert_eq!(
+        expired(json!("cloud_unknown_new_code"), 1),
+        said("It did not start", "Its cloud machine did not start. It tried once.")
+    );
+}
+
+/// A limit refused the start: the line names the limit and what to do, and never blames the provider.
+#[test]
+fn a_limit_that_refused_the_start_says_which_and_what_to_do() {
+    let line = |code: &str| {
+        let reason = json!({ "code": "start_failed", "errorCode": code });
+        stop(json!({ "status": "expired", "attempt": 3, "reason": reason }))
+            .expect("a start problem")
+            .1
+    };
+    assert_eq!(
+        line("cloud_trial_limit"),
+        "On Free, your organization runs one cloud machine at a time, and another was running. Put it to sleep, or \
+         see Billing to run more. It tried 3 times."
+    );
+    assert_eq!(
+        line("cloud_trial_busy"),
+        "Free cloud machines were all in use. Try again in a few minutes, or see Billing to skip the wait. It tried 3 times."
+    );
+    assert_eq!(
+        line("cloud_machine_limit"),
+        "You have the most cloud machines you can keep. Delete one you no longer use. It tried 3 times."
+    );
+    assert_eq!(
+        line("cloud_daily_starts"),
+        "The day's limit on cloud machine starts was reached. Starts open again at 00:00 UTC. It tried 3 times."
+    );
+    for code in [
+        "cloud_trial_limit",
+        "cloud_trial_busy",
+        "cloud_machine_limit",
+        "cloud_daily_starts",
+    ] {
+        assert!(!line(code).contains("provider"), "{code}");
+    }
+}
+
+/// A session that never reached its turn says what happened to it.
+#[test]
+fn a_session_that_never_reached_its_turn_says_what_happened() {
+    let line = |code: &str| {
+        let reason = json!({ "code": "start_failed", "errorCode": code });
+        stop(json!({ "status": "expired", "attempt": 1, "reason": reason }))
+            .expect("a start problem")
+            .1
+    };
+    assert_eq!(
+        line("session_failed"),
+        "Its session failed before its turn. It tried once."
+    );
+    assert_eq!(
+        line("session_stopped"),
+        "Its session stopped before its turn. It tried once."
+    );
+    assert_eq!(
+        line("session_not_ready"),
+        "Its session did not reach its turn in time. It tried once."
+    );
+    assert_eq!(
+        line("session_not_created"),
+        "No session was made for it in time. It tried once."
     );
 }
 

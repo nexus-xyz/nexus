@@ -904,14 +904,21 @@ pub(super) enum Tab {
     Breakdown,
     Adoption,
     Calls,
+    CodingAgents,
+    Cloud,
+    Artifacts,
     Limits,
 }
 
-pub(super) const TABS: [(Tab, &str); 5] = [
+/// Every tab in order. Cloud and Artifacts show only to owners and admins (`org::tab_shown`).
+pub(super) const TABS: [(Tab, &str); 8] = [
     (Tab::Overview, "Overview"),
     (Tab::Breakdown, "Breakdown"),
     (Tab::Calls, "Calls"),
     (Tab::Adoption, "Adoption"),
+    (Tab::CodingAgents, "Coding agents"),
+    (Tab::Cloud, "Cloud"),
+    (Tab::Artifacts, "Artifacts"),
     (Tab::Limits, "Limits"),
 ];
 
