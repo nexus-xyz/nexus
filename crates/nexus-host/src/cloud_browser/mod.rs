@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use nexus_workbench::browser_routing::machine::{EVENT, Frame, FrameAsk, Tabs};
 use nexus_workbench::browser_routing::server;
+use nexus_workbench::lease::{Claim, Work};
 use serde_json::{Value, json};
 
 use crate::server::Hub;
@@ -58,7 +59,13 @@ struct Slot {
     acting: tokio::sync::Mutex<()>,
     machine: Mutex<Option<Arc<Machine>>>,
     used: Mutex<Option<Instant>>,
+    /// When the app last asked for a frame: the person follows the browser while it does.
+    framed: Mutex<Option<Instant>>,
 }
+
+/// How long after the app's last frame the person still counts as following the browser. The app asks for frames
+/// while it shows the session's Browser tab.
+pub const FOLLOWED: Duration = Duration::from_secs(2 * 60);
 
 /// The machine's browsers, by session.
 pub struct Browsers {
@@ -137,10 +144,14 @@ impl Browsers {
     /// A frame of session `thread`'s browser for the app (`machine::FRAME_CALL`).
     pub async fn frame(&self, args: Value) -> Result<Value, String> {
         let ask: FrameAsk = serde_json::from_value(args).map_err(|error| format!("Not a frame request: {error}."))?;
-        let machine = lock(&self.slots)
-            .get(&ask.thread)
+        let slot = lock(&self.slots).get(&ask.thread).cloned();
+        let machine = slot
+            .as_ref()
             .and_then(|slot| lock(&slot.machine).clone())
             .ok_or("No browser runs for this session on the machine.")?;
+        if let Some(slot) = &slot {
+            *lock(&slot.framed) = Some(Instant::now());
+        }
         // Read before the capture: an action that ends meanwhile makes this frame old, and the app asks again.
         let seq = self.seq.load(Ordering::SeqCst);
         let (tab, data) = machine.frame(ask.tab.as_deref()).await?;
@@ -151,6 +162,25 @@ impl Browsers {
             seq,
         };
         serde_json::to_value(frame).map_err(|error| error.to_string())
+    }
+
+    /// What the machine's browsers hold ([`nexus_workbench::lease::Work::Browser`]): each session's browser while it
+    /// runs, which an agent drives (it closes [`IDLE`] after the agent's last call) and the person may follow.
+    pub fn claims(&self) -> Vec<Claim> {
+        let slots: Vec<(String, Arc<Slot>)> = lock(&self.slots)
+            .iter()
+            .map(|(thread, slot)| (thread.clone(), slot.clone()))
+            .collect();
+        slots
+            .into_iter()
+            .filter_map(|(thread, slot)| {
+                let machine = lock(&slot.machine).clone().filter(|machine| machine.open())?;
+                let followed = lock(&slot.framed).is_some_and(|at| at.elapsed() < FOLLOWED);
+                let mut claim = Claim::new(&thread, Work::Browser);
+                claim.title = browser_label(machine.active_url().as_deref(), followed);
+                Some(claim)
+            })
+            .collect()
     }
 
     fn slot(&self, thread: &str) -> Arc<Slot> {
@@ -256,6 +286,25 @@ impl Browsers {
     }
 }
 
+/// A browser's label for the person: "a browser tab on localhost:5173", and ", which you follow" while the person
+/// follows it.
+fn browser_label(url: Option<&str>, followed: bool) -> String {
+    let place = url
+        .and_then(|url| url.split_once("://").map(|(_, rest)| rest))
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .map(|host| host.rsplit_once('@').map_or(host, |(_, host)| host))
+        .filter(|host| !host.is_empty());
+    let tab = match place {
+        Some(host) => format!("a browser tab on {host}"),
+        None => "a browser tab".to_string(),
+    };
+    if followed {
+        format!("{tab}, which you follow")
+    } else {
+        tab
+    }
+}
+
 /// The most browsers that run at once on a machine with `mem_total_kb` of memory: one per [`MEMORY_PER_BROWSER_KB`],
 /// and at least [`MIN_BROWSERS`]. A 4 or 8 GB machine runs 3, a 16 GB one 7, a 32 GB one 15.
 // ponytail: total memory read once at start, not what is free; read MemAvailable per launch if builds starve browsers.
@@ -289,3 +338,22 @@ fn restrict(dir: &std::path::Path) {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod label_tests {
+    use super::browser_label;
+
+    #[test]
+    fn a_browsers_label_names_its_tabs_host_and_whether_the_person_follows_it() {
+        assert_eq!(
+            browser_label(Some("http://localhost:5173/login?next=/"), false),
+            "a browser tab on localhost:5173"
+        );
+        assert_eq!(
+            browser_label(Some("https://user:pw@example.com"), true),
+            "a browser tab on example.com, which you follow"
+        );
+        assert_eq!(browser_label(Some("about:blank"), false), "a browser tab");
+        assert_eq!(browser_label(None, false), "a browser tab");
+    }
+}

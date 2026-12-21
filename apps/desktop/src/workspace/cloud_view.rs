@@ -48,6 +48,9 @@ use crate::ui::format::elapsed_clock;
 /// Why a cloud session cannot start while it has no repository.
 const PICK_FIRST: &str = "Pick a repository first.";
 
+/// The failure line's text line height: the alert icon centers in a box this tall, on the reason's first line.
+const FAILURE_LINE: f32 = 20.;
+
 /// The Cloud settings link belongs to a specific refusal, not to other notes that mention GitHub.
 fn github_setup_refusal(line: &str) -> bool {
     [
@@ -1734,6 +1737,7 @@ impl Workspace {
                 } else {
                     error
                 };
+                let retries = words::retries_note(machine.as_ref().and_then(|machine| machine.progress.as_ref()));
                 let stopped = is_stopped(pending);
                 if stopped && self.cloud_ui.start_again.as_deref() == Some(view.id.as_str()) {
                     return Some(start_again_question(palette, cx));
@@ -1757,18 +1761,30 @@ impl Workspace {
                             .min_w(px(0.))
                             .gap(px(8.))
                             .items_start()
+                            // The icon sits in a box one text line tall, so it centers on the reason's first line
+                            // however many lines the reason wraps to.
                             .child(
-                                div()
+                                h_flex()
                                     .debug_selector(|| "cloud-start-failure-icon".into())
                                     .flex_none()
+                                    .h(px(FAILURE_LINE))
+                                    .items_center()
                                     .child(glyph(Lucide::CircleAlert, palette.destructive)),
                             )
                             .child(
-                                div()
-                                    .debug_selector(|| "cloud-start-failure-text".into())
+                                v_flex()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .child(reason),
+                                    .line_height(px(FAILURE_LINE))
+                                    .child(div().debug_selector(|| "cloud-start-failure-text".into()).child(reason))
+                                    .children(retries.map(|note| {
+                                        div()
+                                            .debug_selector(|| "cloud-start-failure-retries".into())
+                                            .text_xs()
+                                            .line_height(px(16.))
+                                            .text_color(palette.faint)
+                                            .child(note)
+                                    })),
                             ),
                     )
                     .child(

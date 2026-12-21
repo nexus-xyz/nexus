@@ -16,6 +16,7 @@
 //! The state lives in one JSON file in the host's folder, so a host restart or a machine wake keeps it.
 
 mod cloud;
+mod previews;
 pub mod running;
 
 pub use cloud::{
@@ -115,6 +116,8 @@ struct State {
 pub struct MachineAwake {
     path: PathBuf,
     state: Mutex<State>,
+    /// The servers someone previews, with when each was last seen in use ([`previews`]).
+    previews: previews::Previews,
 }
 
 fn duration_ms(duration: Duration) -> i64 {
@@ -131,7 +134,13 @@ impl MachineAwake {
         MachineAwake {
             path: path.to_path_buf(),
             state: Mutex::new(state),
+            previews: previews::Previews::default(),
         }
+    }
+
+    /// The claims of the `servers` left running that someone previews now ([`previews`]).
+    pub(crate) fn preview_claims(&self, servers: &[crate::running_work::Serving]) -> Vec<crate::lease::Claim> {
+        self.previews.claims(servers)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {

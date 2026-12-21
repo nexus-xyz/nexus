@@ -3,7 +3,7 @@
 use crate::checkpoint_scope;
 use crate::gitlab;
 use crate::process;
-use crate::source_host::Host;
+use crate::source_host::{Host, HostOfRepo};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
