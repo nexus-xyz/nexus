@@ -50,15 +50,24 @@ pub fn resume(root: PathBuf) {
 
 fn retry(root: PathBuf) {
     crate::runtime::runtime().spawn_boxed(async move {
-        if !retry_until_cleared(root, |attempt| backoff(attempt).unwrap_or_default()).await {
+        if !retry_until_cleared(root, retry_wait).await {
             log::warn!("project memory: some caches could not be removed at sign-out; each sync start tries again");
         }
     });
 }
 
+/// The wait before retry `attempt`: the engine's backoff; a fixed second in tests, so a test sees the production
+/// retry run in time.
+fn retry_wait(attempt: u32) -> std::time::Duration {
+    if cfg!(test) {
+        return std::time::Duration::from_secs(1);
+    }
+    backoff(attempt).unwrap_or_default()
+}
+
 /// Try the cleanup again after each `wait`, up to [`RETRIES`] times, whatever sign-in comes meanwhile. Whether it
 /// finished.
-pub(super) async fn retry_until_cleared(root: PathBuf, wait: impl Fn(u32) -> std::time::Duration) -> bool {
+async fn retry_until_cleared(root: PathBuf, wait: impl Fn(u32) -> std::time::Duration) -> bool {
     for attempt in 1..=RETRIES {
         tokio::time::sleep(wait(attempt)).await;
         if gate::locked(|| cleared(&root)) {
@@ -192,13 +201,26 @@ fn remove_entries(entries: impl Iterator<Item = io::Result<PathBuf>>, set_aside:
             (false, _) if path.extension().is_some_and(|extension| extension == "db") => {
                 refused(&path).and_then(|()| ProjectCache::remove(&path))
             }
-            (false, Some(name)) if name.ends_with(".db-wal") || name.ends_with(".db-shm") => remove_gone(&path),
+            (false, Some(name)) if name.ends_with(".db-wal") || name.ends_with(".db-shm") => {
+                orphaned_sidecar(&path, &name)
+            }
             (true, Some(name)) if name.contains(".pre-v1-") => std::fs::remove_file(&path),
             _ => Ok(()),
         };
         failed += usize::from(removed.is_err());
     }
     failed
+}
+
+/// Remove write-ahead file `path` (named `name`) only once its database is gone: while the database is there, the
+/// file may hold its committed changes, and the database's own removal takes it.
+fn orphaned_sidecar(path: &Path, name: &str) -> io::Result<()> {
+    let database = path.with_file_name(&name[..name.len() - "-wal".len()]);
+    match std::fs::symlink_metadata(database) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => remove_gone(path),
+        Err(error) => Err(error),
+    }
 }
 
 /// Remove `path`; already gone is done (a cache's removal takes its write-ahead files with it).
@@ -306,6 +328,32 @@ mod tests {
             );
         }
         assert!(!ProjectCache::sign_out_pending_at(&root), "no mark");
+    }
+
+    /// #2072 delta item 3: while a cache's database won't go, the sweep leaves its write-ahead files, which may hold
+    /// its committed changes; the database stays whole and counts as a failure.
+    #[test]
+    fn the_write_ahead_files_stay_while_their_database_does() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let cache = ProjectCache::path(tmp.path(), "gw|person|org", "prj_1");
+        ProjectCache::open(&cache).expect("open");
+        let sidecar = |suffix: &str| {
+            let mut file = cache.as_os_str().to_owned();
+            file.push(suffix);
+            PathBuf::from(file)
+        };
+        for suffix in ["-wal", "-shm"] {
+            std::fs::write(sidecar(suffix), b"committed changes").expect("sidecar");
+        }
+        REFUSED.lock().expect("seam").insert(cache.clone());
+        let failed = remove_all(tmp.path());
+        REFUSED.lock().expect("seam").remove(&cache);
+        assert_eq!(failed, 1, "the database counts");
+        assert!(cache.exists());
+        assert!(
+            sidecar("-wal").exists() && sidecar("-shm").exists(),
+            "its write-ahead files stay"
+        );
     }
 
     /// #2072 judge item 6: a write-ahead file left behind by a cache whose database went is found by the next sweep and

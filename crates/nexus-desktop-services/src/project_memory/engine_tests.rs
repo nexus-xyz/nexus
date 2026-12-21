@@ -141,33 +141,29 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
         }
     };
     stick(true);
-    assert!(gate::advance(&root, |_| super::super::cleanup::begin(&root)) > 0);
+    // The production sign-out: its removal fails, and it schedules the background retry (a second apart in tests).
+    super::super::cleanup::sign_out(root.clone());
     assert!(leftover.exists(), "the removal failed");
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("runtime");
-    runtime.block_on(async {
-        let retry = nexus_task::spawn(super::super::cleanup::retry_until_cleared(root.clone(), |_| {
-            Duration::ZERO
-        }));
-        // The same account signs in again before the retry ran.
-        let target = Target {
-            project_id: PROJECT.into(),
-            cache: leftover.clone(),
-            root: root.clone(),
-            sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
-            epoch: gate::advance(&root, |epoch| epoch),
-        };
-        assert_eq!(restored(&target), None, "never restored");
-        assert!(target.open().is_none(), "never synced");
-        assert!(leftover.exists(), "still stuck");
-        stick(false);
-        assert!(retry.await.expect("retry"), "the retry finished the cleanup");
-        assert!(!leftover.exists(), "the leftover went, unread");
-        assert!(matches!(target.open_existing(), Some(Ok(None))));
-    });
+    // The same account signs in again before the first retry.
+    let target = Target {
+        project_id: PROJECT.into(),
+        cache: leftover.clone(),
+        root: root.clone(),
+        sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
+        epoch: gate::advance(&root, |epoch| epoch),
+    };
+    assert_eq!(restored(&target), None, "never restored");
+    assert!(target.open().is_none(), "never synced");
+    assert!(leftover.exists(), "still stuck");
+    stick(false);
+    // Nothing here opens the cache again: only the retry the sign-out scheduled can remove it now.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while leftover.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!leftover.exists(), "the sign-out's retry deleted it, unread");
+    assert!(matches!(target.open_existing(), Some(Ok(None))));
 }
 
 /// Judge item 5: after a restart, a cache that finished a sync is ready at once, even when its cursor expired and
