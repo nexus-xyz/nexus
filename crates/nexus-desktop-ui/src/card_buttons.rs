@@ -38,7 +38,8 @@ pub fn reason_field(state: &Entity<InputState>, palette: Palette) -> impl IntoEl
         .child(Input::new(state).appearance(false))
 }
 
-/// A card's button (`.head-action`): plain, or filled for the main answer; faded while it cannot answer.
+/// A card's button (`.head-action`): plain, or filled for the main answer; faded while it cannot answer. While it can,
+/// it is a Tab stop with the kit's focus ring.
 pub fn answer_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -80,15 +81,17 @@ pub fn answer_button_with(
         })
         .map(|button| {
             if !enabled {
-                button.opacity(0.4)
-            } else if primary {
+                return button.opacity(0.4);
+            }
+            // A Tab stop with the kit's ring: outside the filled answer, inside the see-through one, where an outer
+            // ring would paint under the whole box (`kit::focusable`).
+            let button = crate::kit::focusable(button.role(Role::Button), palette, !primary).cursor_pointer();
+            if primary {
                 button
-                    .cursor_pointer()
                     .hover(|style| style.opacity(0.88))
                     .active(|style| style.opacity(0.72))
             } else {
                 button
-                    .cursor_pointer()
                     .hover(|style| style.bg(palette.hover))
                     .active(|style| style.opacity(0.72))
             }
@@ -97,7 +100,7 @@ pub fn answer_button_with(
         .child(label)
 }
 
-/// A small text button on a queued chip.
+/// A small text button on a queued chip. A Tab stop, like every button.
 pub fn text_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -105,7 +108,7 @@ pub fn text_button(
     palette: Palette,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    div()
+    let button = div()
         .id(id)
         .flex_none()
         .px(px(6.))
@@ -114,6 +117,9 @@ pub fn text_button(
         .text_size(px(12.5))
         .text_color(if primary { palette.foreground } else { palette.muted })
         .when(primary, |button| button.font_weight(FontWeight::MEDIUM))
+        .role(Role::Button);
+    // No fill of its own, so the ring goes inside (`kit::focusable`).
+    crate::kit::focusable(button, palette, true)
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
         .child(label)

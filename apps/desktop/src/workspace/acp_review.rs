@@ -104,10 +104,8 @@ impl Render for ReviewCard {
                 Decision::Retry => "acp-retry",
             };
             let enabled = !action.sending();
+            // `answer_button` is a Tab stop with the focus ring while it can answer.
             let button = answer_button(id, label, primary, enabled, palette)
-                .when(enabled, |button| {
-                    crate::ui::card_buttons::focusable_control(button, palette.focus_ring)
-                })
                 .when(primary, |button| button.track_focus(&self.keys.allow));
             buttons = buttons.child(action.bind(
                 button,
