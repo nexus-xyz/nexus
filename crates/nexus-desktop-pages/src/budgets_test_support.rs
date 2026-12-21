@@ -40,7 +40,6 @@ pub fn ctx(window: &Window, gateway: Arc<BackendFixture>) -> Ctx {
         new_cloud_session: Rc::new(|_, _| {}),
         codex_team_api: Rc::new(|_, _| {}),
         team: Rc::new(|_| Default::default()),
-        watch: Rc::new(|_, _, _| {}),
         fixer: crate::setup::Fixer::inert(),
     }
 }

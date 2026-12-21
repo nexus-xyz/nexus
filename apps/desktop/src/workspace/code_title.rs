@@ -1,7 +1,6 @@
 //! An open Code session's top bar, as the Nexus app has it (`workbench/topbar.tsx`): a subsession's parent as a crumb
 //! before it ([`super::started_from`]), its title (double-click to
-//! rename) with "Archived", "Snoozed" or "Settled" beside it, and the phone that controlled it lately
-//! ([`super::controlled_from`]), then the crew pill while its crew runs, the context meter ([`code_meter`]), its pull
+//! rename) with "Archived", "Snoozed" or "Settled" beside it, then the crew pill while its crew runs, the context meter ([`code_meter`]), its pull
 //! requests ([`pull_chip`], or the form that opens one, [`pr_form`]), a cloud session's Cloud button ([`cloud_panel`])
 //! and the project commands' ▶ ([`commands_menu`]). The title's menu is the row's menu with the open session's own
 //! actions added: Open terminal, Git… (the git panel, [`git_panel`]), Move to… (where it runs, [`move_menu`]), Allow
@@ -89,30 +88,6 @@ impl Workspace {
             .flat_map(|project| &project.sessions)
             .chain(&self.code_list.archived)
             .find(|session| session.id == id)
-    }
-
-    /// Asks this computer's workbench who controlled the open session, when it changed or the last answer is old
-    /// (`controlled_from.rs`). A server's or the cloud's session answers its own phones: none is asked. Not drawing:
-    /// the view changing, the Code list landing, a runner starting and this state's own timers call it.
-    pub(super) fn probe_controlled_from(&mut self, cx: &mut Context<Self>) {
-        let View::Code(view) = &self.view else {
-            return;
-        };
-        let Some(session) = self.session_by_id(&view.id).filter(|session| session.machine.is_none()) else {
-            return;
-        };
-        let (id, updated) = (session.id.clone(), session.updated_at);
-        if !self.code_state.controlled_from.due(&id, updated, cx) {
-            return;
-        }
-        if let Some(runs) = self.runs(&id) {
-            self.code_state.controlled_from.ask(id, updated, runs, cx);
-        }
-    }
-
-    /// "Controlled from iPhone · 2 min ago" for session `id`, while that is recent.
-    fn controlled_from_line(&self, id: &str) -> Option<String> {
-        self.code_state.controlled_from.line(id, code::now_ms())
     }
 
     pub(super) fn render_code_title(&self, id: &str, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -212,7 +187,6 @@ impl Workspace {
                 super::sidebar::session_name_tag(name, px(super::sidebar::TITLE_NAME_MAX).into(), palette)
                     .debug_selector(move || selector)
             });
-        let controlled = self.controlled_from_line(id);
         // A subsession's bar leads with its parent: "Parent › Child" (`started_from.rs`).
         let crumb = session
             .and_then(|session| self.started_from(session))
@@ -220,7 +194,7 @@ impl Workspace {
         // A cloud session not read yet (its machine sleeps) has a menu too, from what Gateway keeps.
         let stand_in = session.is_none().then(|| self.cloud_stand_in(id)).flatten();
         let menu_session = session.or(stand_in.as_ref());
-        let tags = (name.is_some() || tag.is_some() || controlled.is_some()).then(|| {
+        let tags = (name.is_some() || tag.is_some()).then(|| {
             // One measured group, so the bar knows what the tags take (`title_fit.rs`).
             h_flex()
                 .relative()
@@ -236,7 +210,6 @@ impl Workspace {
                         .text_color(palette.faint)
                         .child(tag)
                 }))
-                .children(controlled.map(|line| super::controlled_from::controlled_from_tag(line, palette)))
         });
         h_flex()
             .relative()
@@ -271,12 +244,9 @@ impl Workspace {
             .children(session.map(|session| self.render_code_facts(session, palette, cx)))
     }
 
-    /// Whether the title has tags beside it: the session's name, "Archived", "Snoozed" or "Settled", or the device
-    /// that controlled it lately.
+    /// Whether the title has tags beside it: the session's name, "Archived", "Snoozed" or "Settled".
     pub(super) fn title_has_tags(&self, session: &CodeSession) -> bool {
-        session.name.as_deref().is_some_and(|name| !name.is_empty())
-            || session_tag(session).is_some()
-            || self.controlled_from_line(&session.id).is_some()
+        session.name.as_deref().is_some_and(|name| !name.is_empty()) || session_tag(session).is_some()
     }
 
     /// The parent's crumb before a subsession's title (`started_from.rs`).

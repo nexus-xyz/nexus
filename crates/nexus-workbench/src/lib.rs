@@ -80,6 +80,7 @@ pub mod draft;
 pub mod draft_boundary;
 pub mod draft_write;
 pub mod driver;
+pub mod elapsed;
 pub mod event;
 pub mod faults;
 pub mod file_origin;

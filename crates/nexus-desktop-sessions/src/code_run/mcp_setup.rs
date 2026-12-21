@@ -108,7 +108,7 @@ impl DesktopStore {
         // This authority is process-local. An unpaired device stays bound to this runner.
         let device = key.as_ref().map_or_else(
             || format!("local-{}", self.id),
-            |key| nexus_desktop_core::device_key::public(key).fingerprint,
+            nexus_desktop_core::device_key::fingerprint,
         );
         Ok(Target {
             account: self.id.clone(),

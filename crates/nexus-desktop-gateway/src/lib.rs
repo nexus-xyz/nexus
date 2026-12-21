@@ -20,7 +20,6 @@ pub mod identity;
 mod queries;
 #[cfg(test)]
 mod revoked_tests;
-pub mod team_sessions;
 mod theme_save;
 
 use nexus_task::SpawnBoxed;

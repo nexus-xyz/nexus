@@ -23,7 +23,6 @@ pub(super) fn surface(panel: bool, view: &View) -> Surface {
         View::Code(_) | View::NewCode | View::Pull(_) => Surface::Code,
         View::Library => Surface::Pages,
         View::Inbox
-        | View::TeamSessions
         | View::Docs
         | View::Issues
         | View::Settings(_)

@@ -4,7 +4,7 @@
 //!
 //! The same [`Source`] serves the cloud and server sessions' hooks, which the app runs on this computer.
 //!
-//! Only the person's own settings.json sets a hook. Session sync, remote machines and Gateway never write one, and a
+//! Only the person's own settings.json sets a hook. Remote machines and Gateway never write one, and a
 //! policy can only turn them all off.
 
 use std::path::{Path, PathBuf};

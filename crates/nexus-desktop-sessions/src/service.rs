@@ -23,8 +23,7 @@
 //!   each save in Settings (`CodeRunner::apply_settings`); the service keeps them in memory only. They get the
 //!   session browser's tools too, whose calls this build runs on the session's CEF tabs (`ServiceSink`). The
 //!   service passes their pull request tools' and `request_secret`'s calls here, and this build answers them as on its
-//!   own socket (`code_run.rs`'s `ServiceSink`). With session sync on, this build hands the service this computer's
-//!   device key in each sign-in, and the service syncs the sessions (nexus-host's `local_sync`).
+//!   own socket (`code_run.rs`'s `ServiceSink`).
 //! - Settings › App shows what the switch does now ([`note`]) and offers Restart now. Signing out stops the service
 //!   with its agents (`CodeRunner::signed_out`).
 //!

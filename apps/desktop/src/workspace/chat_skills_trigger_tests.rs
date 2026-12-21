@@ -1,7 +1,7 @@
 //! The chat's skill list is read on the changes that can show it, not when the window draws. The Workspace here is
 //! never drawn: its window's root is an empty view.
 
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use crate::gateway::Account;

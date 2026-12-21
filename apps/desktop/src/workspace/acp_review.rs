@@ -168,7 +168,6 @@ pub(crate) fn session(workspace: &Workspace) -> Option<&str> {
         | View::NewCode
         | View::Library
         | View::Inbox
-        | View::TeamSessions
         | View::Docs
         | View::Issues
         | View::Settings(_)

@@ -77,9 +77,6 @@ pub(super) fn list(
                 ws.render_message_hits(sb, palette, cx)
                     .map(IntoElement::into_any_element),
             );
-            if ws.account_gateway().is_some() {
-                groups.extend(ws.render_following(palette, cx).map(IntoElement::into_any_element));
-            }
             groups
         }));
     let archived = (!filtering).then(|| {

@@ -185,10 +185,6 @@ impl AccountGateway {
         self.dispatch(|gate| gate.peer_tokens()).unwrap_or_default()
     }
 
-    pub fn session_stream(&self, thread: &str) -> Option<crate::team_sessions::SessionStream> {
-        self.dispatch(|gate| gate.session_stream(thread)).flatten()
-    }
-
     pub fn session_artifacts(&self) -> Option<Arc<dyn crate::backend::SessionArtifacts>> {
         self.dispatch(|gate| gate.session_artifacts())
             .flatten()

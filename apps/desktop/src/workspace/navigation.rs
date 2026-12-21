@@ -220,11 +220,9 @@ impl Workspace {
         if !matches!(self.view, View::Library) {
             self.library.reader = None;
         }
-        // Another session is open: ask who controlled it (`controlled_from.rs`).
-        self.probe_controlled_from(cx);
         // Another session or the New session form: its host's plans (`plan_probe.rs`).
         self.probe_plans_in_view(cx);
-        // Chatting or idle, and the Team sessions view's own poll (`team_presence.rs`).
+        // Chatting or idle (`team_presence.rs`).
         self.team_presence_changed(cx);
         // The chat opened on a `/` already typed lists its skills (`chat_skills.rs`).
         self.read_chat_skills(cx);

@@ -109,9 +109,6 @@ futures = "=0.3.34"
 file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
-# Settings › Devices: the pairing QR code a new device shows (Project Nayuki's encoder, no dependencies), the `nexus`
-# CLI's pin.
-qrcodegen = "=1.8.0"
 # Dictation: the microphone through cpal (the OS audio API: CoreAudio,
 # WASAPI, ALSA), streamed as 16 kHz PCM over a WebSocket to the speech-to-text address Gateway hands out
 # (`POST /v1/chat/voice-token`).

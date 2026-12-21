@@ -1,6 +1,6 @@
 //! The window's Gateway projects (`models/gateway_projects.rs`) against a scripted Backend, drawn: GPUI only checks a
 //! view's parts (one hover style per element, for one) when they draw.
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use std::sync::Arc;

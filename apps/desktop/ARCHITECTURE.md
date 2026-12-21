@@ -195,8 +195,7 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-gateway` (`crates/nexus-desktop-gateway`): done. The Gateway calls, their events and the
      `Backend` the views hold. `main.rs` names it `crate::gateway` and `crate::backend`. Sign-out first runs a hook the
      app sets at start (`set_before_sign_out`, `windows/sign_out.rs`): it revokes the notification device
-     (`path_notices.rs`) and withdraws the Remote control yes (`wb_remote_control_sign_out`). The view-test
-     constructors sit behind its `test-support` feature. The `pages` and `side` crates wait on it.
+     (`path_notices.rs`). The view-test constructors sit behind its `test-support` feature. The `pages` and `side` crates wait on it.
    - `nexus-desktop-sessions` (`crates/nexus-desktop-sessions`): done. The Code session code: `code`, `code_run`,
      `machines`, `cloud`, `outside`, `pr_watch`, `pull_page`, `app_socket`, `service` and `code_media`. They import
      each other, so they move as one crate. `main.rs` re-exports each at its old path. The app reaches back only

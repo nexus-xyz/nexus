@@ -584,7 +584,6 @@ pub(super) fn view_state(view: &View) -> Value {
         View::NewCode => kind("new_session"),
         View::Library => kind("library"),
         View::Inbox => kind("inbox"),
-        View::TeamSessions => kind("team_sessions"),
         View::Docs => kind("docs"),
         View::Issues => kind("issues"),
         View::Models => kind("models"),

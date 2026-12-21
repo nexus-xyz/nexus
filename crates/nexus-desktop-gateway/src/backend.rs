@@ -148,11 +148,6 @@ pub trait Backend: Send + Sync {
         None
     }
 
-    /// Read-only team-session events. Backends without a live transport can omit it.
-    fn session_stream(&self, _thread: &str) -> Option<crate::team_sessions::SessionStream> {
-        None
-    }
-
     // Any call, for the pages of `pages/`: they read Gateway themselves.
 
     /// One Gateway call, answered to the caller (`pages::fetch`).
@@ -405,9 +400,6 @@ pub trait Backend: Send + Sync {
 
 /// The real backend: Nexus Gateway over HTTP, through `nexus-client`.
 impl Backend for Gateway {
-    fn session_stream(&self, thread: &str) -> Option<crate::team_sessions::SessionStream> {
-        Some(Gateway::session_stream(self, thread))
-    }
     fn skill_catalog(&self) -> Request {
         Box::pin(Gateway::skill_catalog(self))
     }

@@ -1,7 +1,7 @@
 //! Cloud picked for a project on this computer keeps the project: its repository is checked against GitHub's list while
 //! the chip turns its ring, and the project menu opens only when the project can't run in the cloud, saying why.
 //! Drawn against a scripted Backend.
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use futures::channel::mpsc;

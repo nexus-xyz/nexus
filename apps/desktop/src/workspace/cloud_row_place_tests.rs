@@ -5,7 +5,7 @@ use core::prelude::v1::test;
 
 use gpui_kit::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use crate::cloud::CloudState;

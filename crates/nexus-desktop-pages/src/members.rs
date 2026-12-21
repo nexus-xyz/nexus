@@ -26,8 +26,6 @@ use crate::palette::Palette;
 mod seats;
 use nexus_client::invite_seats::{self as seat_words, BILLING_PERMISSION};
 use seats::{Next, SeatAsk};
-#[path = "members_reset.rs"]
-mod device_reset;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
@@ -325,7 +323,6 @@ enum Confirm {
     Remove(String),
     Owner(String),
     Domain(String),
-    Reset(String),
 }
 
 /// A row's open menu, by member id.
@@ -392,7 +389,6 @@ struct MembersPage {
     /// The presence the page last drew.
     team: Team,
     filter: Filter,
-    device_reset: device_reset::MemberReset,
     _subscriptions: Vec<Subscription>,
     _live: Task<()>,
 }
@@ -441,7 +437,6 @@ impl MembersPage {
             domain_outcome: None,
             team: Team::default(),
             filter: Filter::All,
-            device_reset: Default::default(),
             _subscriptions: subscriptions,
             _live: live,
         };
@@ -682,10 +677,6 @@ impl MembersPage {
     fn toggle_menu(&mut self, menu: RowMenu, cx: &mut Context<Self>) {
         self.menu = (self.menu.as_ref() != Some(&menu)).then_some(menu);
         self.confirm = None;
-        let manage = matches!(&self.me, Load::Ready(me) if me.can("members.manage"));
-        if let (Some(RowMenu::More(id)), true) = (&self.menu, manage) {
-            self.load_member_reset(id.clone(), cx);
-        }
         cx.notify();
     }
 
@@ -944,14 +935,8 @@ impl MembersPage {
                 .into_any_element(),
             );
         }
-        if manage && !own {
-            items.push(self.reset_item(ix, member, palette, cx));
-        }
         let live = self.team.live(&member.user_id, own);
-        let activity = self
-            .team
-            .shown()
-            .then(|| self.render_activity(ix, member, live.clone(), palette));
+        let activity = self.team.shown().then(|| self.render_activity(live.clone(), palette));
         let actions = h_flex().flex_1().justify_end().when(!items.is_empty(), |actions| {
             let id = member.user_id.clone();
             actions.child(
@@ -1028,9 +1013,8 @@ impl MembersPage {
             )
     }
 
-    /// The Activity column: what the person is doing, a pulse while agents run, and Watch for a teammate's sessions.
-    /// A grey bar until the first presence poll answers.
-    fn render_activity(&self, ix: usize, member: &Member, live: Option<Live>, palette: Palette) -> AnyElement {
+    /// The Activity column: what the person is doing, and a pulse while agents run. A grey bar until the first presence poll answers.
+    fn render_activity(&self, live: Option<Live>, palette: Palette) -> AnyElement {
         let Some(live) = live else {
             return div()
                 .w(px(96.))
@@ -1040,8 +1024,6 @@ impl MembersPage {
                 .into_any_element();
         };
         let quiet = matches!(live.status, Status::Idle | Status::Offline | Status::Hidden);
-        let person = member.user_id.clone();
-        let watch = self.ctx.watch.clone();
         h_flex()
             .flex_1()
             .min_w(px(0.))
@@ -1058,13 +1040,6 @@ impl MembersPage {
                 )
             })
             .child(div().min_w(px(0.)).truncate().child(live.text))
-            .when(live.watch, |cell| {
-                cell.child(
-                    ui::button(SharedString::from(format!("members-watch-{ix}")), "Watch", palette)
-                        .flex_none()
-                        .on_click(move |_, window, cx| watch(person.clone(), window, cx)),
-                )
-            })
             .into_any_element()
     }
 
@@ -1295,7 +1270,6 @@ impl Render for MembersPage {
             false => format!("{count} {}", if count == 1 { "member" } else { "members" }),
         };
         let domains = self.render_domains(palette, cx);
-        let reset_code = self.render_reset_code(palette, cx);
         let org = self.ctx.clone();
         page.child(
             h_flex()
@@ -1313,7 +1287,6 @@ impl Render for MembersPage {
                 .clone()
                 .map(|outcome| outcome_line(outcome, palette).mt(px(10.))),
         )
-        .children(reset_code)
         .when(manage, |page| {
             page.child(
                 h_flex().mt(px(12.)).child(

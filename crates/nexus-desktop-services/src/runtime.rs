@@ -1,4 +1,4 @@
-//! The one Tokio runtime the Code sessions, the workbench and the OS hooks share (`will_sleep.rs`).
+//! The one Tokio runtime the Code sessions and the workbench share.
 
 use std::sync::OnceLock;
 

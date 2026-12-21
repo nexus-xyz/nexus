@@ -4,7 +4,7 @@
 #[allow(dead_code)] // The shared fixture has fields these tests do not read.
 mod support;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,8 +20,6 @@ use support::backend::{BackendFixture, Pending};
 
 struct Run {
     gateway: Arc<BackendFixture>,
-    /// How often session sync was told that the device key changed.
-    handed: Rc<Cell<u32>>,
     /// Whether the keychain was read.
     keyed: Arc<AtomicBool>,
     outcome: Rc<RefCell<Option<Result<Registration, String>>>>,
@@ -36,10 +34,9 @@ fn init(cx: &mut TestAppContext) {
 /// Start the sign-in's registration with `key` as this computer's stored key (`made`: new now).
 fn start(cx: &mut TestAppContext, key: DeviceKey, made: bool, local_cache: bool) -> Run {
     let gateway = BackendFixture::new();
-    let handed = Rc::new(Cell::new(0));
     let keyed = Arc::new(AtomicBool::new(false));
     let outcome = Rc::new(RefCell::new(None));
-    let (counted, read, done, fixture) = (handed.clone(), keyed.clone(), outcome.clone(), gateway.clone());
+    let (read, done, fixture) = (keyed.clone(), outcome.clone(), gateway.clone());
     cx.update(move |cx| {
         let task = register(
             AccountGateway::fixture(fixture),
@@ -48,7 +45,6 @@ fn start(cx: &mut TestAppContext, key: DeviceKey, made: bool, local_cache: bool)
                 read.store(true, Ordering::SeqCst);
                 Ok((key, made))
             },
-            Some(Rc::new(move || counted.set(counted.get() + 1))),
             cx,
         );
         cx.spawn(async move |_| *done.borrow_mut() = Some(task.await)).detach();
@@ -56,7 +52,6 @@ fn start(cx: &mut TestAppContext, key: DeviceKey, made: bool, local_cache: bool)
     cx.run_until_parked();
     Run {
         gateway,
-        handed,
         keyed,
         outcome,
     }
@@ -105,7 +100,7 @@ fn finished(run: &Run, cx: &mut TestAppContext) -> Result<Registration, String> 
 }
 
 #[gpui_kit::test]
-fn gateway_mode_registers_a_new_computer_and_hands_its_key_to_session_sync(cx: &mut TestAppContext) {
+fn gateway_mode_registers_a_new_computer(cx: &mut TestAppContext) {
     init(cx);
     let key = DeviceKey::generate();
     let encryption_key = e2e::b64u(&key.encryption_key());
@@ -119,11 +114,9 @@ fn gateway_mode_registers_a_new_computer_and_hands_its_key_to_session_sync(cx: &
     assert_eq!(body["encryptionKey"], encryption_key);
     assert!(body["signingKey"].as_str().is_some_and(|key| !key.is_empty()));
     assert!(body["name"].as_str().is_some_and(|name| !name.is_empty()));
-    assert_eq!(run.handed.get(), 0, "session sync takes the key once Gateway answers");
     support::answer(registration, json!({ "id": "dev_me", "state": "trusted" }), cx);
 
     assert_eq!(finished(&run, cx), Ok(Registration::Registered));
-    assert_eq!(run.handed.get(), 1, "session sync takes up the new key once");
     assert!(run.gateway.pending.lock().unwrap().is_empty(), "nothing else is sent");
 }
 
@@ -140,12 +133,11 @@ fn a_computer_gateway_lists_already_registers_nothing(cx: &mut TestAppContext) {
     );
     assert_eq!(finished(&run, cx), Ok(Registration::Listed));
     assert!(run.gateway.pending.lock().unwrap().is_empty(), "no second registration");
-    assert_eq!(run.handed.get(), 0);
 }
 
 #[gpui_kit::test]
 fn a_computer_left_pending_from_approvals_registers_again_and_turns_trusted(cx: &mut TestAppContext) {
-    // It registered under approvals and nobody approved it, inside or past the pairing window. Gateway trusts the same
+    // It registered under approvals and nobody approved it, Gateway trusts the same
     // key when it registers again, so the computer connects with no click.
     init(cx);
     let key = DeviceKey::generate();
@@ -162,7 +154,6 @@ fn a_computer_left_pending_from_approvals_registers_again_and_turns_trusted(cx: 
     assert_eq!(body["encryptionKey"], encryption_key, "the same key, not a new one");
     support::answer(registration, json!({ "id": "dev_me", "state": "trusted" }), cx);
     assert_eq!(finished(&run, cx), Ok(Registration::Registered));
-    assert_eq!(run.handed.get(), 1, "session sync connects again at once");
 }
 
 #[gpui_kit::test]
@@ -194,14 +185,13 @@ fn approvals_mode_with_a_trusted_or_revoked_device_changes_nothing_and_reads_no_
             assert_eq!(finished(&run, cx), Ok(Registration::Approvals), "{state}");
             assert!(!run.keyed.load(Ordering::SeqCst), "the keychain is not read");
             assert!(run.gateway.pending.lock().unwrap().is_empty(), "nothing is registered");
-            assert_eq!(run.handed.get(), 0);
         }
     }
 }
 
 #[gpui_kit::test]
 fn approvals_mode_registers_the_first_device_with_no_click(cx: &mut TestAppContext) {
-    // No device is trusted or revoked: the same registration "Trust this computer" sends, which Gateway trusts at once.
+    // No device is trusted or revoked: Gateway trusts this registration at once.
     init(cx);
     let other_pending = listed(&DeviceKey::generate(), "pending");
     for (devices, trust) in [
@@ -223,7 +213,6 @@ fn approvals_mode_registers_the_first_device_with_no_click(cx: &mut TestAppConte
         assert!(body["name"].as_str().is_some_and(|name| !name.is_empty()));
         support::answer(registration, json!({ "id": "dev_me", "state": "trusted" }), cx);
         assert_eq!(finished(&run, cx), Ok(Registration::FirstDevice));
-        assert_eq!(run.handed.get(), 1, "session sync takes up the new key");
         assert!(run.gateway.pending.lock().unwrap().is_empty(), "nothing else is sent");
     }
 }
@@ -273,7 +262,7 @@ fn a_managed_computer_registers_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_refused_registration_still_hands_over_the_new_key(cx: &mut TestAppContext) {
+fn a_refused_registration_reports_the_refusal(cx: &mut TestAppContext) {
     init(cx);
     let run = start(cx, DeviceKey::generate(), true, true);
     support::answer(
@@ -287,5 +276,4 @@ fn a_refused_registration_still_hands_over_the_new_key(cx: &mut TestAppContext) 
         .send(Err(nexus_client::error::Transport::Other("refused".into()).into()))
         .unwrap();
     assert!(finished(&run, cx).is_err());
-    assert_eq!(run.handed.get(), 1, "the keychain holds the new key now");
 }

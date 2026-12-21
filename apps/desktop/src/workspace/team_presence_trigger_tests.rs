@@ -1,7 +1,7 @@
 //! The team presence follows the events that change its scope and activity, not drawing. The Workspace here is never
 //! drawn: its window's root is an empty view.
 
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use crate::gateway::Account;

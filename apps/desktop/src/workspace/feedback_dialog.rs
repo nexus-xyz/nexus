@@ -256,7 +256,6 @@ impl Workspace {
             View::Chat => format!("/app/{org}"),
             View::Code(_) | View::Pull(_) => format!("/app/{org}/sessions/:id"),
             View::NewCode => format!("/app/{org}/sessions"),
-            View::TeamSessions => format!("/app/{org}/team/sessions"),
             View::Library => format!("/app/{org}/library"),
             View::Inbox => format!("/app/{org}/notifications"),
             View::Docs => "/docs".into(),

@@ -1,5 +1,5 @@
 //! The projects mode against a scripted Backend: each probe waits until the test answers it.
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use super::super::{Auth, Workspace, machine_source::MachineSource};

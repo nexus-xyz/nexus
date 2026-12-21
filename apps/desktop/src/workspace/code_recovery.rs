@@ -100,7 +100,6 @@ impl Workspace {
         // Gateway's rows may name the open cloud session's own id (`session_key.rs`).
         self.settle_open_id(cx);
         self.roll_up_pulls();
-        self.probe_controlled_from(cx);
         cx.notify();
     }
 
@@ -300,9 +299,7 @@ impl Workspace {
                 if let Ok(archived) = archived {
                     this.code_list.archived = archived;
                 }
-                // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
-                // (`plan_probe.rs`).
-                this.probe_controlled_from(cx);
+                // Its turn may have ended (`plan_probe.rs`).
                 this.probe_plans_in_view(cx);
                 // A turn that ended with Nexus commands queued runs the first (`slash.rs`).
                 this.settle_due_command(cx);
