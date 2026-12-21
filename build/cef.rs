@@ -61,8 +61,8 @@ fn find(root: &Path, file: &str, depth: usize) -> Option<PathBuf> {
 /// on its library path). `cef-dll-sys` finds that folder three levels above its `OUT_DIR`, which Cargo 1.100's build
 /// folder layout (`build/<crate>/<hash>/out`) made `target/<profile>/build`. This takes the folder above the `build`
 /// folder the including crate's `OUT_DIR` sits in, either layout. A hard link where it can (`libcef.so` is 1.4 GB),
-/// else a copy. Files already there with the same size are left alone. Not on macOS (a framework, from the app's
-/// bundle).
+/// else a copy, staged and renamed into place. Files already there with the same size are left alone. Not on macOS (a
+/// framework, from the app's bundle).
 fn copy_to_profile(dir: &Path) {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         return;
@@ -94,10 +94,16 @@ fn copy_to_profile(dir: &Path) {
             if std::fs::metadata(&target).is_ok_and(|have| have.len() == meta.len()) {
                 continue;
             }
-            let _ = std::fs::remove_file(&target);
-            if std::fs::hard_link(entry.path(), &target).is_err()
-                && let Err(error) = std::fs::copy(entry.path(), &target)
-            {
+            // Link or copy beside the target under a name only this build script uses, then rename over it. The
+            // app's and `nexus-desktop-web`'s scripts can run at once: writing through an existing `target` could
+            // truncate the cached download it is already a hard link to.
+            let staged = to.join(format!(".{}.{}.tmp", entry.file_name().to_string_lossy(), std::process::id()));
+            let _ = std::fs::remove_file(&staged);
+            let placed = std::fs::hard_link(entry.path(), &staged)
+                .or_else(|_| std::fs::copy(entry.path(), &staged).map(|_| ()))
+                .and_then(|()| std::fs::rename(&staged, &target));
+            if let Err(error) = placed {
+                let _ = std::fs::remove_file(&staged);
                 println!("cargo::warning=copy {} to {}: {error}", entry.path().display(), target.display());
             }
         }
