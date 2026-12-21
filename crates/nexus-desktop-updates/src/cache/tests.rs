@@ -28,7 +28,7 @@ fn artifact() -> Artifact {
     Artifact {
         version: "1.0.0".into(),
         target: "test-platform".into(),
-        url: "https://downloads.example.test/update".into(),
+        url: "https://downloads.example.test/1.0.0/update.txt".into(),
         signature: SIGNATURE.trim().into(),
     }
 }
@@ -156,7 +156,7 @@ fn a_new_download_replaces_the_old_one_and_clear_removes_it() {
     let scratch = Scratch::new();
     scratch.0.save(&artifact(), BYTES).expect("save");
     let mut newer = artifact();
-    newer.url.push_str("-new");
+    newer.url = "https://downloads.example.test/1.0.0/again/update.txt".into();
     scratch.0.save(&newer, BYTES).expect("replace");
     assert_eq!(scratch.0.load(&newer, KEY).as_deref(), Some(BYTES));
     assert_eq!(fs::read_dir(&scratch.0.directory).expect("directory").count(), 2);

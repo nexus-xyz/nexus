@@ -228,7 +228,7 @@ pub struct Candidate {
 
 impl Feed {
     /// The verified bytes of one update file: from the cache when it holds this file, else downloaded and checked
-    /// against `signature` and `version`, then cached.
+    /// against `signature`, `version` and the file name `url` ends with, then cached.
     async fn verified(&self, version: &str, url: &str, signature: &str) -> Result<Vec<u8>, Failure> {
         let artifact = Artifact {
             version: version.to_string(),
@@ -250,7 +250,7 @@ impl Feed {
         })
         .await?;
         (self.progress)(version, bytes.len() as u64, Some(bytes.len() as u64), true);
-        crate::verify::verify(&bytes, signature, &self.pubkey, version)?;
+        crate::verify::verify(&bytes, signature, &self.pubkey, version, url)?;
         if let Some(cache) = &self.cache
             && let Err(error) = cache.save(&artifact, &bytes)
         {

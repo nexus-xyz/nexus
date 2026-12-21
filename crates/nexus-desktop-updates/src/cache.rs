@@ -107,7 +107,7 @@ fn bounded_read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn verify(artifact: &Artifact, pubkey: &str, bytes: &[u8]) -> Option<()> {
-    crate::verify::verify(bytes, &artifact.signature, pubkey, &artifact.version).ok()
+    crate::verify::verify(bytes, &artifact.signature, pubkey, &artifact.version, &artifact.url).ok()
 }
 
 #[cfg(test)]

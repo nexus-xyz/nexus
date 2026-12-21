@@ -170,8 +170,29 @@ async fn a_newer_signed_release_is_downloaded_and_verified() {
     );
 }
 
-const THIN: &str = "/desktop/stable/1.0.0/thin.txt";
+/// The fixture's signature names `update.txt`, so the thin package is served under that name in a folder of its own.
+const THIN: &str = "/desktop/stable/1.0.0/thin/update.txt";
 const CEF: &str = "156.0.15+ab";
+
+/// A file signed for this version under another name (another platform's package, say) fails the check, and nothing is
+/// cached.
+#[tokio::test]
+async fn a_file_signed_under_another_name_is_refused() {
+    const OTHER: &str = "/desktop/stable/1.0.0/other.txt";
+    let server = serve(|address| {
+        vec![
+            (LATEST.into(), 200, manifest("1.0.0", &format!("{address}{OTHER}"))),
+            (OTHER.into(), 200, BYTES.to_vec()),
+        ]
+    });
+    let scratch = Scratch::new();
+    let failure = check(&feed(&server, "0.9.0", Mode::Install, Some(&scratch)))
+        .await
+        .expect_err("another file's signature");
+    assert_eq!(failure.code, "verification_failed");
+    assert_eq!(server.hits(OTHER), 1);
+    assert!(!scratch.0.join("artifact").exists());
+}
 
 /// A feed announcing 1.0.0 with a thin package for `cef` at `thin_url` (under the server's address), which serves
 /// `thin`, beside the full package at `FILE`.
