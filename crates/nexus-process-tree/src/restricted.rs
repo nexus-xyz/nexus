@@ -1,7 +1,7 @@
 //! Windows: a child that runs on a restricted copy of this process's token.
 //!
-//! The copy keeps every group and privilege of the person's token, and lists the same SIDs again as restricting SIDs,
-//! plus `NT AUTHORITY\RESTRICTED` (S-1-5-12). Windows checks a restricted token twice, once with its groups and once
+//! The copy keeps the person's groups and the privilege to traverse directories. It lists the same SIDs again as
+//! restricting SIDs, plus `NT AUTHORITY\RESTRICTED` (S-1-5-12). Windows checks the token once with its groups and once
 //! with its restricting SIDs, and grants only what both allow. So the child reaches everything the person reaches,
 //! except what carries a deny entry for RESTRICTED. A process on the person's own token never holds RESTRICTED, so such
 //! an entry changes nothing for it.
@@ -20,9 +20,9 @@ use windows_sys::Win32::Security::Authorization::{
     SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACL, AllocateAndInitializeSid, CreateRestrictedToken, DACL_SECURITY_INFORMATION, FreeSid, GetTokenInformation,
-    NO_INHERITANCE, PSID, SECURITY_NT_AUTHORITY, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
+    ACL, AllocateAndInitializeSid, CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, FreeSid,
+    GetTokenInformation, NO_INHERITANCE, PSID, SECURITY_NT_AUTHORITY, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
@@ -148,11 +148,13 @@ fn restricted_token() -> io::Result<Owned> {
     };
     let count = u32::try_from(sids.len()).map_err(io::Error::other)?;
     let mut copy: HANDLE = std::ptr::null_mut();
-    // SAFETY: `sids` holds `count` valid entries; nothing is disabled or deleted.
+    // Strip elevated privileges so the filesystem applies the access rules even when Desktop runs as administrator.
+    // DISABLE_MAX_PRIVILEGE keeps SeChangeNotifyPrivilege for directory traversal.
+    // SAFETY: `sids` holds `count` valid entries and the zero-length input lists use null pointers.
     let made = unsafe {
         CreateRestrictedToken(
             token.0,
-            0,
+            DISABLE_MAX_PRIVILEGE,
             0,
             std::ptr::null(),
             0,
