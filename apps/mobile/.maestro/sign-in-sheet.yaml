@@ -42,14 +42,21 @@ appId: ${APP_ID}
           notVisible: "Sign in to Nexus"
           timeout: 30000
       - back
+# Maestro cannot read the system's authentication sheet on iOS, so it checks the app's side: the app waits on the sheet
+# ("Opening sign-in…"), and its end says nothing. If the sheet is still up, a tap where its Cancel sits closes it.
 - runFlow:
     when:
       platform: iOS
     commands:
+      - runFlow:
+          when:
+            visible: "Opening sign-in…"
+          commands:
+            - tapOn:
+                point: "10%,8%"
       - extendedWaitUntil:
-          visible: "Cancel"
+          notVisible: "Opening sign-in…"
           timeout: 30000
-      - tapOn: "Cancel"
 - extendedWaitUntil:
     visible: "Sign in to Nexus"
     timeout: 30000

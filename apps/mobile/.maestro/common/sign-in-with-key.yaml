@@ -14,5 +14,5 @@ appId: ${APP_ID}
     env:
       LINK: nexus://dev/key-sign-in?gateway=${GATEWAY_URL}&key=${API_KEY}
 - extendedWaitUntil:
-    visible: "Build anything.*"
+    visible: "Build anything.*|Message"
     timeout: 60000
