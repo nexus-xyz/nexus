@@ -379,9 +379,20 @@ async fn at_most_three_browsers_run_and_the_one_idle_longest_closes() {
         .filter(|slot| lock(&slot.machine).is_some())
         .count();
     assert_eq!(running, MIN_BROWSERS);
+    // Each browser that runs keeps the machine awake.
+    let mut held: Vec<String> = browsers.claims().into_iter().map(|claim| claim.thread).collect();
+    held.sort();
+    assert_eq!(held, ["b", "c", "d"]);
+    assert!(
+        browsers
+            .claims()
+            .iter()
+            .all(|claim| claim.work == nexus_workbench::lease::Work::Browser)
+    );
     // Idle ones close; the next call starts its browser again.
     browsers.close_idle(Duration::ZERO).await;
     assert!(lock(&browsers.slots).values().all(|slot| lock(&slot.machine).is_none()));
+    assert!(browsers.claims().is_empty(), "a closed browser holds nothing");
     let listed = text(&tool(&browsers, "a", "browser_tabs", json!({})).await);
     assert_eq!(listed["tabs"].as_array().map(Vec::len), Some(1));
     let _ = std::fs::remove_dir_all(dir);

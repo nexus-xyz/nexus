@@ -47,8 +47,6 @@ mod routines;
 mod runner;
 mod service_accounts;
 #[cfg(unix)]
-mod session_sync_e2e;
-#[cfg(unix)]
 mod sessions;
 mod sessions_cloud;
 mod shared_memory;

@@ -97,6 +97,7 @@ mod import_setup_install_view;
 mod import_setup_view;
 pub(crate) mod instructions;
 mod keep_awake;
+mod keep_awake_cloud;
 pub mod local_providers;
 mod local_sessions;
 mod mcp;
@@ -465,7 +466,7 @@ impl PageExt for PageId {
                 |_, _, cx| Some(cloud::build_locked(cx)),
             ),
             Self::DesktopApp => Device(|_, ctx, window, cx| desktop_app::build(ctx, window, cx)),
-            Self::KeepAwake => Device(|_, ctx, window, cx| keep_awake::build(ctx, window, cx)),
+            Self::KeepAwake => Mixed(|_, device, account, window, cx| keep_awake::build(device, account, window, cx)),
             Self::LocalSessions => Device(|_, ctx, window, cx| local_sessions::build(ctx, window, cx)),
             Self::SharedMemory => Device(|_, ctx, _, cx| shared_memory::build(ctx, cx)),
             Self::Privacy => Mixed(|_, ctx, account, window, cx| privacy::build(ctx, account, window, cx)),
