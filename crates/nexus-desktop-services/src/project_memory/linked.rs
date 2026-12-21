@@ -178,12 +178,10 @@ pub fn sign_out(cx: &mut App) {
     cx.set_global(syncs);
 }
 
-/// A sign-out dropped the token, and no sign-in can come yet (Gateway's signed-out hook): every cache goes now, under
-/// the cache gate ([`cleanup::sign_out`]). What won't go stays marked and is tried again in the background, so no
-/// later sign-in opens it, whether or not it links any project (#2083).
-pub fn clear_on_sign_out() {
+/// A sign-out dropped the token: its cleanup is marked pending before any sign-in can come ([`cleanup::mark_sign_out`]).
+pub fn mark_sign_out() {
     if let Some(root) = root() {
-        cleanup::sign_out(root);
+        cleanup::mark_sign_out(root);
     }
 }
 

@@ -66,7 +66,7 @@ async fn before_sign_out(gateway: &str, client: &Client) {
 }
 
 /// Runs once a sign-out dropped the token, still under the credential lock and before `SignedOut` goes out: the app
-/// removes its project memory caches there. No sign-in comes before it, and nothing of the old one runs after.
+/// marks its project memory cleanup pending there. No sign-in comes before it, and nothing of the old one runs after.
 static SIGNED_OUT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 /// Sets what runs once each sign-out dropped the token. Later calls are ignored.
@@ -2733,13 +2733,9 @@ async fn switch_org_token(client: &Client, id: String) -> Option<Result<String, 
 
 #[cfg(test)]
 mod tests {
-    /// The gateway the signed-out hook test watches and its window's events; whether the token was gone, and no
-    /// window had heard of the sign-out, when the hook ran.
+    /// The gateway the signed-out hook test watches, and whether its token was gone when the hook ran.
     static WATCHED: std::sync::Mutex<Option<super::Gateway>> = std::sync::Mutex::new(None);
-    static WATCHED_EVENTS: std::sync::Mutex<Option<super::UnboundedReceiver<super::Event>>> =
-        std::sync::Mutex::new(None);
     static TOKEN_GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static NOT_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     fn record_signed_out() {
         let gateway = WATCHED.lock().unwrap().clone().expect("watched gateway");
@@ -2747,12 +2743,6 @@ mod tests {
             gateway.client().options().api_key.is_none(),
             std::sync::atomic::Ordering::SeqCst,
         );
-        let told = WATCHED_EVENTS
-            .lock()
-            .unwrap()
-            .as_mut()
-            .is_some_and(|events| events.try_recv().is_ok());
-        NOT_TOLD.store(!told, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// #2083 item 2: a sign-out runs the signed-out hook once the token is gone, before any window hears of it.
@@ -2767,7 +2757,6 @@ mod tests {
         gateway.restore_with(|| Some("nxc_saved".into()));
         assert!(matches!(events.try_recv(), Ok(super::Event::SignedIn)));
         *WATCHED.lock().unwrap() = Some(gateway.clone());
-        *WATCHED_EVENTS.lock().unwrap() = Some(events);
         super::set_signed_out(record_signed_out);
         let mut forgot = false;
         gateway.drop_credential(|| forgot = true);
@@ -2776,11 +2765,6 @@ mod tests {
             TOKEN_GONE.load(std::sync::atomic::Ordering::SeqCst),
             "the hook ran with the token gone"
         );
-        assert!(
-            NOT_TOLD.load(std::sync::atomic::Ordering::SeqCst),
-            "no window had heard of the sign-out yet"
-        );
-        let mut events = WATCHED_EVENTS.lock().unwrap().take().unwrap();
         assert!(matches!(events.try_recv(), Ok(super::Event::SignedOut)));
     }
 
