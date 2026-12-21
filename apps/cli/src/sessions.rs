@@ -28,7 +28,7 @@ use crate::style::{Style, pad_end};
 #[path = "sessions_desktop.rs"]
 mod desktop;
 #[path = "sessions_service.rs"]
-mod service;
+pub(crate) mod service;
 pub use desktop::{Desktop, exchange};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[

@@ -20,6 +20,33 @@ fn the_app_wins_then_a_running_service_then_one_to_start() {
     assert_eq!(way(false, true, false, false, None), Way::NotInstalled);
 }
 
+/// A service the CLI starts gets the folders the person chose in the app's Settings, as the app passes them.
+#[test]
+fn a_started_service_gets_the_worktree_folders_from_the_apps_settings() {
+    let settings = r#"{"gateway": "g", "worktreesDir": "/w", "reviewsDir": "  "}"#;
+    assert_eq!(folder_flags(settings), [("--worktrees", "/w".to_string())]);
+    let both = r#"{"worktreesDir": "/w", "reviewsDir": "/r"}"#;
+    assert_eq!(
+        folder_flags(both),
+        [("--worktrees", "/w".to_string()), ("--reviews", "/r".to_string())]
+    );
+    // Unset or unreadable: the service's own defaults.
+    assert!(folder_flags("{}").is_empty());
+    assert!(folder_flags("").is_empty());
+
+    let dir = std::env::temp_dir().join(format!("nexus-cli-set-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("temporary folder");
+    let capture = Capture::default();
+    let place = Place::here(&context(&dir, &capture)).expect("the app's data folder");
+    let expected = if cfg!(any(target_os = "macos", windows)) {
+        place.data.join("settings.json")
+    } else {
+        dir.join(".config").join(APP_ID).join("settings.json")
+    };
+    assert_eq!(place.settings, Some(expected));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 const TOKEN: &str = "0123456789abcdef0123456789abcdef-service";
 
 fn context(dir: &Path, capture: &Capture) -> Context {
@@ -71,6 +98,7 @@ fn on_windows_the_cli_reaches_the_service_over_its_named_pipe() {
     let place = Place {
         data: dir.clone(),
         socket: dir.join("unused.sock"),
+        settings: None,
     };
     std::fs::create_dir_all(place.data.join("run")).expect("run folder");
     std::fs::write(place.data.join("token"), TOKEN).expect("token");
@@ -217,6 +245,34 @@ fn with_the_app_closed_the_commands_reach_the_running_service() {
     // Nothing asked the person for access, and no grant was saved.
     assert!(!capture.0.err.borrow().iter().any(|line| line.contains("Approve")));
     assert!(!dir.join("desktop-access.json").exists());
+    drop(lock);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A socket left by an app that died: nobody listens on it, so the call goes to the running service, and nobody is
+/// asked for access.
+#[cfg(unix)]
+#[test]
+fn a_stale_app_socket_turns_to_the_running_service() {
+    let dir = std::env::temp_dir().join(format!("nexus-cli-stale-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("temporary folder");
+    let capture = Capture(std::rc::Rc::new(Captured::default()));
+    let ctx = context(&dir, &capture);
+    drop(std::os::unix::net::UnixListener::bind(dir.join("no-app.sock")).expect("bind the app's socket"));
+    assert!(dir.join("no-app.sock").exists());
+    let place = Place::here(&ctx).expect("the app's data folder");
+    std::fs::create_dir_all(place.data.join("run")).expect("run folder");
+    std::fs::write(place.data.join("token"), TOKEN).expect("token");
+    let lock = std::fs::File::create(place.data.join("run").join("host.lock")).expect("lock file");
+    lock.lock().expect("hold the lock");
+    let (service, calls) = stand_in(&place, 1);
+
+    let argv: Vec<String> = ["sessions", "list"].iter().map(|arg| arg.to_string()).collect();
+    assert_eq!(crate::run_cli(&argv, &ctx), 0, "{:?}", capture.0.err.borrow());
+    assert!(capture.0.out.borrow().join("\n").contains("Fix the build"));
+    service.join().expect("the stand-in service");
+    assert_eq!(calls.lock().expect("calls")[0]["name"], "list_sessions");
+    assert!(!capture.0.err.borrow().iter().any(|line| line.contains("Approve")));
     drop(lock);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -30,11 +30,8 @@ pub fn redact(dir: &Path, body: Value) -> Result<Value, &'static str> {
     socket::call(dir, body).map_err(|_| UNAVAILABLE)
 }
 
-#[cfg(unix)]
 mod socket {
     use std::io::{Read, Write};
-    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-    use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -47,7 +44,11 @@ mod socket {
 
     /// The host's socket, `<dir>/run/host.sock`, or its loopback port when `<dir>/run/host.port` names one (nexus-host's
     /// `Paths`), with the host's token from `<dir>/token`.
+    #[cfg(unix)]
     pub(super) fn call(dir: &Path, body: Value) -> Result<Value, String> {
+        use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+        use std::os::unix::net::UnixStream;
+
         let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).map_err(|error| error.to_string())?;
         let run = dir.join("run");
         match std::fs::read_to_string(run.join("host.port")) {
@@ -70,6 +71,25 @@ mod socket {
                 exchange(stream, token.trim(), body)
             }
         }
+    }
+
+    /// The host's named pipe from `<dir>/run/host.pipe`, or its loopback port from `<dir>/run/host.port`, reached as the
+    /// CLI reaches the desktop app's service ([`crate::sessions::service::Place`]), with the host's token from
+    /// `<dir>/token`. Neither takes timeouts, so the exchange runs on a thread of its own, given up on after [`WAIT`].
+    #[cfg(not(unix))]
+    pub(super) fn call(dir: &Path, body: Value) -> Result<Value, String> {
+        use crate::sessions::service::{Place, within};
+        let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).map_err(|error| error.to_string())?;
+        let place = Place {
+            data: dir.to_path_buf(),
+            socket: dir.join("run").join("host.sock"),
+            settings: None,
+        };
+        within(WAIT, move || {
+            let stream = place.connect().map_err(|error| error.to_string())?;
+            exchange(stream, token.trim(), body)
+        })
+        .unwrap_or_else(|| Err("the host did not answer in time".into()))
     }
 
     /// The host's protocol (`nexus-host`'s `client::connect` and `Connection::call`): a hello with the token, then one
@@ -112,15 +132,6 @@ mod socket {
     }
 }
 
-/// The host's socket is a cloud machine's (Linux): elsewhere the field is never written, and a write that names it is
-/// refused rather than sent unredacted.
-#[cfg(not(unix))]
-mod socket {
-    use std::path::Path;
-
-    use serde_json::Value;
-
-    pub(super) fn call(_dir: &Path, _body: Value) -> Result<Value, String> {
-        Err("no host socket on this platform".into())
-    }
-}
+#[cfg(test)]
+#[path = "host_redaction_tests.rs"]
+mod tests;
