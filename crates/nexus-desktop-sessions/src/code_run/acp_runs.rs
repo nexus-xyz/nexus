@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use nexus_task::SpawnBoxed as _;
 use nexus_workbench::{
     Workbench,
     acp_profile::{LocalScope, ProfileId, Profiles},
@@ -103,7 +104,8 @@ impl AcpRunner {
 
     pub async fn profiles(&self) -> Result<Vec<AcpProfileStatus>, String> {
         let adapter = self.adapter.clone();
-        nexus_task::spawn_blocking(move || adapter.with_profile_read(profile_status))
+        self.runtime
+            .spawn_blocking_boxed(move || adapter.with_profile_read(profile_status))
             .await
             .map_err(|_| UNAVAILABLE)?
     }

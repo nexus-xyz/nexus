@@ -67,6 +67,8 @@ mod acp_runs;
 pub use acp_runs::{AcpProfileStatus, AcpRunner};
 
 mod acp_proposals;
+#[cfg(all(feature = "test-support", target_os = "linux"))]
+pub use acp_proposals::PickerFixture;
 pub use acp_proposals::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface,
@@ -1779,6 +1781,23 @@ impl CodeRunner {
         });
     }
 
+    pub(crate) fn approve_custom_request(
+        &self,
+        thread: String,
+        request: String,
+        decision: Decision,
+        message: Option<String>,
+        suggestion: Option<usize>,
+    ) -> Answer<Value> {
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move {
+            sessions
+                .approve(thread, request, decision, message, suggestion, None)
+                .await?;
+            Ok(Value::Null)
+        })
+    }
+
     /// Implement a plan: approve it, then switch the session to `mode` (named `mode_name` in the error), as Claude Code's
     /// own answers to a plan do. The plan stays approved when the switch fails; the error says so.
     pub fn implement_plan(&self, thread_id: String, request_id: String, mode: PermissionMode, mode_name: &'static str) {
@@ -2021,7 +2040,16 @@ impl CodeRunner {
     }
 
     /// Make a session and send its first message, for draft view `draft`: its answer names that view.
-    pub fn create(&self, draft: String, mut new: NewSession) {
+    pub fn create(&self, draft: String, new: NewSession) {
+        self.create_with_profile(draft, new, None);
+    }
+
+    pub fn create_with_profile(
+        &self,
+        draft: String,
+        mut new: NewSession,
+        profile: Option<nexus_workbench::acp_profile::ProfileId>,
+    ) {
         let authority = self.host.mcp_setup.authority();
         // Over the service, a new worktree's branch takes the person's prefix.
         let prefix = self.api.remote().and_then(|_| (self.settings)().branch_prefix);
@@ -2039,10 +2067,18 @@ impl CodeRunner {
                 let current: crate::services::browser_calls::Guard = Arc::new(move || {
                     original() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker
                 });
-                if guarded && !current() {
+                let identity = nexus_workbench::local_acp::SessionIdentity::new(new.agent, profile)?;
+                let custom = profile.is_some();
+                if (guarded || custom) && !current() {
                     return Err("The account changed before the session could start.".into());
                 }
-                if new.provider.is_none() && new.worktree && new.review.is_none() && new.base.is_none() {
+                if custom {
+                    local_sessions::check_attachments(
+                        !new.attachments.images.is_empty(),
+                        !new.attachments.files.is_empty(),
+                    )?;
+                }
+                if !custom && new.provider.is_none() && new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = api
                         .call("wb_worktree_bases", json!({ "projectId": new.project_id }))
                         .await?;
@@ -2054,12 +2090,11 @@ impl CodeRunner {
                 }
                 // Larger files go up first, in pieces, for the session this request makes; a retry sends them again.
                 let request = uuid::Uuid::new_v4().to_string();
-                let files = if new.provider.is_none() {
+                let files = if !custom && new.provider.is_none() {
                     upload(&api, &nexus_workbench::creation_thread_id(&request)?, &new.attachments).await?
                 } else {
                     vec![]
                 };
-                let identity = nexus_workbench::local_acp::SessionIdentity::new(new.agent, None)?;
                 let create = sessions.start(
                     identity,
                     CreateArgs {
@@ -2084,8 +2119,8 @@ impl CodeRunner {
                         fast: None,
                     },
                     prefix,
-                    guarded.then_some(&source),
-                    guarded.then_some(current),
+                    (guarded || custom).then_some(&source),
+                    (guarded || custom).then_some(current),
                 );
                 let thread = nexus_workbench::app_actions::mcp::with_desktop_input(authority, create).await?;
                 Ok::<_, String>(thread.summary.id)

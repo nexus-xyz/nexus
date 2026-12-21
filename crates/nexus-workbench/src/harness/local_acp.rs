@@ -97,6 +97,14 @@ impl Harness for Acp {
         false
     }
 
+    fn offers_workspace_choice(&self) -> bool {
+        false
+    }
+
+    fn uses_simple_approvals(&self) -> bool {
+        true
+    }
+
     fn uses_gateway_model_policy(&self) -> bool {
         false
     }

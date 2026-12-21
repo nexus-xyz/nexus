@@ -296,6 +296,8 @@ impl Workspace {
         let session = self.code_session().is_some();
         let payer = if session {
             self.session_payer()?
+        } else if self.selected_profile(cx).is_some() {
+            GaugePayer::Profile
         } else {
             self.home_payer(cx)
         };

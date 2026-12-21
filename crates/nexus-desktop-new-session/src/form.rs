@@ -66,6 +66,7 @@ pub fn listed_pick_in(catalog: &[nexus_workbench::agent_models::Model], model: O
 /// The model panel's list as it draws: its rows, the items that carry them, and what a row's name and check read.
 pub struct LaunchList {
     pub panel: nexus_desktop_models::code_picker::Panel<SessionAgent>,
+    pub profiles: Vec<crate::profile_picker::ProfileRow>,
     pub items: nexus_desktop_models::code_picker::PanelList,
     /// The group each row lists under: the last group above it, or a pinned row's own agent.
     pub sources: Vec<nexus_desktop_models::code_picker::Source>,
@@ -194,6 +195,7 @@ pub struct CodeForm {
     pub auto_any: bool,
     pub provider: Option<nexus_workbench::provider::InstanceId>,
     pub providers: Vec<LocalProviderChoice>,
+    pub profile_picker: crate::profile_picker::ProfilePicker,
     pub provider_load: Option<Task<()>>,
     pub provider_validation: Option<Task<()>>,
     pub first_provider: Option<FirstProvider>,
@@ -284,6 +286,7 @@ impl Default for CodeForm {
             auto_any: false,
             provider: None,
             providers: Vec::new(),
+            profile_picker: Default::default(),
             provider_load: None,
             provider_validation: None,
             first_provider: None,
@@ -444,6 +447,9 @@ impl CodeForm {
         let remembered = nexus_desktop_services::paths::new_session_defaults(org);
         self.project = remembered["project"].as_str().map(String::from);
         self.plain = remembered["plain"] == true;
+        if self.org.as_deref() != Some(org) {
+            self.profile_picker = Default::default();
+        }
         self.org = Some(org.to_string());
         self.remembered = remembered;
         self.preserved_model_pick = None;

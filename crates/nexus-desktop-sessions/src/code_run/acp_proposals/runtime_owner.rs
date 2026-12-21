@@ -32,7 +32,7 @@ pub(super) struct Owner {
     drain: tokio::sync::Mutex<()>,
     sidebar: std::sync::Mutex<SidebarAdmission>,
     sidebar_check: std::sync::Mutex<()>,
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", target_os = "linux")))]
     test_policy: Option<std::sync::atomic::AtomicBool>,
 }
 
@@ -57,7 +57,7 @@ struct Admitted {
 
 impl Owner {
     pub(super) fn allowed_policy(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, all(feature = "test-support", target_os = "linux")))]
         if let Some(policy) = &self.test_policy {
             return policy.load(std::sync::atomic::Ordering::SeqCst);
         }
@@ -521,3 +521,6 @@ impl GpuiHost {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::code_run) mod tests;
+
+#[cfg(all(feature = "test-support", target_os = "linux"))]
+pub(in crate::code_run) mod picker_fixture;

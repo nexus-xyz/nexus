@@ -49,7 +49,7 @@ impl Workspace {
     }
 
     pub(super) fn render_setup_line(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.offer_setup_line() {
+        if self.selected_profile(cx).is_some() || !self.offer_setup_line() {
             return None;
         }
         // One quiet centred line under the where line, for people with no plan linked yet.

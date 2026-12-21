@@ -136,6 +136,9 @@ impl Workspace {
         if !matches!(self.view, View::NewCode) {
             return Vec::new();
         }
+        if self.selected_profile(cx).is_some() {
+            return Vec::new();
+        }
         if self.code_form.agent == SessionAgent::Acp {
             return vec![Item {
                 title: "Custom ACP unavailable".into(),
@@ -460,13 +463,17 @@ impl Workspace {
     }
 
     pub(super) fn start_blocked(&self, cx: &App) -> bool {
-        self.plan_login_waiting()
-            || self.auto_agent_pending()
-            || self.plans_off_stops_start()
-            || !self.start_blocker_items(cx).is_empty()
+        self.selected_profile(cx).is_none()
+            && (self.plan_login_waiting()
+                || self.auto_agent_pending()
+                || self.plans_off_stops_start()
+                || !self.start_blocker_items(cx).is_empty())
     }
 
     pub(super) fn render_start_blockers(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.selected_profile(cx).is_some() {
+            return None;
+        }
         let items = self.start_blocker_items(cx);
         if items.is_empty() {
             let waiting = if self.plan_login_waiting() {

@@ -104,11 +104,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn sidebar_session_source(&self) -> Option<LocalSessions> {
+    pub(super) fn sidebar_session_source(&self) -> Option<LocalSessions> {
         self.runner.as_ref()?.sidebar_sessions()
     }
 
-    fn sidebar_epoch(&self, local: Option<&LocalSessions>) -> Option<uuid::Uuid> {
+    pub(super) fn sidebar_epoch(&self, local: Option<&LocalSessions>) -> Option<uuid::Uuid> {
         local?.sidebar_epoch(self.code_scope.as_deref()?)
     }
 
@@ -118,6 +118,8 @@ impl Workspace {
         if old == epoch {
             return false;
         }
+        self.code_form.profile_picker = Default::default();
+        self.refresh_profile_picker(cx);
         for project in &mut self.projects {
             project.sessions.retain(|row| row.profile_name.is_none());
         }
