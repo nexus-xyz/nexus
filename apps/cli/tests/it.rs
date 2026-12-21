@@ -7,6 +7,7 @@ mod agent_share;
 mod agent_trust;
 mod agents;
 mod analytics;
+mod analytics_agents_adoption;
 mod artifacts;
 mod billing;
 mod bots;

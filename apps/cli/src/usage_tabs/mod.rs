@@ -9,6 +9,7 @@
 //! - `--json` prints one object: each read's body as Gateway sent it, `null` for an unserved route, and
 //!   `{"error": {"status", "code", "message"}}` for a read that failed.
 
+pub mod adoption;
 pub mod coding_agents;
 
 use serde_json::{Value, json};
@@ -40,6 +41,7 @@ pub const DID_NOT_LOAD: &str = "Did not load";
 pub fn tab_command(tab: &str, cmd: &Cmd) -> Option<Result<i32>> {
     Some(match tab {
         "coding-agents" => coding_agents::command(cmd),
+        "adoption" => adoption::command(cmd),
         _ => return None,
     })
 }
