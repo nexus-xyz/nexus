@@ -4,7 +4,7 @@ use std::io;
 
 use nexus_agent_memory::project::{Access, Change, NextRead, ProjectCache, ProjectNote, is_stale};
 use nexus_client::project_memory::{
-    self as routes, ChangesPage, PAGE_LIMIT, Refusal, ResetReason, SnapshotPage, read_state, refusal,
+    self as routes, ChangesPage, PAGE_LIMIT, Refusal, ResetReason, SnapshotPage, refusal,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -61,11 +61,17 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
     if enabled && checked.is_none() {
         return Ok(Status::Retry);
     }
-    let state = read_state(&reply.body);
     // A purge moves the generation even while memory is off, so it is applied before anything else: the notes'
-    // text leaves this computer now, even if no snapshot ever succeeds after it.
-    if state.generation > 0 {
-        cache.observe_memory_generation(state.generation)?;
+    // text leaves this computer now, even if no snapshot ever succeeds after it. Read on its own: the lenient
+    // `read_state` reads a whole state with one odd field (a numeric `caller`) as generation 0, which would skip
+    // the purge (#2062).
+    let generation = reply
+        .body
+        .get("generation")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    if generation > 0 {
+        cache.observe_memory_generation(generation)?;
     }
     if !enabled {
         // No synced notes here to pause: a revocation dropped them, or none ever synced. That stands until Gateway
@@ -76,7 +82,15 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
         // Access goes first, so no session queues an edit while the purge probe runs. Sessions say memory is off.
         let local = cache.generation()?;
         cache.set_memory_off(local)?;
-        return probe_purge(cache, gateway, project).await;
+        // Off is committed: the pass reports it even when the probe's local work fails (SQLite busy), so the app
+        // publishes off now rather than the last on state. Off hides the notes; the next pass probes again.
+        return Ok(probe_purge(cache, gateway, project).await.unwrap_or_else(|error| {
+            log::warn!(
+                "project memory: the purge probe failed while memory is off: {}",
+                error.kind()
+            );
+            Status::Off
+        }));
     }
     let (read, write) = checked.map_or((false, false), |(_, read, write)| (read, write));
     let access = match (read, write) {
@@ -242,7 +256,7 @@ pub async fn confirm_removed(cache: &mut ProjectCache, gateway: &dyn Gateway, pr
 }
 
 /// `enabled`, `access.read` and `access.write` of a state answer, only when all three are there as booleans: the
-/// lenient [`read_state`] reads anything else as no access, which is no proof of removal.
+/// lenient `read_state` reads anything else as no access, which is no proof of removal.
 fn strict_access(body: &serde_json::Value) -> Option<(bool, bool, bool)> {
     let access = body.get("access")?;
     Some((
