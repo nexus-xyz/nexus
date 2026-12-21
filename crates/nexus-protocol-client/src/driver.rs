@@ -156,7 +156,7 @@ impl Driver {
             let hello = ClientFrame::Hello {
                 hello: ClientHello {
                     protocol: PROTOCOL_VERSION,
-                    token: Some(token),
+                    token: Some(token.into()),
                     client: Some(client),
                     // The client takes no `uiRequest` yet, so it offers no screen work.
                     features: Vec::new(),
