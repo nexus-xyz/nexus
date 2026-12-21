@@ -125,12 +125,33 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
+/// At or past this share of a limit, spent and held, a person is near it (Usage · Limits' "Near limit").
+const NEAR_LIMIT: (i64, i64) = (4, 5);
+
+/// Dollars as whole micro-dollars, so a share compares exactly at its boundary.
+fn micros(dollars: f64) -> i64 {
+    (dollars * 1_000_000.0).round() as i64
+}
+
 /// How much of their limit a person used this month, spent and held, as Usage · Limits draws it (`limitUsed`):
-/// `None` without a limit, and a full share for a $0 one.
+/// `None` without a limit, and an empty share for a $0 one (its at-limit state says the rest).
 pub fn limit_share(person: &Value) -> Option<f64> {
-    let limit = n_opt(person, "limitUsd")?;
-    let used = n(person, "spentUsd") + n(person, "reservedUsd");
-    Some(if limit != 0.0 { used / limit } else { 1.0 })
+    let limit = micros(n_opt(person, "limitUsd")?);
+    let used = micros(n(person, "spentUsd")) + micros(n(person, "reservedUsd"));
+    Some(if limit > 0 { used as f64 / limit as f64 } else { 0.0 })
+}
+
+/// The person's state against their limit, as Usage · Limits shows it: at it (Gateway's `atLimit`), near it
+/// (spent and held reach 80%), or neither.
+fn limit_state(style: &Style, person: &Value) -> String {
+    if t(person, "atLimit") {
+        return style.yellow("yes");
+    }
+    let near = n_opt(person, "limitUsd").map(micros).is_some_and(|limit| {
+        let used = micros(n(person, "spentUsd")) + micros(n(person, "reservedUsd"));
+        limit > 0 && used * NEAR_LIMIT.1 >= limit * NEAR_LIMIT.0
+    });
+    if near { style.yellow("near") } else { style.dim("no") }
 }
 
 /// How much of their limit a person used this month, as a meter; `–` without a limit.
@@ -253,11 +274,7 @@ pub fn budgets_command(args: &[String], cmd: &Cmd) -> Result<i32> {
                         usd(n(person, "spentUsd")),
                         n_opt(person, "remainingUsd").map(usd).unwrap_or_else(|| style.dim("–")),
                         used_meter(style, person),
-                        if t(person, "atLimit") {
-                            style.yellow("yes")
-                        } else {
-                            style.dim("no")
-                        },
+                        limit_state(style, person),
                         js_string(person.get("overspendsPrevented")),
                     ];
                     Row {
@@ -504,9 +521,24 @@ mod tests {
         let person = json!({ "limitUsd": 10.0, "spentUsd": 4.0, "reservedUsd": 5.0 });
         assert!(limit_share(&person).is_some_and(|share| (share - 0.9).abs() < 1e-9));
         assert_eq!(limit_share(&json!({ "spentUsd": 4.0, "reservedUsd": 5.0 })), None);
-        assert_eq!(limit_share(&json!({ "limitUsd": 0.0, "spentUsd": 0.0 })), Some(1.0));
+        assert_eq!(limit_share(&json!({ "limitUsd": 0.0, "spentUsd": 0.0 })), Some(0.0));
         let plain = Style::new(false);
         let on = plain.g.meter_on;
         assert_eq!(used_meter(&plain, &person).matches(on).count(), 9);
+    }
+
+    /// Near at 80% of the limit, spent and held, exactly at the boundary; at limit is Gateway's say.
+    #[test]
+    fn the_limit_state_is_near_at_80_percent_with_holds() {
+        let plain = Style::new(false);
+        let near = json!({ "limitUsd": 10.0, "spentUsd": 4.0, "reservedUsd": 4.0, "atLimit": false });
+        assert_eq!(limit_state(&plain, &near), "near");
+        let edge = json!({ "limitUsd": 1.00018, "spentUsd": 0.400072, "reservedUsd": 0.400072 });
+        assert_eq!(limit_state(&plain, &edge), "near");
+        let within = json!({ "limitUsd": 10.0, "spentUsd": 4.0, "reservedUsd": 3.99 });
+        assert_eq!(limit_state(&plain, &within), "no");
+        let zero = json!({ "limitUsd": 0.0, "spentUsd": 0.0, "atLimit": true });
+        assert_eq!(limit_state(&plain, &zero), "yes");
+        assert_eq!(used_meter(&plain, &zero).matches(plain.g.meter_on).count(), 0);
     }
 }
