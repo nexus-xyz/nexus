@@ -81,8 +81,8 @@
       ],
       "expect": {
         "groups": [
-          {"key": "gw:p", "rows": [{"id": "child"}]},
-          {"key": "gw:q", "rows": [{"id": "lead"}]}
+          {"key": "gw:q", "rows": [{"id": "lead"}]},
+          {"key": "gw:p", "rows": [{"id": "child"}]}
         ]
       }
     },

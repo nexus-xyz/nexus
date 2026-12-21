@@ -51,6 +51,31 @@ impl Workbench {
     pub(crate) fn terminal_commands(&self) -> Vec<(String, BackgroundWork)> {
         self.inner.terminals.running_everywhere()
     }
+
+    /// Every command an agent left running on purpose (`keep_running`) that runs now, such as a dev server.
+    pub fn serving_commands(&self) -> Vec<Serving> {
+        self.inner.terminals.serving()
+    }
+}
+
+/// A command an agent left running on purpose (`keep_running`), such as a dev server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Serving {
+    /// Its session.
+    pub thread: String,
+    /// What it is, as [`BackgroundWork::title`] names it.
+    pub title: String,
+    /// Its process id, which leads its terminal's session: the processes it started share it.
+    pub pid: u32,
+    /// When it started, epoch ms.
+    pub started_at: Option<i64>,
+}
+
+impl Serving {
+    /// Whether `work` of session `thread` is this command.
+    pub(crate) fn is(&self, thread: &str, work: &BackgroundWork) -> bool {
+        self.thread == thread && self.title == work.title && self.started_at == work.started_at
+    }
 }
 
 /// What an idle agent left running: its book's tasks, then those its own list names.

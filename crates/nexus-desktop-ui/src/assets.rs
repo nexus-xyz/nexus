@@ -346,12 +346,25 @@ impl AssetSource for Assets {
                 .find(|(_, id, _, _)| *id == name)
                 .map(|(_, _, bytes, _)| Cow::Borrowed(*bytes)));
         }
-        gpui_kit::assets::AllAssets.load(path)
+        kit().load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        gpui_kit::assets::AllAssets.list(path)
+        kit().list(path)
     }
+}
+
+/// GPUI Kit's icons: built in natively.
+#[cfg(not(target_family = "wasm"))]
+fn kit() -> &'static gpui_kit::assets::AllAssets {
+    &gpui_kit::assets::AllAssets
+}
+
+/// GPUI Kit's icons in the browser: fetched from the page's origin when first drawn, and kept.
+#[cfg(target_family = "wasm")]
+fn kit() -> &'static gpui_kit::assets::AllAssets {
+    static KIT: std::sync::LazyLock<gpui_kit::assets::AllAssets> = std::sync::LazyLock::new(Default::default);
+    &KIT
 }
 
 #[cfg(test)]

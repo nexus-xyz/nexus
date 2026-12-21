@@ -12,7 +12,7 @@ A case gives the input, and `expect` gives the sidebar.
 
 | Field | Meaning |
 | --- | --- |
-| `projects` | The projects, in the order the server gives them. |
+| `projects` | The projects, in any order. |
 | `sessions` | Session rows of the core protocol. A field left out has its default. |
 | `arrangement` | What the person chose: sections, orders, pins, folds and what they have seen. |
 | `open` | The session on screen. |

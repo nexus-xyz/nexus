@@ -1,3 +1,4 @@
+import { Redirect } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { useCore } from "@/auth";
@@ -7,10 +8,16 @@ import { TextInput } from "@/controls";
 import { haptic } from "@/haptics";
 import { Blank, Loading } from "@/list";
 import { hasRecoveryCode, recoveredText, recoverHistory } from "@/recovery-unlock";
+import { COMPUTER_SESSIONS_ON_PHONE } from "@/phone-sessions";
 import { text, useTheme } from "@/theme";
 
 /** Recover history, from the locked sessions list: the recovery code, typed once, unlocks every session it can. */
-export default function RecoverHistory() {
+export default function RecoverHistoryRoute() {
+  // Sessions instead while the phone shows no computer sessions (`phone-sessions.ts`): none is locked.
+  return COMPUTER_SESSIONS_ON_PHONE ? <RecoverHistory /> : <Redirect href="/chats" />;
+}
+
+function RecoverHistory() {
   const core = useCore();
   const theme = useTheme();
   const reader = useReader(core);

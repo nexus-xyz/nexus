@@ -8,7 +8,7 @@
       "protocol": 2,
       "server": {"kind": "$string", "version": "$string", "connection": "$string"},
       "features": "$any",
-      "limits": {"frameBytes": "$number", "callsPerMinute": "$number", "subscriptions": "$number"},
+      "limits": {"frameBytes": "$number", "pingIntervalMs": "$number", "quietTimeoutMs": "$number", "reconnectBaseMs": "$number", "reconnectMaxMs": "$number", "callsPerMinute": "$number", "subscriptions": "$number"},
       "now": "$time"
     }}},
     {"send": {"id": 1, "call": "ping"}},

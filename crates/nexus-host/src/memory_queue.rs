@@ -206,7 +206,7 @@ impl MemoryQueue {
         };
         let session = tools::Session::on_copy(self.copy.clone(), &folder, agent, thread.to_string());
         let _held = self.hold();
-        nexus_workbench::memory::kept(message, session.call("recall", &message["params"]["arguments"]))
+        nexus_workbench::memory::recalled(message, session.call("recall", &message["params"]["arguments"]))
     }
 
     /// Whether the note that `arguments` name has a change waiting.

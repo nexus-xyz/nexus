@@ -1,6 +1,7 @@
 /** This phone's Remote control consent (`remote-control-consent.ts`), kept as the device key is: this device only. */
 import * as SecureStore from "expo-secure-store";
 import { DEVELOPMENT_NAMESPACE } from "./development";
+import { COMPUTER_SESSIONS_ON_PHONE } from "./phone-sessions";
 import { consentStore } from "./remote-control-consent";
 
 /** One item holds each account's answer (`consentAccount`), so another organization asks again. */
@@ -28,7 +29,10 @@ export const remoteControlConsent = consentStore({
   },
 });
 
-/** Whether the person enabled Remote control on this phone: the phone uses Gateway's session server only then. */
+/**
+ * Whether the person enabled Remote control on this phone: the phone uses Gateway's session server only then. Never
+ * while the phone shows no computer sessions (`phone-sessions.ts`), whatever an earlier build kept.
+ */
 export function remoteControlOn(): boolean {
-  return remoteControlConsent.given() === true;
+  return COMPUTER_SESSIONS_ON_PHONE && remoteControlConsent.given() === true;
 }

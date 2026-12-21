@@ -12,6 +12,8 @@ const LIMITS = {
   frameBytes: 1 << 20,
   pingIntervalMs: 20_000,
   quietTimeoutMs: 45_000,
+  reconnectBaseMs: 1_000,
+  reconnectMaxMs: 30_000,
   callsPerMinute: 300,
   subscriptions: 200,
   turnWaitMs: 60_000,
@@ -388,6 +390,7 @@ export class FakeServer implements Target {
     switch (name) {
       case "sendSessionMessage": {
         const id = `tu_${this.turnCounter++}`;
+        session.row.actedAt = this.now();
         if (session.running) {
           session.turns.set(id, { id, state: "queued" });
           session.queue.push(id);

@@ -141,7 +141,9 @@ impl FakeServer {
             "sendSessionMessage" => {
                 let args: SendSessionMessageArgs = parse(args)?;
                 let id = format!("tu_{}", self.turn_counter);
+                let now = self.now();
                 let session = self.session_mut(&args.session)?;
+                session.row.insert("actedAt".into(), now.into());
                 let busy = session.running.is_some();
                 session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
                 self.turn_counter += 1;

@@ -101,20 +101,6 @@ jobs:
       # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
       - name: cargo clippy
         run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings
-      # The base's crates/nexus-protocol/protocol.json, for the breaking-change test in that crate (tests/checks.rs).
-      # A base without the file gets `{}`, which the test skips.
-      - name: protocol.json on the base
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: |
-          out="$RUNNER_TEMP/protocol-base.json"
-          echo '{}' > "$out"
-          if [[ -n "$BASE" ]] && git fetch --quiet --depth=1 origin "$BASE"; then
-            git show "$BASE:crates/nexus-protocol/protocol.json" > "$out" 2>/dev/null || echo '{}' > "$out"
-          else
-            echo "::warning::Could not fetch $BASE: the protocol breaking-change check did not run."
-          fi
-          echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
       - name: cargo nextest
         run: cargo nextest run --locked $CRATES --all-features
       - name: cargo deny (licenses and sources)

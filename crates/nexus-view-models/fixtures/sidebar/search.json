@@ -1,6 +1,21 @@
 {
   "cases": [
     {
+      "name": "a search lists what it found in the usual order, not the dragged one",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sessionOrder": {"gw:p": ["a", "b"]}},
+      "query": "fix",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "title": "Fix"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "title": "Fix"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b"}, {"id": "a"}]}
+        ]
+      }
+    },
+    {
       "name": "every word must be in the title or the project's name, in any case",
       "projects": [{"id": "p", "name": "Payments"}, {"id": "q", "name": "Nexus"}],
       "query": "NEXUS fix",

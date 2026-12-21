@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use nexus_protocol::rows::{SessionRow, SessionState};
 use nexus_session_types::attention::Seen;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,18 @@ pub struct PutAside {
     /// Snoozed until this time (ms since 1970). A time in the past is awake.
     pub snoozed_until: Option<i64>,
     pub settled: bool,
+}
+
+impl PutAside {
+    /// What is left of it now that its session is as `row` says: a prompt wakes a snoozed session, and a new turn
+    /// brings a settled one back.
+    pub(super) fn after(&self, row: &SessionRow) -> PutAside {
+        let works = row.busy || row.state == SessionState::Starting || row.open_prompts > 0;
+        PutAside {
+            snoozed_until: self.snoozed_until.filter(|_| row.open_prompts == 0),
+            settled: self.settled && !works,
+        }
+    }
 }
 
 /// The person's sections, order, pins, folds and marks as read. A group's key is `gw:<project id>` or
@@ -53,6 +66,27 @@ pub struct Arrangement {
     /// When the person last saw each session (ms since 1970).
     #[serde(deserialize_with = "seen")]
     pub seen: Seen,
+}
+
+impl Arrangement {
+    /// Forgets that the person put a session aside once it came back by itself. An app calls it with the rows that
+    /// changed, and saves the arrangement when it answers true. Without it, the session leaves the list again when its
+    /// turn ends.
+    pub fn bring_back(&mut self, rows: &[SessionRow]) -> bool {
+        let mut changed = false;
+        for row in rows {
+            let Some(aside) = self.aside.get_mut(&row.id) else {
+                continue;
+            };
+            let after = aside.after(row);
+            changed |= *aside != after;
+            *aside = after;
+            if *aside == PutAside::default() {
+                self.aside.remove(&row.id);
+            }
+        }
+        changed
+    }
 }
 
 fn seen<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Seen, D::Error> {
