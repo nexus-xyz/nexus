@@ -1,7 +1,11 @@
 use super::*;
-use crate::windows::acp_review::show_test_card;
+use crate::windows::acp_review::{card, clear_test_card, show_test_card};
 use crate::workspace::action_card::tests::{draw, with_runner};
+use crate::workspace::gateway_access::GatewayAccess;
+use crate::workspace::gateway_chat::tests::{Probe, account};
+use core::prelude::v1::test;
 use gpui_kit::component::input::{Input, InputState};
+use std::sync::Arc;
 
 struct Fixture(Entity<InputState>, Entity<ReviewCard>, CardInput);
 
@@ -41,12 +45,27 @@ fn mount(cx: &mut TestAppContext) -> (Entity<Fixture>, &mut VisualTestContext) {
 }
 
 fn propose(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    workspace.update_in(cx, |workspace, window, cx| {
+    let backend = Arc::new(Probe::new());
+    let window = cx.update(|window, _| window.window_handle());
+    cx.update(|_, cx| {
+        crate::windows::retention_fixtures::register(backend.clone(), window, workspace.clone(), false, cx);
+    });
+    workspace.update(cx, |workspace, cx| {
+        workspace.gateway = GatewayAccess::new(backend);
+        workspace.org_scope.put_account(Some(account("org-a", "person-a")), cx);
         for session in &mut workspace.projects[0].sessions {
             session.action_requests.clear();
             session.status = crate::code::Status::Running;
         }
-        show_test_card(workspace, window, cx);
+        show_test_card(workspace, workspace.account_gateway().unwrap(), cx);
+    });
+}
+
+fn switch_session(workspace: &Entity<Workspace>, session: &str, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        let mut view = super::super::code_view::new_code_view(session.into(), window, cx);
+        view.loaded = true;
+        workspace.set_view(View::Code(view), cx);
     });
 }
 
@@ -67,10 +86,7 @@ fn the_review_card_renders_in_the_proposing_sessions_dock(cx: &mut TestAppContex
 fn the_review_card_does_not_render_in_another_session_in_the_same_window(cx: &mut TestAppContext) {
     with_runner(cx, false, |workspace, cx, _| {
         propose(&workspace, cx);
-        workspace.update_in(cx, |workspace, window, cx| {
-            let view = super::super::code_view::new_code_view("other".into(), window, cx);
-            workspace.set_view(View::Code(view), cx);
-        });
+        switch_session(&workspace, "other", cx);
         draw(cx);
         assert!(cx.debug_bounds("code-primary-dock").is_some());
         assert!(cx.debug_bounds("acp-approve").is_none());
@@ -78,12 +94,26 @@ fn the_review_card_does_not_render_in_another_session_in_the_same_window(cx: &mu
 }
 
 #[gpui_kit::test]
+fn reopening_the_proposing_session_brings_back_the_pending_review(cx: &mut TestAppContext) {
+    with_runner(cx, false, |workspace, cx, _| {
+        propose(&workspace, cx);
+        cx.update(|window, cx| assert!(card(window.window_handle().window_id(), cx).is_some()));
+        switch_session(&workspace, "other", cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(card(window.window_handle().window_id(), cx).is_none()));
+
+        switch_session(&workspace, "lead", cx);
+        draw(cx);
+        assert!(cx.debug_bounds("acp-approve").is_some());
+    });
+}
+
+#[gpui_kit::test]
 fn the_sidebar_marks_only_the_proposing_session_as_needing_the_person(cx: &mut TestAppContext) {
     with_runner(cx, false, |workspace, cx, _| {
         propose(&workspace, cx);
-        workspace.update_in(cx, |workspace, window, cx| {
-            let view = super::super::code_view::new_code_view("other".into(), window, cx);
-            workspace.set_view(View::Code(view), cx);
+        switch_session(&workspace, "other", cx);
+        workspace.update(cx, |workspace, cx| {
             let sessions = &workspace.projects[0].sessions;
             for (session, needs_you) in sessions.iter().zip([true, false]) {
                 assert_eq!(
@@ -95,6 +125,9 @@ fn the_sidebar_marks_only_the_proposing_session_as_needing_the_person(cx: &mut T
                     needs_you
                 );
             }
+            clear_test_card(cx);
+            assert_ne!(workspace.session_mark(&sessions[0], cx), crate::code::Status::NeedsYou);
+            assert_eq!(workspace.session_status(&sessions[0], cx), crate::code::Status::Running);
         });
     });
 }
