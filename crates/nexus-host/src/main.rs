@@ -125,12 +125,6 @@ fn main() {
     };
     end(runtime);
     if let Err(error) = result {
-        if command == "serve" {
-            // systemd sets INVOCATION_ID for each run of a unit.
-            let under_systemd = std::env::var_os("INVOCATION_ID").is_some();
-            eprintln!("{error}");
-            std::process::exit(nexus_host::root_watch::serve_status(&error, under_systemd));
-        }
         fail(&error);
     }
 }
@@ -179,21 +173,34 @@ async fn serve(args: &[String]) -> Result<(), String> {
     let home = home();
     // The server's own logins and their limits: Auto and rotation on this server read them.
     nexus_host::local::set_plans(nexus_host::gateway::host_plans(Shell::Login));
-    nexus_host::serve(
-        Paths::from_env(&home),
-        home,
-        listen,
-        stopped,
-        Shell::Login,
-        |listening| {
-            // The first line is for the app's bootstrap script: where to point the tunnel.
-            match listening {
-                Listening::Socket(path) => println!("listening socket {}", path.display()),
-                Listening::Port(port) => println!("listening port {port}"),
-            }
-        },
-    )
+    let paths = Paths::from_env(&home);
+    let lock = paths.lock();
+    nexus_host::serve(paths, home, listen, stopped, Shell::Login, |listening| {
+        // systemd sets INVOCATION_ID for each run of a unit. Only there does a replaced folder get a new host.
+        if std::env::var_os("INVOCATION_ID").is_some() {
+            watch_folder(lock);
+        }
+        // The first line is for the app's bootstrap script: where to point the tunnel.
+        match listening {
+            Listening::Socket(path) => println!("listening socket {}", path.display()),
+            Listening::Port(port) => println!("listening port {port}"),
+        }
+    })
     .await
+}
+
+/// Exits the process when the host's folder is replaced ([`nexus_host::root_watch`]).
+fn watch_folder(lock: PathBuf) {
+    let Some(held) = nexus_host::root_watch::own_lock(&lock) else {
+        eprintln!("nexus-host: could not identify its lock file, so it will not notice a replaced folder");
+        return;
+    };
+    nexus_task::spawn(async move {
+        nexus_host::root_watch::replaced(lock, held).await;
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "nexus-host: {}", nexus_host::root_watch::REPLACED);
+        std::process::exit(nexus_host::root_watch::REPLACED_STATUS);
+    });
 }
 
 async fn login(args: &[String]) -> Result<(), String> {

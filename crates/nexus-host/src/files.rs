@@ -289,9 +289,6 @@ pub fn changed_credentials(path: &Path, token: &str) -> Option<Credentials> {
     Credentials::read(path).filter(|credentials| credentials.token != token)
 }
 
-/// What [`Lock::take`] answers when another host holds the lock.
-pub const ALREADY_RUNNING: &str = "A Nexus host is already running for this user.";
-
 /// How long [`Lock::take`] waits out a probe's shared lock before it says a host already runs.
 const TAKE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 /// How often [`Lock::take`] tries the lock again while it waits.
@@ -323,14 +320,6 @@ impl Lock {
         Ok(Lock { _file: file })
     }
 
-    /// The device and inode of the file this lock holds. [`root_watch`](crate::root_watch) compares them with the
-    /// file at the lock's path.
-    pub fn file_id(&self) -> Option<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt as _;
-        let file: &File = &self._file;
-        file.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
-    }
-
     /// Retries while the lock is busy: two probers hold a shared lock for an instant, `status` ([`Lock::held`]) and
     /// the desktop app's service (`held()` in nexus-remote's `local.rs`). Both run while a new host starts, so the
     /// app's "Update now" could otherwise refuse it. Any other error fails at once.
@@ -343,7 +332,7 @@ impl Lock {
                     return Err(format!("Could not lock {}: {e}", path.display()));
                 }
                 Err(_) if started.elapsed() >= TAKE_WAIT => {
-                    return Err(ALREADY_RUNNING.to_string());
+                    return Err("A Nexus host is already running for this user.".to_string());
                 }
                 Err((unlocked, _)) => file = unlocked,
             }

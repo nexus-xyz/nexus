@@ -408,24 +408,38 @@ async fn serve_keeps_its_files_private_and_stops_cleanly() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The home folder is swapped under a running `nexus-host serve`. Its files are now a retired copy, and a new host
-/// owns the folder at the same path, with its database open in WAL mode. The old host exits with the replacement
-/// status. It touches none of the new folder's files: the database's `-wal` and the sockets stay.
+/// The home folder is swapped under a running `nexus-host serve` that systemd started. Its files are now a retired
+/// copy, and a new host owns the folder at the same path, with its database open in WAL mode. The old host exits with
+/// the replacement status. It touches none of the new folder's files: the database's `-wal` and the sockets stay.
 #[tokio::test]
 async fn a_host_whose_folder_is_replaced_exits_and_leaves_the_new_folder_alone() {
+    use tokio::io::AsyncBufReadExt as _;
     let root = root("swapped");
     let paths = Paths::at(root.join("h"));
     let mut old = nexus_workbench::process::async_command(env!("CARGO_BIN_EXE_nexus-host"))
         .arg("serve")
         .env("NEXUS_HOST_DIR", &paths.dir)
         .env("HOME", root.join("home"))
-        .env_remove("INVOCATION_ID")
+        .env("INVOCATION_ID", "test")
+        .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .unwrap_or_else(|e| panic!("{e}"));
+    // The host prints where it listens once it watches its folder.
+    // Kept open to the end, so a later line does not meet a closed pipe.
+    let mut stdout = tokio::io::BufReader::new(old.stdout.take().unwrap_or_else(|| panic!("no stdout")));
+    let mut first = String::new();
+    tokio::time::timeout(Duration::from_secs(30), stdout.read_line(&mut first))
+        .await
+        .unwrap_or_else(|_| panic!("the host never listened"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(first.starts_with("listening socket"), "{first}");
     let started = std::time::Instant::now();
-    while !paths.socket().exists() {
-        assert!(started.elapsed() < Duration::from_secs(30), "the host never listened");
+    while !paths.run().join("git.sock").exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the host never made its git socket"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -464,8 +478,7 @@ async fn a_host_whose_folder_is_replaced_exits_and_leaves_the_new_folder_alone()
         paths.run().join("git.sock").exists(),
         "the new folder's git socket was removed"
     );
-    drop(new_db);
-    drop(new_lock);
+    drop((new_db, new_lock, stdout));
     let _ = std::fs::remove_dir_all(&root);
 }
 
