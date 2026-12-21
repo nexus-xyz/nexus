@@ -10,6 +10,7 @@ pub struct ProfileRow {
     pub id: ProfileId,
     pub label: String,
     pub command_label: String,
+    pub icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 #[derive(Default)]
@@ -28,6 +29,7 @@ pub fn launchable_rows(profiles: Vec<AcpProfileStatus>) -> Vec<ProfileRow> {
             id: profile.id,
             label: profile.name,
             command_label: profile.command_label,
+            icon: profile.icon,
         })
         .collect();
     rows.sort_by_cached_key(|row| (row.label.to_lowercase(), row.id.to_string()));
@@ -90,18 +92,21 @@ mod tests {
                 name: "Zulu".into(),
                 command_label: "zulu".into(),
                 reason: None,
+                icon: None,
             },
             AcpProfileStatus {
                 id: ProfileId::generate(),
                 name: "Env peer".into(),
                 command_label: "peer".into(),
                 reason: Some("Needs environment"),
+                icon: None,
             },
             AcpProfileStatus {
                 id: alpha,
                 name: "alpha Peer".into(),
                 command_label: "alpha".into(),
                 reason: None,
+                icon: None,
             },
         ]);
         assert_eq!(
@@ -116,6 +121,7 @@ mod tests {
             id: ProfileId::generate(),
             label: "Peer".into(),
             command_label: "peer".into(),
+            icon: None,
         };
         let mut saved = json!({"agent": "codex"});
         assert!(remember(&mut saved, Some(profile.id)));
@@ -136,6 +142,7 @@ mod tests {
             id: ProfileId::generate(),
             label: "Peer".into(),
             command_label: "peer".into(),
+            icon: None,
         };
         let mut form = CodeForm::default();
         form.profile_picker.rows.push(profile.clone());
@@ -171,18 +178,21 @@ mod tests {
                 name: "Zulu peer".into(),
                 command_label: "zulu".into(),
                 reason: None,
+                icon: None,
             },
             AcpProfileStatus {
                 id: ProfileId::generate(),
                 name: "Alpha PEER".into(),
                 command_label: "alpha".into(),
                 reason: None,
+                icon: None,
             },
             AcpProfileStatus {
                 id: ProfileId::generate(),
                 name: "Another agent".into(),
                 command_label: "other".into(),
                 reason: None,
+                icon: None,
             },
         ]);
         let matches = matching(&rows, "  pEER ");

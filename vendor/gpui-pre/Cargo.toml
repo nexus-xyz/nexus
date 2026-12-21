@@ -230,23 +230,14 @@ version = "2.3.0"
 features = ["compiled_data"]
 default-features = false
 
+# Nexus: the formats a browser shows (and GIF and WebP, which `elements/img.rs` decodes itself) on every target. The
+# other decoders are native only, below: in the WebAssembly bundle they took 0.7 MB (0.13 MB compressed), unused.
 [dependencies.image]
 version = "0.25.1"
 features = [
-    "bmp",
-    "dds",
-    "exr",
-    "ff",
     "gif",
-    "hdr",
-    "ico",
     "jpeg",
     "png",
-    "pnm",
-    "qoi",
-    "rayon",
-    "tga",
-    "tiff",
     "webp",
 ]
 default-features = false
@@ -481,6 +472,23 @@ optional = true
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", target_os = "ios"))'.dependencies.subsecond]
 version = "0.7.10"
 optional = true
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies.image]
+version = "0.25.1"
+features = [
+    "bmp",
+    "dds",
+    "exr",
+    "ff",
+    "hdr",
+    "ico",
+    "pnm",
+    "qoi",
+    "rayon",
+    "tga",
+    "tiff",
+]
+default-features = false
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies.async-channel]
 version = "2.5"
