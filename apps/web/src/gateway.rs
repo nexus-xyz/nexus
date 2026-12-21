@@ -9,10 +9,6 @@ use nexus_client_core::Error;
 pub use nexus_client_core::chat::{ChatDetail, ChatMessage as Message, ChatSummary};
 use serde::Deserialize;
 
-/// Where the signed-in app lives when this bundle is opened from its own host.
-pub const NEXUS_ORIGIN: &str = "https://nexus.inc";
-/// Where nexus.inc hands the signed-in person a Gateway token.
-pub const SESSION_TOKEN: &str = "/app/api/session";
 /// `x-nexus-client`, as Desktop sends `desktop/<version>`.
 pub const CLIENT: &str = concat!("web-gpui/", env!("CARGO_PKG_VERSION"));
 
@@ -228,8 +224,9 @@ mod browser {
         }
     }
 
-    /// The signed-in person's Gateway token. `org` is the organization to open (its slug), else nexus.inc's choice.
-    pub async fn sign_in(org: Option<&str>) -> std::result::Result<Session, Failure> {
+    /// The signed-in person's Gateway token from nexus.inc's session route (`route::Links::session`). `org` is the
+    /// organization to open (its slug), else nexus.inc's choice.
+    pub async fn sign_in(session: &str, org: Option<&str>) -> std::result::Result<Session, Failure> {
         let body = match org {
             Some(org) => serde_json::json!({ "org": org }),
             None => serde_json::json!({}),
@@ -238,7 +235,7 @@ mod browser {
         let answer = Fetch::default()
             .exchange(
                 Method::POST,
-                SESSION_TOKEN,
+                session,
                 &[("accept".into(), "application/json".into())],
                 Some(body),
             )
@@ -301,17 +298,11 @@ mod browser {
             .filter(|value| !value.is_empty())
     }
 
-    /// Go to `path`, a nexus.inc page (sign-in and sign-out belong to nexus.inc). Served under nexus.inc's `/app/`
-    /// the path stays on this origin; anywhere else (the standalone preview link) it goes to nexus.inc.
-    pub fn go(path: &str) {
-        let Some(window) = web_sys::window() else { return };
-        let here = window.location().pathname().unwrap_or_default();
-        let target = if here.starts_with("/app/") {
-            path.to_owned()
-        } else {
-            format!("{NEXUS_ORIGIN}{path}")
-        };
-        let _ = window.location().assign(&target);
+    /// Opens `target`, a nexus.inc page (`route::Links`), with a full page load.
+    pub fn go(target: &str) {
+        if let Some(window) = web_sys::window() {
+            let _ = window.location().assign(target);
+        }
     }
 }
 

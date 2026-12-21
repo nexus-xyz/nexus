@@ -3,7 +3,7 @@
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
-/// The URL's path, such as `/app/gpui/acme/sessions/cs_1`.
+/// The URL's path, such as `/acme/sessions/cs_1`.
 pub fn path() -> String {
     web_sys::window()
         .and_then(|window| window.location().pathname().ok())
@@ -17,6 +17,28 @@ pub fn base_meta() -> Option<String> {
         .query_selector(r#"meta[name="nexus-base"]"#)
         .ok()??
         .get_attribute("content")
+}
+
+/// This page's path, query and fragment: where sign-in brings the person back to.
+pub fn here() -> String {
+    let Some(location) = web_sys::window().map(|window| window.location()) else {
+        return String::new();
+    };
+    let part = |part: Result<String, wasm_bindgen::JsValue>| part.unwrap_or_default();
+    format!(
+        "{}{}{}",
+        part(location.pathname()),
+        part(location.search()),
+        part(location.hash())
+    )
+}
+
+/// The text of the page's `<script id="nexus-boot" type="application/json">`, if it has one (`route::Boot`).
+pub fn boot_json() -> Option<String> {
+    web_sys::window()?
+        .document()?
+        .get_element_by_id("nexus-boot")?
+        .text_content()
 }
 
 /// Adds `path` to the tab's history, as following a link does.

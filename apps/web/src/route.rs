@@ -9,6 +9,9 @@
 //! The base is empty when the app owns the origin's root (`nexus.inc/acme/sessions/cs_1`). The page sets it with
 //! `<meta name="nexus-base" content="/app/gpui">`, so the same bundle also works under a path. The preview with
 //! sample chats uses the org [`PREVIEW_ORG`].
+//!
+//! Sign-in and sign-out are nexus.inc's own pages ([`Links`]). nexus.inc's page says where they are in its boot data
+//! ([`Boot`]); the app never names its own path for them.
 
 /// The org segment of the preview's sample chats.
 pub const PREVIEW_ORG: &str = "preview";
@@ -80,6 +83,88 @@ pub fn base(meta: Option<&str>, path: &str) -> String {
         return LEGACY.to_string();
     }
     String::new()
+}
+
+/// What nexus.inc's page tells the app, as JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
+/// only ever adds fields). The app reads the fields it uses; a page without the block (the preview host) has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Boot {
+    /// Where `POST` trades the nexus.inc sign-in for a Gateway token.
+    pub session: Option<String>,
+    /// Where Sign out goes, with a full page load.
+    pub sign_out: Option<String>,
+}
+
+impl Boot {
+    /// The boot data in `json`, or None when it is not version 1's shape.
+    pub fn read(json: &str) -> Option<Boot> {
+        serde_json::from_str(json).ok()
+    }
+}
+
+/// The nexus.inc pages the app sends people to, and the session route it calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Links {
+    /// Whether nexus.inc's web app serves this page (it has boot data, or a base path under nexus.inc's `/app/`).
+    /// Else the bundle is on its own host and nexus.inc's pages are on [`NEXUS_ORIGIN`].
+    on_nexus: bool,
+    base: String,
+    boot: Boot,
+}
+
+/// Where the signed-in app lives when this bundle is opened from its own host.
+pub const NEXUS_ORIGIN: &str = "https://nexus.inc";
+/// nexus.inc's sign-in page. It returns to `redirect_url` once the person is in.
+const SIGN_IN: &str = "/app/sign-in";
+/// nexus.inc's session route, when the boot data names none.
+const SESSION: &str = "/app/api/session";
+
+impl Links {
+    pub fn new(boot: Option<Boot>, base: &str) -> Links {
+        Links {
+            on_nexus: boot.is_some() || base.starts_with("/app/"),
+            base: base.trim_end_matches('/').to_string(),
+            boot: boot.unwrap_or_default(),
+        }
+    }
+
+    /// The session route on this origin.
+    pub fn session(&self) -> &str {
+        self.boot.session.as_deref().unwrap_or(SESSION)
+    }
+
+    /// nexus.inc's sign-in, coming back to `here` (path, query and fragment of this page). From the bundle's own host
+    /// it goes to nexus.inc, which opens the person's last workspace after sign-in.
+    pub fn sign_in(&self, here: &str) -> String {
+        if self.on_nexus {
+            format!("{SIGN_IN}?redirect_url={}", query_encode(here))
+        } else {
+            format!("{NEXUS_ORIGIN}/app")
+        }
+    }
+
+    /// nexus.inc's sign-out: the boot data's, else the sign-out under the page's base path.
+    pub fn sign_out(&self) -> String {
+        match (&self.boot.sign_out, self.on_nexus) {
+            (Some(sign_out), _) => sign_out.clone(),
+            (None, true) => format!("{}/sign-out", self.base),
+            (None, false) => format!("{NEXUS_ORIGIN}/app"),
+        }
+    }
+}
+
+/// `value` as one query parameter value. `/` stays readable; a URL parser reads it either way.
+fn query_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn encode(segment: &str) -> String {
@@ -162,6 +247,37 @@ mod tests {
         assert_eq!(base(Some(""), "/app/gpui/acme"), "");
         assert_eq!(base(None, "/app/gpui/acme"), "/app/gpui");
         assert_eq!(base(None, "/acme/sessions/cs_1"), "");
+    }
+
+    #[test]
+    fn sign_in_and_out_are_nexus_pages_at_clean_addresses() {
+        let boot = Boot::read(
+            r#"{"v":1,"org":"acme","base":"","route":"/sessions/cs_1","user":null,"session":"/app/api/session","signOut":"/out","bundle":"/b","owns":[]}"#,
+        );
+        let links = Links::new(boot, "");
+        assert_eq!(
+            links.sign_in("/acme/sessions/cs_1?x=1#m-2"),
+            "/app/sign-in?redirect_url=/acme/sessions/cs_1%3Fx%3D1%23m-2"
+        );
+        assert_eq!(links.sign_out(), "/out");
+        assert_eq!(links.session(), "/app/api/session");
+        // An older page with no boot data, under a base path.
+        let legacy = Links::new(None, "/app/gpui");
+        assert_eq!(
+            legacy.sign_in("/app/gpui/acme"),
+            "/app/sign-in?redirect_url=/app/gpui/acme"
+        );
+        assert_eq!(legacy.sign_out(), "/app/gpui/sign-out");
+        // The bundle's own host: nexus.inc is elsewhere.
+        let preview = Links::new(None, "");
+        assert_eq!(preview.sign_in("/preview"), "https://nexus.inc/app");
+        assert_eq!(preview.sign_out(), "https://nexus.inc/app");
+    }
+
+    #[test]
+    fn boot_data_of_another_shape_is_none() {
+        assert_eq!(Boot::read("[]"), None);
+        assert_eq!(Boot::read("{}"), Some(Boot::default()));
     }
 
     #[test]
