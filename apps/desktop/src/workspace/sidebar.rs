@@ -747,6 +747,9 @@ impl Workspace {
             .child(
                 h_flex()
                     .id("org")
+                    .role(gpui_kit::accesskit::Role::Button)
+                    .aria_label("Switch account")
+                    .aria_expanded(self.overlay.org_menu().is_some())
                     .flex_1()
                     .min_w(px(0.))
                     .h(px(36.))
