@@ -189,6 +189,8 @@ impl Workspace {
             }
             _ => None,
         };
+        // Menus and popovers retain Board. Only actual navigation leaves the conversation.
+        self.org_scope.board_active = false;
         self.view = next;
         crate::windows::acp_review::route_changed(cx);
         if let Some(session) = held {
