@@ -24,14 +24,18 @@ impl Prepared<'_> {
     pub(in crate::acp_profile) fn commit<O: Clone>(
         self,
         reservation: crate::acp_profile::setup::Reservation<'_, O>,
-    ) -> Result<ProfileId, &'static str> {
-        let id = self.persist()?;
-        reservation.saved();
-        Ok(id)
+    ) -> Result<ProfileId, SaveError> {
+        let result = self.persist();
+        if matches!(result, Ok(_) | Err(SaveError::Conflict(_))) {
+            reservation.completed();
+        }
+        result
     }
 
-    fn persist(self) -> Result<ProfileId, &'static str> {
-        self.storage.insert(self.id, &self.approved)?;
+    fn persist(self) -> Result<ProfileId, SaveError> {
+        let approved = self.approved.approval.as_ref().expect("prepared approval");
+        self.storage
+            .insert_approved(self.id, &self.approved, &approved.resolved)?;
         self.entries.insert(self.id, self.approved);
         Ok(self.id)
     }

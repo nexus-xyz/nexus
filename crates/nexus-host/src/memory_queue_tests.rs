@@ -144,6 +144,9 @@ fn the_host_answers_recall_from_the_copy_and_never_asks_the_app() {
     let recalled = reply(&token);
     let (value, failed) = result(&recalled);
     assert!(!failed, "{recalled}");
+    // It says the notes come from the copy, as the session's own read of it does (#2186).
+    assert_eq!(value["source"], "copy", "{recalled}");
+    assert_eq!(value["notice"], nexus_workbench::memory::FROM_COPY, "{recalled}");
     let mut texts: Vec<&str> = value["notes"]
         .as_array()
         .expect("notes")

@@ -1,0 +1,20 @@
+# Plain values the desktop app's UI reads (the chat's width, a panel's motion, the title bar's double click), with no
+# I/O, so nexus-desktop-ui builds for WebAssembly too. nexus-desktop-core reads and saves them, and re-exports them at
+# their old paths. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-values"
+description = "Plain values shared by Nexus Desktop's core and UI: the chat's width, a panel's motion, the title bar's double click. No I/O; builds for every target."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+[lints]
+workspace = true

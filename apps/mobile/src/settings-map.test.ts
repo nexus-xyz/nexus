@@ -86,8 +86,11 @@ describe("findSettings", () => {
     expect(findSettings("budget", parts, "Acme")).toEqual([expect.objectContaining({ label: "Budgets", where: "Acme › Usage" })]);
     expect(findSettings("anthropic key", parts, "Acme")).toEqual([expect.objectContaining({ label: "Providers", where: "Acme › Model access" })]);
     expect(findSettings("theme", parts, "Acme")).toEqual([expect.objectContaining({ label: "Appearance", where: "You › Preferences" })]);
-    expect(findSettings("scan qr", parts, "Acme")).toEqual([expect.objectContaining({ label: "Computers", href: "/computers", where: "You › Connections" })]);
-    expect(findSettings("mcp", parts, "Acme")).toEqual([expect.objectContaining({ label: "Integrations", href: "/integrations", where: "You › Connections" })]);
+    // The phone shows no computer sessions (`phone-sessions.ts`): Computers and device recovery are left out, so
+    // Connections links straight to Integrations.
+    expect(findSettings("scan qr", parts, "Acme")).toEqual([]);
+    expect(findSettings("reset code", parts, "Acme")).toEqual([]);
+    expect(findSettings("mcp", parts, "Acme")).toEqual([expect.objectContaining({ label: "Connections", href: "/integrations", where: "You" })]);
   });
 
   it("finds a page by another word for it, after the label matches", () => {

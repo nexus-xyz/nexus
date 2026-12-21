@@ -100,7 +100,9 @@ pub type OpenFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 impl gpui_kit::Global for Opener {}
 
 impl Opener {
-    /// `open`, `xdg-open` or ShellExecuteW, with their result (`system_opener.rs`).
+    /// `open`, `xdg-open` or ShellExecuteW, with their result (`system_opener.rs`). Native only: in the browser no
+    /// `Opener` is installed, so [`open_in_browser`] opens the page with `open_url`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn system() -> Opener {
         Opener(Arc::new(crate::system_opener::open))
     }
