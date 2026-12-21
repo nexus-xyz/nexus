@@ -55,6 +55,16 @@ python3 -m http.server -d apps/web/dist 8765   # open http://127.0.0.1:8765
 Served this way it has no nexus.inc session, so use "Look around with sample chats". To try it signed in, run
 nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and open `http://localhost:3000/app/gpui`.
 
+## Addresses
+
+Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
+a chat (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
+the tab's title is the chat's. The sample chats use the org `preview`.
+
+The page names the base: `<meta name="nexus-base" content="">` serves the app from the root, `/app/gpui` from that path.
+A page under `/app/gpui` with no tag keeps that base. Every path under the base must serve the same page, or a reload on a
+chat's address finds nothing: `web/vercel.json` does this for the bundle's own host.
+
 ## Loading
 
 The page loads one script, `boot.js`. It names the content-hashed glue and WebAssembly under `assets/`.
@@ -82,6 +92,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
 | `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. |
+| `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
+| `src/browser.rs` | The page's address and history (WebAssembly only). |
 | `src/gateway.rs` | Gateway's chat API over the browser's `fetch`, and the nexus.inc session token. |
 | `src/sse.rs` | Reads a streamed answer (server-sent events). Same rules as `nexus-client`'s decoder. |
 | `src/theme.rs` | Desktop's palette and sizes, copied (see below). |
@@ -107,8 +119,7 @@ to "shared", and the copy here goes away.
    either leaves the feature out or does it through Gateway. Code sessions in the browser would run on cloud machines
    only.
 5. **Product gaps to decide.** Accessibility (a canvas has nothing for a screen reader; GPUI's accessibility tree has
-   no web output yet), the browser's own shortcuts (Ctrl+W, Ctrl+T, Ctrl+N), the address bar (each chat its own URL,
-   back and forward), and load time (3.1 MB to download before the first frame, once: it is cached).
+   no web output yet), the browser's own shortcuts (Ctrl+W, Ctrl+T, Ctrl+N), and load time (3.1 MB to download before the first frame, once: it is cached).
 6. **Code highlighting.** tree-sitter grammars built for WebAssembly.
 
 What stays in Next.js: the public site, sign-in, onboarding, billing (Stripe) and the catalog and profile pages.

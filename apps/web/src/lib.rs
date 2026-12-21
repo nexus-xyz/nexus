@@ -4,8 +4,11 @@
 //! the page's one canvas with WebGPU, else WebGL2.
 
 pub mod app;
+#[cfg(target_family = "wasm")]
+mod browser;
 pub mod gateway;
 mod preview;
+pub mod route;
 pub mod sse;
 pub mod theme;
 
