@@ -15,7 +15,6 @@ export * from "./api";
 export * from "./artifacts";
 export * from "./core-client";
 export * from "./code-control-types";
-export * from "./computer-types";
 export * from "./connector-names";
 export * from "./sent-using";
 export * as diagnostics from "./diagnostics";

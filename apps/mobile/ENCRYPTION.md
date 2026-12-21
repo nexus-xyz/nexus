@@ -6,17 +6,15 @@ The first launch excludes all EU storefronts and China mainland, including Franc
 ## What the shipping app uses
 
 - HTTPS and Keychain through the operating system.
-- Standard algorithms in JavaScript through `@noble/ciphers`, `@noble/curves` and `@noble/hashes`.
-- AES-GCM, X25519, Ed25519, HMAC-SHA-256 and SHA-256 in `src/subtle.ts`.
-- Synced Code sessions use these algorithms for device pairing and content decryption.
-- `src/device-key.ts` stores the device secret in Keychain or Android Keystore.
+- SHA-256 for sign-in (PKCE) through the operating system, with `expo-crypto`.
+- The app no longer bundles `@noble/*` or its own cipher code. Builds before that change did.
 - The app contains no proprietary encryption algorithm identified by this inventory.
 
 ## App Store Connect answers
 
-1. Declare that the app uses encryption, including encryption from third-party libraries.
-2. Select standard encryption algorithms implemented outside Apple's operating system.
-3. Do not select proprietary or non-standard algorithms for the implementations listed above.
+1. Declare the encryption in the list above. The algorithms are Apple's operating system's.
+2. Do not select proprietary or non-standard algorithms, or standard algorithms outside the operating system.
+3. For a build that still bundles `@noble/*`, select standard algorithms implemented outside the operating system.
 4. Confirm that France is unavailable, alongside the other EU storefronts and China mainland.
 5. Complete Apple's determination for this build and record its result before App Review.
 
@@ -28,7 +26,6 @@ The app omits `usesNonExemptEncryption`, so App Store Connect asks the questionn
 A value of `false` would claim exemption for the app and its third-party libraries.
 Record Apple's determination before restoring that value.
 If the determination requires documents, follow its instructions and use Apple's approved compliance code.
-The prior README's OS-only explanation is obsolete.
 
 ## References
 

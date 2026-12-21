@@ -398,7 +398,7 @@ Treat this as a browser-account problem. Keep the system-browser PKCE flow and t
 
 What the App Store build declares, and what it shows in each storefront:
 
-- The app uses OS encryption and bundles standard algorithms from `@noble/*` through the kit. It omits
+- The app uses the operating system's encryption: HTTPS, the Keychain and the system's hash functions. It omits
   `usesNonExemptEncryption`, so App Store Connect asks for the export determination instead of assuming exemption.
   Complete the [encryption questionnaire guide](ENCRYPTION.md) for the selected build.
 - `app.json` drops `expo-secure-store`'s default Face ID usage string (`faceIDPermission: false`). The app never asks
