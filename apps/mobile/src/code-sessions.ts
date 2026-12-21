@@ -56,6 +56,17 @@ export function accessOf(thread: Pick<SyncedThread, "threadId" | "lastSeq" | "ke
   return held?.has(thread.threadId) ? "sealed" : "no-key";
 }
 
+/**
+ * A thread whose title is still on its way: no answer yet, or "locked" while Gateway's session server, which serves
+ * titles with no key, has not listed its sessions yet (`serverPending`). Lists hold such a thread back for a moment
+ * instead of showing it as "Locked session" and then unlocking it.
+ */
+export function titleOpening(thread: Pick<SyncedThread, "lastSeq" | "keyVersion">, title: TitleState | undefined, serverPending: boolean): boolean {
+  if (thread.lastSeq === null || thread.keyVersion === null) return false;
+  if (!title) return true;
+  return serverPending && (title.state === "no-key" || title.state === "unreadable");
+}
+
 /** A thread's title once this phone opened it. */
 export interface Title {
   title: string;

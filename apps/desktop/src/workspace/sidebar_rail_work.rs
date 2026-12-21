@@ -134,7 +134,7 @@ fn places(
         );
     }
     if ws.account_gateway().is_some() {
-        let waiting = needs_you(ws);
+        let waiting = needs_you(ws, cx);
         let on_page = matches!(ws.view, View::Inbox) && ws.inbox_state.filter == Filter::Needs;
         rows.push(
             place_row("rail-needs-you", Lucide::BellDot, tr("Needs you"), on_page, palette)
@@ -157,11 +157,11 @@ fn places(
 }
 
 /// How many of this computer's sessions wait for the person.
-fn needs_you(ws: &Workspace) -> usize {
+fn needs_you(ws: &Workspace, cx: &App) -> usize {
     ws.projects
         .iter()
         .flat_map(|project| &project.sessions)
-        .filter(|session| session.status == Status::NeedsYou)
+        .filter(|session| ws.session_status(session, cx) == Status::NeedsYou)
         .count()
 }
 

@@ -13,7 +13,7 @@ license = "MIT"
 [features]
 default = ["grok"]
 grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
-test-support = []
+test-support = ["nexus-desktop-gateway/test-support", "nexus-desktop-services/test-support"]
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }

@@ -145,6 +145,9 @@ impl Workspace {
                 step: None,
             }];
         }
+        if !super::acp_picker::uses_desktop_launch_setup(self, cx) {
+            return Vec::new();
+        }
         if self.is_local() && (self.code_form.provider_loading() || self.code_form.provider_validation.is_some()) {
             return vec![Item {
                 title: "Loading your local provider…".into(),
@@ -460,13 +463,15 @@ impl Workspace {
     }
 
     pub(super) fn start_blocked(&self, cx: &App) -> bool {
-        self.plan_login_waiting()
-            || self.auto_agent_pending()
-            || self.plans_off_stops_start()
+        (super::acp_picker::uses_desktop_launch_setup(self, cx)
+            && (self.plan_login_waiting() || self.auto_agent_pending() || self.plans_off_stops_start()))
             || !self.start_blocker_items(cx).is_empty()
     }
 
     pub(super) fn render_start_blockers(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !super::acp_picker::uses_desktop_launch_setup(self, cx) && self.code_form.agent != SessionAgent::Acp {
+            return None;
+        }
         let items = self.start_blocker_items(cx);
         if items.is_empty() {
             let waiting = if self.plan_login_waiting() {

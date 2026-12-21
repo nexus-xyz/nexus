@@ -94,6 +94,8 @@ struct FakeBackend {
     /// Each session server deletion asked, as `computer/session`, and whether the next ones fail.
     served_deletes: Mutex<Vec<String>>,
     fail_served_deletes: AtomicBool,
+    /// Every synced thread is a team session (`Backend::team_session`).
+    team: AtomicBool,
 }
 type Versions = Vec<(String, u64)>;
 impl FakeBackend {
@@ -148,6 +150,7 @@ impl FakeBackend {
             end_to_end: Mutex::new(None),
             served_deletes: Mutex::new(Vec::new()),
             fail_served_deletes: AtomicBool::new(false),
+            team: AtomicBool::new(false),
         })
     }
     async fn delay(&self) {
@@ -323,6 +326,10 @@ impl Backend for FakeBackend {
         }
         Box::pin(async { Ok(()) })
     }
+    fn team_session(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let team = self.team.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(team) })
+    }
     fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         let tried = self.attempts().len();
         self.private_calls
@@ -345,7 +352,6 @@ impl Backend for FakeBackend {
             Ok(crate::session_sync::ConsentRecord {
                 accepted_at: None,
                 end_to_end,
-                viewers_ready: false,
             })
         })
     }

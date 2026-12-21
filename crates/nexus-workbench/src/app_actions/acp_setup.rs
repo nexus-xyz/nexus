@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::setup_rights;
-use crate::acp_profile::LocalScope;
 use crate::acp_profile::setup::{Proposal, validate};
+use crate::acp_profile::{LocalScope, ProfileConflict};
 use crate::event::{PermissionMode, SessionAgent};
 use crate::orchestra::{AppActions, Grant};
 use crate::store::ThreadRecord;
@@ -194,12 +194,13 @@ pub trait Review: Send + Sync {
     fn status(&self, owner: Owner) -> Outcome;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Outcome {
     Pending,
     Declined,
     Unavailable,
     Conflict,
+    ProfileConflict(ProfileConflict),
     /// The person approved the profile and Desktop saved it.
     Applied,
 }
@@ -207,6 +208,7 @@ pub enum Outcome {
 impl Outcome {
     fn response(self) -> Value {
         let (status, message) = match self {
+            Self::ProfileConflict(conflict) => return json!({"status": "conflict", "message": conflict.to_string()}),
             Self::Pending => (
                 "pending",
                 "A draft awaits human review in Desktop. Use acp.setup.status after review.",
@@ -347,7 +349,8 @@ fn help() -> Value {
             "Invalid profile. Check the version, protocol, absolute path and literal args. Omit env.",
             "Profile too large. Shorten the profile so it fits in 64 KiB with defaults included.",
             "Unavailable. Ask the person to complete setup in Desktop.",
-            "Conflict. Ask the person to inspect pending drafts or existing profiles before proposing again."
+            "Conflict. Ask the person to inspect pending drafts or existing profiles before proposing again.",
+            "Already saved or name taken. Use the saved profile, revoke it first, or choose a distinct name as directed."
         ]
     })
 }

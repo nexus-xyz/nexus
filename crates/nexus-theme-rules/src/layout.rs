@@ -7,6 +7,7 @@
 //! layout. The browser may open at a web page, `https` only and without credentials.
 
 use serde_json::{Map, Value};
+use unicode_properties::general_category::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::refusal::Refusal;
 
@@ -102,10 +103,10 @@ fn order(value: &Value, known: &[&str], hideable: &[&str]) -> Result<Vec<String>
 
 /// The lower-case host of an `https` address with a host and no credentials, as the browser may open it.
 ///
-/// Only the plain form is read: `https://`, an ASCII host name (letters, digits, `-`, `_`, dots) or a dotted IPv4
-/// address, an optional port, then nothing or a path, query or fragment. Anything a browser would rewrite first
-/// (backslashes, `@`, percent escapes, `xn--` names, numeric hosts other than four bytes) is refused, so the host
-/// read here is the one the browser opens.
+/// Only the plain form is read: `https://`, a host name or a dotted IPv4 address, an optional port, then nothing or a
+/// path, query or fragment. A host name's labels hold letters, digits, `-` and `_`. An international name is read in
+/// either form: Unicode letters (`bücher.example`) or ASCII punycode (`xn--bcher-kva.example`). Anything else a
+/// browser would rewrite first (backslashes, `@`, percent escapes, numeric hosts other than four bytes) is refused.
 pub fn https_domain(address: &str) -> Option<String> {
     let address = address.trim_matches(|c: char| c <= ' ');
     let (scheme, rest) = address.split_once("://")?;
@@ -124,12 +125,22 @@ pub fn https_domain(address: &str) -> Option<String> {
     };
     let name = host.strip_suffix('.').unwrap_or(host);
     let labels: Vec<&str> = name.split('.').collect();
+    // A non-ASCII character is a letter, a mark or a digit of some script: never a symbol, a space or punctuation, so
+    // nothing a browser reads as a separator (such as `。`). A punycode label (`xn--…`) is ASCII.
+    let international = |c: char| {
+        !c.is_ascii()
+            && matches!(
+                c.general_category_group(),
+                GeneralCategoryGroup::Letter | GeneralCategoryGroup::Mark | GeneralCategoryGroup::Number
+            )
+    };
     let label_ok = |label: &&str| {
+        let punycode = label.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("xn--"));
         !label.is_empty()
-            && !label.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("xn--"))
+            && (!punycode || label.len() > 4)
             && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || (!punycode && international(c)))
     };
     if !labels.iter().all(label_ok) {
         return None;
@@ -143,7 +154,7 @@ pub fn https_domain(address: &str) -> Option<String> {
     if numeric && (labels.len() != 4 || name != host || !labels.iter().all(byte)) {
         return None;
     }
-    Some(host.to_ascii_lowercase())
+    Some(host.to_lowercase())
 }
 
 fn focus(value: &Value) -> Result<Focus, Refusal> {
