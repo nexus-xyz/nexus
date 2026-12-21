@@ -163,7 +163,7 @@ export class Watches {
     // The next connection starts it again.
     if (error.kind === "lost" || error.kind === "notConnected") return;
     const refusal = error.error;
-    if (!refusal) return this.#end(watched, error.kind === "tooLarge" ? own("too_large", error.message) : unreadable());
+    if (!refusal) return this.#end(watched, error.kind === "tooLarge" ? own("call_too_large", error.message) : unreadable());
     const { subject } = watched;
     if (refusal.code === "seq_ahead" && subject.call === "watchSession" && subject.after > 0) {
       subject.after = 0;
@@ -177,7 +177,7 @@ export class Watches {
   /** Starts it again: at once the first time, then after waits that grow until something new arrives. */
   #later(watched: Watched, atLeast = 0): void {
     const tries = watched.tries++;
-    const grown = tries === 0 && atLeast === 0 ? 0 : this.deps.waits().after(Math.max(tries - 1, 0));
+    const grown = tries === 0 && atLeast === 0 ? 0 : this.deps.waits().cap(Math.max(tries - 1, 0));
     const wait = Math.max(grown, atLeast);
     watched.sub = undefined;
     if (wait === 0) this.#start(watched);

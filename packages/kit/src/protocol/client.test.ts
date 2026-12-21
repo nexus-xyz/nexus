@@ -202,7 +202,7 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       return last.retryInMs;
     };
 
-    it("doubles from 1 s to 30 s, with up to a quarter on top", async () => {
+    it("waits a random time up to a cap that doubles from 1 s to 30 s", async () => {
       start();
       const waits: number[] = [];
       for (let i = 0; i < 7; i++) {
@@ -211,32 +211,48 @@ describe.each(WIRES)("over a %s", (_, wire) => {
         waits.push(await wait());
       }
       expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
-      bench.clock.random = 1;
+      await bench.settle();
+      bench.clock.random = 0.25;
       await bench.end();
-      expect(await wait()).toBe(37_500);
+      expect(await wait()).toBe(7_500);
+      await bench.settle();
+      bench.clock.random = 0;
+      const { connections } = bench;
+      await bench.end();
+      expect(bench.connections, "from nothing").toBe(connections + 1);
     });
 
-    it("starts over after 60 s up, and not before", async () => {
+    it("takes the waits, and when they start over, from the last hello", async () => {
       start();
+      const waits: number[] = [];
       await bench.settle();
-      await bench.end();
-      await wait();
-      for (const [up, expected] of [[59_999, 2_000], [60_000, 1_000]] as const) {
-        await bench.up({ limits: { ...LIMITS, pingIntervalMs: 100_000 } });
+      await bench.end(1012);
+      waits.push(await wait());
+      for (const up of [0, 0, 9_999, 10_000]) {
+        await bench.up({ limits: { ...LIMITS, pingIntervalMs: 60_000, reconnectBaseMs: 3_000, reconnectMaxMs: 10_000 } });
         await bench.pass(up);
         await bench.end(1012);
-        expect(await wait()).toBe(expected);
+        waits.push(await wait());
       }
+      expect(waits, "1 s before a hello; then 3 s, doubled up to 10 s; 10 s up starts over").toEqual([1_000, 6_000, 10_000, 10_000, 3_000]);
     });
 
-    it("uses the waits of the last hello", async () => {
+    it("starts over after 30 s up when the hello does not say", async () => {
       start();
-      await bench.up({ limits: { ...LIMITS, reconnectBaseMs: 3_000, reconnectMaxMs: 5_000 } });
-      await bench.end(1012);
-      expect(await wait()).toBe(3_000);
-      await bench.settle();
-      await bench.end(1012);
-      expect(await wait()).toBe(5_000);
+      const silent: JsonObject = { limits: { frameBytes: 1_000 } };
+      const waits: number[] = [];
+      for (const up of [0, 29_999, 30_000]) {
+        await bench.up(silent);
+        // Stay below the first ping, or answer it.
+        await bench.pass(Math.min(up, 25_000));
+        if (up > 25_000) {
+          await bench.send(ping((await bench.take("ping")).id));
+          await bench.pass(up - 25_000);
+        }
+        await bench.end(1012);
+        waits.push(await wait());
+      }
+      expect(waits).toEqual([1_000, 2_000, 1_000]);
     });
 
     it("gives up on a connection that never answers the hello", async () => {
@@ -251,52 +267,79 @@ describe.each(WIRES)("over a %s", (_, wire) => {
   });
 
   describe("watchdog", () => {
-    it("pings after 25 s of silence and reconnects 10 s later", async () => {
+    it("pings after 25 s of silence, and reconnects when nothing answers for a ping interval", async () => {
       start();
       await bench.up();
       await bench.pass(24_999);
       await bench.none();
       await bench.pass(1);
       const { id } = await bench.take("ping");
-      await bench.pass(9_999);
+      await bench.pass(19_999);
       await bench.send(ping(id));
       await bench.pass(24_999);
       await bench.none();
       await bench.pass(1);
       await bench.take("ping");
-      await bench.pass(9_999);
+      await bench.pass(19_999);
+      expect(bench.client.status().kind).toBe("up");
+      await bench.pass(1);
+      expect(bench.client.status()).toMatchObject({ kind: "waiting", retryInMs: 1_000 });
+      expect(bench.wire.sides[0]?.closed).toBe(true);
+
+      // The new server pings more often.
+      await bench.pass(1_000);
+      await bench.up({ limits: { ...LIMITS, pingIntervalMs: 4_000 } });
+      await bench.pass(5_000);
+      await bench.take("ping");
+      await bench.pass(3_999);
       expect(bench.client.status().kind).toBe("up");
       await bench.pass(1);
       expect(bench.client.status().kind).toBe("waiting");
-      expect(bench.wire.sides[0]?.closed).toBe(true);
-      await bench.pass(1_000);
-      await bench.up();
     });
 
-    it("keeps a slow connection that brings other frames before the ping's answer", async () => {
+    it("pings a slow connection again when other frames came instead of the answer", async () => {
       start();
       await bench.up();
       await bench.pass(25_000);
       await bench.take("ping");
-      await bench.pass(9_000);
+      await bench.pass(8_000);
       await bench.send({ event: "news", payload: {} });
-      await bench.pass(20_000);
+      await bench.pass(11_999);
+      await bench.none();
+      await bench.pass(1);
+      await bench.take("ping");
+      await bench.pass(19_999);
       expect(bench.client.status().kind).toBe("up");
-      expect(bench.connections).toBe(1);
+      await bench.pass(1);
+      expect(bench.client.status().kind, "nothing since the second one").toBe("waiting");
     });
 
-    it("reconnect() replaces a dead connection that looks up, without a backoff", async () => {
+    it("reconnect() finds a dead connection that looks up within 5 s", async () => {
       start();
       await bench.up();
       await bench.pass(3_000);
       bench.client.reconnect();
+      bench.client.reconnect();
       await bench.take("ping");
+      await bench.none();
       await bench.pass(4_999);
-      expect(bench.connections).toBe(1);
+      expect(bench.client.status().kind).toBe("up");
       await bench.pass(1);
       expect(bench.wire.sides[0]?.closed).toBe(true);
-      expect(bench.connections).toBe(2);
+      expect(bench.client.status()).toMatchObject({ kind: "waiting", retryInMs: 1_000 });
+      await bench.pass(1_000);
       await bench.up();
+    });
+
+    it("reconnect() hurries a ping that waits already", async () => {
+      start();
+      await bench.up();
+      await bench.pass(26_000);
+      await bench.take("ping");
+      bench.client.reconnect();
+      await bench.none();
+      await bench.pass(5_000);
+      expect(bench.client.status().kind).toBe("waiting");
     });
 
     it("reconnect() keeps a connection that answers, and cuts a wait short", async () => {
@@ -312,6 +355,31 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       await bench.up();
       expect(bench.connections).toBe(2);
     });
+  });
+
+  it("keeps a server's absurd timings within reason", async () => {
+    start();
+    await bench.up({ limits: { ...LIMITS, pingIntervalMs: 0, reconnectBaseMs: 0, reconnectMaxMs: 0 } });
+    await bench.pass(1_249);
+    await bench.none();
+    await bench.pass(1);
+    await bench.take("ping");
+    await bench.end(1012);
+    expect(bench.client.status()).toMatchObject({ retryInMs: 100 });
+    await bench.pass(100);
+    const huge = 2 ** 32 - 1;
+    await bench.up({ limits: { ...LIMITS, pingIntervalMs: huge, reconnectBaseMs: huge, reconnectMaxMs: huge } });
+    await bench.pass(750_000);
+    await bench.take("ping");
+    await bench.end(1012);
+    expect(bench.client.status()).toMatchObject({ retryInMs: 600_000 });
+    await bench.pass(600_000);
+    // Not numbers a timing can be: as if absent.
+    await bench.up({ limits: { ...LIMITS, pingIntervalMs: -1, reconnectBaseMs: "soon", reconnectMaxMs: null } });
+    await bench.pass(25_000);
+    await bench.take("ping");
+    await bench.end(1012);
+    expect(bench.client.status(), "the second wait: 25 s up is too short to start over").toMatchObject({ retryInMs: 2_000 });
   });
 
   describe("token", () => {

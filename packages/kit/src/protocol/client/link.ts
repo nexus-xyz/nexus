@@ -1,8 +1,15 @@
 // The open connection's own timers: when to ping, when it counts as dead, and when to get a new token.
 import type { Limits, ServerHello } from "../types";
+import { serverTimings } from "./limits";
 
-/** A token with less time left than this is not refreshed: the server's close with 4001 brings the next one. */
-const SHORTEST_REFRESH_MS = 1_000;
+/** How long the server has to answer when the app asks whether the connection still works. */
+const CHECK_MS = 5_000;
+
+/** A `ping` that waits for its answer. */
+export interface Ping {
+  sent: number;
+  deadline: number;
+}
 
 export class Link {
   readonly limits: Partial<Limits>;
@@ -10,55 +17,61 @@ export class Link {
   refreshAt = Infinity;
   /** When the last frame came. */
   #heard: number;
-  /** When the server must have said something, after a ping. */
-  #deadAt = Infinity;
-  #probed = false;
+  #ping?: Ping;
+  readonly #pingMs: number;
   readonly #clock: number;
 
   constructor(
     hello: ServerHello,
     readonly since: number,
-    private readonly timings: { pongMs: number; probeMs: number; refreshBeforeMs: number },
+    private readonly refreshBeforeMs: number,
   ) {
     this.limits = hello.limits ?? {};
+    this.#pingMs = serverTimings(this.limits).pingMs;
     this.#heard = since;
     this.#clock = Date.parse(hello.now) - since;
     // Only Gateway takes `refreshAuth`.
     if (hello.server?.kind === "gateway") this.expires(hello.auth?.expiresAt, since);
   }
 
-  /** The app asked whether the connection still works, and it did not. */
-  get probed(): boolean {
-    return this.#probed;
-  }
-
   heard(now: number): void {
     this.#heard = now;
-    this.#deadAt = Infinity;
-    this.#probed = false;
   }
 
-  /** When to call `ping`: a quarter past the server's own ping interval. Not while one waits. */
-  get pingAt(): number {
-    if (this.#deadAt !== Infinity) return Infinity;
-    // A server that says 0 does not get a ping without end.
-    return this.#heard + Math.max(this.limits.pingIntervalMs ?? 20_000, 1_000) * 1.25;
+  /** When `tick` has something to do: a quarter past the server's own ping, or when our `ping`'s time is up. */
+  get dueAt(): number {
+    return this.#ping ? this.#ping.deadline : this.#heard + this.#pingMs * 1.25;
   }
 
-  get deadAt(): number {
-    return this.#deadAt;
+  /**
+   * What a quiet connection needs. No answer to a `ping` and nothing else since: it is dead. A server that sends a
+   * long backlog answers late, but it is there, so it gets another `ping`.
+   */
+  due(now: number): "ping" | "dead" | undefined {
+    if (this.dueAt > now) return undefined;
+    return this.#ping && this.#heard <= this.#ping.sent ? "dead" : "ping";
   }
 
-  /** A `ping` went out. Any frame answers it: a slow link that still brings frames is not dead. */
-  pinged(now: number, probe: boolean): void {
-    this.#probed ||= probe;
-    this.#deadAt = Math.min(this.#deadAt, now + (probe ? this.timings.probeMs : this.timings.pongMs));
+  /** A `ping` goes out now. */
+  ping(now: number): Ping {
+    this.#ping = { sent: now, deadline: now + this.#pingMs };
+    return this.#ping;
+  }
+
+  answered(ping: Ping): void {
+    if (this.#ping === ping) this.#ping = undefined;
+  }
+
+  /** The app thinks the connection may be dead: find out soon. Gives the `ping` to send, if none waits already. */
+  check(now: number): Ping | undefined {
+    const ping = this.#ping ? undefined : this.ping(now);
+    if (this.#ping) this.#ping.deadline = Math.min(this.#ping.deadline, now + CHECK_MS);
+    return ping;
   }
 
   /** The token ends at `at`, on the server's clock. Refresh it before, or halfway for a short-lived one. */
   expires(at: string | null | undefined, now: number): void {
     const left = Date.parse(at ?? "") - this.#clock - now;
-    const wait = Math.max(left - this.timings.refreshBeforeMs, left / 2);
-    this.refreshAt = wait >= SHORTEST_REFRESH_MS ? now + wait : Infinity;
+    this.refreshAt = left > 0 ? now + Math.max(left - this.refreshBeforeMs, left / 2) : Infinity;
   }
 }

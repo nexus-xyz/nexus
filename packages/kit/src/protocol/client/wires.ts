@@ -124,8 +124,8 @@ export const WIRES: [string, () => Wire][] = [["WebSocket", webSocketWire], ["Me
 
 /** A clock that only the test moves. */
 export class FakeClock implements Runtime {
-  /** What `jitter` answers. */
-  random = 0;
+  /** What `jitter` answers. Every random wait is the longest it may be, so a test knows when the client comes back. */
+  random = 1;
   #now = 0;
   #timers = new Set<{ at: number; run(): void }>();
 
