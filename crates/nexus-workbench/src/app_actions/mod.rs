@@ -169,6 +169,11 @@ pub trait Targets {
     fn sessions(&self) -> Result<Vec<ThreadRecord>, OrchError>;
     fn project(&self, id: &str) -> Result<Project, OrchError>;
     fn projects(&self) -> Result<Vec<Project>, OrchError>;
+    /// Whether the undo executor runs this call, for a step it kept ([`undo`]): only such a step may put back what an
+    /// earlier change took away. A caller's own arguments never can.
+    fn undo_step(&self) -> bool {
+        false
+    }
 }
 
 /// Every action, in the order `find_app_action` lists them.

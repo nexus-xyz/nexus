@@ -272,71 +272,29 @@ pub(super) fn project_link_folder_args() -> Value {
     json!({"type": "object", "properties": {
         "project": {"type": "string", "description": "A project on this computer: its id from project.list, or its folder."},
         "gateway_project": {"type": "string", "description": "The Gateway project's id (prj_…)."},
-        "undo_token": {"type": "string", "description": "Undo only: the token an earlier link's undo step carries. It puts back a pick whose Gateway project is no longer listed, unless the folder changed since."},
     }, "required": ["project", "gateway_project"], "additionalProperties": false})
 }
 
-/// An undo token a link or unlink gave: for one folder, the project it goes back to (None: out of every project), and
-/// the revision the action left the folder at. A token works once, and only while the folder is still at that
-/// revision. Tokens last as long as the undo steps that carry them ([`super::undo::KEEP`], [`super::undo::MAX_KEPT`]).
-struct UndoToken {
-    token: String,
-    local: String,
-    gateway: Option<String>,
-    rev: Option<u64>,
-    at: std::time::Instant,
-}
+/// The step argument that names the revision a link or unlink left its folder at (None: no revision, an app from before
+/// them). Only the undo executor runs a step with it ([`Targets::undo_step`]): its steps live as long as the undo, and
+/// run once ([`super::undo::KEEP`], [`super::undo::MAX_KEPT`]).
+const UNDO_REV: &str = "undo_rev";
 
-/// Kept in memory: an undo after the app restarts checks the list as any link does.
-static UNDO_TOKENS: std::sync::Mutex<Vec<UndoToken>> = std::sync::Mutex::new(Vec::new());
+const ONLY_AN_UNDO: &str = "undo_rev belongs to an undo step: undo a change with app.undo and the token it gave.";
 
-/// A token for the undo that puts `local` back in `gateway`, or out of every project, while it is at `rev`.
-fn issue_undo(local: &str, gateway: Option<&str>, rev: Option<u64>) -> String {
-    let token = uuid::Uuid::new_v4().to_string();
-    if let Ok(mut tokens) = UNDO_TOKENS.lock() {
-        keep_token(
-            &mut tokens,
-            UndoToken {
-                token: token.clone(),
-                local: local.to_string(),
-                gateway: gateway.map(str::to_string),
-                rev,
-                at: std::time::Instant::now(),
-            },
-        );
+/// An undo step's revision: `Some(if_rev)` for a step the undo executor runs, None for any other call. Refuses
+/// [`UNDO_REV`] from anyone else, so a caller can't skip the window's list check.
+fn undo_rev(targets: &dyn Targets, args: &Map<String, Value>) -> Result<Option<Option<u64>>, OrchError> {
+    match (targets.undo_step(), args.get(UNDO_REV)) {
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(bad(ONLY_AN_UNDO)),
+        (true, None | Some(Value::Null)) => Ok(Some(None)),
+        (true, Some(rev)) => rev
+            .as_u64()
+            .map(|rev| Some(Some(rev)))
+            .ok_or_else(|| bad("undo_rev is a revision.")),
     }
-    token
 }
-
-/// Keeps `token` last, oldest first: past [`super::undo::MAX_KEPT`] the oldest goes, as the undo step that carries it
-/// does.
-fn keep_token(tokens: &mut Vec<UndoToken>, token: UndoToken) {
-    tokens.retain(|old| old.at.elapsed() < super::undo::KEEP);
-    while tokens.len() >= super::undo::MAX_KEPT {
-        tokens.remove(0);
-    }
-    tokens.push(token);
-}
-
-/// The revision `token` was given at, when it was given for putting `local` back in `gateway` and is still kept. It
-/// is used up.
-fn redeem_undo(token: &str, local: &str, gateway: Option<&str>) -> Option<Option<u64>> {
-    let mut tokens = UNDO_TOKENS.lock().ok()?;
-    take_token(&mut tokens, token, local, gateway)
-}
-
-/// Takes `token` out of `tokens`, keeping the others in the order they were given, so the cap still drops the oldest.
-fn take_token(tokens: &mut Vec<UndoToken>, token: &str, local: &str, gateway: Option<&str>) -> Option<Option<u64>> {
-    let at = tokens.iter().position(|kept| {
-        kept.token == token
-            && kept.local == local
-            && kept.gateway.as_deref() == gateway
-            && kept.at.elapsed() < super::undo::KEEP
-    })?;
-    Some(tokens.remove(at).rev)
-}
-
-const UNKNOWN_TOKEN: &str = "That undo_token is not one an earlier step gave for this folder, or was used or expired.";
 
 /// `project.link_folder`: a local project the caller may touch, and a Gateway project the window checks it lists.
 pub(super) fn project_link_folder(
@@ -348,13 +306,10 @@ pub(super) fn project_link_folder(
         .map(str::trim)
         .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
         .ok_or_else(|| bad("gateway_project is the Gateway project's id, such as prj_…."))?;
-    // Only an undo this action gave may skip the window's list check, and only while the folder is as it left it.
-    let (restore, if_rev) = match text(args, "undo_token")? {
+    // Only an undo step this action left may skip the window's list check, and only while the folder is as it left it.
+    let (restore, if_rev) = match undo_rev(targets, args)? {
         None => (false, None),
-        Some(token) => match redeem_undo(token, &project_id, Some(gateway_project_id)) {
-            Some(rev) => (true, rev),
-            None => return Err(bad(UNKNOWN_TOKEN)),
-        },
+        Some(rev) => (true, rev),
     };
     Ok(WindowCommand::LinkFolder {
         project_id,
@@ -367,7 +322,6 @@ pub(super) fn project_link_folder(
 pub(super) fn project_unlink_folder_args() -> Value {
     json!({"type": "object", "properties": {
         "project": {"type": "string", "description": "A project on this computer: its id from project.list, or its folder."},
-        "undo_token": {"type": "string", "description": "Undo only: the token an earlier link's undo step carries. The unlink is refused if the folder changed since."},
     }, "required": ["project"], "additionalProperties": false})
 }
 
@@ -377,10 +331,7 @@ pub(super) fn project_unlink_folder(
     args: &Map<String, Value>,
 ) -> Result<WindowCommand, OrchError> {
     let project_id = local_project(targets, args)?;
-    let if_rev = match text(args, "undo_token")? {
-        None => None,
-        Some(token) => redeem_undo(token, &project_id, None).ok_or_else(|| bad(UNKNOWN_TOKEN))?,
-    };
+    let if_rev = undo_rev(targets, args)?.flatten();
     Ok(WindowCommand::UnlinkFolder { project_id, if_rev })
 }
 
@@ -482,7 +433,7 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
         }
         // A link goes back to the project the folder was in before, even one no longer listed, or out of every project,
         // unless the folder changed since (`rev`, the revision this change left it at). An undo itself has none: the
-        // undo executor keeps no steps for an undo, so a token for one would only take the place of a kept one.
+        // undo executor keeps no steps for an undo.
         WindowCommand::LinkFolder {
             project_id,
             restore,
@@ -496,17 +447,19 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
     }
 }
 
-/// The step that undoes a link or unlink of `project_id`, from its answer.
+/// The step that undoes a link or unlink of `project_id`, from its answer. It carries the revision the change left the
+/// folder at ([`UNDO_REV`]), which only the undo executor may send: the step is the only record of it, so it lasts and
+/// goes with the undo.
 fn link_undo(project_id: &str, result: &Value) -> Vec<Step> {
     let rev = result["rev"].as_u64();
     match result["was"].as_str() {
         Some(was) => vec![Step {
             id: "project.link_folder",
-            args: json!({"project": project_id, "gateway_project": was, "undo_token": issue_undo(project_id, Some(was), rev)}),
+            args: json!({"project": project_id, "gateway_project": was, UNDO_REV: rev}),
         }],
         None => vec![Step {
             id: "project.unlink_folder",
-            args: json!({"project": project_id, "undo_token": issue_undo(project_id, None, rev)}),
+            args: json!({"project": project_id, UNDO_REV: rev}),
         }],
     }
 }
@@ -653,10 +606,14 @@ mod tests {
         );
     }
 
-    /// Projects `web` in /src/web and `api` in /src/api; `secret` is one the caller may not touch.
-    struct Folders;
+    /// Projects `web` in /src/web and `api` in /src/api; `secret` is one the caller may not touch. `.0`: the undo
+    /// executor runs the call.
+    struct Folders(bool);
 
     impl Targets for Folders {
+        fn undo_step(&self) -> bool {
+            self.0
+        }
         fn session(&self, _: &str) -> Result<crate::store::ThreadRecord, OrchError> {
             Err(bad("no sessions"))
         }
@@ -684,12 +641,23 @@ mod tests {
 
     fn link(args: Value) -> Result<WindowCommand, OrchError> {
         let Value::Object(args) = args else { unreachable!() };
-        project_link_folder(&Folders, &args)
+        project_link_folder(&Folders(false), &args)
     }
 
     fn unlink(args: Value) -> Result<WindowCommand, OrchError> {
         let Value::Object(args) = args else { unreachable!() };
-        project_unlink_folder(&Folders, &args)
+        project_unlink_folder(&Folders(false), &args)
+    }
+
+    /// Runs `step` as the undo executor does.
+    fn undo(step: &Step) -> Result<WindowCommand, OrchError> {
+        let Value::Object(args) = step.args.clone() else {
+            unreachable!()
+        };
+        match step.id {
+            "project.link_folder" => project_link_folder(&Folders(true), &args),
+            _ => project_unlink_folder(&Folders(true), &args),
+        }
     }
 
     #[test]
@@ -716,7 +684,7 @@ mod tests {
             })
         );
         assert_eq!(
-            unlink(json!({"project": "web", "undo_token": "made-up"})).map_err(|error| error.code),
+            unlink(json!({"project": "web", "undo_rev": 3})).map_err(|error| error.code),
             Err(OrchCode::BadInput)
         );
         let refused = |args: Value| link(args).map_err(|error| error.code);
@@ -732,8 +700,9 @@ mod tests {
             json!({"project": "web"}),
             json!({"project": "web", "gateway_project": "prj 1"}),
             json!({"project": "web", "gateway_project": 7}),
-            // A caller can't skip the list check with a token it made up (D145).
-            json!({"project": "web", "gateway_project": "prj_1", "undo_token": "made-up"}),
+            // A caller can't skip the list check with an undo step's argument (D145): only the undo executor sends it.
+            json!({"project": "web", "gateway_project": "prj_1", "undo_rev": null}),
+            json!({"project": "web", "gateway_project": "prj_1", "undo_rev": 3}),
         ] {
             assert_eq!(refused(odd.clone()), Err(OrchCode::BadInput), "{odd}");
         }
@@ -756,18 +725,23 @@ mod tests {
             project_id: "web".into(),
             if_rev: None,
         };
-        // Out of every project: the unlink carries a token too, for the revision the link left the folder at.
+        // Out of every project, with the revision the link left the folder at.
         let steps = undo_of(&linked, &json!({"changed": true, "was": null, "rev": 7}));
         assert_eq!((steps.len(), steps[0].id), (1, "project.unlink_folder"));
         assert_eq!(steps[0].args["project"], "web");
         assert_eq!(
-            unlink(steps[0].args.clone()),
+            undo(&steps[0]),
             Ok(WindowCommand::UnlinkFolder {
                 project_id: "web".into(),
                 if_rev: Some(7),
             })
         );
-        // Going back to a project carries a token: it restores once, only that folder and project.
+        // Sent by a caller instead of the undo executor, the same step is refused: it would skip the list check.
+        assert_eq!(
+            unlink(steps[0].args.clone()).map_err(|error| error.code),
+            Err(OrchCode::BadInput)
+        );
+        // Going back to a project restores the pick, though its project is no longer listed.
         let back = |command: &WindowCommand, was: &str| {
             let steps = undo_of(command, &json!({"changed": true, "was": was}));
             assert_eq!((steps.len(), steps[0].id), (1, "project.link_folder"));
@@ -775,14 +749,15 @@ mod tests {
                 (&steps[0].args["project"], &steps[0].args["gateway_project"]),
                 (&json!("web"), &json!(was))
             );
-            steps[0].args.clone()
+            steps.into_iter().next().expect("a step")
         };
-        let args = back(&linked, "prj_1");
-        let mut other = args.clone();
-        other["gateway_project"] = json!("prj_9");
-        assert_eq!(link(other).map_err(|error| error.code), Err(OrchCode::BadInput));
+        let step = back(&linked, "prj_1");
         assert_eq!(
-            link(args.clone()),
+            link(step.args.clone()).map_err(|error| error.code),
+            Err(OrchCode::BadInput)
+        );
+        assert_eq!(
+            undo(&step),
             Ok(WindowCommand::LinkFolder {
                 project_id: "web".into(),
                 gateway_project_id: "prj_1".into(),
@@ -790,22 +765,10 @@ mod tests {
                 if_rev: None,
             })
         );
-        assert_eq!(
-            link(args).map_err(|error| error.code),
-            Err(OrchCode::BadInput),
-            "used up"
-        );
-        assert!(link(back(&unlinked, "prj_2")).is_ok_and(|command| command
-            == WindowCommand::LinkFolder {
-                project_id: "web".into(),
-                gateway_project_id: "prj_2".into(),
-                restore: true,
-                if_rev: None,
-            }));
         // The revision the change left the folder at goes with the undo: the window refuses it once the folder moved.
         let steps = undo_of(&unlinked, &json!({"changed": true, "was": "prj_2", "rev": 9}));
         assert_eq!(
-            link(steps[0].args.clone()),
+            undo(&steps[0]),
             Ok(WindowCommand::LinkFolder {
                 project_id: "web".into(),
                 gateway_project_id: "prj_2".into(),
@@ -821,8 +784,8 @@ mod tests {
             "an app from before if_rev reads the command as it did"
         );
         assert_eq!(serde_json::from_value::<WindowCommand>(sent).ok(), Some(linked));
-        // An undo's own answer gives no step: the undo executor keeps none for it, so a token would go unused.
-        for undo in [
+        // An undo's own answer gives no step: the undo executor keeps none for it.
+        for undone in [
             WindowCommand::LinkFolder {
                 project_id: "web".into(),
                 gateway_project_id: "prj_2".into(),
@@ -834,35 +797,8 @@ mod tests {
                 if_rev: Some(9),
             },
         ] {
-            assert!(undo_of(&undo, &json!({"changed": true, "was": "prj_1", "rev": 10})).is_empty());
+            assert!(undo_of(&undone, &json!({"changed": true, "was": "prj_1", "rev": 10})).is_empty());
         }
-    }
-
-    /// D167 (#2093 major 3): an undo used up keeps the other tokens in the order given, so a full list still drops its
-    /// oldest, not the newest.
-    #[test]
-    fn a_used_undo_token_keeps_the_others_in_order() {
-        let token = |n: usize| UndoToken {
-            token: format!("t{n}"),
-            local: format!("l{n}"),
-            gateway: None,
-            rev: Some(n as u64),
-            at: std::time::Instant::now(),
-        };
-        let mut tokens = Vec::new();
-        for n in 0..super::super::undo::MAX_KEPT {
-            keep_token(&mut tokens, token(n));
-        }
-        assert_eq!(take_token(&mut tokens, "t0", "l0", None), Some(Some(0)));
-        let newest = super::super::undo::MAX_KEPT - 1;
-        keep_token(&mut tokens, token(newest + 1));
-        keep_token(&mut tokens, token(newest + 2));
-        let newest_name = format!("t{newest}");
-        assert!(
-            tokens.iter().any(|kept| kept.token == newest_name),
-            "the newest token before the undo is still kept"
-        );
-        assert!(!tokens.iter().any(|kept| kept.token == "t1"), "the oldest went");
     }
 
     #[test]

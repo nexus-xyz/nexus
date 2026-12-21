@@ -201,7 +201,7 @@ impl Workbench {
             }
             undos.kept.remove(token).ok_or_else(gone)?
         };
-        let targets = Owned::new(self);
+        let targets = Owned::for_undo(self);
         let mut undone = Vec::with_capacity(kept.steps.len());
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;
