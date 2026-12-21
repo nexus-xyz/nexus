@@ -6,7 +6,7 @@
 // Moved from the app, whose lints did not include this one; kept as written.
 #![allow(clippy::field_reassign_with_default)]
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui_kit::{
     App, Bounds, Corners, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,

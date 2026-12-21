@@ -10,10 +10,10 @@ use nexus_desktop_gateway::{Account, account::AccountGateway, backend::Execution
 use nexus_task::SpawnBoxed;
 use nexus_workbench::{
     acp_profile::{
-        LocalScope,
+        LocalScope, ProfileId,
         setup::{OwnerEpoch, Preview, Proposal, ProposalReview, Proposals, SaveError, Ticket},
     },
-    app_actions::acp_setup::{Authority, Outcome, Owner, Review, Submission},
+    app_actions::acp_setup::{Authority, Outcome, Owner, Review, RevokeTarget, Submission},
 };
 use uuid::Uuid;
 
@@ -272,9 +272,9 @@ impl Adapter {
         decide: impl FnOnce() -> Result<T, SaveError>,
     ) -> Result<T, SaveError> {
         run.authorize(authority, || {
-            let busy = SaveError::Retryable("Review is busy. Try again.");
-            let _auth = SESSION_AUTH_TRANSITION.try_read().map_err(|_| busy)?;
-            let control = self.control.try_lock().map_err(|_| busy)?;
+            const BUSY: SaveError = SaveError::Retryable("Review is busy. Try again.");
+            let _auth = SESSION_AUTH_TRANSITION.try_read().map_err(|_| BUSY)?;
+            let control = self.control.try_lock().map_err(|_| BUSY)?;
             let (current, active) = control.current().ok_or(SaveError::Stale)?;
             if active.id != surface || !current.same_epoch(authority) {
                 return Err(SaveError::Stale);
@@ -312,12 +312,22 @@ impl Adapter {
 }
 
 impl Adapter {
+    fn check_proposal(&self, authority: &Authority, proposal: Proposal) -> Result<Proposal, Outcome> {
+        let (_, profiles) = self
+            .read_profiles(authority.epoch, authority.local_scope.installation)
+            .map_err(|_| Outcome::Unavailable)?;
+        match proposal.conflict(owner_epoch(authority), &profiles) {
+            Some(conflict) => Err(Outcome::ProfileConflict(conflict)),
+            None => Ok(proposal),
+        }
+    }
+
     fn enqueue(
         &self,
         authority: &Authority,
         expected_composer: &str,
         run: Arc<Run>,
-        proposal: Proposal,
+        proposal: Result<Proposal, Outcome>,
     ) -> Option<(Outcome, Signal)> {
         // The active Workbench turn is locked here. Refuse a busy local queue.
         let _auth = SESSION_AUTH_TRANSITION.try_read().ok()?;
@@ -333,10 +343,11 @@ impl Adapter {
                 if current_composer != expected_composer {
                     return None;
                 }
-                Some((
-                    control.receipts.submit(&self.proposals, &current, run, proposal),
-                    signal,
-                ))
+                let outcome = match proposal {
+                    Ok(proposal) => control.receipts.submit(&self.proposals, &current, run, proposal),
+                    Err(refusal) => refusal,
+                };
+                Some((outcome, signal))
             })?
     }
 }
@@ -352,6 +363,14 @@ impl Review for Adapter {
         Some(authority)
     }
 
+    fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>, String> {
+        self.read_revocation_target(authority, id)
+    }
+
+    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String> {
+        self.apply_revocation(authority, target)
+    }
+
     fn propose(&self, submission: Submission, proposal: Proposal) -> Outcome {
         let Ok(authority) = self.checked_authority() else {
             return Outcome::Unavailable;
@@ -359,6 +378,8 @@ impl Review for Adapter {
         let Some(composer) = authority.composer_authority.as_deref() else {
             return Outcome::Unavailable;
         };
+        // Read the registry and resolve commands before taking the live turn lock.
+        let proposal = self.check_proposal(&authority, proposal);
         // Discard only the exact ticket of a run that has ended.
         let _ = self.live_pending(&authority);
         let mut signal = None;
@@ -371,7 +392,10 @@ impl Review for Adapter {
             }
             outcome
         });
-        signal.map_or(outcome, |signal| notify_pending(outcome, &signal))
+        match signal {
+            Some(signal) => notify_pending(outcome, &signal),
+            None => outcome,
+        }
     }
 
     fn status(&self, owner: Owner) -> Outcome {
