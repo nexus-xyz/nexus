@@ -808,7 +808,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 .unwrap_or_else(|| ui_url(&config.url, &ctx.env_fn()));
             return search::search_command(&rest, &cmd, &ui);
         }
-        "analytics" => return teams::analytics_command(&cmd, None),
+        "analytics" => {
+            // The Usage tabs beside Overview and Breakdown: Coding agents, Cloud, Artifacts and Adoption.
+            if let Some(code) = rest.first().and_then(|tab| crate::usage_tabs::tab_command(tab, &cmd)) {
+                return code;
+            }
+            return teams::analytics_command(&cmd, None);
+        }
         "budget" => return teams::budget_command(&rest, &cmd),
         "budgets" => return budgets::budgets_command(&rest, &cmd),
         // Billing (Rust gateway, owners): the card on file through Stripe Checkout, an unpaid month, the statements.
@@ -2255,7 +2261,8 @@ fn spend_lines(style: &Style, spend: &Value, manifests: &[Value], person: Option
     let limit = person.and_then(|person| n_opt(person, "limitUsd"));
     let mine = person.map(|person| n(person, "spentUsd")).unwrap_or(0.0);
     let your_limit = limit.map(|limit| {
-        let share = if limit != 0.0 { mine / limit } else { 1.0 };
+        // Spent and held, as `nexus budgets` and the web draw it.
+        let share = person.and_then(crate::budgets::limit_share).unwrap_or(0.0);
         kv(
             "Your limit",
             format!(

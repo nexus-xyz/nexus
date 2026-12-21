@@ -82,13 +82,16 @@ pub fn terminal_wakes(op: &str) -> bool {
     !TERMINAL_READS.contains(&op) && op != TERMINAL_SHELL
 }
 
+/// The person's keep-awake change on a cloud machine: a host call that is the person acting, not a background read.
+pub const KEEP_AWAKE_SET: &str = "host_keep_awake_set";
+
 /// Whether `call` is a read the app makes by itself, not the person using the machine: the [`NO_WAKE`] calls, the
-/// host's own calls (`host_status`, which the relay reads on every connect), the relay's catch-up
-/// (`wb_thread_events`), and a shell's reads, resizes and close. Every other call counts as interaction, terminal
-/// input too, and opening a shell.
+/// host's own calls (`host_status`, which the relay reads on every connect) but the person's keep-awake change
+/// ([`KEEP_AWAKE_SET`]), the relay's catch-up (`wb_thread_events`), and a shell's reads, resizes and close. Every
+/// other call counts as interaction, terminal input too, and opening a shell.
 pub fn background(call: &str) -> bool {
     NO_WAKE.contains(&call)
-        || call.starts_with("host_")
+        || (call.starts_with("host_") && call != KEEP_AWAKE_SET)
         || call == "wb_thread_events"
         || call == "wb_thread_stream"
         || nexus_workbench::shell_pty::QUIET.contains(&call)
@@ -155,6 +158,9 @@ mod tests {
             assert!(background(call), "{call}");
         }
         assert!(background("host_status"));
+        assert!(background("host_keep_awake"));
+        // Keeping the machine awake, or letting it sleep, is the person using it: the machine limit starts again.
+        assert!(!background(KEEP_AWAKE_SET));
         assert!(background("wb_thread_events"));
         assert!(background("wb_thread_stream"));
         assert!(!wakes("wb_thread_stream"));

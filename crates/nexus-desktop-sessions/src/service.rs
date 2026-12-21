@@ -100,7 +100,10 @@ pub fn serve() -> Option<i32> {
     }
     #[cfg(unix)]
     {
+        use nexus_workbench::app_actions::acp_setup::set_desktop_service_blocker;
+
         let args: Vec<String> = args.collect();
+        set_desktop_service_blocker(crate::code_run::desktop_service_blocker());
         // Agy in the service runs with Settings' Sandbox switch, read each time it starts, as in the app.
         nexus_host::local::set_antigravity_sandbox(std::sync::Arc::new(|| {
             crate::desktop_settings::load().antigravity_sandboxed()

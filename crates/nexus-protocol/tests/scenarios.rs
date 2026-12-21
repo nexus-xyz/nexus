@@ -10,7 +10,7 @@ use nexus_protocol::conformance::{Step, load_dir};
 #[test]
 fn scenarios_send_real_frames_and_cover_the_subjects() {
     let scenarios = load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance")).expect("scenarios");
-    assert!(scenarios.len() >= 16, "only {} scenarios", scenarios.len());
+    assert!(scenarios.len() >= 17, "only {} scenarios", scenarios.len());
     let mut covered = BTreeSet::new();
     for scenario in &scenarios {
         covered.extend(scenario.covers.iter().map(String::as_str));
@@ -33,6 +33,7 @@ fn scenarios_send_real_frames_and_cover_the_subjects() {
         "closeCodes",
         "subscriptionEnded",
         "turns",
+        "order",
     ] {
         assert!(covered.contains(subject), "no scenario covers {subject}");
     }

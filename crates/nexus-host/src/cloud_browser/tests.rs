@@ -146,12 +146,16 @@ impl Launch for Fake {
 }
 
 async fn browsers() -> (Arc<Browsers>, Calls, Hub, PathBuf) {
+    browsers_at_most(MIN_BROWSERS).await
+}
+
+async fn browsers_at_most(most: usize) -> (Arc<Browsers>, Calls, Hub, PathBuf) {
     let calls = Calls::default();
     let port = fake_browser(calls.clone()).await;
     let hub = Hub::new();
     let dir = std::env::temp_dir().join(format!("nh-browser-{}-{}", std::process::id(), port));
     (
-        Browsers::with_launcher(hub.clone(), dir.clone(), Arc::new(Fake(port))),
+        Browsers::with_launcher(hub.clone(), dir.clone(), Arc::new(Fake(port)), most),
         calls,
         hub,
         dir,
@@ -374,10 +378,21 @@ async fn at_most_three_browsers_run_and_the_one_idle_longest_closes() {
         .values()
         .filter(|slot| lock(&slot.machine).is_some())
         .count();
-    assert_eq!(running, MAX_BROWSERS);
+    assert_eq!(running, MIN_BROWSERS);
+    // Each browser that runs keeps the machine awake.
+    let mut held: Vec<String> = browsers.claims().into_iter().map(|claim| claim.thread).collect();
+    held.sort();
+    assert_eq!(held, ["b", "c", "d"]);
+    assert!(
+        browsers
+            .claims()
+            .iter()
+            .all(|claim| claim.work == nexus_workbench::lease::Work::Browser)
+    );
     // Idle ones close; the next call starts its browser again.
     browsers.close_idle(Duration::ZERO).await;
     assert!(lock(&browsers.slots).values().all(|slot| lock(&slot.machine).is_none()));
+    assert!(browsers.claims().is_empty(), "a closed browser holds nothing");
     let listed = text(&tool(&browsers, "a", "browser_tabs", json!({})).await);
     assert_eq!(listed["tabs"].as_array().map(Vec::len), Some(1));
     let _ = std::fs::remove_dir_all(dir);
@@ -417,7 +432,36 @@ async fn a_fourth_browser_waits_for_a_busy_one_to_become_idle() {
         .values()
         .filter(|slot| lock(&slot.machine).is_some())
         .count();
-    assert_eq!(running, MAX_BROWSERS);
+    assert_eq!(running, MIN_BROWSERS);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A 32 GB machine runs a browser per 2 GB: four sessions' browsers run together, and none closes for another.
+#[tokio::test]
+async fn a_machine_with_more_memory_runs_more_browsers_at_once() {
+    let most = most_browsers(Some(32 * 1024 * 1024));
+    assert_eq!(most, 16);
+    let (browsers, _calls, hub, dir) = browsers_at_most(most).await;
+    let mut pushes = hub.subscribe();
+    for thread in ["a", "b", "c", "d"] {
+        tool(&browsers, thread, "browser_tabs", json!({})).await;
+    }
+    let mut closed = Vec::new();
+    while let Ok(Ok(push)) = tokio::time::timeout(Duration::from_millis(100), pushes.recv()).await {
+        let push: Value = serde_json::from_str(&push).expect("json");
+        if push["payload"]["tabs"] == json!([]) {
+            closed.push(push["payload"]["thread"].clone());
+        }
+    }
+    assert_eq!(closed, Vec::<Value>::new(), "no browser closed for another");
+    let running = lock(&browsers.slots)
+        .values()
+        .filter(|slot| lock(&slot.machine).is_some())
+        .count();
+    assert_eq!(running, 4);
+    // A small machine, or one whose memory cannot be read, still runs three.
+    assert_eq!(most_browsers(Some(4 * 1024 * 1024)), MIN_BROWSERS);
+    assert_eq!(most_browsers(None), MIN_BROWSERS);
     let _ = std::fs::remove_dir_all(dir);
 }
 

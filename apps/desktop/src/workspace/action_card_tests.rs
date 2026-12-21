@@ -55,12 +55,12 @@ pub(in crate::workspace) fn with_runner(
             Arc::new(move |command, args| {
                 if matches!(
                     command,
-                    "wb_app_action_answer" | "wb_session_start_answer" | "wb_interrupt"
+                    "wb_app_action_answer" | "wb_session_start_answer" | "wb_session_start_dismiss" | "wb_interrupt"
                 ) {
                     calls.lock().unwrap().push(args);
                 }
                 let (send, receive) = futures::channel::oneshot::channel();
-                if hold && command == "wb_app_action_answer" {
+                if hold && matches!(command, "wb_app_action_answer" | "wb_session_start_answer") {
                     waiting.lock().unwrap().push(send);
                 } else {
                     let _ = send.send(Ok(json!({"status": "declined"})));

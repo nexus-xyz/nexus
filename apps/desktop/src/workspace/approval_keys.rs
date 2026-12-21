@@ -29,7 +29,8 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return false;
         };
-        self.runner.is_some()
+        self.org_scope.active_board().is_none()
+            && self.runner.is_some()
             && self.open_secret_request().is_none()
             && matches!(view.dock.permissions.current(&view.blocks),
                 Some(Block::Approval { tool, .. }) if tool != QUESTION_TOOL && tool != PLAN_TOOL)
@@ -52,6 +53,9 @@ impl Workspace {
 
     /// Focus a new request's Allow, unless the person was typing in the composer.
     pub(super) fn focus_approval(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org_scope.active_board().is_some() {
+            return;
+        }
         let shown = self.tool_approval_shown();
         let View::Code(view) = &mut self.view else {
             return;
@@ -72,7 +76,7 @@ impl Workspace {
             return;
         }
         let target = keys.allow.clone();
-        window.defer(cx, move |window, cx| window.focus(&target, cx));
+        Self::defer_dock_focus(target, window, cx);
     }
 
     /// Where a key goes, for the card.

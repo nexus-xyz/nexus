@@ -40,6 +40,8 @@ pub(super) fn build_locked(cx: &mut App) -> AnyView {
             .child(
                 parts::tab_row(palette).flex_wrap().gap(px(8.)).children(
                     TABS.iter()
+                        // The preview has no grants: Cloud and Artifacts stay out, as they do for a member.
+                        .filter(|(tab, _)| org::tab_shown(*tab, |_| false))
                         .map(|(tab, label)| page::usage_tab(*tab, label, *tab == Tab::Limits, palette, None)),
                 ),
             )
@@ -68,6 +70,10 @@ mod format;
 mod head;
 mod limits;
 mod model;
+mod org;
+mod org_model;
+#[cfg(test)]
+mod org_tests;
 mod overview;
 #[cfg(test)]
 #[path = "usage/overview_tests.rs"]
@@ -78,8 +84,8 @@ mod parts;
 mod tests;
 
 use self::format::{
-    NUM_W, calls_filter, cell, cents_signed, day_number, error_text, is_refusal, loading_or_failed, long_date,
-    members_of, number, pricing_of, refusal_text, right, sparkline, text_of,
+    BudgetPeriod, NUM_W, calls_filter, cell, cents_signed, day_number, error_text, is_refusal, loading_or_failed,
+    long_date, members_of, number, pricing_of, refusal_text, right, sparkline, text_of,
 };
 pub(super) use self::format::{
     amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name, next_month, query,
@@ -89,10 +95,11 @@ pub(super) use self::format::{
 use self::model::span;
 use self::model::{
     Adoption, Budgets, By, Call, CallFilters, CallPage, Edit, Group, LimitFilter, LimitState, Menu, Person, Range,
-    STATUSES, Span, Stack, TABS, Tab, axis, budget_pace, labeled_days, model_name, movers, parse_usd, ratio_text,
-    rest_of_month, stack_of, usd_decimal,
+    STATUSES, Span, Stack, TABS, Tab, active_people, axis, budget_pace, labeled_days, model_name, movers, parse_usd,
+    ratio_text, rest_of_month, stack_of, usd_decimal,
 };
 pub(super) use self::model::{Me, Report, Spend, short_model};
+use self::org_model::SessionStats;
 use self::page::UsagePage;
 
 #[cfg(test)]
