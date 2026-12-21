@@ -169,6 +169,10 @@ impl Profile {
         serde_json::to_string(&self.0).expect("profile contains only JSON values")
     }
 
+    pub(crate) fn command_text(&self) -> &str {
+        &self.0.command
+    }
+
     fn persisted_json(&self) -> Result<String, &'static str> {
         let json = self.portable_json();
         if json.len() > MAX_PROFILE_JSON {
