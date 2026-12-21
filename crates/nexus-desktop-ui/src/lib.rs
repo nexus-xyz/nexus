@@ -1,4 +1,7 @@
 //! Widgets, tokens, motion and formatting. No app state lives here.
+//!
+//! The crate also builds for WebAssembly, for the browser app (`apps/web`). There the modules that draw Code
+//! sessions, machines and their cards are left out: they read `nexus-workbench` and `nexus-remote`, which are native.
 
 pub mod actions;
 pub mod appearance;
@@ -7,6 +10,7 @@ pub mod assets;
 pub mod badge;
 pub mod bounds;
 pub mod buttons;
+#[cfg(not(target_family = "wasm"))]
 pub mod card_buttons;
 pub mod card_edge;
 pub mod chat_width;
@@ -17,6 +21,7 @@ pub mod colour_theme_account;
 mod colour_theme_builtin;
 pub mod composer_marks;
 pub mod composer_parts;
+#[cfg(not(target_family = "wasm"))]
 pub mod crew_route;
 pub mod dock_pieces;
 pub mod external_link;
@@ -24,6 +29,7 @@ pub mod facet;
 pub mod file_icons;
 pub mod find_bar;
 pub mod floating_dock;
+#[cfg(not(target_family = "wasm"))]
 pub mod fold_rows;
 pub mod folder_motion;
 pub mod format;
@@ -33,6 +39,7 @@ pub mod gauge_popover;
 pub mod glass;
 pub mod i18n;
 pub mod logo;
+#[cfg(not(target_family = "wasm"))]
 pub mod machine_view;
 pub mod menu;
 pub mod message_text;
@@ -44,6 +51,7 @@ pub mod note_link;
 pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;
+#[cfg(not(target_family = "wasm"))]
 pub mod permission_cards;
 pub mod prose;
 pub mod queue_drag;
