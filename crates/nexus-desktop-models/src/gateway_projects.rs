@@ -78,10 +78,8 @@ pub struct ProjectStore {
     sent: Option<(String, Vec<AutoLink>)>,
     /// `sent` changed while nothing could write the store (no runner yet): the next chance writes it.
     unwritten: bool,
-    /// How often the store refused `sent` in a row. A refused write waits (`held`) before it goes again, longer each
-    /// time: each refusal refreshes the window, which would otherwise send it again at once, in a loop.
-    refusals: u32,
-    /// The pending links wait for the retry the window timed ([`Self::release`]).
+    /// The store refused `sent`: it stays pending but isn't sent again until the links change. Each refusal refreshes
+    /// the window, which would otherwise send it again at once, in a loop.
     held: bool,
     /// The next refresh.
     next: Option<Task<()>>,
@@ -375,7 +373,6 @@ impl ProjectsMode {
         }
         self.store.sent = Some((scope.clone(), links.clone()));
         self.store.unwritten = false;
-        self.store.refusals = 0;
         self.store.held = false;
         Some((scope, links))
     }
@@ -387,43 +384,38 @@ impl ProjectsMode {
     }
 
     /// The store didn't take `links` for `scope`, or the write was dropped because the window left that account. When
-    /// they are still the last links returned they stay pending, held until the window's retry ([`Self::release`]).
-    /// Answers how many refusals in a row that makes, for the retry's wait; None when newer links replaced them.
-    pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) -> Option<u32> {
+    /// they are still the last links returned they stay pending, held: they go again only once they change, or whole
+    /// when the window comes back to Gateway mode or that account ([`Self::take_unwritten`]).
+    pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
         let last = self
             .store
             .sent
             .as_ref()
             .is_some_and(|(sent, last)| sent == scope && last == links);
-        if !last {
-            return None;
+        if last {
+            self.store.unwritten = true;
+            self.store.held = true;
         }
-        self.store.unwritten = true;
-        self.store.held = true;
-        self.store.refusals = self.store.refusals.saturating_add(1);
-        Some(self.store.refusals)
     }
 
-    /// The store took `links` for `scope`: the next refusal waits the shortest time again.
-    pub fn mark_written_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
+    /// The write of `links` for `scope` was dropped because the window left that account or visit. When they are still
+    /// the last links returned they are forgotten as sent, so the window's next links there are written whole.
+    pub fn forget_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
         if self
             .store
             .sent
             .as_ref()
             .is_some_and(|(sent, last)| sent == scope && last == links)
         {
-            self.store.refusals = 0;
+            self.store.sent = None;
+            self.store.unwritten = false;
+            self.store.held = false;
         }
     }
 
-    /// The retry's wait is over: the next [`Self::take_unwritten`] gives the pending links again.
-    pub fn release(&mut self) {
-        self.store.held = false;
-    }
-
-    /// The last links returned, once, when they were never written ([`Self::mark_unwritten`]), and not while a
-    /// refused write waits for its retry. None once the window left Gateway mode or that account: links pending then
-    /// are dropped, and forgotten as sent, so the window's next links in Gateway mode are written whole.
+    /// The last links returned, once, when they were never written ([`Self::mark_unwritten`]), and not when the store
+    /// refused them. None once the window left Gateway mode or that account: links pending then are dropped, and
+    /// forgotten as sent, so the window's next links in Gateway mode are written whole.
     pub fn take_unwritten(&mut self) -> Option<(String, Vec<AutoLink>)> {
         if !self.store.unwritten {
             return None;
@@ -447,8 +439,8 @@ mod tests {
     use super::*;
     use crate::projects_mode::Mode;
 
-    /// Links the store didn't take are given again, once each retry, while they are the last ones, in Gateway mode,
-    /// for the same account. Otherwise they are dropped.
+    /// Links the store didn't take stay pending but aren't given again until they change. Leaving Gateway mode or the
+    /// account drops them and forgets them as sent.
     #[test]
     fn links_the_store_did_not_take_wait_until_gateway_mode_or_the_account_ends() {
         let links = vec![AutoLink {
@@ -465,28 +457,19 @@ mod tests {
         let sent = |mode: &mut ProjectsMode| {
             mode.store.sent = Some(("s".into(), links.clone()));
             mode.store.unwritten = false;
-            mode.store.refusals = 0;
             mode.store.held = false;
         };
         sent(&mut mode);
-        // D169: each refusal holds them until the window's retry, which waits longer each time; none is lost.
-        for refusal in 1..=3 {
-            assert_eq!(mode.mark_unwritten_if_sent("s", &links), Some(refusal));
-            assert_eq!(mode.take_unwritten(), None, "held until the retry");
-            mode.release();
-            assert_eq!(mode.take_unwritten(), Some(("s".into(), links.clone())));
-            assert_eq!(mode.take_unwritten(), None, "once");
-        }
-        mode.mark_written_if_sent("s", &links);
-        assert_eq!(
-            mode.mark_unwritten_if_sent("s", &links),
-            Some(1),
-            "taken: the next wait is short again"
-        );
+        // A refusal refreshes the window: sending them again then would loop.
+        mode.mark_unwritten_if_sent("s", &links);
+        assert_eq!(mode.take_unwritten(), None, "held until they change");
         // A failed write of links since replaced: the newer ones went anyway.
         sent(&mut mode);
-        assert_eq!(mode.mark_unwritten_if_sent("s", &[]), None);
+        mode.mark_unwritten_if_sent("s", &[]);
         assert_eq!(mode.take_unwritten(), None);
+        // A write dropped because the window left: forgotten, so the next links there are written whole.
+        mode.forget_if_sent("s", &links);
+        assert_eq!(mode.links(), None);
         // Gateway mode ended, or another account: dropped, and forgotten as sent (D167, #2092 major 3), so the same
         // links are written again once the window is back.
         for leave in [

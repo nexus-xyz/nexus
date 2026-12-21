@@ -651,17 +651,14 @@ fn links_found_before_the_runner_are_written_once_it_holds_the_store(cx: &mut Te
     });
 }
 
-/// Past a retry's wait, which is a moment under test (`send_links`).
-const PAST_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
-
 /// Send the window's pending links through `sink`, as its next link pass does.
 fn send_pending(workspace: &Entity<Workspace>, sink: &std::rc::Rc<Sink>, cx: &mut VisualTestContext) {
     let sink = sink.clone();
     workspace.update_in(cx, |workspace, _, cx| workspace.send_links(None, Some(sink), cx));
 }
 
-/// D169: a write the store refused, for a moment or many times, waits and goes again with the same links: never in a
-/// loop, and never lost. One it took is not sent again.
+/// A write the store refused is held, not sent again on the refresh the refusal causes (no loop). Changed links go.
+/// One it took is not sent again.
 #[gpui_kit::test]
 fn links_the_store_did_not_take_are_written_again(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
@@ -676,22 +673,23 @@ fn links_the_store_did_not_take_are_written_again(cx: &mut TestAppContext) {
     });
     send_pending(&workspace, &sink, cx);
     assert_eq!(sink.writes.borrow().len(), 1);
-    for refusal in 1..=3 {
-        sink.answer(Err("database is locked".into()));
-        cx.run_until_parked();
-        send_pending(&workspace, &sink, cx);
-        assert_eq!(sink.writes.borrow().len(), refusal, "held until the retry: no loop");
-        cx.executor().advance_clock(PAST_RETRY);
-        cx.run_until_parked();
-        send_pending(&workspace, &sink, cx);
-        assert_eq!(sink.writes.borrow().len(), refusal + 1, "the same links go again");
-    }
-    sink.answer(Ok(()));
-    cx.run_until_parked();
-    cx.executor().advance_clock(PAST_RETRY);
+    sink.answer(Err("database is locked".into()));
     cx.run_until_parked();
     send_pending(&workspace, &sink, cx);
-    assert_eq!(sink.writes.borrow().len(), 4, "taken: nothing to send");
+    assert_eq!(sink.writes.borrow().len(), 1, "held until the links change: no loop");
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace
+            .projects
+            .push(folder("l-two", Some("https://github.com/me/two"), false));
+        workspace.groups.groups.set_gateway_link("l-two", "web");
+        workspace.link_project_folders(cx);
+    });
+    send_pending(&workspace, &sink, cx);
+    assert_eq!(sink.writes.borrow().len(), 2, "changed links go");
+    sink.answer(Ok(()));
+    cx.run_until_parked();
+    send_pending(&workspace, &sink, cx);
+    assert_eq!(sink.writes.borrow().len(), 2, "taken: nothing to send");
 }
 
 /// D169 (#2092 majors 2 and 4): a write still queued when the window leaves its account never runs, not even once
@@ -729,8 +727,6 @@ fn a_retry_cancelled_by_leaving_is_written_on_return(cx: &mut TestAppContext) {
         workspace.groups.groups.set_gateway_link("l-mine", "web");
         workspace.link_project_folders(cx);
     });
-    cx.executor().advance_clock(PAST_RETRY);
-    cx.run_until_parked();
     send_pending(&workspace, &sink, cx);
     let writes = sink.writes.borrow();
     assert_eq!(writes.len(), 2, "the links go again on return");

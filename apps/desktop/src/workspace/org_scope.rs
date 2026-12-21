@@ -765,7 +765,7 @@ impl Workspace {
 
     /// Send the window's `changed` links to the store through `runner`. Links found before the runner held the store
     /// (the window was read-only then) are written again: the next call with a runner sends them, once. Links the store
-    /// didn't take stay pending and go again after a wait, longer after each refusal in a row (`link_retry_wait`). A
+    /// didn't take stay pending, held until they change or the window comes back to Gateway mode or the account. A
     /// write still queued when the window leaves Gateway mode or the account is dropped before it runs.
     pub(super) fn send_links(
         &mut self,
@@ -797,37 +797,27 @@ impl Workspace {
         };
         let rows = link_rows(links.clone(), &self.groups.groups, crate::code::now_ms());
         let still = self.org_scope.still_writes_for(scope.clone());
+        let stayed = self.org_scope.still_writes_for(scope.clone());
         let answer = runner.set_project_links(scope.clone(), rows, still);
         cx.spawn(async move |this, cx| {
-            let taken = matches!(answer.await, Ok(Ok(())));
-            let refusals = this
-                .update(cx, |this, cx| {
-                    this.org_scope.projects_mode.update(cx, |mode, _| {
-                        if taken {
-                            mode.mark_written_if_sent(&scope, &links);
-                            None
-                        } else {
-                            mode.mark_unwritten_if_sent(&scope, &links)
-                        }
-                    })
-                })
-                .ok()
-                .flatten();
-            let Some(refusals) = refusals else { return };
-            // The links stay pending, held until this retry: the refusal refreshes the window, which would otherwise
-            // send them again at once, in a loop.
-            log::warn!("project links: the store didn't take them; written again after a wait");
-            // A test waits a moment only: a longer wait would wake the window's polls, which its backend doesn't answer.
-            let wait = if cfg!(test) {
-                std::time::Duration::from_millis(1)
-            } else {
-                crate::wakeups::pace(link_retry_wait(refusals), cx)
-            };
-            cx.background_executor().timer(wait).await;
+            if matches!(answer.await, Ok(Ok(()))) {
+                return;
+            }
+            let left = !stayed();
+            if !left {
+                // Held until the links change: the refusal refreshes the window, which would otherwise send them again
+                // at once, in a loop. A timed retry is a follow-up (#2061).
+                log::warn!("project links: the store didn't take them; written again when they change");
+            }
             let _ = this.update(cx, |this, cx| {
-                this.org_scope.projects_mode.update(cx, |mode, _| mode.release());
-                let runner = this.runner.clone().map(|runner| runner as Rc<dyn LinkSink>);
-                this.send_links(None, runner, cx);
+                this.org_scope.projects_mode.update(cx, |mode, _| {
+                    if left {
+                        // Dropped because the window left: its next links there are written whole.
+                        mode.forget_if_sent(&scope, &links);
+                    } else {
+                        mode.mark_unwritten_if_sent(&scope, &links);
+                    }
+                })
             });
         })
         .detach();
@@ -985,12 +975,6 @@ fn link_rows(
             manual: link.manual,
         })
         .collect()
-}
-
-/// How long a refused links write waits before it goes again, after `refusals` in a row: 2 s, doubling to a minute.
-fn link_retry_wait(refusals: u32) -> std::time::Duration {
-    let doublings = refusals.saturating_sub(1).min(5);
-    std::time::Duration::from_secs((2u64 << doublings).min(60))
 }
 
 /// Where the window's links go: the runner, which writes them to the store (`project_links`).
