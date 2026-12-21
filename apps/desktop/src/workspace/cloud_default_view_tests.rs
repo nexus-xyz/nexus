@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::cloud_default::{InProject, RunDefault, Why};
 use super::new_code::LaunchMenu;
-use super::overlay::Overlay;
+use super::overlay::{Overlay, OverlaySlot as _};
 use super::project_page::Tab;
 use super::{View, Workspace};
 use crate::cloud::{CloudAccount, CloudRepo};
