@@ -223,6 +223,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_code_control_set",
     "wb_same_network_set",
     "wb_remote_control_answer",
+    "wb_controller_answer",
     "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
@@ -328,6 +329,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_stop",
     "wb_compact",
     "wb_connection",
+    crate::code_skills::CALL,
     "wb_thread_update",
     "wb_thread_switch_agent",
     "wb_settle_merged",
@@ -420,7 +422,7 @@ fn parse<T>(value: &str, parse: fn(&str) -> Option<T>, what: &str) -> Result<T> 
 
 /// Store work (SQLite) and other blocking work off the async runtime's workers.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    nexus_task::spawn_blocking(work)
         .await
         .map_err(|error| error.to_string())?
 }
@@ -776,6 +778,16 @@ struct SendArgs {
     message_id: Option<String>,
 }
 
+/// `wb_session_reach`: whether `nexus sessions send` from session `from`'s agent, with its run's send token, would
+/// reach each of `thread_ids` ([`Workbench::reach_as_session`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReachArgs {
+    pub from: String,
+    pub token: String,
+    pub thread_ids: Vec<String>,
+}
+
 /// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's send token
 /// ([`Workbench::send_as_session`]).
 #[derive(Deserialize)]
@@ -874,7 +886,15 @@ impl Api {
     /// The caller owns the scope: `call` never sets one, so sessions are listed and emitted under whatever scope the
     /// [`Workbench`] holds. Call [`Workbench::set_scope`] before each command (the app does it in `bench()`), or a
     /// host would see no sessions or another organization's.
-    pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
+    ///
+    /// Boxed behind a function that is never inlined: rustc compiles an `async fn`'s body again in every crate that
+    /// polls it, and this one reaches most of the Workbench. Boxed, each caller compiles only a call through the box.
+    #[inline(never)]
+    pub fn call<'a>(&'a self, name: &'a str, args: Value) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(self.call_unboxed(name, args))
+    }
+
+    async fn call_unboxed(&self, name: &str, args: Value) -> Result<Value> {
         check_legacy_create(name, &args)?;
         match name {
             "wb_computer_list" => json(self.computer_list().await),
@@ -1039,6 +1059,16 @@ impl Api {
                 }
                 let answer: Answer = args_of(name, args)?;
                 json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
+            }
+            "wb_controller_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    device_id: String,
+                    answer: crate::session_sync::control_ask::ControllerAnswer,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.answer_controller(a.device_id, a.answer).await)
             }
             "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
@@ -1393,6 +1423,7 @@ impl Api {
             }
             "wb_send" | "wb_send_files" => json(self.send_once(args_of(name, args)?).await),
             "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
+            "wb_session_reach" => json(Ok(self.session_reach(args_of(name, args)?))),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
             "wb_attachment_cancel" => {
                 #[derive(Deserialize)]
@@ -1577,6 +1608,13 @@ impl Api {
             "wb_task_output" => {
                 let a: TaskArgs = args_of(name, args)?;
                 json(self.task_output(&a.thread_id, &a.task_id).await)
+            }
+            crate::code_skills::CALL => {
+                let request: crate::code_skills::Request = args_of(name, args)?;
+                match request.source {
+                    crate::code_skills::Source::Harness => json(self.wb.code_skills(request.target).await),
+                    crate::code_skills::Source::Mcp => json(self.wb.code_mcp(request.target).await),
+                }
             }
             "wb_connection" => {
                 let a: ThreadArg = args_of(name, args)?;
@@ -1896,7 +1934,7 @@ impl Api {
             return;
         };
         let api = self.clone();
-        tokio::spawn(async move { api.run_cloud_setup(start).await });
+        nexus_task::spawn(async move { api.run_cloud_setup(start).await });
     }
 
     /// The project's saved setup script, run in the project's folder; none runs the Nexus default.
@@ -1935,7 +1973,7 @@ impl Api {
     /// them) it runs as before, and the host logs why.
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let Ok(home) = home else {
                 return;
             };
@@ -1989,7 +2027,7 @@ impl Api {
     pub fn cloud_setup_retry(&self) -> cloud_setup::View {
         if let Some(start) = self.setup.restart() {
             let api = self.clone();
-            tokio::spawn(async move { api.run_cloud_setup(start).await });
+            nexus_task::spawn(async move { api.run_cloud_setup(start).await });
         }
         self.cloud_setup()
     }
@@ -2243,23 +2281,11 @@ impl Api {
         &self,
         args: CreateArgs,
         identity: &crate::session_sync::Identity,
-        expires: i64,
-        generation: i64,
-        sender: String,
+        request: &crate::computer::RequestTarget,
         selection: Option<(SessionAgent, crate::computer::Selection)>,
     ) -> Result<ThreadSummary> {
-        self.thread_create_guarded(
-            args,
-            Some(crate::CreationGuard {
-                identity: identity.clone(),
-                expires_at: expires,
-                generation,
-                sender,
-                selection,
-            }),
-            None,
-        )
-        .await
+        let guard = crate::CreationGuard::of_request(identity, request, selection);
+        self.thread_create_guarded(args, Some(guard), None).await
     }
     /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
     async fn thread_create_guarded(
@@ -2364,11 +2390,10 @@ impl Api {
                 let project = self.wb.project(&args.project_id)?;
                 let path = self.machine.tool_path();
                 let tool_path = path.clone();
-                let info = tokio::task::spawn_blocking(move || {
-                    git::pull_request_info(Path::new(&project.path), number, &path)
-                })
-                .await
-                .map_err(|e| e.to_string())??;
+                let info =
+                    nexus_task::spawn_blocking(move || git::pull_request_info(Path::new(&project.path), number, &path))
+                        .await
+                        .map_err(|e| e.to_string())??;
                 Some(NewReview {
                     number: info.number,
                     url: info.url,
@@ -2832,6 +2857,15 @@ impl Api {
         Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
     }
 
+    /// `wb_session_reach`: each of `thread_ids` with `ok` or the refusal a send from session `from` would give.
+    pub fn session_reach(&self, args: SessionReachArgs) -> serde_json::Map<String, serde_json::Value> {
+        let reach = self.wb.reach_as_session(&args.from, &args.token, &args.thread_ids);
+        args.thread_ids
+            .into_iter()
+            .zip(reach.into_iter().map(Into::into))
+            .collect()
+    }
+
     /// [`Api::send_files`], `queued`: the message waits for the running turn to end, editable and cancellable, rather
     /// than joining it ([`Workbench::send_message_as`]).
     pub async fn send_files_as(
@@ -2930,6 +2964,17 @@ impl Api {
     ) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
+    }
+
+    /// The person's answer about a device that controls, or asks to control, this computer
+    /// ([`crate::session_sync::control_ask`]).
+    pub async fn answer_controller(
+        &self,
+        device_id: String,
+        answer: crate::session_sync::control_ask::ControllerAnswer,
+    ) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.answer_controller(&device_id, answer)).await
     }
 
     /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes

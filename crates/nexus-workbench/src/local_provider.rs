@@ -154,7 +154,7 @@ pub async fn prepare(
         let cwd = request.cwd.clone();
         let config_env = env.clone();
         let mut native = mcp.native;
-        run.native_mcp = tokio::task::spawn_blocking(move || {
+        run.native_mcp = nexus_task::spawn_blocking(move || {
             inspect_native(agent, &cwd, &config_env, variable, &mut native)?;
             native.names.sort_unstable();
             native.names.dedup();
@@ -176,6 +176,7 @@ pub async fn prepare(
         nexus_agent_memory::tools::SHARING_ENV.into(),
         request.memory_sharing.as_str().into(),
     );
+    crate::project_memory_launch::extend_env(&request.thread_id, &mut env);
     env.retain(|name, _| !crate::credential_env::stripped(name) && !same_env_name(name, "OPENAI_API_KEY"));
     if let Credential::Server { base_url, .. } = &credential {
         bypass_proxy_for_loopback(base_url, &mut env);

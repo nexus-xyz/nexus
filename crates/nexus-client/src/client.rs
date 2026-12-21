@@ -24,7 +24,7 @@ pub use nexus_client_core::Exchange;
 pub use reqwest::{Method, StatusCode};
 
 use crate::error::{Error, Result, failed_answer_after, parse_answer, retryable, transport};
-use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path};
+use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path, reads_first};
 use crate::rate_limit::{Hold, LIMITED_RETRIES};
 use crate::shared_read::SharedReads;
 use crate::sse::ChatOutcome;
@@ -350,7 +350,8 @@ impl Client {
             return Ok(answer);
         }
         let mut headers = extra.to_vec();
-        if needs_if_match(&method, path) && !has_if_match(extra) {
+        // A path its caller reads elsewhere (`etag::CALLER_READS`) gets only the caller's own `If-Match`.
+        if needs_if_match(&method, path) && !has_if_match(extra) && reads_first(path) {
             if self.etags.get(path).is_none()
                 && let Ok(read) = self.send(Method::GET, read_path(path), &[], None).await
             {

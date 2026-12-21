@@ -4,7 +4,11 @@
 
 mod policy;
 mod registry;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod registry_files;
 pub mod setup;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use registry::RunApproval;
 pub use registry::{ApprovedProfile, Profiles, Review};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +16,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[cfg(all(unix, any(test, feature = "local-acp-test-support")))]
+pub(crate) fn test_registry_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
+}
 
 /// Show this before collecting arguments and approving a profile.
 pub const REVIEW_WARNING: &str = "Keep credentials out of arguments and environment values. The agent can use its own tools, network, credentials and memory. Replacing the executable at the same path keeps approval.";
