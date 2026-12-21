@@ -38,6 +38,13 @@ git show origin/main:crates/nexus-protocol/protocol.json > /tmp/protocol-base.js
 NEXUS_PROTOCOL_BASE=/tmp/protocol-base.json cargo test --locked -p nexus-protocol --test checks
 ```
 
+## Conformance scenarios
+
+[`conformance/`](conformance) holds the scenarios that every server and every client library must pass.
+A scenario is a JSON file: a setup, then steps that send frames, expect frames, move the clock or make the engine act.
+`src/conformance.rs` describes the format and its wildcards, and runs a scenario against a `Target`.
+A real server skips the scenarios whose `needs` it cannot meet, such as a fake clock.
+
 ## Wire rules
 
 - Ids are strings. Whole numbers stay below 2^53, so JavaScript reads them exactly.

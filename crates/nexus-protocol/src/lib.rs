@@ -12,9 +12,11 @@
 //! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
+//! - [`conformance`]: the scenario format and runner every server and client library must pass.
 
 pub mod args;
 pub mod compat;
+pub mod conformance;
 pub mod envelope;
 pub mod error;
 pub mod hello;
