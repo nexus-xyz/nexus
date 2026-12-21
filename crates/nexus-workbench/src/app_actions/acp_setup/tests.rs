@@ -70,7 +70,7 @@ impl Review for ReviewQueue {
         self.authority.lock().expect("authority").clone()
     }
 
-    fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>, String> {
+    fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>> {
         Ok(self
             .profiles
             .lock()
@@ -79,7 +79,7 @@ impl Review for ReviewQueue {
             .and_then(|profiles| RevokeTarget::lookup(profiles, authority.local_scope, id)))
     }
 
-    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String> {
+    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<()> {
         let current = self.authority.lock().expect("authority");
         if !current.as_ref().is_some_and(|current| authority.same_epoch(current)) {
             return Err("The account changed.".into());
