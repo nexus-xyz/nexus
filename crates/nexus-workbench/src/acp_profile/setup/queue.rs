@@ -293,6 +293,7 @@ impl<O: Clone> Proposals<O> {
             environment_names: profile.environment_names().to_vec(),
             requested_groups: profile.0.nexus_tools.groups.clone(),
             declaration: resolve(&profile),
+            icon: super::super::IconPreview::load(profile.icon_path()),
         };
         self.state().current(owner, generation)?;
         Ok(ProposalReview { generation, preview })
