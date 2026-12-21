@@ -256,6 +256,23 @@ impl Workbench {
         Ok(policy)
     }
 
+    /// The content policy of one thread's uploads. In an organization that is not end-to-end, the session server holds
+    /// the person's sessions: only a team session keeps sealed content, and any other thread uploads usage only
+    /// ([`ContentPolicy::NeverLeaves`]), which Gateway still counts against budgets. An organization not known to be
+    /// one or the other keeps its policy, as an end-to-end organization does.
+    async fn sealed_policy(&self, backend: &dyn Backend, target: &Target) -> SyncResult<ContentPolicy> {
+        let policy = self.sync_policy(backend).await?;
+        if policy == ContentPolicy::NeverLeaves || self.end_to_end_org(backend.identity()) != Some(false) {
+            return Ok(policy);
+        }
+        // A side chat is only its opener's, so never a team session.
+        let side_chat = local(self.record(&target.local))?.summary.side_chat;
+        if !side_chat && remote(backend.team_session(&target.sync_id)).await? {
+            return Ok(policy);
+        }
+        Ok(ContentPolicy::NeverLeaves)
+    }
+
     /// Whether session sync waits for the person to confirm this device's approver, so the host can say
     /// why nothing syncs. It stays true until a thread uploads again.
     pub async fn session_sync_waits_for_approver(&self) -> bool {
@@ -296,8 +313,14 @@ impl Workbench {
             report.failures.push((String::new(), FailureKind::ApproverUnconfirmed));
             return report;
         }
+        // In an organization that is not end-to-end, no personal thread has a key. A team session reaches a new device
+        // through the team key's handover, so neither the backfill nor the key wave runs.
+        let keys_move = self.end_to_end_org(backend.identity()) != Some(false);
+        if !keys_move {
+            coordinator.backfill.clear();
+        }
         let gained = Some((backend.identity().clone(), backend.holders_gained()));
-        if gained != coordinator.holders_seen {
+        if keys_move && gained != coordinator.holders_seen {
             // A trusted device joined: it gets every synced thread's keys now, not a few idle threads at a time.
             coordinator.holders_seen = gained;
             match self.store().sync_keyed_targets(backend.identity()) {
@@ -326,7 +349,7 @@ impl Workbench {
                 targets.push(target);
             }
         }
-        if targets.len() < MAX_THREADS && coordinator.next_keys.is_none_or(|due| due <= now) {
+        if keys_move && targets.len() < MAX_THREADS && coordinator.next_keys.is_none_or(|due| due <= now) {
             // Uploads and deletions keep priority. Idle history advances in a bounded, oldest-attempt-first wave.
             match self.store().sync_idle_targets(backend.identity()) {
                 Ok(idle) => {
@@ -599,7 +622,7 @@ impl Workbench {
             local(self.store().sync_forget(target))?;
             return Ok(0);
         }
-        let mut policy = self.sync_policy(backend).await?;
+        let mut policy = self.sealed_policy(backend, target).await?;
         // Resolve an uncertain commit before using a new key. A lost response must not change a retried payload.
         let head = remote(backend.head(&target.sync_id)).await?;
         if !self.sync_current(backend) {
@@ -607,7 +630,17 @@ impl Workbench {
         }
         let confirmed = self.store().sync_reconcile(target, head)?;
         let target = local(self.store().sync_target(&target.local))?.ok_or(FailureKind::LocalStore)?;
-        let pending = local(self.store().sync_pending(&target.local))?;
+        let mut pending = local(self.store().sync_pending(&target.local))?;
+        if pending
+            .as_ref()
+            .is_some_and(|batch| batch.policy != policy && policy == ContentPolicy::NeverLeaves)
+            && self.end_to_end_org(backend.identity()) == Some(false)
+        {
+            // Sealed rows staged before the session server took this thread. The head just read says none of them is
+            // stored, and Gateway refuses them now (409 `sealed_sync_off`): stage them again as usage only.
+            local(self.store().sync_unstage(&target))?;
+            pending = None;
+        }
         let batch = match pending {
             Some(batch) => {
                 if batch.policy != policy {
@@ -624,7 +657,7 @@ impl Workbench {
                         // Pairing can happen after the final event. Reuse the verified key path without an append.
                         let key = remote(backend.key(&target.sync_id, target.epoch, policy)).await?;
                         validate_epoch(&target, key.epoch())?;
-                        if self.sync_policy(backend).await? != policy {
+                        if self.sealed_policy(backend, &target).await? != policy {
                             return Err(FailureKind::PolicyChanged);
                         }
                         self.store().sync_epoch(&target, key.epoch())?;
@@ -651,7 +684,7 @@ impl Workbench {
             }
         };
         // Policy and identity may change during key preparation or a long offline recovery.
-        policy = self.sync_policy(backend).await?;
+        policy = self.sealed_policy(backend, &target).await?;
         if policy != batch.policy {
             return Err(FailureKind::PolicyChanged);
         }

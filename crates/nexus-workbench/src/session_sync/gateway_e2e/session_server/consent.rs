@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::harness::{outcome, within};
+use super::harness::within;
 use super::world::{World, last_seq};
 
 /// The phone says yes first: nothing is stored before the desktop's yes, and `/live` connects on its own.
@@ -38,21 +38,10 @@ pub(super) async fn phone_enables(w: &World) {
         "consent: nothing is stored before the desktop's yes",
         format!("{stored:?}"),
     );
-    // The phone sent `x-nexus-viewer: served-v1` on its yes and on `/live`: its person's only viewer reads the
-    // session server now.
-    let ready = within(30, || async {
-        w.desktop_record().await.filter(|record| record["viewersReady"] == true)
-    })
-    .await;
-    w.found.check(
-        ready.is_some(),
-        "viewers: viewersReady turns true once the phone says yes and opens /live",
-        format!("{:?}", w.desktop_record().await),
-    );
 }
 
-/// The desktop's yes is recorded, and the desktop serves its sessions. The sealed copy goes only once Gateway holds
-/// every event of it. A new-session screen the phone opens at once, while the computer's presence still says off,
+/// The desktop's yes is recorded, and the desktop serves its sessions. Its synced copy, usage only, stays: the desktop
+/// deletes none. A new-session screen the phone opens at once, while the computer's presence still says off,
 /// describes the computer once the presence turns on.
 pub(super) async fn desktop_serves(w: &World) {
     w.desktop()
@@ -114,20 +103,17 @@ async fn serves(w: &World) {
         "serve: Gateway holds every event of a session sealed before",
         format!("not all of {} after 90 s", w.sealed_last),
     );
-    // Every phone reads the session server, so no one needs the sealed copy of a session Gateway holds whole.
-    let gone = within(60, || async {
-        let sealed = outcome(&w.direct.get(&format!("/v1/threads/{sync_id}")).await);
-        matches!(sealed.0, 404 | 410).then_some(())
-    })
-    .await;
+    // The organization is not end-to-end: the synced copy carries usage only, and no sealed content.
+    let synced = w.direct.get(&format!("/v1/threads/{sync_id}/events")).await;
+    let usage_only = synced.as_ref().is_ok_and(|page| {
+        page["events"]
+            .as_array()
+            .is_some_and(|events| !events.is_empty() && events.iter().all(|event| event["sealed"].is_null()))
+    });
     w.found.check(
-        gone.is_some() && w.desktop_viewers_ready(),
-        "migration: once every phone reads the session server, the served session's sealed copy goes",
-        format!(
-            "sealed copy gone {}, the desktop's viewersReady {}",
-            gone.is_some(),
-            w.desktop_viewers_ready()
-        ),
+        usage_only,
+        "sealed sync: an organization that is not end-to-end keeps a usage-only copy, which the desktop does not delete",
+        format!("{synced:?}"),
     );
     let events = w.events(sync_id).await;
     w.found.check(
@@ -136,43 +122,6 @@ async fn serves(w: &World) {
             .is_ok_and(|page| page["events"].to_string().contains("Hello")),
         "serve: the session's events are on Gateway",
         format!("{events:?}"),
-    );
-}
-
-/// A second phone that reads only sealed sync joins: Gateway takes its word back, and the session whose sealed copy
-/// went seals again, whole, under a new id, while the session server keeps it under its own id.
-pub(super) async fn old_phone_joins(w: &World) {
-    let old = w.desktop().sync_id(&w.hello).expect("synced");
-    w.approved_device("Old phone").await;
-    let record = w.desktop_record().await;
-    w.found.check(
-        record.as_ref().is_some_and(|record| record["viewersReady"] == false),
-        "viewers: a second phone that never sent x-nexus-viewer turns viewersReady false",
-        format!("{record:?}"),
-    );
-    // Gateway reads it again at each ping (20 s) and tells the serve socket.
-    let told = within(60, || async { (!w.desktop_viewers_ready()).then_some(()) }).await;
-    w.found.check(
-        told.is_some(),
-        "viewers: the serve socket tells the desktop that viewers are not ready",
-        "the desktop still says ready after 60 s",
-    );
-    // Sealed sync passes (as its loop does) until the session's sealed copy holds every event again.
-    let sealed = w.desktop().sealed(&w.direct, &w.hello).await;
-    let new = w.desktop().sync_id(&w.hello);
-    w.found.check(
-        sealed.is_some() && new.as_ref().is_some_and(|new| *new != old),
-        "migration: once viewers are not ready, a session whose sealed copy went seals again, whole, under a new id",
-        format!("was {old}, now {new:?}, sealed to {sealed:?}"),
-    );
-    let still = w
-        .phone
-        .op("listed", json!({"sessionId": w.hello_sync, "timeoutMs": 10_000}))
-        .await;
-    w.found.check(
-        still["ok"] == true,
-        "migration: the phone still lists it under its session server id",
-        &still,
     );
 }
 

@@ -34,7 +34,7 @@ function setup(allowed = true) {
     peer,
     relay: () => { throw new Error("no relay"); },
     dial: () => { throw new Error("no direct path"); },
-    remembered: { get: () => undefined, set: () => undefined },
+    remembered: { get: () => undefined, set: () => undefined, forget: () => undefined },
     gatewayNow: () => 0,
     verify: async () => true,
   };
