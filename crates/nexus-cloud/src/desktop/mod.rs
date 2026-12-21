@@ -814,6 +814,13 @@ pub fn agent_env(claude: Option<String>) -> Option<String> {
     (!lines.is_empty()).then_some(lines)
 }
 
+/// Read the local Git identity again on each connect so changes reach the machine.
+async fn git_identity<F: Future<Output = Option<String>>>(
+    read: impl Fn(&'static str) -> F,
+) -> (Option<String>, Option<String>) {
+    tokio::join!(read("user.name"), read("user.email"))
+}
+
 /// The person's own instructions and skills for their machine (`nexus_workbench::personal_files`), read off the async
 /// threads: this computer's when `on` (Settings › Cloud), else every agent with nothing, so the machine removes an
 /// earlier copy. None when the home folder is unknown: the machine keeps what it has.
@@ -2745,12 +2752,14 @@ impl Inner {
         };
         let personal = personal_files(self.env.settings().cloud_personal_files_on()).await;
         self.still(owner)?;
+        let agent_env = agent_env(self.machine_sign_in(owner, id, secrets.claude));
+        let (git_name, git_email) = git_identity(git).await;
         Ok(Provision {
-            agent_env: agent_env(self.machine_sign_in(owner, id, secrets.claude)),
+            agent_env,
             keep_agent_env: !secrets.account.claude_cleared,
             mcp_json: Some(playwright_config()),
-            git_name: git("user.name").await,
-            git_email: git("user.email").await,
+            git_name,
+            git_email,
             github_token: secrets.github,
             git_credential: crate::link::git_credential_on(),
             claude_md: Some(AGENT_INSTRUCTIONS.into()),

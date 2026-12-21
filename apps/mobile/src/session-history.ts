@@ -6,6 +6,7 @@ import { useSessionServer } from "./use-session-server";
 import { useHeldThreads, useReader, useTitles, useUnconfirmedApprover } from "./code-reader";
 import { accessOf, STATUS_WORDS, titleText, type TitleState } from "./code-sessions";
 import { aheadDue } from "./drawer-groups";
+import { useKeysMove } from "./end-to-end-org";
 import { hasRecoveryCode } from "./recovery-unlock";
 import { visibleSessions } from "./team-sessions";
 import { useHiddenAuthors } from "./use-hidden-authors";
@@ -118,13 +119,17 @@ export function useHistoryTitles(core: Core, sessions: readonly UnifiedSession[]
   return useHistoryReader(core, sessions).titles;
 }
 
-/** The titles, and the unconfirmed approver that keeps every session locked (`useUnconfirmedApprover`). */
+/**
+ * The titles, and the unconfirmed approver that keeps every session locked (`useUnconfirmedApprover`). When keys do not
+ * move (`end-to-end-org.ts`), neither the approver nor a recovery code unlocks anything.
+ */
 function useHistoryReader(core: Core, sessions: readonly UnifiedSession[]) {
   const reader = useReader(core);
   const ready = reader.state.kind === "ready" ? reader.state : undefined;
+  const keys = useKeysMove();
   const threads = useMemo(() => sessions.flatMap((s) => s.source === "synced" ? [s.thread] : []), [sessions]);
-  const held = useHeldThreads(core, ready?.reader, threads);
-  const approver = useUnconfirmedApprover(ready);
+  const held = useHeldThreads(core, ready?.reader, threads, keys);
+  const approver = useUnconfirmedApprover(ready, keys);
   const opened = useTitles(core, ready, threads, (thread) => accessOf(thread, held) === "sealed", held);
   // A thread this phone holds no copy for reads as `no-key` once the held set is known, so the drawer can fold it.
   const titles = useMemo(() => {
@@ -132,5 +137,5 @@ function useHistoryReader(core: Core, sessions: readonly UnifiedSession[]) {
     const unheld = threads.filter((thread) => accessOf(thread, held) === "no-key").map((thread) => [thread.threadId, { state: "no-key" } as const]);
     return { ...Object.fromEntries(unheld), ...opened } as Record<string, TitleState>;
   }, [opened, threads, held]);
-  return { titles, approver, recoveryCode: !!ready && hasRecoveryCode(ready.devices) };
+  return { titles, approver, recoveryCode: keys && !!ready && hasRecoveryCode(ready.devices) };
 }

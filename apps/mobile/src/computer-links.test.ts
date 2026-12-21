@@ -87,7 +87,7 @@ function harness(options: {
     peer,
     relay: (computerId) => { sockets.push(`relay:${computerId}`); return { url: `relay:${computerId}` } as unknown as LinkSocket; },
     dial: ({ url, cert }) => { sockets.push(url); pins.set(url, cert); return { url } as unknown as LinkSocket; },
-    remembered: { get: (id) => remembered.get(id), set: (id, target) => void remembered.set(id, target) },
+    remembered: { get: (id) => remembered.get(id), set: (id, target) => void remembered.set(id, target), forget: (id) => void remembered.delete(id) },
     gatewayNow: () => Date.UTC(2026, 11, 4),
     verify: async () => true,
     open: open as unknown as ComputerLinksDeps["open"],
@@ -130,6 +130,44 @@ describe("ComputerLinks", () => {
     h.manager.acquire("c1");
     await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "direct" }));
     expect(h.sockets).toEqual(["ws://192.168.1.4:6000/v1/link", "relay:c1"]);
+  });
+
+  it("uses only the relay for a computer whose direct path is off, the default, and forgets the address it remembered", async () => {
+    // The person turned the computer's same-network switch off: its old address no longer answers, and the relay's
+    // `hello` offers none.
+    const h = harness({ succeed: (url) => url.startsWith("relay") });
+    h.remembered.set("c1", { url: "ws://192.168.1.4:6000/v1/link" });
+    h.manager.acquire("c1");
+    await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "relay" }));
+    await settle();
+    expect(h.sockets).toEqual(["ws://192.168.1.4:6000/v1/link", "relay:c1"]);
+    expect(h.remembered.has("c1")).toBe(false);
+    // From now on the relay alone: a network change dials no direct address.
+    h.manager.networkChanged();
+    await vi.waitFor(() => expect(h.sockets).toHaveLength(3));
+    await settle();
+    expect(h.sockets.at(-1)).toBe("relay:c1");
+    expect(h.manager.state("c1")).toEqual({ kind: "relay" });
+  });
+
+  it("falls back to the relay when a direct link drops and the address stops answering, and keeps it while offered", async () => {
+    vi.useFakeTimers();
+    let reachable = true;
+    const h = harness({ direct: ["ws://10.0.0.2:5000/v1/link"], succeed: (url) => url.startsWith("relay") || reachable });
+    h.manager.acquire("c1");
+    await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "direct" }));
+    // The phone leaves the computer's network.
+    reachable = false;
+    h.transports.at(-1)!.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "relay" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.manager.state("c1")).toEqual({ kind: "relay" });
+    // The relay still offers the address, so the phone tries it again when it comes home.
+    expect(h.remembered.get("c1")).toEqual({ url: "ws://10.0.0.2:5000/v1/link" });
+    const reply = h.manager.request("c1", { kind: "x" });
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(reply).resolves.toEqual({ via: "relay:c1" });
   });
 
   it("resumes after a drop, so a command in flight completes and nobody sees the drop", async () => {
