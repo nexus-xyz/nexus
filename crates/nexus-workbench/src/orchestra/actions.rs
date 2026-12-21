@@ -148,7 +148,7 @@ fn run(
         ));
     };
     if let Runs::AcpSetup(action) = action.runs {
-        return Ok(action.run(workbench, caller, grant, args.get("args"), acp_turn));
+        return action.run(workbench, caller, grant, args.get("args"), acp_turn);
     }
     let args = args.get("args").unwrap_or(&Value::Null);
     if let Runs::Mcp(action) = action.runs {
