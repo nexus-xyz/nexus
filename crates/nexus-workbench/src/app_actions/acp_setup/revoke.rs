@@ -29,7 +29,7 @@ impl RevokeTarget {
             return Ok(Some(Self {
                 id,
                 name: profile.name().into(),
-                command: profile.command().into(),
+                command: profile.command_text().into(),
             }));
         }
         if profiles.get(id, owner).is_some() {

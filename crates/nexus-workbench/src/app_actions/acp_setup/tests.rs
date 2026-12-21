@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use futures::future::BoxFuture;
 
 use super::*;
-use crate::acp_profile::{LocalProfile, Profile, Profiles};
+use crate::acp_profile::{LocalProfile, Profile, ProfileId, Profiles};
 use crate::driver::{Out, Protocol, Say};
 use crate::event::{ThreadSummary, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
@@ -633,7 +633,7 @@ async fn revocation_waits_for_confirmation_and_keeps_the_saved_profile() {
         panic!("expected one confirmation card")
     };
     assert!(card.question.contains(profile.name()));
-    assert!(card.detail.contains(profile.command()));
+    assert!(card.detail.contains(profile.command_text()));
     fixture.answer(pending, false).await.expect("decline");
     let owner = fixture.host.queue.authority().expect("authority").local_scope;
     assert!(

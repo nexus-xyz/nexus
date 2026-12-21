@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::setup_rights;
+use crate::acp_profile::LocalScope;
 use crate::acp_profile::setup::{Proposal, validate};
-use crate::acp_profile::{LocalScope, ProfileId};
 use crate::event::{PermissionMode, SessionAgent};
 use crate::orchestra::{AppActions, Grant};
 use crate::store::ThreadRecord;
@@ -177,7 +177,11 @@ pub trait Review: Send + Sync {
     /// This snapshot must be cheap and must not read credentials.
     fn authority(&self) -> Option<Authority>;
 
-    fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>, String>;
+    fn revoke_target(
+        &self,
+        authority: &Authority,
+        id: crate::acp_profile::ProfileId,
+    ) -> Result<Option<RevokeTarget>, String>;
 
     fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String>;
 
