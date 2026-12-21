@@ -33,7 +33,8 @@ pub fn waiting_opacity(elapsed: Duration) -> f32 {
     1. - BREATH_DEPTH * (0.5 - 0.5 * (phase * std::f32::consts::TAU).cos())
 }
 
-/// `placeholder`, waiting since `since`: still, then breathing.
+/// `placeholder`, waiting since `since`: still, then breathing. The breath is one animation of [`WAIT_AT_MOST`], not
+/// a repeating one: it ends by itself, at full light, and then asks for no frames even if nothing draws it again.
 pub fn waiting<E: IntoElement + Styled + 'static>(
     placeholder: E,
     id: impl Into<ElementId>,
@@ -46,8 +47,15 @@ pub fn waiting<E: IntoElement + Styled + 'static>(
     placeholder
         .with_animation(
             id,
-            Animation::new(BREATHE).repeat().with_max_fps(LOOP_FPS),
-            move |placeholder, _| placeholder.opacity(waiting_opacity(since.elapsed())),
+            Animation::new(WAIT_AT_MOST).with_max_fps(LOOP_FPS),
+            move |placeholder, delta| {
+                let light = if delta >= 1. {
+                    1.
+                } else {
+                    waiting_opacity(since.elapsed())
+                };
+                placeholder.opacity(light)
+            },
         )
         .into_any_element()
 }
