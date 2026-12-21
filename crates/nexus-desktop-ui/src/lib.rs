@@ -37,6 +37,8 @@ pub mod found_mark;
 pub mod frost;
 pub mod gauge_popover;
 pub mod glass;
+#[cfg(test)]
+mod gpui_view_reuse_tests;
 pub mod i18n;
 pub mod logo;
 #[cfg(not(target_family = "wasm"))]
@@ -51,6 +53,7 @@ pub mod note_link;
 pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;
+pub mod panel_state;
 #[cfg(not(target_family = "wasm"))]
 pub mod permission_cards;
 pub mod prose;
@@ -65,6 +68,9 @@ pub mod shortcut_label;
 pub mod snooze;
 pub mod source_selection;
 pub mod stash_parts;
+// It runs `open`/`xdg-open` through the workbench's process helper; the browser opens links with `open_url`.
+#[cfg(not(target_family = "wasm"))]
+pub mod system_opener;
 pub mod theme_layout;
 pub mod title_bar;
 pub mod title_fade;

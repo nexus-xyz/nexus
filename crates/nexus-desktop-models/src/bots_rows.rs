@@ -4,7 +4,8 @@
 use crate::bots_run_state::overdue;
 use nexus_client::bot_triggers::BotTriggerRequest;
 use nexus_client::bots::{
-    Bot, BotAudience, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn, CreateBotRequest,
+    Bot, BotAudience, BotEffort, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn,
+    CreateBotRequest,
 };
 
 /// Whether the window shows bots for a sign-in: the desktop's `NEXUS_UI_BOTS` is on (`flag`), and bots are on for the
@@ -90,6 +91,10 @@ pub struct NewBot {
     /// The coding agent its sessions run.
     pub agent: String,
     pub model: Option<String>,
+    /// None is the agent's default level.
+    pub effort: Option<BotEffort>,
+    /// None leaves fast mode to Gateway: off.
+    pub fast: Option<bool>,
     pub runs_on: BotRunsOn,
     /// Only for [`BotRunsOn::Byoc`].
     pub runner_id: Option<String>,
@@ -102,6 +107,37 @@ pub struct NewBot {
     pub audience: Option<BotAudience>,
     /// When it runs, saved once the bot is made (`POST /v1/bots/{id}/triggers` each). Messaging it always works.
     pub triggers: Vec<BotTriggerRequest>,
+}
+
+/// Gateway's code for a model the bot's agent cannot run.
+const AGENT_MODEL_MISMATCH: &str = "agent_model_mismatch";
+
+/// The fields an older Gateway does not take on a bot yet, and what the person calls each. Such a Gateway refuses the
+/// whole save (400, "unknown field"), so nothing changes.
+const NEWER_FIELDS: [(&str, &str); 3] = [("agent", "coding agent"), ("effort", "reasoning"), ("fast", "speed")];
+
+/// The line for a bot save Gateway refused (a model pick, or Create bot). A model the bot's agent cannot run says so
+/// plainly, with the agent's name, and so does a field this Gateway does not take yet; any other refusal reads as
+/// Gateway said it.
+pub fn refusal_line(error: &nexus_client::Error, agent: &str, model: Option<&str>) -> String {
+    match error {
+        nexus_client::Error::Core(core) if core.code.as_deref() == Some(AGENT_MODEL_MISMATCH) => {
+            let agent = match agent.strip_suffix("-code").unwrap_or(agent) {
+                "claude" => "Claude Code",
+                "codex" => "Codex",
+                other => other,
+            };
+            format!("{agent} can't run {}.", model.unwrap_or("this model"))
+        }
+        nexus_client::Error::Core(core) if core.status == 400 => NEWER_FIELDS
+            .iter()
+            .find(|(field, _)| core.message.contains(&format!("unknown field `{field}`")))
+            .map_or_else(
+                || error.to_string(),
+                |(_, words)| format!("Nexus can't change a bot's {words} yet."),
+            ),
+        _ => error.to_string(),
+    }
 }
 
 /// Why the New bot form cannot be sent yet. Each names the one field to fix.
@@ -158,6 +194,8 @@ impl NewBot {
             agent: agent.into(),
             runs_on: self.runs_on,
             model: text(&self.model),
+            effort: self.effort,
+            fast: self.fast,
             runner_id: (self.runs_on == BotRunsOn::Byoc)
                 .then(|| text(&self.runner_id))
                 .flatten(),
