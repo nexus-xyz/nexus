@@ -90,8 +90,10 @@ describe("the session server client", () => {
     const { client, last } = setup({ listSessions });
     client.start();
     await flush();
+    expect(client.listed).toBe(false);
     last().accept();
     await flush();
+    expect(client.listed).toBe(true);
     expect(listSessions.mock.calls.map(([cursor]) => cursor)).toEqual([undefined, "c2"]);
     expect(client.threads().map((thread) => thread.sessionId)).toEqual(["s1", "s2"]);
     expect(client.computerOf("s2")).toBe("mac");

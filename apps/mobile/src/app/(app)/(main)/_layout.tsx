@@ -109,6 +109,9 @@ export default function MainLayout() {
         <Stack.Screen name="agent-sessions" options={{ title: "Agents", ...listTitle }} />
         <Stack.Screen name="agent-session/[id]" options={{ title: "", ...grouped }} />
         <Stack.Screen name="repositories" options={{ title: "Repositories" }} />
+        {/* Project memory, from Settings › Projects: both lists set their large title in their content. */}
+        <Stack.Screen name="projects" options={{ title: "Projects", ...listTitle }} />
+        <Stack.Screen name="project/[id]/memory" options={{ title: "Memory", ...listTitle }} />
         {/* Billing (P40·C): its large title in the list, under Back with the screen it came from (Settings). */}
         <Stack.Screen name="billing" options={{ title: "Billing", headerTitle: "", headerBackButtonDisplayMode: "default", ...grouped }} />
         {/* Every receipt, from Billing's "All receipts". */}

@@ -107,10 +107,14 @@ pub(super) fn session_agent_label(
     session: &crate::code::CodeSession,
     builtin: impl FnOnce(nexus_workbench::event::SessionAgent) -> &'static str,
 ) -> &str {
-    session
-        .profile_name
-        .as_deref()
-        .unwrap_or_else(|| builtin(session.agent))
+    if session.agent == nexus_workbench::event::SessionAgent::Acp {
+        session
+            .profile_name
+            .as_deref()
+            .unwrap_or(crate::code::CUSTOM_AGENT_LABEL)
+    } else {
+        builtin(session.agent)
+    }
 }
 
 impl Workspace {

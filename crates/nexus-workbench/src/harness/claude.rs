@@ -208,7 +208,11 @@ impl Harness for Claude {
             live_rename: true,
             reads_account: false,
             skill_probe: Some(super::SkillProbe::Claude),
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
@@ -230,12 +234,12 @@ impl Harness for Claude {
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
         match ceiling {
             Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
-            Some(Effort::Ultra) => effort,
+            Some(Effort::Ultra | Effort::Persistent) => effort,
             ceiling => effort_under(effort, ceiling),
         }
     }
 
-    /// Offered when the model's own list is unknown: every level from Low to Max. Ultra is Codex's only.
+    /// Offered when the model's own list is unknown: every level from Low to Max. Ultra and Persistent are specific to Codex.
     fn usual_efforts(&self) -> &'static [Effort] {
         &[Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max]
     }

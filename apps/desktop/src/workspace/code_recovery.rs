@@ -104,11 +104,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn sidebar_session_source(&self) -> Option<LocalSessions> {
+    pub(super) fn sidebar_session_source(&self) -> Option<LocalSessions> {
         self.runner.as_ref()?.sidebar_sessions()
     }
 
-    fn sidebar_epoch(&self, local: Option<&LocalSessions>) -> Option<uuid::Uuid> {
+    pub(super) fn sidebar_epoch(&self, local: Option<&LocalSessions>) -> Option<uuid::Uuid> {
         local?.sidebar_epoch(self.code_scope.as_deref()?)
     }
 
@@ -118,6 +118,7 @@ impl Workspace {
         if old == epoch {
             return false;
         }
+        self.code_form.profile_picker = Default::default();
         for project in &mut self.projects {
             project.sessions.retain(|row| row.profile_name.is_none());
         }
@@ -139,6 +140,7 @@ impl Workspace {
             self.clear_chat(cx);
             self.set_view(View::NewCode, cx);
         }
+        crate::workspace::acp_picker::refresh_profile_picker(self, cx);
         cx.notify();
         true
     }
@@ -363,8 +365,6 @@ impl Workspace {
                 this.settle_code_stops(cx);
                 // A New session opened before this first read picks its row now that the projects are in.
                 this.settle_new_session(cx);
-                // The place the last launch ended on opens now that its session can be found.
-                this.settle_last_place(cx);
                 if again {
                     this.refresh_code_overview(cx);
                 }

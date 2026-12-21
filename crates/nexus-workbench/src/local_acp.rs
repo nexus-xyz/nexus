@@ -12,6 +12,7 @@ use uuid::Uuid;
 /// Static dispatch for the ACP adapter. Profile data belongs to a session.
 pub struct Acp;
 
+pub const PROFILE_APPROVAL_REQUIRED: &str = "Approve this local ACP profile before starting a session.";
 pub const LOCAL_ONLY: &str = "Custom ACP sessions require an approved local profile in Nexus Desktop.";
 pub const UNAVAILABLE: &str = "Custom ACP sessions are unavailable in this build.";
 const SELECTION_OWNER_CHANGED: &str = "The active account changed after selecting the local ACP profile.";
@@ -111,7 +112,7 @@ fn approved<'a>(
 ) -> crate::Result<ApprovedProfile<'a>> {
     profiles
         .resolve(profile, owner)
-        .ok_or_else(|| "Approve this local ACP profile before starting a session.".into())
+        .ok_or_else(|| PROFILE_APPROVAL_REQUIRED.into())
 }
 
 impl LaunchRequest {

@@ -78,6 +78,9 @@ that lands on another copy. That record is Gateway-internal and is not written p
   worked per computer and tries it first next time, in parallel with the relay; the first link to finish the
   handshake wins and the other is closed. While on the relay, the phone tries `direct` URLs (2 s timeout each); on
   success it moves to the direct link and closes the relay stream. When a direct link drops, it reconnects via relay.
+- A relay `hello` with no direct URL for the phone's platform means the computer offers no direct path. The phone
+  then forgets the direct URL it remembered, so it dials only the relay until a `hello` offers one again.
+- The website never dials the direct path. It reaches the computer through Gateway's session server.
 - iOS: `NSLocalNetworkUsageDescription` and `NSAppTransportSecurity.NSAllowsLocalNetworking = true`.
 
 ## 4. Handshake: Noise_NN_25519_ChaChaPoly_SHA256, then Ed25519 identity

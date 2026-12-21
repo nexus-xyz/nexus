@@ -983,13 +983,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nexus-acp-memory-launch-{}", uuid::Uuid::new_v4()));
         let store = Store::new(root.clone());
         store.set_enabled(true).expect("enable shared memory");
-        for agent in [
-            SessionAgent::Antigravity,
-            #[cfg(feature = "grok")]
-            SessionAgent::Grok,
-            #[cfg(feature = "opencode")]
-            SessionAgent::Opencode,
-        ] {
+        let check = |agent| {
             let (mut server, mut values) =
                 builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
             add_memory_env(
@@ -1021,7 +1015,12 @@ mod tests {
             assert_eq!(env[SESSION_ENV], "test-session");
             assert_eq!(env[ROOT_ENV], root.to_str().expect("UTF-8 store path"));
             assert_eq!(env[SHARING_ENV], Sharing::Repository.as_str());
-        }
+        };
+        check(SessionAgent::Antigravity);
+        #[cfg(feature = "grok")]
+        check(SessionAgent::Grok);
+        #[cfg(feature = "opencode")]
+        check(SessionAgent::Opencode);
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 

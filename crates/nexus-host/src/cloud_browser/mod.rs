@@ -4,7 +4,7 @@
 //! (`nexus_workbench::browser_routing::server`).
 //!
 //! - One browser per session, started on its first browser call ([`launch`]), with an empty profile of its own under
-//!   the host's folder. It closes after [`IDLE`] without a call, and at most [`MAX_BROWSERS`] run at once: the one idle
+//!   the host's folder. It closes after [`IDLE`] without a call, and at most [`most_browsers`] run at once: the one idle
 //!   longest closes for a new one. When an action runs on each of them, the new one waits for the first to end, up to
 //!   [`WAIT`].
 //! - One action runs on a session's browser at a time; another call waits for it, up to [`WAIT`], as in the app.
@@ -34,13 +34,16 @@ use machine::Machine;
 
 /// How long a session's browser stays open without a call.
 pub const IDLE: Duration = Duration::from_secs(15 * 60);
-/// The most browsers that run on the machine at once.
-pub const MAX_BROWSERS: usize = 3;
+/// The fewest browsers a machine runs at once, whatever its memory.
+pub const MIN_BROWSERS: usize = 3;
+/// The memory set aside for each browser, in KiB. A headless Chromium with a few tabs takes up to about 1 GiB; as much
+/// again stays for the agents and their builds.
+const MEMORY_PER_BROWSER_KB: u64 = 2 * 1024 * 1024;
 /// How often idle browsers are looked for.
 const SWEEP: Duration = Duration::from_secs(60);
 
 /// How long a call waits for the session's action in progress (`nexus_browser::control::WAIT`), and for a browser to
-/// become idle when [`MAX_BROWSERS`] run.
+/// become idle when the most browsers run.
 pub const WAIT: Duration = Duration::from_secs(30);
 const BUSY: &str = "Another browser action still runs after 30 seconds. Try again when it ends.";
 const FULL: &str = "The cloud machine runs as many browsers as it can, and none came free within 30 seconds. Try again \
@@ -64,6 +67,8 @@ pub struct Browsers {
     runtime: tokio::runtime::Handle,
     launcher: Arc<dyn Launch>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
+    /// The most browsers that run at once ([`most_browsers`]).
+    most: usize,
     /// Held from making room until the new browser runs, so two calls never take the same room.
     starting: tokio::sync::Mutex<()>,
     seq: AtomicU64,
@@ -77,10 +82,10 @@ impl Browsers {
     /// The machine's browsers, with their profiles under `dir`. A profile left there by a host that stopped goes now.
     /// Called on the host's runtime.
     pub fn new(hub: Hub, dir: PathBuf) -> Arc<Browsers> {
-        Self::with_launcher(hub, dir, Arc::new(Chromium))
+        Self::with_launcher(hub, dir, Arc::new(Chromium), most_browsers(mem_total_kb()))
     }
 
-    pub(crate) fn with_launcher(hub: Hub, dir: PathBuf, launcher: Arc<dyn Launch>) -> Arc<Browsers> {
+    pub(crate) fn with_launcher(hub: Hub, dir: PathBuf, launcher: Arc<dyn Launch>, most: usize) -> Arc<Browsers> {
         let _ = std::fs::remove_dir_all(&dir);
         let browsers = Arc::new(Browsers {
             hub,
@@ -88,6 +93,7 @@ impl Browsers {
             runtime: tokio::runtime::Handle::current(),
             launcher,
             slots: Mutex::default(),
+            most,
             starting: tokio::sync::Mutex::default(),
             seq: AtomicU64::new(first_seq()),
         });
@@ -179,7 +185,7 @@ impl Browsers {
         Ok(machine)
     }
 
-    /// Closes the browser idle longest when [`MAX_BROWSERS`] already run, other than `thread`'s. Whether there is room
+    /// Closes the browser idle longest when the most browsers already run, other than `thread`'s. Whether there is room
     /// now: there is none while an action runs on each of them.
     async fn make_room(&self, thread: &str) -> bool {
         let others: Vec<(String, Arc<Slot>)> = lock(&self.slots)
@@ -187,7 +193,7 @@ impl Browsers {
             .filter(|(of, slot)| of.as_str() != thread && lock(&slot.machine).is_some())
             .map(|(of, slot)| (of.clone(), slot.clone()))
             .collect();
-        if others.len() < MAX_BROWSERS {
+        if others.len() < self.most {
             return true;
         }
         let mut idle: Vec<_> = others
@@ -248,6 +254,22 @@ impl Browsers {
         self.hub
             .push(EVENT, &serde_json::to_value(tabs).unwrap_or_else(|_| json!({})));
     }
+}
+
+/// The most browsers that run at once on a machine with `mem_total_kb` of memory: one per [`MEMORY_PER_BROWSER_KB`],
+/// and at least [`MIN_BROWSERS`]. A 4 or 8 GB machine runs 3, a 16 GB one 7, a 32 GB one 15.
+// ponytail: total memory read once at start, not what is free; read MemAvailable per launch if builds starve browsers.
+fn most_browsers(mem_total_kb: Option<u64>) -> usize {
+    mem_total_kb.map_or(MIN_BROWSERS, |kb| {
+        ((kb / MEMORY_PER_BROWSER_KB) as usize).max(MIN_BROWSERS)
+    })
+}
+
+/// The machine's memory in KiB (`MemTotal` in `/proc/meminfo`); None off Linux or when it cannot be read.
+fn mem_total_kb() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = meminfo.lines().find(|line| line.starts_with("MemTotal:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// Where the pushes' numbers start: the time in milliseconds. A restarted host then numbers above the one before it,

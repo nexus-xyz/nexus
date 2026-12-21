@@ -1,5 +1,5 @@
 //! `nexus claude` with phone control. With Phone control on (`nexus devices control on`) and session sync on, the CLI
-//! runs Claude Code's own TUI in a terminal it owns (`pty.rs`) and adds hooks with `--settings` (`hook.rs`). The person
+//! runs Claude Code's own TUI in a terminal it owns (`agent_pty.rs`) and adds hooks with `--settings` (`hook.rs`). The person
 //! uses the TUI as before. The phone can send a message (typed into the TUI), stop the turn (Esc) and answer an
 //! approval or a question: Claude Code shows its dialog and runs the permission hook at once, and takes the first
 //! answer, so the person at the computer can still answer it there.
@@ -13,8 +13,6 @@
 
 pub mod control;
 pub mod hook;
-pub mod keys;
-pub mod pty;
 pub mod transcript;
 
 use std::collections::HashMap;
@@ -25,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::agent_pty::Relay as _;
 use control::{Answer, Control};
 use serde_json::Value;
 
@@ -288,7 +287,7 @@ impl Host {
     ) -> Result<std::io::Result<(i32, Option<String>)>, String> {
         // From here Claude Code runs, here or as before, and gets SIGTERM and SIGHUP; the run ends after it.
         self.armed.store(false, Ordering::SeqCst);
-        pty::run(&self.control, command, env, cwd)
+        crate::agent_pty::run(&self.control, command, env, cwd)
     }
 
     /// Says why phone control is off when the run falls back to Claude Code as before.
