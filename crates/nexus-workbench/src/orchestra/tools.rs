@@ -307,8 +307,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                             Archive one whose result you read when you need nothing more from it and the person \
                             won't need it in the sidebar. Archive this session itself only when the person asks, or \
                             a saved memory says to always do so. It leaves the sidebar, and the person can restore \
-                            it. Its branch stays. Its worktree stays until the person's worktree cleanup removes it, \
-                            which never drops uncommitted or unpushed work. Tell the person.",
+                            it. A cloud subsession's machine is deleted, unless it holds commits on no remote: then \
+                            it stays and the refusal names them. Its branch stays. Its worktree stays until the \
+                            person's worktree cleanup removes it, which never drops uncommitted or unpushed work. Tell \
+                            the person.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": {"type": "string",
@@ -568,12 +570,17 @@ pub(crate) async fn call(
             }),
             Err(error) => Err(error),
         },
-        ARCHIVE => optional(args, "session_id").and_then(|target| {
-            workbench.archive_session(caller, target.as_deref()).map(|was_running| {
+        ARCHIVE => match optional(args, "session_id") {
+            Ok(Some(child)) if is_cloud(workbench, caller, &child) => workbench
+                .archive_cloud_child(caller, &child)
+                .await
+                .map(|running| json!({"session_id": child, "status": "archived", "was_running": running})),
+            Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|was_running| {
                 json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
                            "was_running": was_running})
-            })
-        }),
+            }),
+            Err(error) => Err(error),
+        },
         SCHEDULE => match schedule_args(args) {
             Ok(request) => workbench
                 .schedule_for(caller, request)

@@ -8,13 +8,13 @@
 
 use std::collections::HashSet;
 
+use nexus_remote::machine::Status;
 use nexus_workbench::send_step::Step;
 
 use crate::cloud::CloudState;
 use crate::cloud::words::is_asleep;
 use crate::machines::CloudView;
 use crate::outgoing::{Delivery, Message, Outgoing, Place};
-use nexus_remote::machine::Status;
 
 /// What happened to the cloud sessions.
 #[derive(Debug, Clone)]

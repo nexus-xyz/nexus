@@ -1,4 +1,4 @@
-//! `nexus-host serve | login | pair | status | proxy | stop | service | git-credential | version`. The desktop app
+//! `nexus-host serve | login | status | proxy | stop | service | git-credential | version`. The desktop app
 //! starts `serve` over SSH and reads where it listens from its first line; a person runs `login` once (or the app runs
 //! it for them and shows the code). The app reaches a running host through `ssh <server> nexus-host proxy` (the socket's
 //! bytes on standard input and output), and `stop` is the first step of its "Update now". `local` is the desktop app's
@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 /// Where `login` signs in when no Gateway is named and none was used before: the desktop app's default.
 const DEFAULT_GATEWAY: &str = "https://api.nexus.inc";
 
+/// Whether session sync and Remote control run in this build: `pair` and `remote-control` only say they were removed.
+const SYNC: bool = nexus_workbench::session_sync::AVAILABLE;
+
 const USAGE: &str = "Usage: nexus-host <command>
 
   serve [--port <n>]       Run the host. It listens on ~/.nexus/host/run/host.sock, or on
@@ -25,22 +28,6 @@ const USAGE: &str = "Usage: nexus-host <command>
                            --pair, also pair it: Nexus Desktop then lists it and reaches it
                            through Nexus, with no SSH. Open the link, or scan its QR code.
                            A paired machine stays paired when it signs in again.
-  pair [--approver-code <code>] [--org-key-fingerprint <fingerprint>]
-                           Pair this machine as one of your trusted devices, so its
-                           sessions sync, encrypted, to Nexus UI. A trusted device
-                           approves it in Settings › Devices by the code it prints.
-                           Then confirm the approver's code: asked on a terminal, or
-                           given with --approver-code. Sync runs when the host runs
-                           with NEXUS_HOST_SESSION_SYNC=1.
-                           --org-key-fingerprint confirms your org's recovery key:
-                           the fingerprint computed from your vault on your
-                           admin's own machine. Until then, this machine
-                           locks nothing for that key.
-  remote-control [status | on [--yes] | off]
-                           \"Enable Remote control on this computer?\": whether Nexus
-                           servers hold this server's sessions for your other devices.
-                           on asks on a terminal; --yes is your answer where nobody
-                           can be asked. off takes a yes back. pair asks it too.
   status [--json]          Version, sign-in and running sessions.
   proxy                    Connect standard input and output to the running host's socket
                            (or port): how the desktop app reaches it over SSH.
@@ -88,8 +75,13 @@ fn main() {
     let result = match command {
         "serve" => runtime.block_on(serve(&args)),
         "login" => runtime.block_on(login(&args)),
-        "pair" => runtime.block_on(pair(&args)),
-        "remote-control" => runtime.block_on(nexus_host::remote_control::command(&args)),
+        "pair" if SYNC => runtime.block_on(pair(&args)),
+        "remote-control" if SYNC => runtime.block_on(nexus_host::remote_control::command(&args)),
+        // Removed: one line, and success, so a script that still runs them goes on.
+        "pair" | "remote-control" => {
+            println!("{}", nexus_workbench::session_sync::REMOVED);
+            Ok(())
+        }
         "status" => runtime.block_on(status(&args)),
         "proxy" => runtime.block_on(proxy()),
         "stop" => runtime.block_on(stop()),
@@ -230,7 +222,7 @@ async fn login(args: &[String]) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     // Signing in again signs the last account out of Remote control, while its token still works.
-    if let Some(old) = &saved {
+    if SYNC && let Some(old) = &saved {
         nexus_host::remote_control::sign_out(&paths, old).await;
     }
     let credentials = Credentials {

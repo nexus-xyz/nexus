@@ -729,7 +729,9 @@ pub async fn serve_as(
 
     // Session sync, on a server behind its switch. The app's own service syncs as the app's computer, with the device
     // key the app hands it while the app's own sync would run ([`local_sync`]): the worker asks for it on each pass.
+    // Off in this build (`nexus_workbench::session_sync::AVAILABLE`): no sync worker, link host or `serve` socket.
     let syncing = match (&local, session_sync::enabled(), host.client()) {
+        _ if !nexus_workbench::session_sync::AVAILABLE => None,
         (Some(_), _, _) => {
             host.local_sync().keys_at(paths.session_sync_keys());
             Some((None, workbench.clone()))

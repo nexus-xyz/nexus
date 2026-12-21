@@ -13,6 +13,8 @@ The copies omit upstream examples, benches, tests, and their manifest entries.
 Nexus adds Linux notification regression tests. Every other change has a comment that starts with "Nexus":
 
 - `gpui-pre/src/app.rs`: a write counter lets delayed Copy actions detect newer clipboard writes from the app.
+- `gpui-pre/Cargo.toml`: in WebAssembly, `image` builds the PNG, JPEG, GIF and WebP decoders only. The others are
+  native only. They took 0.7 MB of the web app's bundle (`apps/web`), and a browser page has no use for them.
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
 - `gpui-pre/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
   `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
@@ -20,6 +22,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   unclamped wrapped line reuses a `line_clamp` entry from the current or previous frame and overflows horizontally.
 - `gpui-pre-apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
   finishes launching. Later queries still see installed fonts and fonts registered in memory.
+- `gpui-pre-apple/src/text_system.rs`: glyphs draw without CoreGraphics font smoothing. Smoothing thickens strokes by
+  the text colour's luminance, so SF looked bolder than in Chromium apps that set `-webkit-font-smoothing: antialiased`.
 - `gpui-pre/src/scene.rs`: `PaintSurface` has a `texture` field on platforms other than macOS and iOS. Its type is
   the renderer's, unknown to this crate.
 - `gpui-pre/src/window.rs`: `Window::paint_surface(bounds, texture)` on those platforms.
@@ -192,10 +196,13 @@ Nexus adds Linux notification regression tests. Every other change has a comment
     in place of zui's `MPSImageGaussianBlur`. A blit needs a drawable that is not framebuffer-only. The layer turns
     `framebufferOnly` off when a frame blurs. It turns it back on after 30 frames without a blur.
 
-- GPUI's browser platform for `apps/web`. `gpui-pre-web` and `gpui-pre-platform` are copies too, only to turn off
+- GPUI's browser platform for `apps/web`. `gpui-pre-web` and `gpui-pre-platform` are copies too, first to turn off
   their default `multithreaded` feature (their `Cargo.toml`, a comment that starts with "Nexus"). It needs
   `wasm_thread`, which builds only on nightly Rust; single-threaded WebAssembly builds on the pinned stable one and
-  needs no cross-origin isolation headers. Their code is unchanged.
+  needs no cross-origin isolation headers. Code changes, each with a "Nexus" comment:
+  - `gpui-pre-web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
+    `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
+    Reload button in place of the raw error text.
 - `gpui-pre-wgpu/src/shared_texture.rs`: in WebAssembly, wgpu's device and queue are not `Send` or `Sync`, so the
   published device lives in a `thread_local` there in place of the `static Mutex`. Nothing on the web publishes one yet.
 
