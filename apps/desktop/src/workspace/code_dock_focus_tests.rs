@@ -150,11 +150,26 @@ fn a_tool_request_cannot_take_focus_or_accept_board_input(cx: &mut TestAppContex
         let View::Code(view) = &mut ws.view else {
             panic!("code fixture")
         };
-        let Block::Approval { tool, .. } = &mut view.blocks[0] else {
+        // The fixture started with a question. Feed a fresh tool request through the same
+        // queue selection and dock update as a new transcript before checking its keys.
+        let Block::Approval {
+            request_id,
+            tool,
+            input,
+            summary,
+            ..
+        } = &mut view.blocks[0]
+        else {
             panic!("tool request")
         };
+        *request_id = "read-1".into();
         *tool = "Read".into();
-        view.dock.keys.shown();
+        *input = json!({"file_path": "README.md"});
+        *summary = "Read README.md".into();
+        view.dock.permissions.follow(&view.blocks);
+        let pending = view.dock.permissions.current(&view.blocks);
+        assert!(matches!(pending, Some(Block::Approval { request_id, answer: None, .. }) if request_id == "read-1"));
+        view.dock.follow(pending, cx);
         // The session may have scheduled focus just before Board opened.
         Workspace::defer_dock_focus(view.dock.keys.allow.clone(), window, cx);
         show_board(ws, window, cx);
@@ -175,7 +190,7 @@ fn a_tool_request_cannot_take_focus_or_accept_board_input(cx: &mut TestAppContex
         };
         assert!(matches!(
             view.dock.permissions.current(&view.blocks),
-            Some(Block::Approval { answer: None, .. })
+            Some(Block::Approval { request_id, answer: None, .. }) if request_id == "read-1"
         ));
     });
 }
