@@ -1262,6 +1262,7 @@ impl Workspace {
             plain,
             project: project_label,
             short_project: tier.short_project,
+            project_mark: (!plain).then(|| self.project_mark(cx)).flatten(),
             section: shows_section.then_some(section_icon),
             machine: shows_machine.then_some(place),
             default_label,
