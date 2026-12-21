@@ -4,12 +4,25 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
+    <meta name="color-scheme" content="dark light" />
     <title>Nexus</title>
+    <!-- build.sh fills in the hashed names, so both downloads start while this page parses. -->
+    <link rel="modulepreload" href="/__NEXUS_JS__" />
+    <link rel="preload" href="/__NEXUS_WASM__" as="fetch" type="application/wasm" crossorigin />
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #18181a; }
-      @media (prefers-color-scheme: light) { html, body { background: #fbfbfc; } }
+      #nexus-shell { position: fixed; inset: 0; display: flex; background: #18181a; }
+      #nexus-shell > div { width: 256px; flex-shrink: 0; background: #1c1c1e; border-right: 1px solid #2e2e30; }
+      @media (prefers-color-scheme: light) {
+        html, body, #nexus-shell { background: #fbfbfc; }
+        #nexus-shell > div { background: #f2f2f4; border-right-color: #dcdcdf; }
+      }
+      /* One column under 640 px wide, as in the app (app.rs, NARROW). */
+      @media (max-width: 639.98px) { #nexus-shell > div { display: none; } }
     </style>
-    <script type="module" src="./boot.js"></script>
+    <script type="module" src="/boot.js"></script>
   </head>
-  <body></body>
+  <body>
+    <div id="nexus-shell" aria-busy="true" aria-label="Opening Nexus"><div></div></div>
+  </body>
 </html>
