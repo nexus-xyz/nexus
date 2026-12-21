@@ -60,6 +60,7 @@ fn waking(error: Option<&str>) -> CloudView {
         error: error.map(str::to_string),
         code: None,
         wake: false,
+        retry: None,
     });
     machine
 }
