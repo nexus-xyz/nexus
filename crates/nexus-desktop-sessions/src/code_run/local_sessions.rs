@@ -43,7 +43,7 @@ pub struct LocalSessions {
 
 impl CodeRunner {
     pub fn sidebar_sessions(&self) -> Option<LocalSessions> {
-        (crate::services::config::local_acp_enabled() && self.commands_in_process()).then(|| self.local_sessions())
+        (self.host.acp_proposals.is_some() && self.commands_in_process()).then(|| self.local_sessions())
     }
 
     pub fn local_sessions(&self) -> LocalSessions {
@@ -75,6 +75,16 @@ impl LocalSessions {
         } else {
             Ok(None)
         }
+    }
+
+    /// Read launch availability from the same registry view as outside access.
+    pub async fn profiles(&self) -> Result<Vec<super::AcpProfileStatus>, String> {
+        let keep_running = self.keep_running.clone();
+        self.acp
+            .as_ref()
+            .ok_or(LOCAL_ONLY)?
+            .profiles_guarded(Arc::new(move || !keep_running()))
+            .await
     }
 
     pub async fn list(&self) -> Result<Vec<LocalSession>, String> {
@@ -380,12 +390,18 @@ fn check_mode(mode: &str) -> Result<(), String> {
     nexus_workbench::driver::check_mode(SessionAgent::Acp, mode, None)
 }
 
-fn check_attachments(images: bool, files: bool) -> Result<(), String> {
+const NO_IMAGES: &str = " does not support images. Remove the image and send the message again.";
+
+pub(super) fn attachment_error_for_display(error: String) -> String {
+    if error.strip_prefix(harness(SessionAgent::Acp).label()) == Some(NO_IMAGES) {
+        return format!("{}{NO_IMAGES}", crate::code::CUSTOM_AGENT_LABEL);
+    }
+    error
+}
+
+pub(super) fn check_attachments(images: bool, files: bool) -> Result<(), String> {
     if images {
-        return Err(format!(
-            "{} does not support images. Remove the image and send the message again.",
-            harness(SessionAgent::Acp).label()
-        ));
+        return Err(format!("{}{NO_IMAGES}", harness(SessionAgent::Acp).label()));
     }
     if files {
         return Err("This computer cannot save shared files for a local provider session.".into());

@@ -13,7 +13,7 @@ use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
 
-use crate::chips::{context_chip, hinted_chip};
+use crate::chips::{ChipMark, context_chip, hinted_chip, marked_chip};
 use crate::focus_hint::FocusHint;
 use crate::host::NewSessionHost;
 use crate::menus::{LaunchMenu, drop_for, menu_beside};
@@ -28,6 +28,9 @@ pub struct WhereLook {
     pub project: SharedString,
     /// The project chip keeps to 120 px.
     pub short_project: bool,
+    /// The project chip's mark and hover while Cloud checks the project can run there (`cloud_check.rs`): the ring,
+    /// or the alert and why. None: its folder icon, and its words as the hover.
+    pub project_mark: Option<(ChipMark, SharedString)>,
     /// The section chip, as its icon alone when `Some(true)`; none when the session has no section to pick.
     pub section: Option<bool>,
     /// Where it runs, for the machine chip; none when the account has no machines.
@@ -122,14 +125,27 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
     let frosted = look.frosted;
     let plain = look.plain;
 
-    let project_chip = context_chip(
-        "launch-project",
-        Lucide::Folder,
-        look.project.clone(),
-        Some(open == Some(LaunchMenu::Project)),
-        frosted,
-        palette,
-    )
+    let project_open = Some(open == Some(LaunchMenu::Project));
+    let project_chip = match look.project_mark {
+        None => context_chip(
+            "launch-project",
+            Lucide::Folder,
+            look.project.clone(),
+            project_open,
+            frosted,
+            palette,
+        ),
+        Some((mark, hint)) => marked_chip(
+            "launch-project",
+            mark,
+            look.project.clone(),
+            hint,
+            project_open,
+            frosted,
+            false,
+            palette,
+        ),
+    }
     .when(look.short_project, |chip| chip.max_w(px(120.)));
     let project_chip = chip_with_menu(
         host,

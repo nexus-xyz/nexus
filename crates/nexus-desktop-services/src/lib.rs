@@ -83,6 +83,7 @@ pub mod stream;
 pub mod text_paste;
 pub mod theme_prefs;
 pub mod touch_id;
+pub mod ui_platform;
 pub mod ui_saved;
 pub mod ui_thread;
 pub mod update_recovery;
