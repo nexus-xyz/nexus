@@ -15,6 +15,9 @@ It is a draft for review: version 2 ships only when the checks in [Testing](#tes
 - Streamed text arrives as deltas. Deltas are not stored. The final event replaces them.
   The app decides how fast text appears, for example paragraph by paragraph.
 - A session's files, changes, git state and terminals use the same connection.
+- The engine decides a new session's defaults. Every app asks it, so no app copies the desktop's choices.
+- The local engine runs without the desktop app. It holds its own sign-in, runs its own tools and serves any client.
+- No answer cuts data without saying so. Long results come in pages.
 - Errors are objects with a stable `code`, the same objects that Gateway's REST API returns.
 - Rust types are the source of the schemas. TypeScript types are generated from them.
 - One conformance suite tests both servers and every client library.
@@ -38,6 +41,8 @@ It is a draft for review: version 2 ships only when the checks in [Testing](#tes
 | App action | An action from the shared catalog that apps and agents both run, such as "open settings". |
 | Workspace | A session's folder on its engine: its files, its changes, its git state and its terminals. |
 | Terminal | A shell the person opened, or a command in the session's shared terminal. Its output is a byte stream. |
+| Start | Everything a new session needs: place, project, agent, model, mode, worktree and first message. |
+| Tool | Something the agent calls, such as a pull request tool or the browser. Some need an app with a screen. |
 
 ## Who serves what
 
@@ -179,7 +184,19 @@ An engine speaks both versions until no supported desktop release needs version 
   The answer to the hello waits for the person.
 - This question guards against mistakes, not against attacks.
   A process of the same user can already read the session files on disk.
-- Signing the engine in to an account is a separate operation, for the desktop app only. A hello never does it.
+- Signing the engine in to an account is a separate internal operation. A hello never does it.
+  The desktop app's sign-in and `nexus login` both call it.
+- The engine keeps its own sign-in, in the system keychain or in memory only, as the person chose.
+  An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- A change of organization applies to new sessions. A running session keeps the organization it started in.
+
+### The local engine's lifetime
+
+- Any Nexus app or the CLI starts the engine when its socket does not answer.
+- The engine stays up while any client is connected, or a session is busy.
+- With "Keep agents running" off, it stops when the last client leaves, and its agents stop.
+- With "Keep agents running" on, it stops after 15 idle minutes. A schedule that is on, or a watched pull request,
+  keeps it up. It also starts when the person signs in to the computer.
 - Gateway's calls to a cloud machine's engine come over that machine's own connection to Gateway.
   Gateway checks the person's access before it forwards a call.
 
@@ -226,7 +243,8 @@ Answering a prompt is a person's decision, so it has its own scope, apart from s
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
 | `listSessionEvents` | A page of stored events after a `seq`. | both | `sessions.read` | stable |
 | `watchSession` | Events after a `seq`, then live events and deltas. | both | `sessions.read` | stable |
-| `getTurn` | A turn's state and its result. | both | `sessions.read` | stable |
+| `getTurn` | A turn's state and its result, in pages when long. It can wait for the turn's end. | both | `sessions.read` | stable |
+| `listSessionTools` | The agent's tools, what each needs from an app, and whether it can run now. | engine | `sessions.read` | beta |
 | `listModels` | The agents and models the person can pick. | both | `models.use` | stable |
 
 ### Commands
@@ -245,7 +263,8 @@ Answering a prompt is a person's decision, so it has its own scope, apart from s
 
 | Operation | What it does | Servers | Scope | Level |
 | --- | --- | --- | --- | --- |
-| `createSession` | Starts a session: where, which project or repository, agent, model and first message. | both | `sessions.start` | stable |
+| `resolveSessionStart` | The start the engine would use for an intent, and the values this caller may pick. Changes nothing. | both | `sessions.start` | stable |
+| `createSession` | Starts a session from an intent, with the same rules as `resolveSessionStart`. | both | `sessions.start` | stable |
 | `stopSession` | Ends a session. A stopped session can be read but runs no more. | both | `sessions.steer` | stable |
 | `updateSession` | Renames, archives or unarchives a session. | both | `sessions.steer` | stable |
 | `deleteSession` | Deletes a session and its events. | both | none | internal |
@@ -308,6 +327,7 @@ A row holds facts. Words such as "Needs you" or "Working" come from the view mod
   "project": "…",
   "agent": "claude",
   "model": null,
+  "parent": null,
   "archived": false,
   "createdAt": "2026-12-21T06:30:00Z",
   "updatedAt": "2026-12-21T07:00:00Z"
@@ -318,7 +338,8 @@ A row holds facts. Words such as "Needs you" or "Working" come from the view mod
 - `kind` is `code` for an agent session on an engine, or `chat` for a Nexus chat that Gateway runs.
 - `state` is `starting`, `running`, `stopped` or `failed`. `stopped` and `failed` are final.
 - `busy` says a turn is running. `openPrompts` counts the prompts that wait on a person. `queued` counts waiting messages.
-- `where.kind` is `cloud`, `local` or `server`.
+- `where.kind` is `cloud`, `local` or `server`. Read an unknown kind as "other": more can come.
+- `parent` is the session that started this one, when an agent delegated it. Sessions form a tree.
 
 ## Subscriptions
 
@@ -344,7 +365,10 @@ Rules:
 - Skip an event whose `seq` you already applied. The last page and the first live events can overlap.
 - The server stores each event before it sends it. So an event an app saw is always there when it watches again.
 - `after` above the server's last `seq` gets `seq_ahead`. Drop your copy of the session and watch from 0.
-- An event too large to keep arrives with `kind` `omitted`, its `seq` and its size. Its content is gone.
+- A page holds at most 100 events or 512 KiB. A larger event comes alone in its own page.
+- An event that does not fit a frame, or that the server did not keep, arrives with `kind` `omitted`.
+  It carries its `seq`, its size and its `reason`. Nothing is cut without this mark.
+- There is no cap on how far back you read. Start from 0 to get a session's whole log.
 - An event `kind` your app does not know is still a numbered event. Show a short "unreadable" note and go on.
 
 ### Session rows
@@ -412,6 +436,24 @@ In `paragraph` mode:
 The view model takes the time as an input. It answers the text to show and when to look again.
 The rules and their fixtures are public, so a third-party app can use them or choose its own.
 
+## Starting a session
+
+The engine decides a new session's defaults, so every app starts sessions the same way.
+
+- Send an intent. Only `project` and `text` are required.
+- Optional fields: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
+- `resolveSessionStart` answers `start` and `choices`, and changes nothing. Call it to fill a form as the person types.
+- `start` holds every field. Each field says where its value came from:
+  `asked`, `project`, `person`, `policy` or `default`.
+- `choices` lists the values that this caller may pick for each field.
+- `createSession` takes the same intent and the same rules. It answers the session row and the `start` it used.
+  To start exactly what a preview showed, send the preview's fields as the intent.
+- Upload attachments first with `uploadAttachment`. Name them by id in `attachments`.
+- The rules respect the caller. A third-party app, a tool grant or a delegating agent can only narrow the person's choices.
+  A value the caller may not use gets `start_refused`, with `param` naming the field.
+- For a cloud session, Gateway applies the organization's policy and picks the machine.
+  The machine's engine resolves the project's fields with the same rules.
+
 ## Turns and prompts
 
 - `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
@@ -419,9 +461,15 @@ The rules and their fixtures are public, so a third-party app can use them or ch
 - `getTurn` with `session` and `turn` answers the turn's `state`: `queued`, `running`, `done`, `failed` or `interrupted`.
   A finished turn also answers `result`: the agent's last answer in that turn, its usage and its cost.
   So a script reads its own answer, even when someone else sent a message after it.
+- `getTurn` works on any turn your token may read. It needs no parent session.
+- `result.text` comes whole up to 100,000 UTF-16 units. A longer text comes in pages.
+  The answer carries `textLength` and `nextOffset`. Call again with `offset` until `nextOffset` is `null`.
+- `waitMs`, up to 60,000, makes `getTurn` answer when the turn ends or the wait passes. Scripts need no polling loop.
 - A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
   `options` are the decisions the agent accepts, such as `allow`, `allowAlways` with its rule, and `deny`.
+- A prompt of kind `ui` is a tool that waits for an app with a `feature` (see [Requests to an app](#requests-to-an-app)).
+  Every app sees it. Only an app that offers the feature can answer it.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
   Its REST twin takes the same body.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
@@ -489,12 +537,19 @@ Some work needs a screen and a person. An app offers that work in its hello `fea
 | `window` | Acts on its own window, for example opens settings. |
 | `consent` | Asks the person to allow something, such as a new local app. |
 
+The engine runs most tools itself, with no app: pull request tools, memory, schedules and MCP servers from settings.
+Only tools that need a person or a screen ask an app.
+
+- `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
+  `available` is false while no connected app offers a required feature.
 - The engine sends a `uiRequest` push: `{id, feature, command, args}`.
   It goes to one app that listed the feature: the one that connected most recently.
-- The app answers with `answerUiRequest`.
+- The app answers with `answerUiRequest`. A secret goes only to the engine. No event stores it.
+- While the request waits, it is an open prompt of kind `ui`, with its `feature`. Every app sees it.
+- An app with the feature that connects while the request waits gets it.
+- The browser runs in the engine by default, on a headless browser. An app with `browser` can show it.
 - For a cloud session, Gateway sends the request to the person's Nexus apps on Gateway, and returns the answer.
-- With no app for the feature, the engine uses its fallback. A headless browser takes `browser` requests.
-  Without a fallback, the caller gets `ui_unavailable`.
+- With no app for the feature after the tool's wait, the caller gets `ui_unavailable`.
 
 ## Errors
 
@@ -521,6 +576,8 @@ The codes this protocol adds:
 | `prompt_not_open` | The prompt already has an answer, or it closed. |
 | `turn_not_found` | No such turn in the session. |
 | `ui_unavailable` | No app can take the request, and the engine has no fallback. |
+| `start_refused` | The caller may not use this value for a new session. `param` names the field. |
+| `engine_signed_out` | The local engine has no sign-in. A Nexus app must sign it in. |
 | `path_outside_session` | The path leaves the session's folder. |
 | `path_protected` | The path is inside `.git`, which the workspace operations do not write. |
 | `file_changed` | The file changed after the app read it. |
@@ -581,7 +638,9 @@ Each server states its own values in its hello. These are the defaults.
 | Connections per person, per server | 16 |
 | Calls per minute, per connection | 300. Third-party clients also have their tier's limits ([guides/forks.md](../guides/forks.md)). |
 | Subscriptions per connection | 200 |
-| Events per page | 100, or 512 KiB |
+| Events per page | 100, or 512 KiB. A larger event comes alone. |
+| Turn text per `getTurn` page | 100,000 UTF-16 units |
+| `getTurn` `waitMs` | 60,000 |
 | Session rows per page | 200 |
 | Queue per connection | 1,024 messages, or 8 MiB |
 | Time to send the hello | 10 seconds |
@@ -693,6 +752,10 @@ Cloud sessions open to registered clients after the independence test, the load 
   A second client, in TypeScript with no Nexus Rust code, watches the session from 0.
   It recovers the partial and the finished text, answers the open prompt, and reads the turn's result with `getTurn`.
   It must pass against both servers.
+- **The agent control test** also gates version 2. A client starts a session that delegates two tasks.
+  It reads each child's turn and the parent's result. A failed child shows in the parent's result, state and cost.
+- **The desktop-closed test** runs a CLI session with no desktop app.
+  The agent uses pull request tools, memory, an MCP server and the browser, and a schedule fires.
 - **The fake server** plays scenarios with a fake clock: streamed text, approvals, errors, lag and drops at chosen steps.
   Apps use it for tests and screenshots. A TypeScript twin runs in memory for unit tests.
 - **View-model fixtures** give a state and pushes, and the view data each must produce.
@@ -730,6 +793,8 @@ Cloud sessions open to registered clients after the independence test, the load 
 ## Not in version 2
 
 - Reaching a local engine from another device.
+- Isolated environments for agents, and batch jobs across many machines. Version 2 leaves room for them:
+  `where.kind` is open, rows carry `parent`, and a new feature can add their operations.
 - Worktrees, project settings, pull request links, schedules, voice and presence.
 - One subscription as server-sent events over REST.
 
