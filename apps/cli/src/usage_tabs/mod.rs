@@ -10,6 +10,7 @@
 //!   `{"error": {"status", "code", "message"}}` for a read that failed.
 
 pub mod adoption;
+pub mod cloud;
 pub mod coding_agents;
 
 use serde_json::{Value, json};
@@ -41,6 +42,7 @@ pub const DID_NOT_LOAD: &str = "Did not load";
 pub fn tab_command(tab: &str, cmd: &Cmd) -> Option<Result<i32>> {
     Some(match tab {
         "coding-agents" => coding_agents::command(cmd),
+        "cloud" => cloud::command(cmd),
         "adoption" => adoption::command(cmd),
         _ => return None,
     })
