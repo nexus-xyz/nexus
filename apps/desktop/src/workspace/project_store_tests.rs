@@ -680,11 +680,42 @@ fn links_the_store_did_not_take_are_written_again(cx: &mut TestAppContext) {
     assert_eq!(sink.writes.borrow().len(), 2, "taken: nothing to send");
 }
 
+/// D167 (#2092 majors 1 and 2): a store that keeps refusing gets one retry, not a loop. A write still queued when
+/// the window leaves the account no longer runs.
+#[gpui_kit::test]
+fn a_store_that_keeps_refusing_gets_one_retry_and_a_left_account_none(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("refusing", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("refusing", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    let sink = std::rc::Rc::new(Sink::default());
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        workspace.groups.groups.set_gateway_link("l-mine", "web");
+        workspace.link_project_folders(cx);
+        workspace.send_links(None, Some(sink.clone()), cx);
+    });
+    for _ in 0..2 {
+        sink.answer(Err("attempt to write a readonly database".into()));
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.send_links(None, Some(sink.clone()), cx)
+        });
+    }
+    assert_eq!(sink.writes.borrow().len(), 2, "one retry, then they wait");
+    let still = sink.stills.borrow_mut().pop().expect("the retry's check");
+    assert!(still(), "the window still writes for this account");
+    workspace.update_in(cx, |workspace, _, cx| workspace.leave_org(cx));
+    assert!(!still(), "a write queued for the account the window left is dropped");
+}
+
 /// The runner's side of the window's links, for a test. Each write's answer waits for [`Sink::answer`].
 #[derive(Default)]
 struct Sink {
     writes: std::cell::RefCell<Vec<(String, Vec<nexus_workbench::project_links::ProjectLink>)>>,
     answers: std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Result<(), String>>>>,
+    /// Each write's check, which the runner reads as the write goes.
+    stills: std::cell::RefCell<Vec<Box<dyn Fn() -> bool + Send + Sync>>>,
 }
 
 impl Sink {
@@ -700,8 +731,10 @@ impl super::LinkSink for Sink {
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         self.writes.borrow_mut().push((scope, rows));
+        self.stills.borrow_mut().push(still);
         let (done, answer) = futures::channel::oneshot::channel();
         self.answers.borrow_mut().push(done);
         answer

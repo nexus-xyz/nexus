@@ -1100,19 +1100,22 @@ impl Engine {
         }
     }
 
-    /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`).
+    /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`), while `valid` holds: it
+    /// is read again through any wait for the background service, and a write it no longer allows is not sent.
     pub async fn project_links_set(
         &self,
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
+        valid: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
                 let args = json!({ "gateway": gateway, "links": links });
-                Self::relay::<Value>(remote, "wb_project_links_set", args)
+                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(valid))
                     .await
                     .map(drop)
             }
+            None if !valid() => Err("This command's original source authority expired.".into()),
             None => self.api.project_links_set(gateway, links).await,
         }
     }

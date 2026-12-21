@@ -78,6 +78,9 @@ pub struct ProjectStore {
     sent: Option<(String, Vec<AutoLink>)>,
     /// `sent` changed while nothing could write the store (no runner yet): the next chance writes it.
     unwritten: bool,
+    /// The store refused `sent` once already: a second refusal leaves it unwritten until the links change, so a store
+    /// that keeps refusing writes doesn't loop (each refusal refreshes the window, which would send it again).
+    retried: bool,
     /// The next refresh.
     next: Option<Task<()>>,
     /// Each linked local project's folder, read once.
@@ -370,6 +373,7 @@ impl ProjectsMode {
         }
         self.store.sent = Some((scope.clone(), links.clone()));
         self.store.unwritten = false;
+        self.store.retried = false;
         Some((scope, links))
     }
 
@@ -380,26 +384,30 @@ impl ProjectsMode {
     }
 
     /// The store didn't take `links` for `scope`. When they are still the last links returned, the next
-    /// [`Self::take_unwritten`] gives them again; newer ones replace them anyway.
+    /// [`Self::take_unwritten`] gives them again, once: after a second refusal they wait until the links change.
+    /// Newer links replace them anyway.
     pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
         if self
             .store
             .sent
             .as_ref()
             .is_some_and(|(sent, last)| sent == scope && last == links)
+            && !std::mem::replace(&mut self.store.retried, true)
         {
             self.store.unwritten = true;
         }
     }
 
     /// The last links returned, once, when they were never written ([`Self::mark_unwritten`]). None once the window
-    /// left Gateway mode or that account: links pending then are dropped.
+    /// left Gateway mode or that account: links pending then are dropped, and forgotten as sent, so the window's next
+    /// links in Gateway mode are written whole.
     pub fn take_unwritten(&mut self) -> Option<(String, Vec<AutoLink>)> {
         if !std::mem::take(&mut self.store.unwritten) {
             return None;
         }
         let (scope, links) = self.store.sent.clone()?;
         if !self.mode().gateway() || self.scope.as_deref() != Some(scope.as_str()) {
+            self.store.sent = None;
             return None;
         }
         Some((scope, links))
@@ -426,20 +434,35 @@ mod tests {
             mode: Mode::Gateway,
             ..Default::default()
         };
-        mode.store.sent = Some(("s".into(), links.clone()));
+        let sent = |mode: &mut ProjectsMode| {
+            mode.store.sent = Some(("s".into(), links.clone()));
+            mode.store.retried = false;
+        };
+        sent(&mut mode);
         mode.mark_unwritten_if_sent("s", &links);
         assert_eq!(mode.take_unwritten(), Some(("s".into(), links.clone())));
         assert_eq!(mode.take_unwritten(), None, "once");
+        // D167 (#2092 major 1): refused again, they wait until the links change, so a store that keeps refusing
+        // doesn't loop.
+        mode.mark_unwritten_if_sent("s", &links);
+        assert_eq!(mode.take_unwritten(), None, "a second refusal waits");
         // A failed write of links since replaced: the newer ones went anyway.
+        sent(&mut mode);
         mode.mark_unwritten_if_sent("s", &[]);
         assert_eq!(mode.take_unwritten(), None);
-        // Gateway mode ended, or another account: dropped.
-        mode.mark_unwritten_if_sent("s", &links);
-        mode.mode = Mode::Local;
-        assert_eq!(mode.take_unwritten(), None);
-        mode.mode = Mode::Gateway;
-        mode.mark_unwritten_if_sent("s", &links);
-        mode.scope = Some("t".into());
-        assert_eq!(mode.take_unwritten(), None);
+        // Gateway mode ended, or another account: dropped, and forgotten as sent (D167, #2092 major 3), so the same
+        // links are written again once the window is back.
+        for leave in [
+            |mode: &mut ProjectsMode| mode.mode = Mode::Local,
+            |mode: &mut ProjectsMode| mode.scope = Some("t".into()),
+        ] {
+            mode.mode = Mode::Gateway;
+            mode.scope = Some("s".into());
+            sent(&mut mode);
+            mode.mark_unwritten_if_sent("s", &links);
+            leave(&mut mode);
+            assert_eq!(mode.take_unwritten(), None);
+            assert_eq!(mode.links(), None);
+        }
     }
 }

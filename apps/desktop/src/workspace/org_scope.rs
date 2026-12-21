@@ -162,6 +162,9 @@ pub(super) struct OrgWindow {
     /// The organization's bots (`models/bots.rs`), only while `NEXUS_UI_BOTS` is on. It follows each account read and
     /// `Left` itself (`follow_org`, `sync_bots`), so `leave_org` does not list it.
     pub(super) bots: Option<Entity<Bots>>,
+    /// The scope the window writes project links for: Gateway mode's account, None otherwise. The runner reads it again
+    /// when a queued write is about to run, so a write the window no longer stands behind is dropped (`send_links`).
+    links_for: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl OrgWindow {
@@ -177,7 +180,21 @@ impl OrgWindow {
             projects_mode,
             project_ui: Default::default(),
             bots,
+            links_for: Default::default(),
         }
+    }
+
+    /// Sets the scope the window writes project links for (`links_for`).
+    fn write_links_for(&self, scope: Option<String>) {
+        if let Ok(mut links_for) = self.links_for.lock() {
+            *links_for = scope;
+        }
+    }
+
+    /// Whether the window still writes project links for `scope`, read when a queued write runs.
+    fn still_writes_for(&self, scope: String) -> Box<dyn Fn() -> bool + Send + Sync> {
+        let links_for = self.links_for.clone();
+        Box::new(move || links_for.lock().is_ok_and(|now| now.as_deref() == Some(scope.as_str())))
     }
 
     /// Who is signed in and in which organization, while there is an account.
@@ -224,6 +241,8 @@ impl Workspace {
         // The organization's own model forgets its account and sends `Left`: the open palette's search follows it
         // (`follow_org`).
         self.org_scope.entity.update(cx, |scope, cx| scope.leave(cx));
+        // A project links write still queued was for that organization's account: it is dropped.
+        self.org_scope.write_links_for(None);
         // No organization's picks until the next one is entered: a pick made meanwhile is not saved under this one.
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
@@ -733,13 +752,21 @@ impl Workspace {
 
     /// Send the window's `changed` links to the store through `runner`. Links found before the runner held the store
     /// (the window was read-only then), or that the store didn't take, are written again: the next call with a runner
-    /// sends them, once. They stay pending until the store answers that it took them.
+    /// sends them, once. They stay pending until the store answers that it took them. A write still queued when the
+    /// window leaves Gateway mode or the account is dropped before it runs.
     pub(super) fn send_links(
         &mut self,
         changed: Option<(String, Vec<crate::models::project_store::AutoLink>)>,
         runner: Option<Rc<dyn LinkSink>>,
         cx: &mut Context<Self>,
     ) {
+        let mode = self.org_scope.projects_mode.read(cx);
+        let writes_for = mode
+            .mode()
+            .gateway()
+            .then(|| mode.scope().map(str::to_string))
+            .flatten();
+        self.org_scope.write_links_for(writes_for);
         let changed = self
             .org_scope
             .projects_mode
@@ -756,7 +783,8 @@ impl Workspace {
             return;
         };
         let rows = link_rows(links.clone(), &self.groups.groups, crate::code::now_ms());
-        let answer = runner.set_project_links(scope.clone(), rows);
+        let still = self.org_scope.still_writes_for(scope.clone());
+        let answer = runner.set_project_links(scope.clone(), rows, still);
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(())) = answer.await {
                 return;
@@ -927,11 +955,13 @@ fn link_rows(
 
 /// Where the window's links go: the runner, which writes them to the store (`project_links`).
 pub(super) trait LinkSink {
-    /// Write `rows` for `scope`. The answer says whether the store took them; a dropped answer is a failure.
+    /// Write `rows` for `scope`, unless `still` says no when the write runs. The answer says whether the store took
+    /// them; a dropped answer is a failure.
     fn set_project_links(
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>>;
 }
 
@@ -940,8 +970,9 @@ impl LinkSink for crate::code_run::CodeRunner {
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
-        crate::code_run::CodeRunner::set_project_links(self, scope, rows)
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows, still)
     }
 }
 
