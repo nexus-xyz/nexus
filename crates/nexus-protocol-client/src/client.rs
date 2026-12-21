@@ -21,7 +21,7 @@ use crate::reconnect::retry_after;
 use crate::runtime::Runtime;
 use crate::shared::{Shared, Status};
 use crate::transport::Transport;
-use crate::watch::{Unwatch, Watch, WatchItem};
+use crate::watch::{Items, Watch, channel};
 
 /// Why a call has no answer the app can use.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,7 +109,9 @@ impl Client {
         uuid::Uuid::new_v4().to_string()
     }
 
-    /// Calls an operation. The call goes out now, in order with the others, whether or not the future is polled yet.
+    /// Calls an operation. The call takes its place in the order now, whether or not the future is polled yet, and
+    /// goes out as soon as there is a connection. Drop the future before that and the call never goes out. Keep the
+    /// future of a change that must happen, such as a message the person sent.
     pub fn call<O: Operation>(&self, args: &O::Args) -> impl Future<Output = Result<O::Answer, CallError>> + use<O> {
         let sent = match serde_json::to_value(args) {
             Ok(Value::Object(args)) => Ok(self.request(O::INFO.name, args)),
@@ -124,7 +126,7 @@ impl Client {
         }
     }
 
-    /// Calls an operation by name, with plain JSON.
+    /// Calls an operation by name, with plain JSON. See [`call`](Self::call).
     pub fn request(
         &self,
         call: &str,
@@ -161,21 +163,15 @@ impl Client {
         self.watch(|items| Subject::Account { items })
     }
 
-    fn watch<P>(&self, subject: impl FnOnce(mpsc::UnboundedSender<WatchItem<P>>) -> Subject) -> Watch<P> {
-        let (sender, items) = mpsc::unbounded();
+    fn watch<P>(&self, subject: impl FnOnce(Items<P>) -> Subject) -> Watch<P> {
         let key = self.watches.fetch_add(1, Ordering::Relaxed);
+        let (items, watch) = channel(key, self.commands.clone());
         // With the driver gone, the stream just ends.
         let _ = self.commands.unbounded_send(Command::Watch(WatchCommand {
             key,
-            subject: subject(sender),
+            subject: subject(items),
         }));
-        Watch {
-            items,
-            _alive: Unwatch {
-                key,
-                commands: self.commands.clone(),
-            },
-        }
+        watch
     }
 
     pub fn status(&self) -> Status {
@@ -193,7 +189,8 @@ impl Client {
     }
 
     /// Connects now instead of after the wait, or again after [`Status::Stopped`]. Call it when the computer wakes,
-    /// the network returns or the person signs in. It does nothing while connected.
+    /// the network returns or the person signs in. While connected it asks the server for a sign of life, and connects
+    /// again when nothing comes within 5 seconds: a socket that died during sleep still looks open.
     pub fn reconnect(&self) {
         let _ = self.commands.unbounded_send(Command::Reconnect);
     }

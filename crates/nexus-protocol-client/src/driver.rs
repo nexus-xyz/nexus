@@ -156,7 +156,7 @@ impl Driver {
             let hello = ClientFrame::Hello {
                 hello: ClientHello {
                     protocol: PROTOCOL_VERSION,
-                    token: Some(token),
+                    token: Some(token.into()),
                     client: Some(client),
                     // The client takes no `uiRequest` yet, so it offers no screen work.
                     features: Vec::new(),
@@ -250,7 +250,8 @@ impl Driver {
             .await;
             let now = self.runtime.now();
             match event {
-                Event::App(AppEvent::Timer | AppEvent::Command(Some(Command::Reconnect))) => {}
+                Event::App(AppEvent::Timer) => {}
+                Event::App(AppEvent::Command(Some(Command::Reconnect))) => self.connection.check(now),
                 Event::App(AppEvent::Command(None | Some(Command::Close))) => {
                     self.close(socket).await;
                     return Served::Close;
@@ -289,6 +290,7 @@ impl Driver {
             Command::Call(call) => self.connection.call(call, now),
             Command::Watch(watch) => self.connection.watch(watch, now),
             Command::Unwatch(key) => self.connection.drop_watch(key, now),
+            Command::CaughtUp(key) => self.connection.caught_up(key, now),
             // The loops above read these two.
             Command::Reconnect | Command::Close => {}
         }
