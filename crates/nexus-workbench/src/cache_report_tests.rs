@@ -235,6 +235,7 @@ fn a_model_change_sends_the_prompt_again() {
                 from: "gpt-a".into(),
                 to: "gpt-b".into(),
             },
+            cost_usd: 0.0,
         }]
     );
     assert_eq!(report.hit_share(), Some(8_000.0 / 25_500.0));

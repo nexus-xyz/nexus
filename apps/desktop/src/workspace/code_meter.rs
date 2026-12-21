@@ -11,9 +11,10 @@
 //! Codex and the Nexus agent report no cache lifetime and show no timer.
 //!
 //! Every agent that reports cache reads, Codex too, also gets a line on how its prompt cache did: the share of input
-//! read from it, and the misses with their likely causes ("92% of input from the cache · 2 misses (model changed,
-//! idle) sent 41K tokens again"), by `nexus_workbench::cache_report`. A miss costs the full input price or more, so
-//! this says why a session cost more than it needed to.
+//! read from it, the misses with their likely causes, and what those calls cost ("92% of input from the cache ·
+//! 2 misses (model changed, idle) sent 41K tokens again, in calls that cost $0.84"), by
+//! `nexus_workbench::cache_report`. A miss costs the full input price or more, so this says why a session cost more
+//! than it needed to. On the person's plan the line has no dollar figure, as the rest of the card.
 
 use crate::ui::format::{compact_caps, count, usd_rounded_cents};
 use crate::ui::tooltip::Tip as _;
@@ -51,8 +52,9 @@ pub(super) fn cache_line(clock: &CacheClock, now: i64) -> Option<String> {
 }
 
 /// The card's line on how the session used its prompt cache: "92% of input from the cache", then
-/// " · 2 misses (model changed, idle) sent 41K tokens again". None before any input.
-pub(super) fn cache_use_line(report: &CacheReport) -> Option<String> {
+/// " · 2 misses (model changed, idle) sent 41K tokens again", then with `usd` ", in calls that cost $0.84".
+/// None before any input.
+pub(super) fn cache_use_line(report: &CacheReport, usd: bool) -> Option<String> {
     let share = report.hit_share()?;
     let mut line = format!("{}% of input from the cache", (share * 100.0).round() as u32);
     if report.misses.is_empty() {
@@ -86,6 +88,11 @@ pub(super) fn cache_use_line(report: &CacheReport) -> Option<String> {
         causes.join(", "),
         compact_caps(report.sent_again())
     ));
+    let cost = report.missed_cost();
+    if usd && cost > 0. {
+        let calls = if report.misses.len() == 1 { "a call" } else { "calls" };
+        line.push_str(&format!(", in {calls} that cost {}", usd_rounded_cents(cost)));
+    }
     Some(line)
 }
 
@@ -325,7 +332,7 @@ impl Workspace {
         if let crate::workspace::View::Code(view) = &self.view
             && view.id == session.id
             && view.loaded
-            && let Some(line) = cache_use_line(&view.cache_use)
+            && let Some(line) = cache_use_line(&view.cache_use, !session.plan_billed())
         {
             card = card.child(
                 div()
@@ -485,34 +492,46 @@ mod tests {
 
     #[test]
     fn a_codex_session_says_how_much_input_came_from_the_cache_and_why_it_missed() {
-        let call = |model: &str, uncached: u64, read: u64| WbEvent::Usage {
+        let call = |model: &str, uncached: u64, read: u64, cost_usd: f64| WbEvent::Usage {
             model: model.into(),
             input_tokens: uncached,
             output_tokens: 20,
             cache_read_tokens: read,
             cache_write_tokens: 0,
             cache_writes: None,
-            cost_usd: 0.01,
+            cost_usd,
             parent: None,
         };
         let start = 1_000_000;
-        let read = Transcript::of(vec![(1, start, call("gpt-a", 30_000, 0))]);
+        let read = Transcript::of(vec![(1, start, call("gpt-a", 30_000, 0, 0.30))]);
         assert_eq!(
-            cache_use_line(&read.cache_use).as_deref(),
+            cache_use_line(&read.cache_use, true).as_deref(),
             Some("0% of input from the cache")
         );
         let read = Transcript::of(vec![
-            (1, start, call("gpt-a", 30_000, 0)),
-            (2, start + 1_000, call("gpt-a", 2_000, 30_000)),
-            (3, start + 2_000, call("gpt-b", 33_000, 0)),
-            (4, start + 3_000, call("gpt-b", 1_000, 33_000)),
-            (5, start + 3_000 + 20 * 60_000, call("gpt-b", 35_000, 0)),
+            (1, start, call("gpt-a", 30_000, 0, 0.30)),
+            (2, start + 1_000, call("gpt-a", 2_000, 30_000, 0.04)),
+            (3, start + 2_000, call("gpt-b", 33_000, 0, 0.33)),
+            (4, start + 3_000, call("gpt-b", 1_000, 33_000, 0.03)),
+            (5, start + 3_000 + 20 * 60_000, call("gpt-b", 35_000, 0, 0.35)),
+        ]);
+        let misses = "38% of input from the cache · 2 misses (model changed, idle) sent 66K tokens again";
+        // Only the calls that missed count: $0.33 and $0.35.
+        assert_eq!(
+            cache_use_line(&read.cache_use, true),
+            Some(format!("{misses}, in calls that cost $0.68"))
+        );
+        // On the person's plan: no dollar figure.
+        assert_eq!(cache_use_line(&read.cache_use, false).as_deref(), Some(misses));
+        let one = Transcript::of(vec![
+            (1, start, call("gpt-a", 30_000, 0, 0.30)),
+            (2, start + 20 * 60_000, call("gpt-a", 31_000, 0, 0.31)),
         ]);
         assert_eq!(
-            cache_use_line(&read.cache_use).as_deref(),
-            Some("38% of input from the cache · 2 misses (model changed, idle) sent 66K tokens again")
+            cache_use_line(&one.cache_use, true).as_deref(),
+            Some("0% of input from the cache · 1 miss (idle) sent 30K tokens again, in a call that cost $0.31")
         );
-        assert_eq!(cache_use_line(&Transcript::of(vec![]).cache_use), None);
+        assert_eq!(cache_use_line(&Transcript::of(vec![]).cache_use, true), None);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //!
 //! The report takes the session's events in order, as [`crate::prompt_cache::CacheClock`] does, and keeps:
 //! - the input of every call: read from the cache, written to it, or neither ([`CacheReport::hit_share`]);
-//! - each miss, with the tokens the call had to send again and its likely cause ([`Miss`]).
+//! - each miss, with the tokens the call had to send again, its likely cause and what the call cost ([`Miss`]).
 //!
 //! A call misses when it reads less than half of what it shares with the call before it. It shares at most the
 //! smaller of the two prompts. Prompts under [`MIN_CACHED`] tokens are left out: neither provider caches them.
@@ -41,13 +41,15 @@ pub enum Cause {
 }
 
 /// A call that missed the cache.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Miss {
     /// When the call ended, in ms.
     pub at: i64,
     /// The tokens it shared with the call before but did not read from the cache.
     pub sent_again: u64,
     pub cause: Cause,
+    /// What the call cost in USD, as the agent reported it.
+    pub cost_usd: f64,
 }
 
 /// The session's own calls before the next one, and what happened since.
@@ -61,7 +63,7 @@ struct Last {
     restarted: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CacheReport {
     /// Input tokens read from the cache, written to it, and neither.
     pub read: u64,
@@ -92,11 +94,17 @@ impl CacheReport {
                 cache_read_tokens,
                 cache_write_tokens,
                 cache_writes,
+                cost_usd,
                 parent: None,
                 ..
             } => {
                 self.one_hour |= cache_writes.is_some_and(|w| w.one_hour_tokens > 0);
-                self.call(at, model, *input_tokens, *cache_read_tokens, *cache_write_tokens);
+                self.call(
+                    at,
+                    model,
+                    (*input_tokens, *cache_read_tokens, *cache_write_tokens),
+                    *cost_usd,
+                );
             }
             WbEvent::AgentSwitched { .. } => self.mark(|last| last.switched = true),
             WbEvent::Session { resumed: true, .. } => self.mark(|last| last.restarted = true),
@@ -116,13 +124,19 @@ impl CacheReport {
         self.misses.iter().map(|miss| miss.sent_again).sum()
     }
 
+    /// What the calls that missed cost in USD, as the agents reported it.
+    pub fn missed_cost(&self) -> f64 {
+        self.misses.iter().map(|miss| miss.cost_usd).sum()
+    }
+
     fn mark(&mut self, change: impl FnOnce(&mut Last)) {
         if let Some(last) = self.last.as_mut() {
             change(last);
         }
     }
 
-    fn call(&mut self, at: i64, model: &str, uncached: u64, read: u64, written: u64) {
+    /// One call of the session's own agent: its input tokens (uncached, read, written) and its cost.
+    fn call(&mut self, at: i64, model: &str, (uncached, read, written): (u64, u64, u64), cost_usd: f64) {
         self.read += read;
         self.written += written;
         self.uncached += uncached;
@@ -134,6 +148,7 @@ impl CacheReport {
                     at,
                     sent_again: shared - read,
                     cause: self.cause(last, at, model),
+                    cost_usd,
                 });
             }
         }
