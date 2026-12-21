@@ -11,8 +11,11 @@ mod direction;
 pub mod fonts;
 pub mod gateway;
 mod notice;
+#[cfg(target_family = "wasm")]
+mod platform;
 mod preview;
 pub mod route;
+pub mod saved;
 
 /// The fonts the app draws with. The browser exposes no system fonts to GPUI; [`fonts`] fetches the rest on need.
 pub const FONTS: [&[u8]; 4] = [
@@ -39,6 +42,8 @@ pub fn run(cx: &mut gpui_kit::App) {
 pub fn start() {
     gpui_kit::platform::web_init();
     report_panics();
+    // No local machine, CEF or microphone, and the choices in the page's storage (`platform.rs`).
+    platform::install();
     // web_init logs at debug, which floods the console with renderer detail.
     log::set_max_level(log::LevelFilter::Info);
     // The canvas fallback also draws Chinese, Japanese and Korean with the browser's fonts: the bundled fonts have

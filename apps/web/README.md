@@ -133,6 +133,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
 | `src/gateway.rs` | The browser's `fetch` as `nexus-client-core`'s transport, and the nexus.inc session token. |
 | `src/preview.rs` | The sample chats. |
+| `src/platform.rs` | The browser as the ui's platform: no local machine, CEF or microphone (WebAssembly only). |
+| `src/saved.rs` | The ui's choices (zoom, chat width, language, ...) in the page's `localStorage`. |
 | `web/` | `index.html`, `boot.js` and the static host's `vercel.json`. `build.sh` fills in the hashed names. |
 | `fonts/` | The fallback fonts, their list (`fonts.txt`) and their licence (SIL OFL 1.1). |
 
@@ -154,6 +156,8 @@ Each item below moves code from "Desktop only" to "shared". Items 1 and 2 are do
    embedded web views (CEF), the tray, global shortcuts, the updater, voice. Desktop implements it natively; the web
    either leaves the feature out or does it through Gateway. Code sessions in the browser would run on cloud machines
    only.
+   Started: `nexus_desktop_ui::platform` names what the place offers, and its saved choices. `platform.rs` here is
+   the browser's. Next: views check `platform::capabilities()` before they show a local-only feature.
 5. **Product gaps to decide.** Accessibility beyond the text copy (GPUI's accessibility tree needs a web output: buttons,
    focus, actions), scripts with no fallback font yet (Indic scripts beyond Devanagari, Bengali and Tamil; Ethiopic;
    Armenian; Georgian), right-to-left direction per paragraph and list markers on the right (GPUI Kit's Markdown
