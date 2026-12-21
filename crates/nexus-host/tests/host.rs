@@ -408,37 +408,64 @@ async fn serve_keeps_its_files_private_and_stops_cleanly() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A cloud platform swapped the home folder under a running host: the host's files are now a retired copy, and the
-/// live folder holds fresh ones that another host serves. The old host stops with an error, so its service can start a
-/// host in the new folder. It leaves the new folder's socket alone.
+/// The home folder is swapped under a running `nexus-host serve`. Its files are now a retired copy, and a new host
+/// owns the folder at the same path, with its database open in WAL mode. The old host exits with the replacement
+/// status. It touches none of the new folder's files: the database's `-wal` and the sockets stay.
 #[tokio::test]
-async fn a_host_whose_folder_is_replaced_stops_and_leaves_the_new_folder_alone() {
+async fn a_host_whose_folder_is_replaced_exits_and_leaves_the_new_folder_alone() {
     let root = root("swapped");
     let paths = Paths::at(root.join("h"));
-    let (_stop, stopped) = watch::channel(false);
-    let (ready, listening) = tokio::sync::oneshot::channel();
-    let serving = nexus_task::spawn(nexus_host::serve(
-        paths.clone(),
-        root.join("home"),
-        Listen::Socket,
-        stopped,
-        Shell::sh(),
-        move |at: &Listening| {
-            let _ = ready.send(at.clone());
-        },
-    ));
-    listening.await.unwrap_or_else(|e| panic!("{e}"));
+    let mut old = nexus_workbench::process::async_command(env!("CARGO_BIN_EXE_nexus-host"))
+        .arg("serve")
+        .env("NEXUS_HOST_DIR", &paths.dir)
+        .env("HOME", root.join("home"))
+        .env_remove("INVOCATION_ID")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let started = std::time::Instant::now();
+    while !paths.socket().exists() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the host never listened");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
     std::fs::rename(&paths.dir, root.join("h-retired")).unwrap_or_else(|e| panic!("{e}"));
     std::fs::create_dir_all(paths.run()).unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(paths.lock(), "").unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(paths.socket(), "").unwrap_or_else(|e| panic!("{e}"));
+    let new_lock = nexus_host::files::Lock::take(&paths.lock()).unwrap_or_else(|e| panic!("{e}"));
+    for file in [paths.socket(), paths.run().join("git.sock")] {
+        std::fs::write(file, "").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let database = paths.dir.join("workbench.sqlite3");
+    let new_db = rusqlite::Connection::open(&database).unwrap_or_else(|e| panic!("{e}"));
+    let wal = new_db
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(wal, "wal");
+    new_db
+        .execute_batch("PRAGMA wal_autocheckpoint=0; CREATE TABLE kept(x); INSERT INTO kept VALUES (1);")
+        .unwrap_or_else(|e| panic!("{e}"));
 
     let wait = nexus_host::root_watch::CHECK * 3;
-    let served = tokio::time::timeout(wait, serving)
+    let exited = tokio::time::timeout(wait, old.wait())
         .await
-        .unwrap_or_else(|_| panic!("the host still serves a folder that was replaced"));
-    assert_eq!(served.ok(), Some(Err(nexus_host::root_watch::REPLACED.to_string())));
+        .unwrap_or_else(|_| panic!("the host still serves a folder that was replaced"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(exited.code(), Some(nexus_host::root_watch::REPLACED_STATUS));
+    assert!(
+        database.with_extension("sqlite3-wal").exists(),
+        "the new database's WAL was removed"
+    );
+    let kept: i64 = new_db
+        .query_row("SELECT count(*) FROM kept", [], |row| row.get(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(kept, 1);
     assert!(paths.socket().exists(), "the new folder's socket was removed");
+    assert!(
+        paths.run().join("git.sock").exists(),
+        "the new folder's git socket was removed"
+    );
+    drop(new_db);
+    drop(new_lock);
     let _ = std::fs::remove_dir_all(&root);
 }
 

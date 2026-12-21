@@ -125,6 +125,12 @@ fn main() {
     };
     end(runtime);
     if let Err(error) = result {
+        if command == "serve" {
+            // systemd sets INVOCATION_ID for each run of a unit.
+            let under_systemd = std::env::var_os("INVOCATION_ID").is_some();
+            eprintln!("{error}");
+            std::process::exit(nexus_host::root_watch::serve_status(&error, under_systemd));
+        }
         fail(&error);
     }
 }

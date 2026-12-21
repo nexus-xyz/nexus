@@ -255,6 +255,15 @@ pub async fn serve_as(
 ) -> Result<()> {
     paths.create()?;
     let lock = Lock::take(&paths.lock())?;
+    // A folder replaced under the host ends it at once ([`root_watch`]), from its first moment.
+    let held = lock.file_id();
+    match held {
+        Some(held) => {
+            root_watch::exit_if_replaced(&paths.lock(), held);
+            nexus_task::spawn(root_watch::watch(paths.lock(), held));
+        }
+        None => eprintln!("nexus-host: could not read its lock file: a replaced folder will not be noticed"),
+    }
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
@@ -526,15 +535,13 @@ pub async fn serve_as(
         });
         (quit, stop)
     };
-    // A folder replaced under the host stops it ([`root_watch`]).
-    let replaced = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let root_watch = lock
-        .file_id()
-        .map(|held| nexus_task::spawn(root_watch::watch(paths.lock(), held, replaced.clone(), quit.clone())));
-
     let (listening, accept) = match listen {
         Listen::Socket => {
             let socket = paths.socket();
+            // A socket here may already be a new folder's host's.
+            if let Some(held) = held {
+                root_watch::exit_if_replaced(&paths.lock(), held);
+            }
             // Ours: we hold the lock, so a socket or port file left here is from a host that died. A stale port file
             // would send `nexus-host status` to a dead port.
             let _ = std::fs::remove_file(&socket);
@@ -759,8 +766,10 @@ pub async fn serve_as(
     if let Some(idle) = idle {
         idle.abort();
     }
-    if let Some(root_watch) = root_watch {
-        root_watch.abort();
+    // The shutdown below closes the database and removes files by path. A folder replaced since the last check must
+    // not lose its files to it.
+    if let Some(held) = held {
+        root_watch::exit_if_replaced(&paths.lock(), held);
     }
     // The sessions it cuts say what happened: on a cloud machine the machine stopped (it sleeps or restarts), not Nexus.
     if on_cloud {
@@ -785,10 +794,8 @@ pub async fn serve_as(
         // The workbench's shutdown stopped the worker; an upload in flight stays staged for the next start.
         let _ = worker.await;
     }
-    // The socket and port file at these paths now belong to the new folder's host.
-    if replaced.load(std::sync::atomic::Ordering::SeqCst) {
-        drop(lock);
-        return Err(root_watch::REPLACED.into());
+    if let Some(held) = held {
+        root_watch::exit_if_replaced(&paths.lock(), held);
     }
     match listening {
         Listening::Socket(socket) => {
