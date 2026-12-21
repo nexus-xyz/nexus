@@ -106,7 +106,7 @@ impl CloudEnv for TestEnv {
 
     fn source(&self) -> Source {
         Source::Local {
-            path: self.data.join("unused"),
+            path: self.data.join("nexus-host"),
         }
     }
 
@@ -196,6 +196,8 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
         data: dir.join(format!("data-{token}")),
         events: Mutex::new(Vec::new()),
     });
+    std::fs::create_dir_all(&env.data).expect("host folder");
+    std::fs::write(env.data.join("nexus-host"), b"host for another OS").expect("readable host");
     env.sign_in(gateway, Some(token));
     let options = Options {
         local_gh: dir.join("no-local-gh"),
@@ -288,6 +290,62 @@ fn machine_info(state: CloudState) -> CloudInfo {
         repo: None,
         thread_id: None,
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_local_host_keeps_the_start_for_retry_without_sending_the_prompt() {
+    let dir = Scratch::new("missing-host");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let path = env.data.join("nexus-host");
+    std::fs::remove_file(&path).expect("remove the host");
+    let mut plan = start(SESSION_1);
+    plan.new.attachments.files.push(file("notes.txt"));
+    assert!(matches!(plan.waiting.push(typed("Then the docs")), Push::Queued));
+    let settings = || env.settings();
+    let error = project_start::start(&machines, &cloud, &settings, &plan)
+        .await
+        .expect_err("missing host");
+    assert_eq!(
+        words::start_failure(&plan, &error),
+        nexus_cloud::LocalHostError::Missing.message()
+    );
+    assert!(plan.run.take_refused().is_none(), "not a Gateway refusal");
+    assert!(plan.run.session().is_none());
+    assert!(
+        gateway
+            .calls()
+            .iter()
+            .all(|call| call.path != "/sessions" || call.method != "POST")
+    );
+    assert_eq!(host.opened.load(Ordering::SeqCst), 0);
+    let saved = serde_json::to_value(plan.run.saved()).expect("saved start");
+    assert_eq!(saved["local_host_error"], "missing");
+    assert!(!saved.to_string().contains(&*env.data.to_string_lossy()));
+    plan.run = project_start::ProjectRun::restored(serde_json::from_value(saved).expect("read start"));
+    plan.waiting = Waiting::restored(plan.waiting.saved());
+    assert!(!plan.run.reconnecting());
+    std::fs::write(path, b"restored host").expect("restore the host");
+    project_start::start(&machines, &cloud, &settings, &plan)
+        .await
+        .expect("retry");
+    assert!(plan.run.local_host_error().is_none());
+    let prompts: Vec<_> = gateway
+        .calls()
+        .into_iter()
+        .filter(|call| call.path == "/sessions" && call.method == "POST")
+        .map(|call| call.body["prompt"].clone())
+        .collect();
+    assert_eq!(prompts, [plan.new.text]);
+    let host = host.host.lock().expect("host");
+    let sends: Vec<_> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| call.starts_with("wb_send"))
+        .collect();
+    assert_eq!(sends, ["wb_send_files", "wb_send"]);
+    assert_eq!(host.sent, ["Then the docs"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -23,6 +23,7 @@
 #[cfg(feature = "fake")]
 pub mod boat;
 pub mod desktop;
+pub use desktop::LocalHostError;
 #[cfg(feature = "fake")]
 pub mod fake;
 #[cfg(feature = "fake")]
@@ -60,6 +61,8 @@ pub enum Error {
     Unauthorized(String),
     /// The provider could not be reached, or answered something that is not its API.
     Network(String),
+    /// The local host this build must upload is unavailable.
+    LocalHost(LocalHostError),
     /// Anything else: a timeout waiting for a state, a local file, `ssh-keygen`.
     Other(String),
 }
@@ -91,6 +94,7 @@ impl fmt::Display for Error {
             ),
             Error::NotFound => write!(f, "This cloud machine no longer exists."),
             Error::Unauthorized(message) => write!(f, "{message}"),
+            Error::LocalHost(cause) => f.write_str(cause.message()),
             Error::Network(message) | Error::Other(message) => write!(f, "{message}"),
         }
     }
@@ -140,7 +144,9 @@ impl Error {
                     || (*status >= 500 && !UNUSABLE.contains(&code.as_str()))
             }
             Error::RateLimited { .. } | Error::Network(_) => true,
-            Error::DataExpired | Error::OverBudget | Error::NotFound | Error::Unauthorized(_) => false,
+            Error::LocalHost(_) | Error::DataExpired | Error::OverBudget | Error::NotFound | Error::Unauthorized(_) => {
+                false
+            }
             Error::Other(message) => nexus_remote::machine::heals(message),
         }
     }

@@ -178,6 +178,8 @@ pub(super) struct ProjectPage {
     /// When the open dialog opened: its fade counts from here.
     pub(super) dialog_opened: std::time::Instant,
     pub focus: FocusHandle,
+    /// This computer's New sessions run control: Runs on's Set default… opens the page with the focus on it.
+    pub(super) runs_focus: FocusHandle,
     restore: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
@@ -251,6 +253,7 @@ impl ProjectPage {
             under,
             dialog_opened: cx.background_executor().now(),
             focus,
+            runs_focus: cx.focus_handle(),
             restore,
             _subscriptions: subscriptions,
         };
@@ -365,6 +368,12 @@ impl ProjectPage {
             })
             .detach();
         }
+        cx.notify();
+    }
+
+    /// Put the focus on This computer's New sessions run, so the keyboard changes it at once. Esc still closes the page.
+    pub fn focus_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.runs_focus.focus(window, cx);
         cx.notify();
     }
 

@@ -120,7 +120,20 @@ pub fn menu_row_marked(
     mark: Option<AnyElement>,
     palette: Palette,
 ) -> Stateful<Div> {
-    menu_row_content(id, label, hint, picked, mark, palette)
+    menu_row_tagged(id, label, None, hint, picked, mark, palette)
+}
+
+/// [`menu_row_marked`] with a quiet tag after its label, such as "Default" on the place a project's default picks.
+pub fn menu_row_tagged(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    tag: Option<SharedString>,
+    hint: Option<SharedString>,
+    picked: bool,
+    mark: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, tag, hint, picked, mark, palette)
         .cursor_pointer()
         .hover(|style| menu_item_hover(style, palette))
 }
@@ -133,7 +146,7 @@ pub fn menu_row_still(
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    menu_row_content(id, label, hint, picked, None, palette)
+    menu_row_content(id, label, None, hint, picked, None, palette)
 }
 
 /// [`menu_row_still`] with a mark before its label, for an unavailable row in a menu whose rows have marks.
@@ -144,12 +157,13 @@ pub fn menu_row_still_marked(
     mark: AnyElement,
     palette: Palette,
 ) -> Stateful<Div> {
-    menu_row_content(id, label, hint, false, Some(mark), palette)
+    menu_row_content(id, label, None, hint, false, Some(mark), palette)
 }
 
 fn menu_row_content(
     id: impl Into<ElementId>,
     label: SharedString,
+    tag: Option<SharedString>,
     hint: Option<SharedString>,
     picked: bool,
     mark: Option<AnyElement>,
@@ -168,7 +182,12 @@ fn menu_row_content(
             v_flex()
                 .flex_1()
                 .min_w(px(0.))
-                .child(div().text_size(px(13.5)).child(label))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(div().text_size(px(13.5)).child(label))
+                        .when_some(tag, |line, tag| line.child(menu_tag(tag, palette))),
+                )
                 .when_some(hint, |column, hint| {
                     column.child(
                         div()
@@ -182,6 +201,21 @@ fn menu_row_content(
         .when(picked, |row| {
             row.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
         })
+}
+
+/// A row's tag: a few muted words in a hairline pill.
+fn menu_tag(tag: SharedString, palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded_full()
+        .border_1()
+        .border_color(palette.border)
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.muted)
+        .child(tag)
 }
 
 /// A menu, above everything, from its button: its bottom 8px over the button's top.
