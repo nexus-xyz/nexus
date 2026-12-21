@@ -23,10 +23,4 @@ if (!AbortSignal.any) {
   };
 }
 
-// The kit's end-to-end encryption reaches crypto.subtle, which Hermes lacks: synced sessions use the
-// app's own subset, on noble.
-import { getRandomBytes } from "expo-crypto";
-import { installSubtle } from "./src/subtle";
-installSubtle(getRandomBytes);
-
 import "expo-router/entry";

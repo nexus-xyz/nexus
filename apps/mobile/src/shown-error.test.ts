@@ -34,6 +34,10 @@ describe("an error as the phone shows it", () => {
     expect(shownError(new CoreError(402, "The card payment failed. Update the card in Billing.", "payment_failed"))).toBe(UNAVAILABLE);
   });
 
+  it("names an organization's policy and who can change it", () => {
+    expect(shownError(new CoreError(403, "forbidden", "web_session_viewer_off"))).toBe("Your organization turned off viewing sessions in a browser. An org admin can change it.");
+  });
+
   it("shows anything else as written, and the fallback for no words", () => {
     expect(shownError(new Error("The computer is offline."))).toBe("The computer is offline.");
     expect(shownError("Not found")).toBe("Not found");

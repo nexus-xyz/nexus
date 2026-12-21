@@ -1,6 +1,6 @@
 import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Text, Pressable } from "react-native";
+import { ActivityIndicator, Text } from "react-native";
 import { useAuth } from "@/auth";
 import { DEVELOPMENT_GATEWAY } from "@/development";
 import { Footnote, LargeTitle, Page, Section } from "@/list";
@@ -31,8 +31,7 @@ export default function ConnectDevelopment() {
         <Text style={[text.body, { color: theme.foreground }]}>{error ?? (code ? "Connecting to Gateway…" : "Scan the connection QR from your computer.")}</Text>
         {code && !error ? <ActivityIndicator color={theme.primary} /> : null}
       </Section>
-      <Pressable accessibilityRole="button" onPress={() => router.push("/connect")} style={{ minHeight: 44, justifyContent: "center" }}><Text style={[text.body, { color: theme.foreground }]}>Scan computer QR</Text></Pressable>
-      <Footnote>{DEVELOPMENT_GATEWAY}. This preview keeps a separate sign-in and pairing key.</Footnote>
+      <Footnote>{DEVELOPMENT_GATEWAY}. This preview keeps a separate sign-in.</Footnote>
     </Page>
   );
 }

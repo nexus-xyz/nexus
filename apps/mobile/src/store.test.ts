@@ -16,10 +16,10 @@ const { forgetAll } = await import("./store");
 
 beforeEach(() => disk.clear());
 
-it("keeps each account's hidden list at sign-out, with the device's own keys, and forgets the rest", () => {
-  for (const key of ["pref:appearance", "device-trust:scope", "hidden:authors:usr_ana", "hidden:authors:usr_bo", "hidden:authors", "cache:acme:chats", "draft:acme:chat_1", "recent:orgs"]) {
+it("keeps each account's hidden list at sign-out, with the device's own keys, and forgets the rest, an earlier build's device trust included", () => {
+  for (const key of ["pref:appearance", "device-trust:scope", "device-trust-pin:owner", "native-journal:t1", "hidden:authors:usr_ana", "hidden:authors:usr_bo", "hidden:authors", "cache:acme:chats", "draft:acme:chat_1", "recent:orgs"]) {
     disk.set(key, "[]");
   }
   forgetAll();
-  expect([...disk.keys()].sort()).toEqual(["device-trust:scope", "hidden:authors:usr_ana", "hidden:authors:usr_bo", "pref:appearance"]);
+  expect([...disk.keys()].sort()).toEqual(["hidden:authors:usr_ana", "hidden:authors:usr_bo", "pref:appearance"]);
 });

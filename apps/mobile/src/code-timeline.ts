@@ -1,5 +1,5 @@
 /**
- * A synced coding session folded into what the phone's timeline draws, as the desktop's Code timeline and
+ * A coding session folded into what the phone's timeline draws, as the desktop's Code timeline and
  * Nexus UI's (`ui/…/session-timeline/fold.ts`, `tools.ts`) fold the same `SessionEvent`s: the person's prompts, each
  * turn's line (model, cost, how it ended), the agent's text, runs of work (each tool call with its result and the
  * approval it needed, a sub-agent's calls counted under its Task), the agent's questions, notices and errors.

@@ -1,5 +1,4 @@
 import { CoreError } from "@nexus/kit";
-import { policyText } from "./computer-reasons";
 import { explainRefusal } from "./plan";
 
 /** What the phone says in place of a server's words about a limit that is reached: a fact, with no way to pay. */
@@ -19,6 +18,12 @@ const PAYING = /\b(?:buy\w*|bought|purchas\w*|pay|pays|paid|paying|payments?|cre
 
 /** Words of a server's message that say a limit or an allowance ran out. */
 const RAN_OUT = /\blimit|used up|exhausted|exceeded|ran out|run out|out of\b/i;
+
+/** Gateway's codes for an organization policy that keeps sessions or session viewing off, and who changes it. */
+const POLICY_TEXT = new Map([
+  ["content_policy_never", "Your organization's session policy keeps sessions on each computer. An org admin can change it."],
+  ["web_session_viewer_off", "Your organization turned off viewing sessions in a browser. An org admin can change it."],
+]);
 
 /** The error's code: a `CoreError`'s, or a stored error's (`{ code, message }`). */
 function codeOf(e: unknown): string | undefined {
@@ -45,7 +50,7 @@ export function shownError(e: unknown, fallback = "Something went wrong. Try aga
   const code = codeOf(e);
   if (code && LIMIT_CODES.has(code)) return LIMIT_REACHED;
   // An organization policy names itself and who can change it.
-  const policy = policyText(e);
+  const policy = e instanceof CoreError && e.code ? POLICY_TEXT.get(e.code) : undefined;
   if (policy) return policy;
   const message = messageOf(e).trim();
   if (!message) return fallback;

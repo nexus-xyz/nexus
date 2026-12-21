@@ -54,9 +54,6 @@ const NAMES = {
   photo: { ios: "photo", android: "image" },
   file: { ios: "doc", android: "description" },
   camera: { ios: "camera", android: "photo_camera" },
-  computer: { ios: "laptopcomputer", android: "laptop_mac" },
-  scan: { ios: "qrcode.viewfinder", android: "qr_code_scanner" },
-  clock: { ios: "clock", android: "schedule" },
   paste: { ios: "doc.on.clipboard", android: "content_paste" },
   skill: { ios: "bolt", android: "bolt" },
   inbox: { ios: "tray", android: "inbox" },
@@ -68,7 +65,6 @@ const NAMES = {
   globe: { ios: "globe", android: "public" },
   offline: { ios: "wifi.slash", android: "wifi_off" },
   copy: { ios: "doc.on.doc", android: "content_copy" },
-  good: { ios: "hand.thumbsup", android: "thumb_up_off_alt" },
   goodFilled: { ios: "hand.thumbsup.fill", android: "thumb_up" },
   bad: { ios: "hand.thumbsdown", android: "thumb_down_off_alt" },
   badFilled: { ios: "hand.thumbsdown.fill", android: "thumb_down" },
@@ -94,7 +90,6 @@ const NAMES = {
   info: { ios: "info.circle", android: "info" },
   data: { ios: "cylinder", android: "database" },
   refresh: { ios: "arrow.clockwise", android: "refresh" },
-  branch: { ios: "arrow.triangle.branch", android: "call_split" },
   warning: { ios: "exclamationmark.triangle", android: "warning" },
 } as const;
 

@@ -41,16 +41,9 @@ const SESSION_PATH = /\/(?:sessions|cloud\/machines)\/(cm_[\w-]+)\/(?:[\w-]+\/)*
  * find its session (`itemLanding`). `inbox`: the push names nothing the phone opens, so the Inbox shows it.
  */
 export type Screen = Exclude<Target, { web: string }>;
-export type PushLanding = { kind: "screen"; target: Screen } | { kind: "item"; eventId: string; pushKind?: string } | { kind: "inbox" } | { kind: "devices" };
-
-/**
- * A push about the person's devices: an admin's reset. It opens the reset's alert (`use-device-reset.ts`). A new device
- * is an email now; an older Gateway's `devices.new` push names nothing the phone opens, so it lands on the Inbox.
- */
-const DEVICE_PUSHES = new Set(["devices.reset"]);
+export type PushLanding = { kind: "screen"; target: Screen } | { kind: "item"; eventId: string; pushKind?: string } | { kind: "inbox" };
 
 export function pushLanding(data: PushData): PushLanding {
-  if (data.kind && DEVICE_PUSHES.has(data.kind)) return { kind: "devices" };
   const ask = data.kind === "sessions.needs_you";
   const askParam: Record<string, string> = ask ? { ask: "1" } : {};
   if (data.machineId && data.threadId) {

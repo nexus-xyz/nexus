@@ -15,7 +15,6 @@ const fixture = vi.hoisted(() => ({
   params: {} as Record<string, string>,
   push: undefined as unknown as ReturnType<typeof vi.fn>,
   clear: undefined as unknown as ReturnType<typeof vi.fn>,
-  check: undefined as unknown as ReturnType<typeof vi.fn>,
 }));
 vi.mock("expo-notifications", () => ({
   setNotificationHandler: () => undefined,
@@ -35,7 +34,6 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("react-native", () => ({ AppState: { addEventListener: () => ({ remove: () => undefined }) }, Platform: { OS: "ios" } }));
 vi.mock("./auth", () => ({ useAuth: () => ({ artifacts: fixture.artifacts }), useStored: () => ({ load: () => true, save: () => undefined }) }));
-vi.mock("./use-device-reset", () => ({ checkDeviceReset: (...args: unknown[]) => fixture.check(...args) }));
 
 const { usePush } = await import("./use-push");
 
@@ -54,7 +52,6 @@ beforeEach(() => {
   root = createRoot(document.createElement("div"));
   fixture.push = vi.fn();
   fixture.clear = vi.fn(() => { fixture.last = null; });
-  fixture.check = vi.fn();
   fixture.last = null;
   fixture.pathname = "/inbox";
   fixture.params = {};
@@ -99,9 +96,10 @@ it("opens a tapped push once, and nothing for the session already in front", asy
   expect(fixture.push).toHaveBeenLastCalledWith(session("t_2"));
 });
 
-it("checks the device reset for a push about one, and opens no screen", async () => {
+it("lands a push about a device reset on the Inbox: this phone holds no key to reset", async () => {
+  fixture.pathname = "/session/new";
   await render();
   await act(async () => fixture.tap?.(push("n_6", { kind: "devices.reset", resetId: "drs_1" })));
-  expect(fixture.check).toHaveBeenCalledTimes(1);
-  expect(fixture.push).not.toHaveBeenCalled();
+  expect(fixture.push).toHaveBeenCalledTimes(1);
+  expect(fixture.push).toHaveBeenCalledWith("/inbox");
 });

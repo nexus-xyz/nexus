@@ -1,6 +1,5 @@
 import { Stack, router, useRoute } from "expo-router";
 import { Platform, Pressable, StyleSheet, useColorScheme } from "react-native";
-import { useReducedMotion } from "react-native-reanimated";
 import { ToastProvider } from "@/toast";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -10,7 +9,6 @@ import { font, useTheme } from "@/theme";
 export default function MainLayout() {
   const theme = useTheme();
   const dark = useColorScheme() === "dark";
-  const reduceMotion = useReducedMotion();
   // Opened for Settings on iPhone, this stack is a sheet (`settings-sheet.ts`): its first page closes it with × on the
   // right, as a sheet's Done sits, and the status bar is light over the dimmed chat behind it.
   const sheet = isSettingsSheet(useRoute().key, Platform.OS);
@@ -86,8 +84,6 @@ export default function MainLayout() {
         <Stack.Screen name="budgets" options={{ title: "Budgets" }} />
         {/* How often Nexus writes first (A10), from Account › Assistant. */}
         <Stack.Screen name="integrations" options={{ title: "Integrations" }} />
-        <Stack.Screen name="computers" options={{ title: "Computers", ...grouped }} />
-        <Stack.Screen name="computers/connect" options={{ title: "", animation: reduceMotion ? "none" : "default" }} />
         {/* Passwords and payments and its log (A8), from Account › Assistant. */}
         <Stack.Screen name="vault" options={{ title: "Passwords and payments", ...grouped }} />
         <Stack.Screen name="vault-activity" options={{ title: "Activity", ...grouped }} />
@@ -122,8 +118,6 @@ export default function MainLayout() {
         <Stack.Screen name="members" options={{ title: "Members" }} />
         <Stack.Screen name="models" options={{ title: "Models" }} />
         <Stack.Screen name="keys" options={{ title: "API keys" }} />
-        <Stack.Screen name="recover-history" options={{ title: "Recover history" }} />
-        <Stack.Screen name="recover-device" options={{ title: "Recover device access" }} />
         <Stack.Screen name="audit" options={{ title: "Audit log" }} />
         <Stack.Screen name="teams" options={{ title: "Teams" }} />
         <Stack.Screen name="team/[slug]" options={{ title: "" }} />

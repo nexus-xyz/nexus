@@ -29,7 +29,7 @@ export interface OutputSummary {
 
 /**
  * A dev server the agent started. Its address is on the machine that runs the agent, so the phone opens it only through
- * a forwarded link: a cloud machine's port link (`POST /v1/cloud/machines/{id}/links`). A computer has none yet.
+ * a forwarded link: a cloud machine's port link (`POST /v1/cloud/machines/{id}/links`).
  */
 export interface Preview {
   /** As the agent saw it: `http://localhost:5173/settings`. */
@@ -120,7 +120,7 @@ interface Call {
   denied: boolean;
 }
 
-/** What `timeline` (a synced or cloud session's `syncedTimeline`) produced. `left` is what its history left out. */
+/** What `timeline` (a cloud session's `syncedTimeline`) produced. `left` is what its history left out. */
 export function sessionOutput(timeline: { events: readonly SessionEvent[]; images: readonly InlineImage[] }, left: LeftOut = NOTHING_LEFT_OUT): SessionOutput {
   const images = new Map(timeline.images.map((image) => [image.id, image]));
   let shotsLeftOut = 0;
@@ -226,8 +226,8 @@ export function needsEarlier(output: SessionOutput): boolean {
 
 /**
  * Whether the Summary shows: the session finished or paused, not while the agent works. `running` is the session's own
- * state (a synced thread's `running` status; a cloud session `running` or `starting` on an awake machine). A running
- * session whose latest turn has ended waits for the person, so it shows too.
+ * state (a cloud session `running` or `starting` on an awake machine). A running session whose
+ * latest turn has ended waits for the person, so it shows too.
  */
 export function outputShown(running: boolean, events: readonly SessionEvent[]): boolean {
   if (!running) return true;

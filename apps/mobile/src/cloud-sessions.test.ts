@@ -1,10 +1,9 @@
-import { CoreError, type CloudHistoryEventPage, type CloudMachine, type CloudStopReason, type ChatSessionSummary, type Session, type SessionLifecycle, type SyncedThread } from "@nexus/kit";
-import type { UnifiedSession } from "@nexus/kit/session-history";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type CloudStopReason, type ChatSessionSummary, type Session, type SessionLifecycle } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
 import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, cloudSleepDetail, cloudStatusWord, formatCloudRetryTime, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, steerRoute, type CloudListRow } from "./cloud-sessions";
 import { CLOUD_OFF } from "./cloud-off";
-import type { TitleState } from "./code-sessions";
 import { allEntries, drawerAgents, drawerEntries, entrySections, filterCloudSessions, needsYouFirst, stateWord } from "./drawer-groups";
+import type { UnifiedSession } from "./session-history";
 import { LIMIT_REACHED } from "./shown-error";
 
 const at = (minutesAgo: number) => new Date(Date.UTC(2026, 10, 30, 12, 0) - minutesAgo * 60_000).toISOString();
@@ -296,13 +295,9 @@ const cloud = (key: string, state: CloudListRow["state"], project: string | null
   key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, agent: null, updatedAt: at(minutesAgo),
   live: true, starting: null, queuedUntil: null, lifecycle: null, failed: false, asleep: false, sleptBecause: null, rootId: null, state,
 });
-const code = (id: string, minutesAgo: number, status: SyncedThread["status"] = "completed"): UnifiedSession => ({
-  source: "synced", id, updatedAt: at(minutesAgo), thread: { threadId: id, status, lastSeq: 3, keyVersion: 1 } as SyncedThread, origin: { kind: "unknown" },
-});
 const chat = (id: string, minutesAgo: number): UnifiedSession => ({
   source: "chat", id, updatedAt: at(minutesAgo), chat: { id, title: id, updatedAt: at(minutesAgo) } as ChatSessionSummary, origin: { kind: "chat" },
 });
-const open = (projectName: string, waiting = false): TitleState => ({ state: "open", title: { title: "t", projectName }, ...(waiting ? { waiting } : {}) });
 const keys = (entries: { key: string }[]) => entries.map(({ key }) => key);
 
 describe("the drawer with cloud sessions in it", () => {
@@ -320,38 +315,38 @@ describe("the drawer with cloud sessions in it", () => {
   });
 
   it("puts a cloud session under its project by name, and the sessions that need you first", () => {
-    const sessions = [code("a", 1), code("b", 2), code("c", 3, "running"), chat("chat", 4)];
-    const titles = { a: open("landing-page"), b: open("landing-page"), c: open("landing-page", true) };
-    const groups = drawerEntries(sessions, titles, "folder", [cloud("cm_wait", "needsYou", "Landing-Page", 9), cloud("cm_api", "working", "api", 0), cloud("cm_none", "idle", null, 0)]);
+    const groups = drawerEntries([chat("chat", 4)], "folder", [
+      cloud("cm_a", "idle", "landing-page", 1), cloud("cm_wait", "needsYou", "Landing-Page", 9), cloud("cm_api", "working", "api", 0), cloud("cm_none", "idle", null, 0),
+    ]);
     expect(groups.projects.map(({ name, entries }) => [name, keys(entries)])).toEqual([
-      ["landing-page", ["synced:c", "cm_wait", "synced:a", "synced:b"]],
+      ["landing-page", ["cm_wait", "cm_a"]],
       ["api", ["cm_api"]],
     ]);
     expect(keys(groups.recent)).toEqual(["cm_none", "chat:chat"]);
   });
 
   it("keeps Recent's sessions at rest to its rows after the cloud sessions join it, and says it holds more", () => {
-    const groups = drawerEntries([chat("one", 1), chat("two", 2)], {}, "folder", [cloud("cm_1", "needsYou", null, 50), cloud("cm_2", "idle", null, 0)], 2);
+    const groups = drawerEntries([chat("one", 1), chat("two", 2)], "folder", [cloud("cm_1", "needsYou", null, 50), cloud("cm_2", "idle", null, 0)], 2);
     expect(keys(groups.recent)).toEqual(["cm_1", "cm_2", "chat:one"]);
     expect(groups.more).toBe(true);
   });
 
   it("groups cloud sessions as Cloud by machine, and by their state by status", () => {
     const row = cloud("cm_1", "needsYou", "api", 0);
-    expect(drawerEntries([], {}, "machine", [row]).projects.map(({ key, name }) => [key, name])).toEqual([["cloud", "Cloud"]]);
-    expect(drawerEntries([], {}, "status", [row]).projects.map(({ name }) => name)).toEqual(["Waiting on you"]);
-    expect(keys(drawerEntries([], {}, "none", [row]).recent)).toEqual(["cm_1"]);
+    expect(drawerEntries([], "machine", [row]).projects.map(({ key, name }) => [key, name])).toEqual([["cloud", "Cloud"]]);
+    expect(drawerEntries([], "status", [row]).projects.map(({ name }) => name)).toEqual(["Waiting on you"]);
+    expect(keys(drawerEntries([], "none", [row]).recent)).toEqual(["cm_1"]);
   });
 
   it("orders needs you first, then newest first", () => {
-    const entries = allEntries([chat("new", 0)], {}, [cloud("cm_old", "needsYou", null, 90), cloud("cm_mid", "working", null, 30)]);
+    const entries = allEntries([chat("new", 0)], [cloud("cm_old", "needsYou", null, 90), cloud("cm_mid", "working", null, 30)]);
     expect(keys(needsYouFirst(entries))).toEqual(["cm_old", "chat:new", "cm_mid"]);
   });
 
   it("puts a cloud session that needs you in the full list's first section", () => {
     const now = new Date(Date.UTC(2026, 10, 30, 12, 0));
-    const sections = entrySections(allEntries([code("done", 5)], {}, [cloud("cm_wait", "needsYou", null, 600), cloud("cm_run", "working", null, 1)]), now);
-    expect(sections.map(({ title, data }) => [title, keys(data)])).toEqual([["Needs you", ["cm_wait"]], ["Running", ["cm_run"]], ["Done today", ["synced:done"]]]);
+    const sections = entrySections(allEntries([chat("done", 5)], [cloud("cm_wait", "needsYou", null, 600), cloud("cm_run", "working", null, 1)]), now);
+    expect(sections.map(({ title, data }) => [title, keys(data)])).toEqual([["Needs you", ["cm_wait"]], ["Running", ["cm_run"]], ["Done today", ["chat:done"]]]);
   });
 });
 
@@ -380,12 +375,12 @@ describe("cloud sessions as a tree", () => {
   });
 
   it("shows the tree as one drawer entry under its project, as new as its newest session, and loud when a child needs you", () => {
-    const groups = drawerEntries([], {}, "folder", [sub("cs_b", "cs_a", 1, "needsYou"), root("cs_a", 30)]);
+    const groups = drawerEntries([], "folder", [sub("cs_b", "cs_a", 1, "needsYou"), root("cs_a", 30)]);
     const [entry] = groups.projects[0]!.entries;
     expect(groups.projects.map(({ name, entries }) => [name, keys(entries)])).toEqual([["api", ["cloud:cs_a"]]]);
     expect(entry).toMatchObject({ kind: "cloud", state: "needsYou", updatedAt: at(1) });
     expect(entry?.kind === "cloud" && entry.children.map((child) => child.sessionId)).toEqual(["cs_b"]);
-    const sections = entrySections(allEntries([], {}, [sub("cs_b", "cs_a", 1), root("cs_a", 30)]), new Date(Date.UTC(2026, 10, 30, 12, 0)));
+    const sections = entrySections(allEntries([], [sub("cs_b", "cs_a", 1), root("cs_a", 30)]), new Date(Date.UTC(2026, 10, 30, 12, 0)));
     expect(sections.flatMap(({ data }) => keys(data))).toEqual(["cloud:cs_a"]);
   });
 });

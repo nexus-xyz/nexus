@@ -6,7 +6,6 @@ import { AppState, Platform } from "react-native";
 import { useAuth, useStored } from "./auth";
 import { itemLanding, onScreen, pushData, pushLanding, type Screen } from "./push";
 import { registerPushDevice } from "./push-device";
-import { checkDeviceReset } from "./use-device-reset";
 
 type Artifacts = ReturnType<typeof createArtifactsClient>;
 
@@ -82,8 +81,7 @@ export function usePush() {
       const data = pushData(request.content.data, trigger?.payload, trigger?.remoteMessage?.data);
       if (data.eventId) void artifacts.markNotificationRead(data.eventId).catch(() => undefined);
       const landing = pushLanding(data);
-      if (landing.kind === "devices") checkDeviceReset();
-      else if (landing.kind === "screen") go(landing.target);
+      if (landing.kind === "screen") go(landing.target);
       else if (landing.kind === "inbox") go("/inbox");
       else {
         void artifacts.notifications({ group: "my_sessions" }).then(

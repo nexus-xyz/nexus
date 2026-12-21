@@ -9,8 +9,8 @@ import { cloudPreviewLink } from "./session-preview";
  * A session's output for its Summary (`session-output-summary.tsx`), from the timeline its screen already reads
  * (`syncedTimeline`). `running` is true while the agent works or waits on the person; a session that stopped, or whose
  * machine sleeps, is at rest. `machineId` is a cloud session's machine: its preview opens through a port link on it,
- * woken first when it sleeps. A computer session has none, so its preview has no link yet. `history` is a cloud
- * session's events as `cloudEventsToOpened` read them, for what they left out as too large.
+ * woken first when it sleeps. `history` is a cloud session's
+ * events as `cloudEventsToOpened` read them, for what they left out as too large.
  */
 export function useSessionOutput({ core, timeline, running, machineId, history }: {
   core: Pick<CoreClient, "cloudMachine" | "wakeCloudMachine" | "cloudMachineLink">;

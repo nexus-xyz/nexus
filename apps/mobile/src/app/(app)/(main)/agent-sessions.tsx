@@ -121,7 +121,7 @@ export default function AgentSessions() {
         })}
       </Section>
       <Section>
-        <Row icon="agents" label="Code" detail="Your synced sessions, read live on this phone" href="/code" />
+        <Row icon="agents" label="Sessions" detail="Your chats and cloud sessions" href="/chats" />
         <Row icon="agents" label="Coding agents" detail="Routes and setup on your computer" href="/agents" />
       </Section>
     </Page>

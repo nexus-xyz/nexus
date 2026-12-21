@@ -6,11 +6,17 @@ export type PinSnapshot = { pins: SessionPin[]; pending: PinChange[] };
 
 export const pinKey = ({ source, sessionId }: PinTarget) => `${source}:${sessionId}`;
 
+/** The pins of chats alone. An older build also kept pins of computer sessions, and Gateway still answers them. */
+export const chatPins = <T extends PinTarget>(pins: readonly T[]): T[] => pins.filter(({ source }) => source === "chat");
+
+/** What a stored snapshot still means here: an older build's pending pin of a computer session is dropped, never sent. */
+export const chatSnapshot = ({ pins, pending }: PinSnapshot): PinSnapshot => ({ pins: chatPins(pins), pending: chatPins(pending) });
+
 export function pinTarget(key: string): PinTarget | undefined {
   const parts = key.split(":");
   if (parts.length !== 2) return;
   const [source, sessionId] = parts;
-  if ((source === "chat" || source === "synced") && sessionId) return { source, sessionId };
+  if (source === "chat" && sessionId) return { source, sessionId };
 }
 
 export function visiblePinKeys({ pins, pending }: PinSnapshot): string[] {

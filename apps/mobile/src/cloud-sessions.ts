@@ -225,9 +225,9 @@ export function latestOf(body: string | null | undefined, at?: number): LatestEv
 }
 
 /**
- * A cloud row's mark, as a computer session's (`drawer-groups.ts` `RowState`): its latest event asks you something
- * (an approval or a question), its agent works, it failed, or it rests. Gateway's lifecycle wins when it says one: the
- * row then reads only it. An older Gateway's row reads only that one event, as the computer sessions' list does.
+ * A cloud row's mark (`drawer-groups.ts` `RowState`): its latest event asks you something (an approval or a question),
+ * its agent works, it failed, or it rests. Gateway's lifecycle wins when it says one: the row then reads only it. An
+ * older Gateway's row reads only that one event.
  */
 export function cloudRowState(
   row: Pick<CloudRow, "live" | "failed" | "starting" | "sleptBecause"> & { lifecycle?: SessionLifecycle | null },

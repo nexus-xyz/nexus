@@ -69,7 +69,6 @@ import { RestoreSheet, type Restorable } from "@/restore-sheet";
 import { useToast } from "@/toast";
 import { HistorySuggestions } from "@/history-suggestions";
 import { RunOn } from "@/run-on";
-import { takeTransferredDraft } from "@/connection-intent";
 import { withExisting } from "@/share-inbox";
 import { useSharedHandoff } from "@/use-share-inbox";
 import { teamPicker, type MyTeams } from "@/teams";
@@ -224,7 +223,7 @@ export default function Session() {
   // opens already expanded when the model in use is an older one.
   const picker = useMemo(() => splitCurrent(models, (m) => m.id === AUTO || !!m.default_for?.includes("chat")), [models]);
   const [messages, setMessages] = useState<Shown[]>(shown?.messages ?? []);
-  const [draft, setDraft] = useState(() => takeTransferredDraft(core) ?? kept.load() ?? "");
+  const [draft, setDraft] = useState(() => kept.load() ?? "");
   const currentDraft = useRef(draft);
   currentDraft.current = draft;
   // Analyze Photo's wait for the transition. Leaving the chat in that time cancels the camera.
@@ -1191,7 +1190,7 @@ export default function Session() {
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
           <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
-            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
+            {!id ? <RunOn draft={draft}
               attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
               onLeaveChat={() => kept.remove()} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
