@@ -190,3 +190,6 @@ fn resize(master: &Mutex<Box<dyn MasterPty + Send>>, (cols, rows): (u16, u16)) {
 #[cfg(all(test, unix))]
 #[path = "agent_pty/tests.rs"]
 mod tests;
+#[cfg(all(test, windows))]
+#[path = "agent_pty/windows_tests.rs"]
+mod windows_tests;
