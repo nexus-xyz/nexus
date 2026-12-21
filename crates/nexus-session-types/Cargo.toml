@@ -16,6 +16,8 @@ nexus-agents.workspace = true
 nexus-providers.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The key of an agent's artwork (`profile_image.rs`).
+sha2.workspace = true
 # A usage limit's reset time in the person's zone (`limit_stop.rs`). No clock: the caller passes the time and zone.
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 
