@@ -32,6 +32,7 @@ nexus-credentials = { path = "crates/nexus-credentials", version = "0.1.0" }
 nexus-local-agents = { path = "crates/nexus-local-agents", version = "0.1.0" }
 nexus-providers = { path = "crates/nexus-providers", version = "0.1.0" }
 nexus-protocol = { path = "crates/nexus-protocol", version = "0.1.0" }
+nexus-protocol-client = { path = "crates/nexus-protocol-client", version = "0.1.0" }
 nexus-session-store = { path = "crates/nexus-session-store", version = "0.1.0" }
 nexus-session-types = { path = "crates/nexus-session-types" }
 nexus-workbench = { path = "crates/nexus-workbench" }
