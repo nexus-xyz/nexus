@@ -3821,8 +3821,17 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
 /// Whether the kit's theme already is the one `apply_kit_theme` would set: the mode, and the font it sets after.
 fn kit_theme_is(theme: &Theme, dark: bool) -> bool {
     theme.mode.is_dark() == dark
-        && theme.font_family.as_ref() == FONT
+        && holds_interface_font(theme.font_family.as_ref(), FONT)
         && theme.mono_font_family.as_ref() == crate::tokens::CODE_FONT
+}
+
+/// Whether `held`, the family on the kit's theme, is the interface font `ours`.
+///
+/// The kit names the installed family over the virtual `.SystemUIFont` when that font falls back. Setting the virtual
+/// name again on the next draw would have the kit replace it again, and refresh every window each time, without end.
+/// `.SystemUIFont` is also the kit's stock font, so nothing else needs to put it back.
+fn holds_interface_font(held: &str, ours: &str) -> bool {
+    held == ours || ours == ".SystemUIFont"
 }
 
 /// Up to two initials of a name, for the avatars: "Ada Lovelace" is "AL", "nexus-xyz" is "NE".
@@ -3839,7 +3848,7 @@ fn initials(name: &str) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::navigation::history_step;
-    use super::{FONT, Theme, ThemeMode, initials, kit_theme_is};
+    use super::{FONT, Theme, ThemeMode, holds_interface_font, initials, kit_theme_is};
 
     /// A title bar (a button, then plain space that moves the window) over a line of conversation text, laid out at
     /// known places.
@@ -4007,9 +4016,31 @@ mod tests {
         theme.mode = ThemeMode::Dark;
         assert!(!kit_theme_is(&theme, false));
         assert!(kit_theme_is(&theme, true));
-        // `Theme::change` loads the stock font back: the interface font is set again.
-        theme.font_family = "Inter".into();
+        // `Theme::change` loads the stock fonts back: ours are set again.
+        theme.mono_font_family = "Menlo".into();
         assert!(!kit_theme_is(&theme, true));
+    }
+
+    #[test]
+    fn a_family_the_kit_named_for_the_system_font_is_kept() {
+        assert!(holds_interface_font(".SystemUIFont", ".SystemUIFont"));
+        assert!(holds_interface_font("Noto Sans", ".SystemUIFont"));
+        // A bundled font that the kit replaced is set again.
+        assert!(holds_interface_font("DM Sans", "DM Sans"));
+        assert!(!holds_interface_font(".SystemUIFont", "DM Sans"));
+    }
+
+    /// On macOS and Windows the kit swaps `.SystemUIFont` for an installed family after the update. Setting it back on
+    /// every draw refreshed the windows without end.
+    #[gpui_kit::test]
+    fn the_kit_theme_settles_after_one_apply(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let cx = cx.add_empty_window();
+        for dark in [true, false] {
+            cx.update(|window, cx| super::apply_kit_theme(dark, window, cx));
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(kit_theme_is(Theme::global(cx), dark)));
+        }
     }
 }
 
