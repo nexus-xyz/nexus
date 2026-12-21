@@ -45,14 +45,9 @@
 //!
 //! The custom ACP profile registry lives in the closed path `~/.nexus/local-acp`.
 //! The registry is closed to processes inside the sandbox.
-//! The app's terminal tools and Nexus's own agent run outside that sandbox.
 //! On Linux, bubblewrap covers the `.nexus` entry with a mount the agent cannot rename.
 //! On macOS, the Seatbelt deny rule covers the entry itself.
 //! Moving a data folder gives it a new installation ID, so its approvals need review again.
-//!
-//! The sandbox is off by default. Without working bubblewrap, Linux agents run unsandboxed.
-//! Bubblewrap can fall back to the host's `/proc` and shares the abstract D-Bus socket namespace.
-//! On macOS, Codex keeps its own sandbox ([`left_out`]).
 //!
 //! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]): permission rules for its
 //! file tools, and the same folders in its own sandbox's `sandbox.filesystem.denyRead`, with the open ones in
@@ -61,6 +56,17 @@
 //! Claude Code's own sandbox holds only its shell commands. On macOS that sandbox is Seatbelt too, so a Claude Code
 //! with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these folders
 //! denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
+//!
+//! ## What the sandbox does not cover
+//!
+//! The sandbox limits access to selected Nexus sign-in and session data.
+//! Agents retain broad access to the host.
+//! Desktop leaves the sandbox off by default.
+//! On Linux, Desktop runs agents without this sandbox if it cannot use bubblewrap.
+//! The app's shared terminal tools and Nexus's own agent run outside this sandbox.
+//! The sandbox leaves some local sockets and access to the display server open.
+//! The restrictions depend on the operating system.
+//! On macOS, Codex keeps its own sandbox ([`left_out`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
