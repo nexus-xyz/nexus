@@ -25,7 +25,12 @@ impl CardContent {
                 if matches!(pending.state, State::SaveFailed(_)) {
                     text.push_str("\nCould not save the profile. Approve again to retry the save.");
                 }
-                (Some(preview.name()), text, Some(preview.submitted_json()), Some(preview.icon()))
+                (
+                    Some(preview.name()),
+                    text,
+                    Some(preview.submitted_json()),
+                    Some(preview.icon()),
+                )
             }
             State::Blocked(review) | State::PreparationFailed(review) => {
                 let preview = review.preview();
@@ -33,7 +38,12 @@ impl CardContent {
                 if matches!(pending.state, State::PreparationFailed(_)) {
                     text.push_str("\nCould not prepare the save. Retry to review the profile again.");
                 }
-                (Some(preview.name()), text, Some(preview.submitted_json()), Some(preview.icon()))
+                (
+                    Some(preview.name()),
+                    text,
+                    Some(preview.submitted_json()),
+                    Some(preview.icon()),
+                )
             }
             State::LoadFailed(_) => (None, "Could not load the pending ACP profile.".into(), None, None),
         };
