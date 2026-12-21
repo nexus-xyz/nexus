@@ -58,12 +58,16 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
     if state.generation > 0 {
         cache.observe_memory_generation(state.generation)?;
     }
-    if !state.enabled {
-        // Access goes first, so no session queues an edit while the purge probe runs. Sessions say memory is off.
-        let local = cache.generation()?;
-        cache.set_memory_off(local)?;
-        probe_purge(cache, gateway, project).await?;
-        return Ok(Status::Off);
+    // Off only on an explicit `enabled: false`: a state that doesn't say (a lenient read gives false) is asked again.
+    match reply.body.get("enabled").and_then(serde_json::Value::as_bool) {
+        Some(true) => {}
+        Some(false) => {
+            // Access goes first, so no session queues an edit while the purge probe runs. Sessions say memory is off.
+            let local = cache.generation()?;
+            cache.set_memory_off(local)?;
+            return probe_purge(cache, gateway, project).await;
+        }
+        None => return Ok(Status::Retry),
     }
     let access = match (state.access.read, state.access.write) {
         (_, true) => Access::Write,
@@ -86,18 +90,29 @@ async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now
     Ok(Status::Synced)
 }
 
-/// Memory is off, and Gateway still reports a purge on the old cursor (410 `purged`): act on it before pausing.
-async fn probe_purge(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str) -> io::Result<()> {
+/// Memory is off: ask the old cursor whether Gateway still reports a purge (410 `purged`), or that the person lost
+/// read access or the project (403, 404), and act on it before pausing. A lost access ends the off mark: the notes
+/// leave this computer, as on any revocation (`refused`).
+async fn probe_purge(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str) -> io::Result<Status> {
     let Some(cursor) = cache.cursor()? else {
-        return Ok(());
+        return Ok(Status::Off);
     };
-    if let Some(reply) = get(gateway, routes::changes(project, &cursor, Some(1))).await
-        && !reply.ok()
-        && refusal(reply.status, &reply.body) == Refusal::ResetRequired(ResetReason::Purged)
-    {
-        cache.reset_after_purge()?;
+    let Some(reply) = get(gateway, routes::changes(project, &cursor, Some(1))).await else {
+        return Ok(Status::Off);
+    };
+    if reply.ok() {
+        return Ok(Status::Off);
     }
-    Ok(())
+    match refusal(reply.status, &reply.body) {
+        Refusal::ResetRequired(ResetReason::Purged) => cache.reset_after_purge().map(drop)?,
+        Refusal::ReadForbidden | Refusal::ProjectGone => {
+            let local = cache.generation()?;
+            cache.set_access(local, Access::None)?;
+            return refused(cache, &reply);
+        }
+        _ => {}
+    }
+    Ok(Status::Off)
 }
 
 /// Read until caught up. None when caught up; else what stopped it.

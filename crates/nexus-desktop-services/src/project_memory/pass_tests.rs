@@ -262,12 +262,57 @@ fn memory_off_marks_the_cache_until_it_is_on_again() {
         (off.memory_off().expect("off"), off.access().expect("access")),
         (true, Access::None)
     );
+    drop(off);
+    // While off: nothing shows, and the notes and their text stay on this computer.
+    assert!(shown(&path).is_empty(), "nothing shows while off");
+    let held = held_text(&path);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].1, "Kept text.");
+    // `held_text` opened access to read them: off again for the rest.
+    assert_eq!(pass(&path, &gateway), Status::Off);
 
     gateway.with(|state| state.enabled = true);
     assert_eq!(pass(&path, &gateway), Status::Synced);
     let on = ProjectCache::open(&path).expect("open");
     assert!(!on.memory_off().expect("on"));
     assert_eq!(held_text(&path).len(), 1, "off kept the notes");
+}
+
+/// Judge item 1: memory is off, and the probe on the old cursor finds the person lost read access (403; a 404 for a
+/// project gone takes the same arm): the notes leave this computer and the off mark ends, as on any revocation.
+#[test]
+fn a_revocation_found_while_memory_is_off_drops_the_notes() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Revoked text.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    gateway.with(|state| state.enabled = false);
+    assert_eq!(pass(&path, &gateway), Status::Off);
+    // The project's state still says off; the probe's refusal decides.
+    gateway.with(|state| state.read = false);
+    assert_eq!(pass(&path, &gateway), Status::NoAccess);
+    let cache = ProjectCache::open(&path).expect("open");
+    assert!(!cache.memory_off().expect("off"), "the off mark ends");
+    drop(cache);
+    assert!(held_text(&path).is_empty(), "the notes left");
+}
+
+/// Judge item 5: a state that doesn't say whether memory is on is asked again; it never marks the cache off.
+#[test]
+fn a_state_without_enabled_is_asked_again() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Kept.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    gateway.with(|state| {
+        state.state_answer = Some(serde_json::json!({"generation": 1, "access": {"read": true, "write": true}}));
+    });
+    assert_eq!(pass(&path, &gateway), Status::Retry);
+    let cache = ProjectCache::open(&path).expect("open");
+    assert!(!cache.memory_off().expect("off"));
+    assert_eq!(shown(&path).len(), 1, "the notes still show");
 }
 
 /// The same purge, reported only on the old cursor (410 `purged`) while memory is off.

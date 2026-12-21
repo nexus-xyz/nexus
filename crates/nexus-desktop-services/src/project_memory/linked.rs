@@ -260,7 +260,8 @@ fn after(
             name: name.to_owned(),
             instance,
         }),
-        (Status::Off, None) => before.filter(|before| matches!(before, ProjectMemoryLaunch::Ready { .. })),
+        // No synced instance to hand out: a cache never synced, or one this pass couldn't read, gives no tools.
+        (Status::Off, None) => None,
         (Status::NoAccess | Status::NotOn, _) => None,
         (Status::Synced | Status::Retry, _) => {
             before.or_else(|| Some(ProjectMemoryLaunch::Pending { name: name.into() }))
@@ -288,9 +289,10 @@ mod tests {
         );
         // A failed pass after a synced one keeps the cache: its notes are still there.
         assert_eq!(after(Status::Retry, None, cache, "Atlas", ready.clone()), ready);
-        // Off keeps the session's tools on the same cache; they say memory is off. Never synced, there is none.
-        assert_eq!(after(Status::Off, None, cache, "Atlas", ready.clone()), ready);
+        // Off keeps the session's tools on the synced cache; they say memory is off. With no synced instance, even
+        // after a Ready, there is none.
         assert_eq!(after(Status::Off, Some("i1".into()), cache, "Atlas", None), ready);
+        assert_eq!(after(Status::Off, None, cache, "Atlas", ready.clone()), None);
         assert_eq!(after(Status::Off, None, cache, "Atlas", pending.clone()), None);
         assert_eq!(after(Status::NoAccess, None, cache, "Atlas", ready), None);
     }
