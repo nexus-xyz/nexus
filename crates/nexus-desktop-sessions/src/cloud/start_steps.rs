@@ -6,7 +6,6 @@
 //!
 //! It also says how long the person's starts usually take, from their last [`USUAL_OF`].
 
-use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
 use nexus_workbench::cloud_start::{StartStep, StartSteps, StepKind};
@@ -193,16 +192,17 @@ impl ProjectRun {
     }
 }
 
-/// `work`'s answer, with `watch` going on beside it until then.
-pub(super) async fn beside<T>(work: impl Future<Output = T>, watch: impl Future<Output = Infallible>) -> T {
+/// Keep waiting for `work` even if its watcher finishes first.
+pub(super) async fn beside<T>(work: impl Future<Output = T>, watch: impl Future<Output = ()>) -> T {
+    tokio::pin!(work);
     tokio::select! {
-        done = work => done,
-        never = watch => match never {},
+        done = &mut work => done,
+        () = watch => work.await,
     }
 }
 
-/// Notes when `machine` runs.
-pub(super) async fn watch_machine(machines: &Machines, machine: &str, run: &ProjectRun) -> Infallible {
+/// Only the first Ready observation sets the machine's time.
+pub(super) async fn watch_machine(machines: &Machines, machine: &str, run: &ProjectRun) {
     loop {
         let runs = machines
             .cloud()
@@ -210,13 +210,14 @@ pub(super) async fn watch_machine(machines: &Machines, machine: &str, run: &Proj
             .any(|one| one.id == machine && one.info.state == CloudState::Ready);
         if runs {
             run.with_steps(|steps| steps.machine_ready(Instant::now()));
+            return;
         }
         tokio::time::sleep(LOOK).await;
     }
 }
 
 /// Keeps the host's steps while it starts the session.
-pub(super) async fn watch_host(machines: &Machines, machine: &str, run: &ProjectRun) -> Infallible {
+pub(super) async fn watch_host(machines: &Machines, machine: &str, run: &ProjectRun) {
     loop {
         if let Ok(Ok(answer)) = machines.call(machine, "wb_cloud_setup", json!({})).await {
             run.with_steps(|steps| steps.read(&answer, Instant::now()));
