@@ -1,9 +1,9 @@
 //! Keep the desktop sign-in out of local coding agents and custom ACP agents. With [`FLAG`] on, an agent and its
-//! subprocesses run in a sandbox that protects the Nexus sign-in, CLI, and agent CLI state.
+//! subprocesses run in a sandbox that protects the Nexus sign-in and CLI.
 //!
 //! - `~/.nexus`, where `nexus auth login` saves its key and a Nexus host keeps its machine key. `~/.nexus/pages`
 //!   stays writable for page edits. `~/.nexus/bin` and `~/.nexus/lib` stay readable so agents can run the CLI.
-//! - The app and service's `agent-cli` folders stay closed, including the `agent-sessions` conversations inside them.
+//! - A separate CLI installation directly in the home folder gets the same protection for `bin` and `lib`.
 //! - Linux: the app's config folder (`~/.config/xyz.nexus.desktop`), where `vault.json` keeps the sign-in. The
 //!   sandbox closes the bus socket and systemd folder in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` if present at launch.
 //!   It also masks known session bus paths and `~/.dbus/session-bus`. `NEXUS_DESKTOP_LINUX_KEYRING` also closes the
@@ -55,13 +55,15 @@
 //!
 //! ## What the sandbox does not cover
 //!
-//! The sandbox limits access to the Nexus sign-in and agent CLI state.
+//! The sandbox limits access to the Nexus sign-in and CLI files.
 //! On Linux and macOS, it also limits access to selected background service files and sockets.
 //! On those systems, it limits reads of secrets requested by other sessions.
 //! Files outside protected paths remain writable under the user's normal permissions.
 //! Desktop session history, transcripts, and the memory store outside protected paths remain readable and writable.
 //!
 //! Desktop leaves the sandbox off by default.
+//! With the sandbox on, Nexus's agent uses the protected installation directory and skips CLI candidates on `PATH`.
+//! Nexus refuses CLI installations outside a direct child of the home folder while the sandbox is on.
 //! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
 //! Version, login, and plan probes run the agent program outside the sandbox.
 //!
@@ -69,6 +71,8 @@
 //! On Linux, the display server remains accessible.
 //! On Linux, some local sockets remain reachable.
 //! Bubblewrap masks paths that exist at launch.
+//! The CLI cannot save its usual config, logs, or sign-in under `~/.nexus` from inside the sandbox.
+//! On Linux, writes to its masked state land in a temporary filesystem and are lost.
 //! Requested-secret folders remain readable on Windows.
 //! Sandboxed Windows agents can still read the user's Credential Manager.
 //! On macOS, Codex keeps its own sandbox ([`left_out`]).
@@ -327,49 +331,75 @@ pub enum WindowsAccess {
     Open,
     ReadExecute,
     DenyChanges,
+    Owner,
 }
 
 impl WindowsAccess {
-    fn entry(self) -> (&'static str, &'static str) {
+    // icacls argument, icacls rights, and their Windows access mask in SDDL.
+    fn entry(self) -> (&'static str, &'static str, u32) {
         match self {
-            Self::Closed => ("/deny", "F"),
-            Self::Open => ("/grant", "M"),
-            Self::ReadExecute => ("/grant:r", "RX"),
+            Self::Closed => ("/deny", "F", 0x1f01ff),
+            Self::Open => ("/grant", "M", 0x1301bf),
+            Self::ReadExecute => ("/grant:r", "RX", 0x1200a9),
             // The restricted token also carries the user's SIDs. A reduced grant alone cannot take
             // away their write access. Deny changes without denying rights shared by read and write.
-            Self::DenyChanges => ("/deny", "DE,DC,WDAC,WO,WD,AD,WEA,WA"),
+            Self::DenyChanges => ("/deny", "DE,DC,WDAC,WO,WD,AD,WEA,WA", 0x0d0156),
+            // An explicit OWNER RIGHTS entry replaces the filesystem's implicit owner grant.
+            Self::Owner => ("/grant:r", "F", 0x1f01ff),
+        }
+    }
+
+    fn sid(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Owner => ("S-1-3-4", "OW"),
+            _ => ("S-1-5-12", "RC"),
         }
     }
 }
 
-/// Apply an inheritable access entry for RESTRICTED.
+/// Apply an inheritable Windows access entry.
 pub fn icacls_args(dir: &Path, access: WindowsAccess) -> Vec<String> {
-    let (verb, rights) = access.entry();
+    let (verb, rights, _) = access.entry();
+    let (sid, _) = access.sid();
     vec![
         dir.to_string_lossy().into_owned(),
         verb.into(),
-        format!("*S-1-5-12:(OI)(CI)({rights})"),
+        format!("*{sid}:(OI)(CI)({rights})"),
     ]
 }
 
-/// Whether `icacls` lists the explicit entry. The account name is localized, and advanced rights can be reordered.
-pub fn icacls_has_entry(listing: &str, access: WindowsAccess) -> bool {
-    let (verb, rights) = access.entry();
-    let prefix = if verb == "/deny" {
-        ":(OI)(CI)(DENY)("
-    } else {
-        ":(OI)(CI)("
-    };
-    listing.lines().any(|line| {
-        line.trim_end().split_once(prefix).is_some_and(|(_, actual)| {
-            actual.strip_suffix(')').is_some_and(|actual| {
-                actual.split(',').count() == rights.split(',').count()
-                    && rights
-                        .split(',')
-                        .all(|right| actual.split(',').any(|value| value == right))
-            })
+/// Counts exact, explicit entries in a DACL saved by `icacls /save`. SDDL uses stable SID aliases.
+pub fn icacls_entry_count(dacl: &str, access: WindowsAccess) -> usize {
+    let (verb, _, mask) = access.entry();
+    let (sid, alias) = access.sid();
+    let kind = if verb == "/deny" { "D" } else { "A" };
+    dacl.split('(')
+        .skip(1)
+        .filter(|ace| {
+            let Some((ace, _)) = ace.split_once(')') else {
+                return false;
+            };
+            let fields = ace.split(';').collect::<Vec<_>>();
+            let [actual, flags, rights, "", "", trustee] = fields.as_slice() else {
+                return false;
+            };
+            let actual_mask = match *rights {
+                "FA" => Some(0x1f01ff),
+                "FRFX" | "FXFR" => Some(0x1200a9),
+                value => value
+                    .strip_prefix("0x")
+                    .and_then(|value| u32::from_str_radix(value, 16).ok()),
+            };
+            *actual == kind
+                && matches!(*flags, "OICI" | "CIOI")
+                && matches!(*trustee, value if value == sid || value == alias)
+                && actual_mask == Some(mask)
         })
-    })
+        .count()
+}
+
+pub fn icacls_has_entry(dacl: &str, access: WindowsAccess) -> bool {
+    icacls_entry_count(dacl, access) != 0
 }
 
 /// Whether Claude Code's own sandbox is on, from its settings `layers` from lowest to highest precedence (user,

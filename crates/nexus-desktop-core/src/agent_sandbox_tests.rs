@@ -290,23 +290,24 @@ fn icacls_replaces_an_older_modify_grant_for_read_only_folders() {
 #[test]
 fn an_entry_already_there_is_not_added_again() {
     use WindowsAccess::*;
-    let closed = "C:\\Users\\a\\.nexus NT AUTHORITY\\RESTRICTED:(OI)(CI)(DENY)(F)\r\n               \
-                  NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\r\n";
+    let closed = "D:AI(D;OICI;FA;;;RC)(A;OICI;FA;;;OW)";
     assert!(icacls_has_entry(closed, Closed));
+    assert!(icacls_has_entry(closed, Owner));
     assert!(!icacls_has_entry(closed, Open));
-    let open = "pages NT-AUTORITÄT\\EINGESCHRÄNKT:(OI)(CI)(M)\r\n      \
-                NT-AUTORITÄT\\EINGESCHRÄNKT:(I)(OI)(CI)(DENY)(F)\r\n";
+    let open = "D:AI(A;OICI;0x1301bf;;;RC)(D;OICIID;FA;;;RC)";
     assert!(icacls_has_entry(open, Open));
     assert!(
         !icacls_has_entry(open, Closed),
         "an inherited deny is not this folder's own"
     );
     assert!(!icacls_has_entry(open, ReadExecute));
-    assert!(!icacls_has_entry("dir BUILTIN\\Users:(I)(RX)\r\n", ReadExecute));
-    let read_only = "bin NT-AUTORITÄT\\EINGESCHRÄNKT:(OI)(CI)(RX)\r\n\
-                     NT-AUTORITÄT\\EINGESCHRÄNKT:(OI)(CI)(DENY)(WDAC,WO,DE,DC,WD,AD,WEA,WA)\r\n";
+    let read_only = "D:AI(D;OICI;0xd0156;;;S-1-5-12)(A;OICI;FRFX;;;S-1-5-12)";
     assert!(icacls_has_entry(read_only, ReadExecute));
     assert!(icacls_has_entry(read_only, DenyChanges));
+    let other_account = "D:AI(D;OICI;FA;;;BU)(A;OICI;0x1200a9;;;BU)(A;OICI;FA;;;BA)";
+    assert!(!icacls_has_entry(other_account, Closed));
+    assert!(!icacls_has_entry(other_account, ReadExecute));
+    assert!(!icacls_has_entry(other_account, Owner));
 }
 
 #[test]

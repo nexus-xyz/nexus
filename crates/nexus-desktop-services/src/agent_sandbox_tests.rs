@@ -161,10 +161,6 @@ fn desktop_service_secrets_follow_the_locked_store_and_only_migrate_the_default_
         file.parent(),
         Some(secret_files::session_dir(&expected, "session").as_path())
     );
-    ensure_folders(&home).expect("prepare the service sandbox folders");
-    let cli_dir = data.join(nexus_desktop_core::agent_cli_config::DIR);
-    assert!(cli_dir.is_dir());
-    assert!(plan(&home, None).closed.contains(&cli_dir));
     std::fs::write(home.join("checked"), []).expect("fixture completed");
 }
 
@@ -279,8 +275,7 @@ fn a_sandboxed_command_cannot_read_a_closed_folder() {
 
 #[cfg(unix)]
 #[test]
-fn the_sandbox_keeps_the_cli_executable_and_its_state_closed() {
-    use nexus_desktop_core::agent_cli_config::{FILE, SESSIONS};
+fn the_sandbox_keeps_the_cli_executable_and_read_only() {
     use std::os::unix::fs::PermissionsExt;
 
     if !can_sandbox() {
@@ -289,35 +284,19 @@ fn the_sandbox_keeps_the_cli_executable_and_its_state_closed() {
     let home = tempfile::tempdir().expect("fixture home");
     let home = home.path();
     ensure_folders(home).expect("prepare the sandbox folders");
-    let nexus = home.join(".nexus");
+    let install = home.join("custom-install");
     for name in ["bin", "lib"] {
-        std::fs::create_dir(nexus.join(name)).expect("install fixture folder");
+        std::fs::create_dir_all(install.join(name)).expect("install fixture folder");
     }
-    let cli = nexus.join("bin/nexus");
-    let lib = nexus.join("lib/nexus");
+    let cli = install.join("bin/nexus");
+    let lib = install.join("lib/nexus");
     std::fs::write(&cli, "#!/bin/sh\nexec \"$1\"\n").expect("install fixture wrapper");
     std::fs::write(&lib, "#!/bin/sh\nprintf 'fixture CLI'\n").expect("install fixture program");
     for program in [&cli, &lib] {
         std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).expect("set executable");
     }
 
-    let dirs = [
-        crate::paths::agent_cli_config_dir().expect("app config directory"),
-        crate::paths::data_dir()
-            .expect("service store")
-            .join(nexus_desktop_core::agent_cli_config::DIR),
-    ];
-    let mut state = Vec::new();
-    for dir in dirs {
-        let sessions = dir.join(SESSIONS);
-        std::fs::create_dir_all(&sessions).expect("conversation folder");
-        for path in [dir.join(FILE), sessions.join("session.json")] {
-            std::fs::write(&path, "fixture state").expect("write state outside the sandbox");
-            state.push(path);
-        }
-    }
-
-    let plan = plan(home, None);
+    let plan = plan_with_install(home, None, Some(&install));
     let spawn = Spawn {
         program: cli.clone(),
         args: vec![lib.to_string_lossy().into_owned()],
@@ -341,15 +320,6 @@ fn the_sandbox_keeps_the_cli_executable_and_its_state_closed() {
     };
     for program in [cli, lib] {
         assert!(!write(&program), "{} was writable", program.display());
-    }
-    for path in state {
-        assert!(!run(&sandboxed(cat(&path), &plan)).0, "{} was readable", path.display());
-        // Bubblewrap can accept writes in its private tmpfs. Only the original file must stay unchanged.
-        write(&path);
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("state file remains"),
-            "fixture state"
-        );
     }
 }
 
@@ -542,29 +512,47 @@ fn a_sandbox_with_its_own_processes_starts_inside_the_sandbox() {
 #[cfg(windows)]
 #[test]
 fn a_restricted_command_cannot_read_a_closed_folder() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const WRITE_DAC: u32 = 0x0004_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let fixture = std::env::current_exe().expect("test executable");
+    if fixture.ends_with("nexus.exe") {
+        let result = std::fs::OpenOptions::new()
+            .access_mode(WRITE_DAC)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(fixture.parent().expect("fixture bin directory"));
+        assert_eq!(result.expect_err("ACL access").kind(), io::ErrorKind::PermissionDenied);
+        return;
+    }
+
     let tree = Tree::new("restricted");
     let mut plan = tree.plan();
+    use policy::WindowsAccess::*;
     let bin = tree.root.join("closed/bin");
-    let cli = bin.join("nexus.cmd");
+    let lib = tree.root.join("closed/lib");
+    let cli = bin.join("nexus.exe");
+    std::fs::create_dir(&lib).expect("installer library directory");
     std::fs::create_dir(&bin).expect("installer directory");
-    std::fs::write(&cli, "@exit /b 0\r\n").expect("fixture CLI");
+    std::fs::copy(&fixture, &cli).expect("copy fixture executable");
     let applied = nexus_workbench::process::command("icacls")
         .args(policy::icacls_args(&bin, policy::WindowsAccess::Open))
         .status()
         .expect("apply the previous launch's CLI access");
     assert!(applied.success());
-    plan.read_only.push(bin);
-    close_folders(&plan).expect("protect the folders");
-    close_folders(&plan).expect("protect the folders");
-    let listing = nexus_workbench::process::command("icacls")
-        .arg(tree.root.join("closed"))
-        .output()
-        .expect("icacls");
-    let listing = String::from_utf8_lossy(&listing.stdout);
-    let denies = listing
-        .lines()
-        .filter(|line| line.trim_end().ends_with(":(OI)(CI)(DENY)(F)"));
-    assert_eq!(denies.count(), 1, "a second launch adds no second entry: {listing}");
+    plan.read_only.extend([bin.clone(), lib.clone()]);
+    close_folders(&plan).expect("apply folder ACLs");
+    close_folders(&plan).expect("apply folder ACLs again");
+    for (folder, entries) in [
+        (tree.root.join("closed"), &[Closed, Owner][..]),
+        (bin, &[DenyChanges, ReadExecute, Owner][..]),
+        (lib, &[DenyChanges, ReadExecute, Owner][..]),
+    ] {
+        let dacl = super::windows_access::folder_dacl(&folder).expect("read folder DACL");
+        for &entry in entries {
+            assert_eq!(policy::icacls_entry_count(&dacl, entry), 1, "{folder:?}: {dacl}");
+        }
+    }
     let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
     let restricted = |args: &[&str], path: &Path| {
         let mut command = vec![comspec.clone(), "/d".into(), "/c".into()];
@@ -576,7 +564,15 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
     assert_ne!(restricted(&["type"], &tree.secret()), 0, "the closed file was read");
     assert_eq!(restricted(&["type"], &tree.page()), 0, "the open folder stays readable");
     assert_eq!(restricted(&["type"], &tree.plain()), 0, "the rest stays readable");
-    assert_eq!(restricted(&["call"], &cli), 0, "the CLI runs");
+    let launch = policy::windows_command_line(&[
+        cli.to_string_lossy().into_owned(),
+        "--exact".into(),
+        "agent_sandbox::tests::a_restricted_command_cannot_read_a_closed_folder".into(),
+    ]);
+    assert_eq!(
+        nexus_process_tree::restricted::run_restricted(launch.as_ref()).expect("run CLI fixture"),
+        0
+    );
     assert_ne!(restricted(&["echo", "changed", ">"], &cli), 0, "the CLI was writable");
     assert_eq!(
         restricted(&["echo", "changed", ">"], &tree.page()),
@@ -585,7 +581,10 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
     );
     // The person's own processes still read it.
     assert_eq!(std::fs::read_to_string(tree.secret()).expect("read"), "closed words");
-    assert_eq!(std::fs::read_to_string(cli).expect("read CLI"), "@exit /b 0\r\n");
+    assert_eq!(
+        std::fs::metadata(cli).expect("CLI metadata").len(),
+        std::fs::metadata(fixture).expect("fixture metadata").len()
+    );
     assert_eq!(
         std::fs::read_to_string(tree.page()).expect("read page").trim(),
         "changed"
