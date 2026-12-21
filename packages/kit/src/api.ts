@@ -1196,6 +1196,8 @@ export interface Session {
 /** `GET /v1/sessions`: one page of the caller's cloud agent sessions, newest first (by `createdAt`, then `id`). */
 export interface SessionList {
   sessions: Session[];
+  /** Agent IDs available for new Cloud sessions. An empty list enables none. Older Gateways omit this field. */
+  enabledCloudAgents?: string[];
   /** Where the next page starts; null on the last page. An older Gateway omits it and returns one page. */
   nextCursor?: string | null;
 }
@@ -1207,8 +1209,7 @@ export interface SessionListQuery {
 }
 
 /** One page of cloud agent sessions. `nextCursor` is null on the last page, and always from an older Gateway. */
-export interface SessionPage {
-  sessions: Session[];
+export interface SessionPage extends SessionList {
   nextCursor: string | null;
 }
 
