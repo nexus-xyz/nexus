@@ -13,6 +13,8 @@ It is a draft for review: version 2 ships only when the checks in [Testing](#tes
 - A call has an `id` and gets one answer. A subscription streams a session's events in order, numbered by `seq`.
 - After a drop, the app watches again from the last `seq` it has. It gets every event it missed, with no gaps.
 - Streamed text arrives as deltas. Deltas are not stored. The final event replaces them.
+  The app decides how fast text appears, for example paragraph by paragraph.
+- A session's files, changes, git state and terminals use the same connection.
 - Errors are objects with a stable `code`, the same objects that Gateway's REST API returns.
 - Rust types are the source of the schemas. TypeScript types are generated from them.
 - One conformance suite tests both servers and every client library.
@@ -34,6 +36,8 @@ It is a draft for review: version 2 ships only when the checks in [Testing](#tes
 | Operation | A named call, such as `sendSessionMessage`. Gateway's REST API uses the same names. |
 | Subscription | A stream that a `watch…` operation opens and `unwatch` closes. |
 | App action | An action from the shared catalog that apps and agents both run, such as "open settings". |
+| Workspace | A session's folder on its engine: its files, its changes, its git state and its terminals. |
+| Terminal | A shell the person opened, or a command in the session's shared terminal. Its output is a byte stream. |
 
 ## Who serves what
 
@@ -42,6 +46,7 @@ It is a draft for review: version 2 ships only when the checks in [Testing](#tes
 | Person and organizations | Yes | No |
 | Projects | Yes | Its local projects (folders) |
 | Cloud sessions: rows, events, commands, start and stop | Yes | No |
+| Cloud sessions: files, changes, git and terminals | Yes, through the machine's engine | No |
 | Sessions on that computer | No | Yes |
 | App actions | Account actions | Machine and window actions |
 
@@ -69,6 +74,17 @@ It can also read a session while the session's machine sleeps.
 
 Gateway also offers some of these operations over REST, under the same names ([API contract](../openapi/README.md)).
 Use REST from scripts. Use the socket for anything live.
+
+Why WebSocket, and not gRPC, gRPC-Web, Connect or WebTransport (checked in December 2026):
+
+- One connection carries calls and many subscriptions in order. Browsers cannot open a two-way gRPC stream.
+  gRPC-Web has no client or two-way streams ([streaming roadmap](https://github.com/grpc/grpc-web/blob/master/doc/streaming-roadmap.md)).
+  Connect streams from a browser over one WebSocket per call ([Connect docs](https://connectrpc.com/docs/web/streaming/)).
+- No browser has a full-duplex `fetch` ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch)).
+- WebTransport is in every major browser since March 2026 ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/WebTransport_API)).
+  It needs HTTP/3 up to the server, which common load balancers do not carry yet.
+  The messages on this page do not depend on the transport, so WebTransport can come later as a second binding.
+- Errors keep the REST API's object. Frames are text, so browser dev tools and logs show them as they are.
 
 ## Messages
 
@@ -125,6 +141,7 @@ The server answers:
   An app uses a server feature only when the server listed it.
   An app's features include the screen work it can do for the engine (see [Requests to an app](#requests-to-an-app)).
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
+- A server lists `workspace` and `terminals` when it offers the [workspace operations](#workspace).
 - `connection` names this connection in the server's logs. Show it in an app's diagnostics.
 - `now` is the server's clock, for relative times.
 
@@ -180,7 +197,7 @@ The same key with other arguments gets `idempotency_key_reused`.
 
 The Scope column names the OAuth scope that a third-party token needs ([guides/forks.md](../guides/forks.md)).
 A Nexus app's token carries the person's own permissions.
-Two scopes are new with this protocol: `sessions.decide` and `actions.use`.
+Four scopes are new with this protocol: `sessions.decide`, `actions.use`, `workspace.read` and `workspace.write`.
 Answering a prompt is a person's decision, so it has its own scope, apart from sending messages.
 
 ### Connection
@@ -241,6 +258,32 @@ Answering a prompt is a person's decision, so it has its own scope, apart from s
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
+
+### Workspace
+
+| Operation | What it does | Servers | Scope | Level |
+| --- | --- | --- | --- | --- |
+| `listSessionFiles` | A page of the entries in a folder of the session. | both | `workspace.read` | beta |
+| `searchSessionFiles` | Finds files by name, or lines by text. | both | `workspace.read` | beta |
+| `readSessionFile` | Reads a file, or a range of it, with its `sha256`. | both | `workspace.read` | beta |
+| `writeSessionFile` | Writes a file, if it still has the `sha256` the app read. | both | `workspace.write` | beta |
+| `getSessionChanges` | The changed files against a turn, the session's base or `HEAD`, with line counts. | both | `workspace.read` | beta |
+| `getSessionDiff` | One file's changes, as hunks. | both | `workspace.read` | beta |
+| `watchSessionChanges` | The changed files, then the list again on each change. | both | `workspace.read` | beta |
+| `getSessionGit` | Branch, upstream, ahead and behind, uncommitted changes, recent commits and pull requests. | both | `workspace.read` | beta |
+| `runSessionGit` | Commits, fetches, pulls, creates a branch or switches branch. | both | `workspace.write` | beta |
+
+### Terminals
+
+| Operation | What it does | Servers | Scope | Level |
+| --- | --- | --- | --- | --- |
+| `listTerminals` | The session's terminals: the person's shells and the shared commands. | both | none | internal |
+| `openTerminal` | Opens a shell in the session's folder, at a size. | both | none | internal |
+| `watchTerminal` | Output after a byte cursor, then live output. | both | none | internal |
+| `writeTerminal` | Sends input. | both | none | internal |
+| `resizeTerminal` | Changes the size. | both | none | internal |
+| `closeTerminal` | Hangs up a shell and ends its processes. | both | none | internal |
+| `changeTerminal` | Runs, stops, takes, returns, shares, hides, declines or renames a shared command. | both | none | internal |
 
 A server that does not offer an operation answers `unknown_call`.
 A server asked about a session it does not hold answers `session_not_found`.
@@ -332,6 +375,7 @@ The server closes a connection that reads nothing for 30 seconds.
 
 A delta updates the text of one item, an answer or a thinking block, before the item's final event.
 The engine sends at most one delta per item every 50 ms.
+Servers send deltas as the engine writes them. They hold nothing back.
 
 | Delta | Meaning |
 | --- | --- |
@@ -344,6 +388,29 @@ The engine sends at most one delta per item every 50 ms.
 - An item's first delta, and its first after `sessionLive`, is always the whole text.
 - `parent` names the sub-agent's tool call that the text belongs to. Without `parent`, it is the main answer.
 - The final event with the same `id` replaces the partial text. Ignore any delta for an item that already has its final event.
+
+### Show replies
+
+How fast streamed text appears is the app's choice. Nexus apps share one rule set in the session view model.
+The person picks a mode in Settings › Appearance › Show replies:
+
+| Mode | What shows |
+| --- | --- |
+| `paragraph` (the default) | A paragraph, a list item or a code block, once it is complete. |
+| `whole` | Nothing until the reply's final event. |
+| `word` | Each delta, as it arrives. |
+
+In `paragraph` mode:
+
+- A blank line ends a paragraph. A list item or an unindented heading starts one.
+- Nothing inside an open code fence counts. A heading or a bold `**Title:**` line waits for the text under it.
+- New text shows at most every 400 ms per message.
+- Held text shows after 800 ms with no new text.
+- Held text also shows at the end of the turn, on stop, on error and at the final event.
+- After `sessionLive`, the join counts as the last change.
+
+The view model takes the time as an input. It answers the text to show and when to look again.
+The rules and their fixtures are public, so a third-party app can use them or choose its own.
 
 ## Turns and prompts
 
@@ -358,6 +425,46 @@ The engine sends at most one delta per item every 50 ms.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
   Its REST twin takes the same body.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
+
+## Workspace
+
+The workspace operations act on a session's folder on its engine.
+For a cloud session, Gateway forwards each call to the machine's engine, over the machine's own connection.
+A cloud machine that sleeps cannot answer, so Gateway answers `host_offline`. The session's events stay readable.
+
+Files:
+
+- A path is relative to the session's folder. The engine resolves links first.
+  A path outside the folder gets `path_outside_session`. A write under `.git` gets `path_protected`.
+- `readSessionFile` answers `content`, `encoding` (`utf8` or `base64`), `size`, `sha256` and `truncated`.
+  Read a large file by `offset` and `length`.
+- `writeSessionFile` takes `baseSha256`: the hash the app read, or `null` for a new file.
+  If the file changed since, the answer is `file_changed`. Read it again, then decide.
+
+Changes and git:
+
+- `getSessionChanges` takes `against`: `turn` with a turn id, `base`, or `head`.
+- `watchSessionChanges` sends `sessionChanges` pushes, at most one per second.
+- `runSessionGit` takes an `action` with a `kind`: `commit`, `fetch`, `pull`, `createBranch` or `switchBranch`.
+  Git's own failures answer `git_failed`, with git's message in `nexus.output`.
+
+Terminals:
+
+- A terminal's `kind` is `shell` or `command`.
+- `watchTerminal` takes `after`, a byte cursor. It sends `terminalOutput` pushes: `{terminal, at, data, truncated}`.
+  `data` is base64. `at` is the cursor of its first byte. `truncated` says older bytes were dropped.
+- `terminalExit` carries the exit code, then the subscription ends.
+- After a drop, watch again from your cursor. You lose nothing that the engine still keeps.
+- Calls about one session from one connection run in order, so keys from `writeTerminal` stay in order.
+- Batch keys for up to 20 ms per call.
+- A shell nobody used for 10 minutes closes, if nothing runs in it.
+
+Access:
+
+- Only the session's owner uses its terminals.
+  A person the owner shares the session with may read files, changes and git state, but no terminal.
+- Terminals are internal in this version. A terminal runs any command, outside the agent's approval mode.
+- The audit log records each change: operation, path and sizes. It never records content or keystrokes.
 
 ## App actions
 
@@ -414,6 +521,13 @@ The codes this protocol adds:
 | `prompt_not_open` | The prompt already has an answer, or it closed. |
 | `turn_not_found` | No such turn in the session. |
 | `ui_unavailable` | No app can take the request, and the engine has no fallback. |
+| `path_outside_session` | The path leaves the session's folder. |
+| `path_protected` | The path is inside `.git`, which the workspace operations do not write. |
+| `file_changed` | The file changed after the app read it. |
+| `file_too_large` | The write is over the limit. |
+| `diff_too_large` | The diff is over the limit. The answer still carries its line counts. |
+| `git_failed` | Git refused the action. `nexus.output` holds its message. |
+| `terminal_not_found` | No such terminal in the session. |
 
 Codes from the REST API that apps meet often:
 
@@ -471,6 +585,13 @@ Each server states its own values in its hello. These are the defaults.
 | Session rows per page | 200 |
 | Queue per connection | 1,024 messages, or 8 MiB |
 | Time to send the hello | 10 seconds |
+| File content per `readSessionFile` or `writeSessionFile` | 512 KiB |
+| A diff per `getSessionDiff` | 512 KiB |
+| Folder entries per page / search matches per page | 1,000 / 200 |
+| Terminals per session | 16 |
+| Output kept per terminal | 1 MiB |
+| Output per `terminalOutput` push | 64 KiB |
+| `writeTerminal` | 64 KiB per call, and 50 calls a second per terminal. These calls do not count in `callsPerMinute`. |
 | A write that cannot go on | 30 seconds, then the server closes |
 
 ## Compatibility
@@ -505,7 +626,7 @@ An app has four layers. Only the last one depends on the UI toolkit.
 | --- | --- | --- | --- |
 | Client | Connects, signs in, calls, subscribes, resumes after a drop and backs off. | `nexus-protocol-client` | `@nexus/kit` |
 | Store | Folds pushes into one state: rows, events, partial text, open prompts and turns. | `nexus-session-store` | The same crate, as WebAssembly in `@nexus/kit` |
-| View models | Pure functions from state to what a screen shows: groups, order, labels, relative times, the composer's states. | Shared crates | The same crates, as WebAssembly |
+| View models | Pure functions from state and time to what a screen shows: groups, order, labels, relative times, how streamed text appears, the composer's states. | Shared crates | The same crates, as WebAssembly |
 | Views | Draw, and send what the person does. | GPUI | React, or any toolkit |
 
 The crate names are planned names. Rules for every app:
@@ -554,9 +675,13 @@ So the phone keeps a TypeScript copy of the store and the view models. That copy
 
 ### A third-party app
 
-1. Read this page and `protocol.json`.
+1. Read this page and `protocol.json`. The TypeScript client and its types go to npm when version 2 ships.
 2. Get an OAuth client ID ([guides/forks.md](../guides/forks.md)).
 3. Run the conformance scenarios against the fake server, then against Gateway.
+
+In version 2, a third-party token gets `client_scope` for cloud sessions on Gateway, as on the REST API today.
+It can use the account operations, and a local engine on the same computer.
+Cloud sessions open to registered clients after the independence test, the load test and an abuse review pass.
 
 ## Testing
 
@@ -573,7 +698,8 @@ So the phone keeps a TypeScript copy of the store and the view models. That copy
 - **View-model fixtures** give a state and pushes, and the view data each must produce.
 - **Schema checks** keep `protocol.json` and the TypeScript types current, and block breaking changes.
 - **Fuzzing** covers each server's frame reader.
-- **Load tests** run Gateway with 5,000 connections and 500 streaming sessions.
+- **Workspace security tests** try paths outside the folder, links, sizes, scopes, shared sessions and terminal owners.
+- **Load tests** run Gateway with 5,000 connections, 500 streaming sessions and 500 open terminals.
   Gateway must meet the targets below, with no `lagged` for a client that keeps up.
 
 ## Security and privacy
@@ -585,6 +711,8 @@ So the phone keeps a TypeScript copy of the store and the view models. That copy
 - Each server checks a call's arguments against the schema before it acts.
 - Servers log operation names, sizes, codes and timings. They never log message content.
 - Each change of state goes to an audit log: who, which operation, which session and when.
+- Workspace paths stay inside the session's folder. The engine checks this, even for calls that Gateway forwards.
+- Only a session's owner uses its terminals.
 
 ## Performance
 
@@ -594,27 +722,27 @@ So the phone keeps a TypeScript copy of the store and the view models. That copy
 | Cloud: a delta from the machine's engine to the app, in one region | p50 ≤ 150 ms, p95 ≤ 400 ms |
 | Gateway: from the hello to the first page of session rows | p95 ≤ 300 ms |
 | Resume a session of 2,000 events over 10 Mbit/s | ≤ 2 s |
+| Cloud terminal: a key to its echo, in one region | p50 ≤ 80 ms, p95 ≤ 200 ms |
 
 - Gateway merges an item's deltas over at most 50 ms more as it forwards them.
 - JSON is fast enough at these sizes. A binary encoding can come later, as a feature.
 
 ## Not in version 2
 
-- Files, diffs, terminals and git for cloud sessions. They stay on the machine connection for now.
 - Reaching a local engine from another device.
-- Schedules, voice and presence.
+- Worktrees, project settings, pull request links, schedules, voice and presence.
 - One subscription as server-sent events over REST.
-- A published npm package for third parties.
 
 ## Why this shape
 
 - **WebSocket and JSON.** Every app platform has both, including browsers. One connection carries calls and streams in order.
-- **Not gRPC.** A browser cannot open a two-way gRPC stream, and binary frames are harder to inspect.
+- **Not gRPC, gRPC-Web, Connect or WebTransport, for now.** See [Transport](#transport).
 - **Not GraphQL.** Its strength is queries. A session is an ordered stream that resumes by number.
 - **Not MCP.** MCP lets an agent call tools. It has no event numbers, no resume and no per-session streams.
   Nexus still offers MCP to agents, over the same operations.
 - **Not JSON-RPC 2.0.** Its error codes are numbers. This protocol shares string codes with Gateway's REST API.
 - **Not the agent side.** Nexus talks to agents through agent drivers and ACP. This page is the side between apps and Nexus.
+- **Text reveal in the app, not the server.** Each person picks a mode, and every app shows text the same way.
 - **Gateway in the middle for cloud sessions.** One connection serves all of a person's cloud sessions.
   A session stays readable while its machine sleeps.
   Sign-in, scopes, limits and logs live in one place.
