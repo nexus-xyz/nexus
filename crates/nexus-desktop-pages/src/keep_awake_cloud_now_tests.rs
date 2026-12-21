@@ -68,7 +68,10 @@ fn an_asleep_machine_says_when_it_slept_and_its_next_run() {
 #[test]
 fn a_machine_on_its_way_has_no_button() {
     let queued = row(&machine("queued"), None, NOW, &clock);
-    assert_eq!((queued.head.as_str(), queued.action), ("Fix the login flow · Waiting for room", None));
+    assert_eq!(
+        (queued.head.as_str(), queued.action),
+        ("Fix the login flow · Waiting for room", None)
+    );
 }
 
 #[test]

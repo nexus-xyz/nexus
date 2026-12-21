@@ -167,7 +167,10 @@ fn read(stream: &mut std::net::TcpStream) -> (String, Value) {
     (route, body)
 }
 
-pub(crate) fn open<'a>(cx: &'a mut TestAppContext, server: &Server) -> (Entity<CloudKeepAwake>, &'a mut VisualTestContext) {
+pub(crate) fn open<'a>(
+    cx: &'a mut TestAppContext,
+    server: &Server,
+) -> (Entity<CloudKeepAwake>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let gateway = crate::gateway::Gateway::for_view_test(server.runtime.handle().clone())
         .switched(&server.url)
