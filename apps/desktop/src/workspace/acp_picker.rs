@@ -186,3 +186,29 @@ pub(super) fn apply_profile_options(new: &mut crate::code_run::NewSession) {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "acp_picker_tests.rs"]
 mod tests;
+
+pub(super) fn custom_picker_session(workspace: &Workspace) -> Option<&crate::code::CodeSession> {
+    workspace
+        .code_session()
+        .filter(|session| session.agent == SessionAgent::Acp && workspace.dock_menu_is(super::code_dock::Menu::Model))
+}
+
+pub(super) fn render_custom_session_picker(
+    workspace: &Workspace,
+    session: &crate::code::CodeSession,
+    palette: crate::palette::Palette,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::AnyElement {
+    use super::model_menu::{harness_mark, maker_mark};
+    use nexus_desktop_new_session::{
+        model_panel::render_profile_panel, model_rows::render_current_profile, unavailable::profile_unswitchable_agents,
+    };
+
+    let name = super::session_peek::session_agent_label(session, nexus_workbench::driver::label);
+    let row = render_current_profile(name, maker_mark(harness_mark(SessionAgent::Acp), 13., palette), palette);
+    let fixer = workspace.fixer(cx);
+    let unavailable = profile_unswitchable_agents(name, &workspace.session_offered_agents())
+        .map(|row| super::blocked_models::render_unavailable(&row, None, "", &fixer, palette, cx))
+        .collect::<Vec<_>>();
+    render_profile_panel(row, unavailable, workspace.frosted(cx), palette, cx)
+}

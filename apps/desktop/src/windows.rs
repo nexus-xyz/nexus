@@ -127,17 +127,11 @@ impl<W: Copy + PartialEq> Registry<W> {
     /// The window an agent's command goes to: of those that `show` its session, the one focused last; else the window
     /// focused last. None with no window open.
     pub fn target(&self, show: impl Fn(W) -> bool) -> Option<W> {
-        self.target_matching(show, |_| true)
+        self.latest_matching(show).or_else(|| self.front())
     }
 
-    fn target_matching(&self, show: impl Fn(W) -> bool, eligible: impl Fn(W) -> bool) -> Option<W> {
-        let mut matching = self.open.iter().rev().copied().filter(|window| eligible(*window));
-        let front = matching.next()?;
-        if show(front) {
-            Some(front)
-        } else {
-            matching.find(|window| show(*window)).or(Some(front))
-        }
+    fn latest_matching(&self, eligible: impl Fn(W) -> bool) -> Option<W> {
+        self.open.iter().rev().copied().find(|window| eligible(*window))
     }
 
     /// The open windows, the one focused last at the end.
@@ -1320,17 +1314,14 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_prefers_its_session_and_only_falls_back_to_a_matching_account() {
+    fn latest_matching_selects_only_eligible_windows() {
         let mut registry = Registry::default();
         for window in [1, 2, 3] {
             registry.opened(window);
         }
-        let matching = |window| window != 3;
-        assert_eq!(registry.target_matching(|window| window == 1, matching), Some(1));
-        assert_eq!(registry.target_matching(|window| window == 3, matching), Some(2));
-        registry.focused(1);
-        assert_eq!(registry.target_matching(|_| false, matching), Some(1));
-        assert_eq!(registry.target_matching(|_| true, |_| false), None);
+        assert_eq!(registry.latest_matching(|window| window == 1), Some(1));
+        assert_eq!(registry.latest_matching(|window| window != 3), Some(2));
+        assert_eq!(registry.latest_matching(|_| false), None);
     }
 
     #[test]

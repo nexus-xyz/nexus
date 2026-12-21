@@ -1536,9 +1536,9 @@ impl Workspace {
                 .child(code::message_time(at, code::now_ms()));
             super::message_actions::fade("user-time-fade", time, frame)
         });
-        let agent = self
-            .code_session()
-            .map_or("The agent", |session| nexus_workbench::driver::label(session.agent));
+        let agent = self.code_session().map_or("The agent", |session| {
+            super::session_peek::session_agent_label(session, nexus_workbench::driver::label)
+        });
         // Under the bubble, at its right: one check once sent, two once the agent read it. The hover spells it out.
         let dropped = matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped));
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
@@ -2820,7 +2820,6 @@ impl Workspace {
 
     /// The composer; the question the agent waits on, in its place; or why it is read-only.
     fn render_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        // Keep the dock's availability in sync with acp_review::Dock::for_workspace.
         if let Some(switch) = &view.agent_switch {
             return self.render_agent_switch(switch, palette, cx);
         }
@@ -2888,10 +2887,16 @@ impl Workspace {
             Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
                 self.render_plan(view, input, palette, cx)
             }
-            _ => super::acp_review::dock_card(self, cx).map_or_else(
-                || self.render_code_composer(view, palette, cx).into_any_element(),
-                |card| card.into_any_element(),
-            ),
+            approval => {
+                if !matches!(approval, Some(Block::Approval { .. }))
+                    && view.editing.is_none()
+                    && !self.ide_active()
+                    && let Some(card) = super::acp_review::dock_card(self, cx)
+                {
+                    return card.into_any_element();
+                }
+                self.render_code_composer(view, palette, cx).into_any_element()
+            }
         }
     }
 }

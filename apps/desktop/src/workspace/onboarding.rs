@@ -26,7 +26,7 @@ use super::Workspace;
 use super::settings_view::theme_cards;
 use crate::frost::Transparency;
 use crate::motion;
-use crate::onboarding::{State, Step};
+use crate::onboarding::{Done, State, Step};
 use crate::palette::Palette;
 use crate::side::terminal::Terminal;
 
@@ -261,6 +261,8 @@ impl Workspace {
     fn onboarding_next(&mut self, skipped: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = &self.onboarding.flow else { return };
         let (step, revisit) = (flow.step, flow.revisit);
+        // Plan's primary button reads Continue whether or not a plan was linked: with none, Plan's task is not done.
+        let skipped = skipped || (step == Step::Plan && !self.setup_done().plan);
         // Project's primary button names the project its rows show as picked ("Open <name>"), so that project opens.
         // "Start without a project" opens none, even after a click on a row.
         let open = (step == Step::Project && !skipped)
@@ -311,13 +313,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The checklist's row: the first skipped step, alone.
+    /// The checklist's tasks done anywhere in the app: a plan this computer reads as signed in, a project in the sidebar.
+    pub(super) fn setup_done(&self) -> Done {
+        Done {
+            plan: self
+                .plan_probe
+                .plans()
+                .is_some_and(|plans| plans.iter().any(|plan| plan.signed_in)),
+            project: !self.projects.is_empty(),
+        }
+    }
+
+    /// The checklist's row: the first step it lists, alone.
     fn revisit_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let done = self.setup_done();
         let Some(step) = self
             .onboarding
             .state
             .as_ref()
-            .and_then(|state| state.skipped.first().copied())
+            .and_then(|state| state.listed(done).first().copied())
         else {
             return;
         };
@@ -906,11 +920,13 @@ impl Workspace {
     /// The sidebar's checklist row: "Finish setup", how many are left, and ✕.
     pub(super) fn render_setup_checklist(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.onboarding.state.as_ref()?;
-        if !state.checklist() || self.onboarding.active() {
+        let done = self.setup_done();
+        if !state.checklist(done) || self.onboarding.active() {
             return None;
         }
-        let left = state.skipped.len();
-        let first = state.skipped.first()?.task();
+        let listed = state.listed(done);
+        let left = listed.len();
+        let first = listed.first()?.task();
         Some(
             h_flex()
                 .id("finish-setup")
