@@ -38,9 +38,6 @@ pub struct Capabilities {
     pub gateway: Option<&'static str>,
     /// How a run on the person's plan reports its usage; `None` when it reports none.
     pub usage_reporting: Option<UsageSource>,
-    /// Whether its runs keep a session log: it writes a transcript that this CLI's readers read
-    /// ([`crate::session_log::workbench_agent`]).
-    pub session_log: bool,
     /// Whether its launcher starts a conversation on a prompt given as its first argument
     /// (`LocalAgentT::takes_prompt_argument`).
     pub prompt_argument: bool,
@@ -51,7 +48,6 @@ pub fn capabilities(agent: Agent) -> Capabilities {
     Capabilities {
         gateway: agent.entry().billing.gateway.map(|binding| binding.provider),
         usage_reporting: usage_reporting(agent),
-        session_log: crate::session_log::workbench_agent(agent).is_some(),
         prompt_argument: local(agent).takes_prompt_argument(),
     }
 }
@@ -142,7 +138,8 @@ mod tests {
             "capabilities": {
                 "gateway": capabilities.gateway,
                 "usageReporting": capabilities.usage_reporting.map(UsageSource::as_str),
-                "sessionLog": capabilities.session_log,
+                // The shared fixture and the web app's type still have it. The CLI keeps no session log.
+                "sessionLog": true,
                 "promptArgument": capabilities.prompt_argument,
             },
         })
@@ -209,18 +206,6 @@ mod tests {
         assert_eq!(of(Agent::Antigravity), (None, Some(UsageSource::ConversationDb)));
         assert_eq!(of(Agent::Grok), (None, None));
         assert_eq!(of(Agent::Opencode), (None, None));
-    }
-
-    /// Every agent keeps a session log: its transcript has a reader (agy's is its conversation database, OpenCode's is
-    /// its server, and Grok's is its updates file). Grok is listed only with nexus-workbench's `grok` feature.
-    #[test]
-    fn session_logs_follow_the_transcript_readers() {
-        let expected = if cfg!(feature = "grok") {
-            "claude|codex|antigravity|opencode|grok"
-        } else {
-            "claude|codex|antigravity|opencode"
-        };
-        assert_eq!(agent_ids(|capabilities| capabilities.session_log, "|"), expected);
     }
 
     /// These launchers accept the prompt that Review hands off.

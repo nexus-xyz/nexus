@@ -116,11 +116,6 @@ pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
     if argv.first().map(String::as_str) == Some("__memory_mcp") {
         return crate::mcp::serve_memory(&argv[1..], ctx);
     }
-    // Hidden: the hook a `nexus claude` run with phone control adds to Claude Code (`claude_remote/hook.rs`).
-    #[cfg(unix)]
-    if argv.first().map(String::as_str) == Some("__claude_hook") {
-        return crate::claude_remote::hook::serve(&argv[1..]);
-    }
     if argv.first().map(String::as_str) == Some("__complete") {
         for line in completion::complete(&argv[1..], VERSION) {
             ctx.io.out(&line);
@@ -447,8 +442,6 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         Some("login") => return login(args, config, ctx, style, json),
         Some("logout") => {
-            // While the token still works, Gateway forgets a Remote control yes: signing out withdraws it.
-            crate::remote_control::sign_out(ctx, config);
             // Revoke the token on Gateway too (best effort). An API key from --with-token is only forgotten.
             let revoked = match (&config.api_key, config.kind.as_deref()) {
                 (Some(key), kind) if kind != Some("api") => cli_client(&config.url, Some(key))
@@ -809,7 +802,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         // Your API keys and CLI sign-ins: `nexus auth tokens`, the only `auth` command that gets here.
         "auth" => return tokens::tokens_command(rest.get(1..).unwrap_or(&[]), &cmd),
         "members" => return members::members_command(&rest, &cmd),
-        // Devices for encrypted session sync: this computer as a trusted device.
+        // The computers and phones this person signed in on.
         "devices" | "device" => return crate::devices::devices_command(&rest, &cmd),
         "audit" => return audit::audit_command(&cmd),
         // MCP: Gateway's read operations as tools for an agent, on stdio, under this sign-in.
@@ -995,8 +988,6 @@ fn save(ctx: &Context, config: &Config) -> Result<()> {
 /// A sign-in from `nexus auth login`: `--url` also makes its Gateway the default, as it always did; without it, the
 /// sign-in is saved for the chosen Gateway (`NEXUS_GATEWAY`, else the saved one).
 fn save_login(ctx: &Context, args: &Args, config: &Config) -> Result<()> {
-    // A new sign-in: the next run asks Gateway again whether this computer can sync.
-    crate::this_computer::forget(ctx, &config.url);
     if args.flag("url").is_some() || args.flag("env").is_some() {
         save_with(ctx, config, save_default_config)
     } else {
@@ -1433,7 +1424,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                 Poll::Granted(granted) => {
                     ctx.io.progress(None);
                     let token = js_string(granted.get("access_token"));
-                    let mut saved = with_org(
+                    let saved = with_org(
                         Config {
                             url: url.to_string(),
                             api_key: Some(token),
@@ -1442,27 +1433,19 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         },
                         granted.get("tenant"),
                     );
-                    // "Enable Remote control on this computer?" takes a yes only within 18 hours of a sign-in.
-                    crate::remote_control::mark_signed_in(&mut saved, nexus_workbench::now_ms());
                     save_login(ctx, args, &saved)?;
                     // A person signed in: under Gateway's device trust, or as the person's first device under
                     // approvals, this computer registers now, as the desktop app does. A failure here never fails the
                     // sign-in.
-                    let had_key = crate::device_key::kept_in(ctx, url).is_some();
                     let registered = crate::this_computer::register(
                         &cli_client_with_timeout(url, saved.api_key.as_deref(), Duration::from_secs(30)),
                         ctx,
                         url,
                         &crate::devices::device_name(ctx),
-                        crate::session_log::allow_local_cache(),
-                        true,
+                        crate::this_computer::allow_local_cache(),
                     );
-                    // What Gateway said holds for the next runs, which then ask nothing until it changes.
-                    if saved.api_key.is_some() {
-                        crate::this_computer::note(ctx, url, &registered);
-                    }
                     let this_computer = match &registered {
-                        Ok(registered) => registered.registration.name(),
+                        Ok(registration) => registration.name(),
                         Err(_) => "failed",
                     };
                     let user = granted.get("user").cloned().unwrap_or(Value::Null);
@@ -1518,32 +1501,6 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
-                    // Session sync and Remote control are off in this build: the sign-in says nothing about them.
-                    if nexus_workbench::session_sync::AVAILABLE
-                        && let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key)
-                    {
-                        ctx.io.out(&line);
-                        // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
-                        // Remote control, and a yes makes this computer start sessions for the phone.
-                        let trusted = matches!(
-                            &registered,
-                            Ok(crate::this_computer::Registered {
-                                registration: crate::this_computer::Registration::Trusted { trust, .. },
-                                ..
-                            }) if !trust.waits_for_opt_in()
-                        ) || matches!(
-                            &registered,
-                            Ok(crate::this_computer::Registered {
-                                registration: crate::this_computer::Registration::FirstDevice,
-                                ..
-                            })
-                        );
-                        if trusted {
-                            ctx.io.out("");
-                            crate::remote_control::after_sign_in(ctx, &saved, &|line| ctx.io.out(&style.dim(line)));
-                        }
-                        ctx.io.out("");
-                    }
                     ctx.io.out(&format!(
                         "{} Next: {} lists the products on this Gateway.",
                         style.arrow,

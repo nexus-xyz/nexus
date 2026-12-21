@@ -1,11 +1,11 @@
-//! This computer's device key for the CLI's session sync: the X25519 and Ed25519 pairs of
+//! This computer's device key, which registers it as one of the person's devices: the X25519 and Ed25519 pairs of
 //! `nexus_client::e2e::DeviceKey`, one per Gateway, as the desktop app keeps its own (`src-tauri/src/device_key.rs`).
 //!
 //! The secret goes to the OS keychain when this computer has one the CLI can reach without a new dependency: macOS's
 //! `security` and the Secret Service's `secret-tool` (GNOME Keyring, KWallet). Each takes the secret on stdin, never as
 //! an argument. Elsewhere (Windows, a server without a keyring) it goes to `device-keys.json` beside the CLI's config,
 //! 0600, where the CLI's own sign-in already is. That file always records where each key is, so a keychain that
-//! cannot be read later is an error, never a reason to make a new key and orphan the paired device.
+//! cannot be read later is an error, never a reason to make a new key and orphan the registered device.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ fn write_index(ctx: &Context, index: &Map<String, Value>) -> Result<()> {
 fn unreadable(ctx: &Context) -> crate::error::Error {
     CliError::hint(
         format!("{} is not a file Nexus can read.", path(ctx).display()),
-        "Do not delete it if this computer is paired: it says where the device key is.",
+        "Do not delete it if this computer is one of your devices: it says where the device key is.",
     )
     .into()
 }
@@ -195,7 +195,7 @@ pub fn stored(ctx: &Context, gateway: &str) -> Result<Option<DeviceKey>> {
     let Some(device) = text.as_deref().and_then(decode) else {
         return Err(CliError::hint(
             "Nexus cannot read this computer's device key.",
-            "Unlock your keychain and try again. If the key is gone, run `nexus devices pair --new` and revoke the old device.",
+            "Unlock your keychain and try again.",
         )
         .into());
     };
@@ -222,7 +222,7 @@ pub fn load_or_create(ctx: &Context, gateway: &str) -> Result<(DeviceKey, bool)>
     Ok((device, true))
 }
 
-/// Deletes the key (after this device was revoked): the next pairing makes a new one.
+/// Deletes the key (after this device was revoked): the next sign-in makes a new one.
 pub fn forget(ctx: &Context, gateway: &str) -> Result<()> {
     let mut index = read_index(ctx)?;
     if let Some(entry) = index.remove(gateway) {
@@ -236,13 +236,6 @@ pub fn forget(ctx: &Context, gateway: &str) -> Result<()> {
         write_index(ctx, &index)?;
     }
     Ok(())
-}
-
-/// Where `gateway`'s key is kept, for `nexus devices`: `keychain` or `file`.
-pub fn kept_in(ctx: &Context, gateway: &str) -> Option<String> {
-    let index = read_index(ctx).ok()?;
-    let entry = entry_of(&index, gateway)?;
-    entry.get("store").and_then(Value::as_str).map(String::from)
 }
 
 #[cfg(test)]
@@ -278,7 +271,7 @@ mod tests {
         assert_eq!(again.fingerprint(), made.fingerprint());
         let (other, _) = load_or_create(&ctx, "https://b.example").expect("make");
         assert_ne!(other.fingerprint(), made.fingerprint(), "one key per Gateway");
-        assert_eq!(kept_in(&ctx, "https://a.example").as_deref(), Some("file"));
+        assert_eq!(read_index(&ctx).expect("index")["https://a.example"]["store"], "file");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -11,14 +11,10 @@ pub mod account;
 pub mod after_the_fact;
 pub mod agent_capabilities;
 pub mod agent_chat;
-#[cfg(unix)]
-pub mod agent_pty;
 pub mod agent_routes;
 pub mod agent_share;
 pub mod agent_trust;
 pub mod agents;
-#[cfg(unix)]
-pub mod antigravity_remote;
 pub mod antigravity_usage;
 pub mod app_actions;
 pub mod apps;
@@ -31,25 +27,18 @@ pub mod budgets;
 pub mod byo;
 pub mod catalog;
 pub mod chat;
-#[cfg(unix)]
-pub mod claude_remote;
 pub mod claude_transcript;
 pub mod cli;
 pub mod client;
 pub mod client_notices;
-#[cfg(unix)]
-pub mod codex_remote;
 pub mod completion;
 pub mod connections;
 pub mod design_systems;
 pub mod device_key;
 pub mod devices;
-pub mod devices_reset;
-pub mod devices_serve;
+mod devices_login_item;
 pub mod error;
 pub mod exports;
-#[cfg(unix)]
-pub mod grok_remote;
 pub mod host_redaction;
 pub mod images;
 pub mod instructions;
@@ -64,10 +53,9 @@ pub mod module_status;
 pub mod notice;
 pub mod notices;
 pub mod notifications;
-pub mod opencode_remote;
+pub mod opencode_run;
 pub mod org;
 pub mod pages;
-pub mod phone_control;
 pub mod picker;
 #[cfg(feature = "plans")]
 pub mod plans;
@@ -76,13 +64,11 @@ pub mod provider_keys;
 pub mod publish;
 pub mod recipes;
 pub mod recordings;
-pub mod remote_control;
 pub mod routines;
 pub mod runner;
 pub mod safe_text;
 pub mod search;
 pub mod service_accounts;
-pub mod session_log;
 pub mod sessions;
 mod sessions_wait;
 mod shared_memory;

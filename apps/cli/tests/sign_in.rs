@@ -154,7 +154,7 @@ fn serve(fake: Arc<Fake>) -> String {
     url
 }
 
-/// A folder of the CLI's own: its config, device key file and session sync stores.
+/// A folder of the CLI's own: its config and device key file.
 struct Home(PathBuf);
 
 impl Home {
@@ -340,7 +340,7 @@ fn the_removed_device_commands_say_so_in_one_line_and_ask_gateway_nothing() {
     ] {
         let (code, out, err) = home.nexus(&["devices", command]);
         assert_eq!(code, 0, "{command}: {err}");
-        assert_eq!(out, nexus_workbench::session_sync::REMOVED, "{command}");
+        assert_eq!(out, nexus_cli::devices::REMOVED, "{command}");
         assert_eq!(err, "", "{command}");
         let answer = home.json(&["devices", command, "--json"]);
         assert_eq!(answer["removed"], true, "{command}");
@@ -348,7 +348,7 @@ fn the_removed_device_commands_say_so_in_one_line_and_ask_gateway_nothing() {
         let (code, out, err) = Home::new().nexus(&["devices", command]);
         assert_eq!(
             (code, out.as_str()),
-            (0, nexus_workbench::session_sync::REMOVED),
+            (0, nexus_cli::devices::REMOVED),
             "{command}: {err}"
         );
     }

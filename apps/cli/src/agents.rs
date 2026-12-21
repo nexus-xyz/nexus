@@ -29,12 +29,10 @@ use crate::client::enc;
 use crate::config::{Config, create_private_dir, ui_url, write_private};
 use crate::error::{CliError, Error, Result, Transport};
 use crate::json::{js_string, n, obj, pretty, s, t};
-use crate::session_log;
 use crate::skills_delivery;
 use crate::style::{Style, js_number, pad_end, quote, to_fixed};
 use crate::usage_signals;
 use nexus_workbench::driver::MEDIA_GUIDANCE;
-use nexus_workbench::event::{TurnStatus, Via};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LauncherArgs {
@@ -1030,12 +1028,12 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         }
     };
     // The conversation's own id, so Nexus UI can show the command that resumes it.
-    let mut conversation = match agent {
+    let conversation = match agent {
         Agent::Claude => claude_conversation(&forwarded),
         Agent::Codex => codex_resumed(&forwarded),
         Agent::Antigravity => antigravity_resumed(&forwarded),
         Agent::Grok => claude_conversation(&forwarded),
-        Agent::Opencode => crate::opencode_remote::conversation(&forwarded),
+        Agent::Opencode => crate::opencode_run::conversation(&forwarded),
     };
     if let Conversation::New(id) = &conversation {
         let flag = if agent == Agent::Opencode {
@@ -1132,131 +1130,12 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         }
     }
 
-    let mut log_start = session_log_start(
-        agent,
-        ctx,
-        config,
-        style,
-        args.json,
-        SessionLogRun {
-            route,
-            api_key,
-            session_id: &session_id,
-            model: named.as_deref().or(model.as_deref()),
-            conversation: &conversation,
-            env: &launch_env,
-        },
-    );
-
-    // With Phone control on, Codex's TUI runs as a client of an app-server the CLI owns, so the phone can
-    // direct the run. Otherwise, or when that server cannot run, Codex runs as before.
-    #[cfg(unix)]
-    let codex_server = if agent == Agent::Codex && log_start.is_some() {
-        crate::codex_remote::for_run(ctx, &core, &config.url, &bin, &launch_args, &launch_env, &cwd, |line| {
-            if !args.json {
-                ctx.io.err(&style.dim(line));
-            }
-        })
+    // OpenCode's background service would not take this run's environment, so its TUI gets a private server.
+    let launch_args = if agent == Agent::Opencode && crate::opencode_run::starts_tui(&launch_args) {
+        crate::opencode_run::standalone_args(&launch_args)
     } else {
-        None
+        launch_args
     };
-    #[cfg(unix)]
-    let (launch_args, codex_socket) = match &codex_server {
-        Some(server) => (
-            crate::codex_remote::tui_args(server.socket(), &launch_args),
-            Some(server.socket().to_path_buf()),
-        ),
-        None => (launch_args, None),
-    };
-    #[cfg(not(unix))]
-    let codex_socket = None;
-    // With Phone control on, Claude Code's own TUI runs in a terminal the CLI owns, with hooks that hand its approvals
-    // to the run, so the phone can direct the run too (`claude_remote.rs`). Otherwise, or when that cannot start,
-    // Claude Code runs as before.
-    #[cfg(unix)]
-    let claude_host = if agent == Agent::Claude && log_start.is_some() {
-        crate::claude_remote::for_run(ctx, &core, &config.url, &launch_args, |line| {
-            if !args.json {
-                ctx.io.err(&style.dim(line));
-            }
-        })
-    } else {
-        None
-    };
-    #[cfg(unix)]
-    let (launch_args, plain_args) = match &claude_host {
-        Some(host) => (host.args(&launch_args), Some(launch_args)),
-        None => (launch_args, None),
-    };
-    // OpenCode's TUI runs as a client of a server the run owns, so the log can read it and the phone can direct it.
-    // Otherwise it runs on its own private server: the background service would not take this run's environment.
-    let opencode_server = if agent == Agent::Opencode && log_start.is_some() {
-        crate::opencode_remote::for_run(ctx, &bin, &launch_args, &launch_env, &cwd, |line| {
-            if !args.json {
-                ctx.io.err(&style.dim(line));
-            }
-        })
-    } else {
-        None
-    };
-    let (launch_args, launch_env) = match &opencode_server {
-        Some(server) => {
-            let mut tui = launch_args;
-            if crate::opencode_remote::continues(&tui)
-                && let Some(id) = opencode_latest(&server.api(), &cwd)
-            {
-                tui = crate::opencode_remote::continue_session(&tui, &id);
-                conversation = Conversation::Known(id);
-            }
-            (
-                crate::opencode_remote::tui_args(Some(server.url()), &tui),
-                server.client_env(&launch_env),
-            )
-        }
-        None if agent == Agent::Opencode && crate::opencode_remote::starts_tui(&launch_args) => {
-            (crate::opencode_remote::tui_args(None, &launch_args), launch_env)
-        }
-        None => (launch_args, launch_env),
-    };
-    // With Phone control on, Grok's TUI hosts its session in a leader on a socket the run owns, so the phone can direct
-    // the run through it (`grok_remote.rs`). Otherwise Grok runs without a leader, as before.
-    #[cfg(unix)]
-    let grok_leader = if agent == Agent::Grok && log_start.is_some() {
-        crate::grok_remote::for_run(ctx, &core, &config.url, &bin, &launch_args, &launch_env, &cwd)
-    } else {
-        None
-    };
-    #[cfg(unix)]
-    let launch_args = match &grok_leader {
-        Some(leader) => crate::grok_remote::tui_args(leader.socket(), &launch_args),
-        None => launch_args,
-    };
-    // With Phone control on, Antigravity's own TUI runs in a terminal the CLI owns, so the phone can type into it
-    // (`antigravity_remote.rs`). Otherwise, or when that terminal cannot be made, agy runs as before.
-    #[cfg(unix)]
-    let agy_host = match &log_start {
-        Some(start) if agent == Agent::Antigravity => {
-            crate::antigravity_remote::for_run(ctx, &core, &config.url, &launch_args, &start.agent_home)
-        }
-        _ => None,
-    };
-    if let Some(start) = log_start.as_mut() {
-        start.codex = codex_socket;
-        #[cfg(unix)]
-        {
-            start.claude = claude_host.as_ref().map(|host| host.control());
-            start.grok = grok_leader.as_ref().map(crate::grok_remote::Leader::client);
-            start.agy = agy_host.as_ref().map(crate::antigravity_remote::Host::control);
-        }
-        if let Some(server) = &opencode_server {
-            start.opencode = Some(server.api());
-            start.opencode_control = crate::phone_control::on(&core, ctx, &config.url);
-            if let Conversation::Known(id) = &conversation {
-                start.conversation = Some(id.clone());
-            }
-        }
-    }
-    let log = log_start.map(session_log::Log::start);
     // Antigravity's calls are counted from its conversation file after it exits, so what the file held before it
     // starts is read now.
     let agy_before = antigravity_usage::counts_from_conversation(agent).then(|| {
@@ -1284,47 +1163,8 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             "The Codex batch command is too long. Shorten the forwarded arguments and try again.",
         ))
     } else {
-        #[cfg(unix)]
-        let ran = match &claude_host {
-            Some(host) => {
-                let mut command = agent_command(&bin);
-                command.args(&launch_args);
-                host.run(&command, &launch_env, &cwd).unwrap_or_else(|why| {
-                    host.fell_back(&why, |line| {
-                        if !args.json {
-                            ctx.io.err(&style.dim(line));
-                        }
-                    });
-                    let plain = plain_args.as_deref().unwrap_or(&launch_args);
-                    run(&bin, plain, &launch_env, &cwd, ctx.interactive)
-                })
-            }
-            None => match &agy_host {
-                Some(host) => host
-                    .run(agent_command(&bin).args(&launch_args), &launch_env, &cwd)
-                    .unwrap_or_else(|why| {
-                        host.fell_back(&why, |line| {
-                            if !args.json {
-                                ctx.io.err(&style.dim(line));
-                            }
-                        });
-                        run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive)
-                    }),
-                None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
-            },
-        };
-        #[cfg(not(unix))]
-        let ran = run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive);
-        ran
+        run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive)
     };
-    #[cfg(unix)]
-    drop(codex_server);
-    #[cfg(unix)]
-    drop(claude_host);
-    #[cfg(unix)]
-    drop(grok_leader);
-    #[cfg(unix)]
-    drop(agy_host);
     activity.stop();
     beating.stop();
     let (result, launch_error) = match ran {
@@ -1397,22 +1237,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             None
         }
     };
-    let (synced, link_state) = log
-        .map(|log| {
-            let interrupted = signal.is_some() || exit_code == 130 || exit_code == 143 || exit_code == 0;
-            log.finish(session_log::Finish {
-                status: if interrupted {
-                    TurnStatus::Interrupted
-                } else {
-                    TurnStatus::Error
-                },
-                conversation: conversation.clone(),
-            })
-        })
-        .unzip();
-    // The log has read the rest of OpenCode's conversation from its server.
-    drop(opencode_server);
-    let link_state = link_state.flatten();
     if let Some(error) = launch_error {
         return Err(error.into());
     }
@@ -1443,12 +1267,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         });
         if let Some(delivery) = &skills {
             summary["skills"] = skills_delivery::json_of(delivery);
-        }
-        if let Some(link_state) = &link_state {
-            summary["link"] = json!(link_state);
-        }
-        if let Some(synced) = &synced {
-            summary["sessionSync"] = sync_json(synced);
         }
         ctx.io.out(&pretty(&summary));
     } else {
@@ -1501,12 +1319,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             style.bullet, style.bullet
         ));
         ctx.io.err(&format!("  {} {}", style.arrow, style.underline(&link)));
-        if let Some(line) = synced.as_ref().and_then(|synced| sync_line(style, synced)) {
-            ctx.io.err(&line);
-        }
-        if let Some(line) = link_state.as_ref().and_then(|state| link_line(style, state)) {
-            ctx.io.err(&line);
-        }
     }
     Ok(exit_code)
 }
@@ -1588,158 +1400,6 @@ fn launch_without_account(
         })));
     }
     Ok(exit_code)
-}
-
-/// What the session log needs from the launch.
-struct SessionLogRun<'a> {
-    route: Route,
-    api_key: &'a str,
-    session_id: &'a str,
-    model: Option<&'a str>,
-    conversation: &'a Conversation,
-    env: &'a HashMap<String, String>,
-}
-
-/// The run's admitted session-log configuration. Checks the sync switch, cache policy and device key, and registers
-/// this computer when it has no key and Gateway trusts the person's devices. When sync is on but unavailable, returns
-/// none and says why.
-fn session_log_start(
-    agent: Agent,
-    ctx: &Context,
-    config: &Config,
-    style: &Style,
-    json: bool,
-    run: SessionLogRun,
-) -> Option<session_log::Start> {
-    if !session_log::enabled(ctx) {
-        return None;
-    }
-    let say = |text: &str| {
-        if !json {
-            ctx.io.err(&style.dim(text));
-        }
-    };
-    if session_log::workbench_agent(agent).is_none() {
-        if session_log::asked(ctx) {
-            say(&format!(
-                "Session sync: not available for {} yet.",
-                agent.entry().identity.name
-            ));
-        }
-        return None;
-    }
-    if !session_log::allow_local_cache() {
-        say("Session sync: off here, because your organization keeps nothing on this computer (AllowLocalCache).");
-        return None;
-    }
-    let device = match crate::device_key::stored(ctx, &config.url) {
-        Ok(Some(device)) => device,
-        // No key yet: under Gateway's trust this computer registers now, as a sign-in does.
-        Ok(None) => crate::this_computer::for_run(ctx, &config.url, run.api_key, &say)?,
-        Err(error) => {
-            say(&format!("Session sync: {}", describe(&error)));
-            return None;
-        }
-    };
-    let entry = agent.entry();
-    let agent_home = entry
-        .profile
-        .var
-        .and_then(|variable| run.env.get(variable))
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| ctx.var("HOME").map(|home| Path::new(&home).join(entry.profile.dir)))?;
-    let conversation = match run.conversation {
-        Conversation::New(id) | Conversation::Known(id) => Some(id.clone()),
-        Conversation::Unknown => None,
-    };
-    Some(session_log::Start {
-        agent,
-        via: match run.route {
-            Route::Gateway => Via::Nexus,
-            Route::Subscription => Via::Subscription,
-        },
-        gateway: config.url.clone(),
-        api_key: run.api_key.to_string(),
-        nexus_session: run.session_id.to_string(),
-        model: run.model.map(String::from),
-        conversation,
-        cwd: ctx.cwd.clone(),
-        agent_home,
-        dir: session_log::dir(ctx),
-        desktop_link: nexus_workbench::accounts::desktop_data_dir(
-            Some(&nexus_client::config::home_dir(&ctx.env_fn())),
-            &|name| ctx.var(name).map(PathBuf::from),
-        )
-        .map(|data| data.join(nexus_workbench::device_link::LINK_DIR)),
-        device,
-        version: crate::VERSION.to_string(),
-        codex: None,
-        opencode: None,
-        opencode_control: false,
-        #[cfg(unix)]
-        claude: None,
-        #[cfg(unix)]
-        grok: None,
-        #[cfg(unix)]
-        agy: None,
-    })
-}
-
-/// The session `opencode --continue` continues in `cwd`, from the run's server. None when there is none, or the server
-/// does not say.
-fn opencode_latest(api: &crate::opencode_remote::Api, cwd: &Path) -> Option<String> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?
-        .block_on(api.latest_session(cwd))
-}
-
-fn sync_json(outcome: &session_log::Outcome) -> Value {
-    match outcome {
-        session_log::Outcome::Synced { events } => json!({ "state": "synced", "events": events }),
-        session_log::Outcome::Waiting { events, trusted } => {
-            json!({ "state": "waiting", "events": events, "trusted": trusted })
-        }
-        session_log::Outcome::Off(why) => json!({ "state": "off", "reason": why }),
-        session_log::Outcome::Nothing => json!({ "state": "nothing" }),
-    }
-}
-
-fn sync_line(style: &Style, outcome: &session_log::Outcome) -> Option<String> {
-    Some(match outcome {
-        session_log::Outcome::Synced { .. } => format!(
-            "  {} {}",
-            style.arrow,
-            style.dim("Synced to Nexus UI, end-to-end encrypted.")
-        ),
-        session_log::Outcome::Waiting { events, trusted: false } => format!(
-            "{} {events} events wait on this computer until a trusted device approves it: nexus devices pair",
-            style.warn
-        ),
-        session_log::Outcome::Waiting { events, trusted: true } => format!(
-            "{} {events} events wait to sync; your next `nexus claude` or `nexus codex` sends them.",
-            style.warn
-        ),
-        session_log::Outcome::Off(why) => style.dim(&format!("Session sync: off for this run ({why}).")),
-        session_log::Outcome::Nothing => return None,
-    })
-}
-
-/// The run's footer line for the device link host (LINK.md, Reliability). None while Remote control is off here.
-fn link_line(style: &Style, link: &nexus_workbench::device_link::LinkState) -> Option<String> {
-    use nexus_workbench::device_link::LinkState;
-    match link {
-        LinkState::Off => None,
-        LinkState::Error { reason } if reason == "remote_control_off" => None,
-        LinkState::Error { .. } => Some(format!("{} Remote control: {}", style.warn, link.describe())),
-        LinkState::Connecting | LinkState::Ready { .. } => Some(format!(
-            "  {} {}",
-            style.arrow,
-            style.dim(&format!("Remote control: {}", link.describe()))
-        )),
-    }
 }
 
 /// An error as one line, for a warning that does not stop the run.
