@@ -645,13 +645,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
-    // Devices for encrypted session sync: this computer, pairing, revoking.
+    // Devices: the person's devices, and revoking one.
     if (command == "devices" || command == "device")
         && (rest0 == Some("help") || (args.has("help") && rest.get(1).is_none()))
     {
         if json {
             return Ok(print(
-                &json!({ "usage": "nexus devices <command>", "commands": ["list", "pair", "revoke", "control"] }),
+                &json!({ "usage": "nexus devices <command>", "commands": ["list", "revoke"] }),
             ));
         }
         for line in crate::devices::devices_help(style) {
@@ -1504,7 +1504,10 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
-                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
+                    // Session sync and Remote control are off in this build: the sign-in says nothing about them.
+                    if nexus_workbench::session_sync::AVAILABLE
+                        && let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key)
+                    {
                         ctx.io.out(&line);
                         // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
                         // Remote control, and a yes makes this computer start sessions for the phone.

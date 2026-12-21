@@ -47,8 +47,9 @@ pub const PAIRING_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// How often a running host checks its own device.
 pub const WATCH: Duration = Duration::from_secs(30);
 
+/// Never in this build ([`nexus_workbench::session_sync::AVAILABLE`]): the switch is ignored.
 pub fn enabled() -> bool {
-    std::env::var(SWITCH).is_ok_and(|value| value == "1")
+    nexus_workbench::session_sync::AVAILABLE && std::env::var(SWITCH).is_ok_and(|value| value == "1")
 }
 
 // What `serve` logs. Fixed texts: none carries a session's content, a key or a path.
