@@ -13,7 +13,7 @@ use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
 
-use crate::chips::{context_chip, hinted_chip};
+use crate::chips::{ChipMark, context_chip, hinted_chip, marked_chip};
 use crate::focus_hint::FocusHint;
 use crate::host::NewSessionHost;
 use crate::menus::{LaunchMenu, drop_for, menu_beside};
@@ -22,12 +22,15 @@ use crate::section_chip::render_section_chip;
 
 /// What the where line shows, as the window works it out.
 pub struct WhereLook {
-    /// No project: the line reads "No project", "No branch" and the machine.
+    /// No project: the line reads "No project" and the machine. Nothing is cloned, so it shows no branch chip.
     pub plain: bool,
     /// The project chip's words.
     pub project: SharedString,
     /// The project chip keeps to 120 px.
     pub short_project: bool,
+    /// The project chip's mark and hover while Cloud checks the project can run there (`cloud_check.rs`): the ring,
+    /// or the alert and why. None: its folder icon, and its words as the hover.
+    pub project_mark: Option<(ChipMark, SharedString)>,
     /// The section chip, as its icon alone when `Some(true)`; none when the session has no section to pick.
     pub section: Option<bool>,
     /// Where it runs, for the machine chip; none when the account has no machines.
@@ -122,14 +125,27 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
     let frosted = look.frosted;
     let plain = look.plain;
 
-    let project_chip = context_chip(
-        "launch-project",
-        Lucide::Folder,
-        look.project.clone(),
-        Some(open == Some(LaunchMenu::Project)),
-        frosted,
-        palette,
-    )
+    let project_open = Some(open == Some(LaunchMenu::Project));
+    let project_chip = match look.project_mark {
+        None => context_chip(
+            "launch-project",
+            Lucide::Folder,
+            look.project.clone(),
+            project_open,
+            frosted,
+            palette,
+        ),
+        Some((mark, hint)) => marked_chip(
+            "launch-project",
+            mark,
+            look.project.clone(),
+            hint,
+            project_open,
+            frosted,
+            false,
+            palette,
+        ),
+    }
     .when(look.short_project, |chip| chip.max_w(px(120.)));
     let project_chip = chip_with_menu(
         host,
@@ -144,17 +160,6 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
     let section_chip = look
         .section
         .map(|icon_only| render_section_chip(host, look.project.clone(), side, frosted, icon_only, palette, cx));
-    // No project: nothing is cloned, so there is no branch to pick.
-    let branch_chip = plain.then(|| {
-        context_chip(
-            "launch-branch",
-            Lucide::GitBranch,
-            "No branch".into(),
-            None,
-            frosted,
-            palette,
-        )
-    });
     let default_label = look.default_label;
     let machine_chip = look.machine.map(|place| {
         let hint = place.full_name();
@@ -210,7 +215,6 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
         // What and where sit together; the workspace follows.
         .child(project_chip)
         .children(section_chip)
-        .children(branch_chip)
         .children(machine_chip)
         .when_some(look.control_reason, |row, reason| {
             row.child(

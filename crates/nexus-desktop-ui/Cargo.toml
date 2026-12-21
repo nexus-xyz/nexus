@@ -16,8 +16,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 smallvec = "1"
 # The error `open_window.rs` returns, as GPUI's own.
 anyhow = "=1.0.104"
-# Without `web-threads` (on by default) on every target, as the browser app's own line: GPUI's browser platform then
-# builds without `wasm_thread`, which needs nightly Rust. Native builds turn the defaults back on below.
+# Without `web-threads` (on by default), as in `apps/web`: `wasm_thread` needs nightly Rust.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-desktop-values = { path = "../nexus-desktop-values" }
 # The session states a status mark draws (`status_marks.rs`): plain data, no I/O.
@@ -40,7 +39,7 @@ web-time = "=1.1.0"
 # Native only. On WebAssembly (the browser app) the modules that read these are left out (`lib.rs`), and code blocks
 # have no highlighting: tree-sitter's grammars are C.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "tree-sitter-languages"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-remote = { path = "../nexus-remote" }
 nexus-workbench = { path = "../nexus-workbench" }

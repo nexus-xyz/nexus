@@ -6,7 +6,6 @@
 //! The first card waits out [`DELAY`], so passing over the list opens nothing. Once one shows, the next row's card
 //! replaces it at once, with no entrance, as a toolbar's tooltips do after the first.
 
-use crate::workspace::glass::FloatingGround;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -14,7 +13,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::sidebar::{hint, session_state_word, status_mark};
+use super::session_peek_frame::{Zones, frame, title_row};
+use super::sidebar::{session_state_word, status_mark};
 use super::{Workspace, glyph};
 use crate::code::{self, CodeSession, Status};
 use crate::motion;
@@ -24,9 +24,6 @@ use crate::palette::Palette;
 pub(super) const DELAY: Duration = Duration::from_millis(500);
 /// After a card closes, the next row's card opens at once for this long: the pointer is reading down the list.
 const WARM: Duration = Duration::from_millis(300);
-const WIDTH: f32 = 280.;
-/// Pull requests get room for their titles and review text.
-const WIDE: f32 = 384.;
 pub(super) const CLOSE_DELAY: Duration = Duration::from_millis(180);
 
 /// The session row under the pointer, and whether its card shows.
@@ -42,6 +39,8 @@ pub(super) struct Peek {
     /// Counts openings, so each entrance plays under an id of its own.
     epoch: usize,
     wait: Option<Task<()>>,
+    /// The card's body, its one part that scrolls. Another row's card starts at its top.
+    body: ScrollHandle,
 }
 
 impl Peek {
@@ -60,6 +59,9 @@ impl Peek {
             || self
                 .closed_at
                 .is_some_and(|at| now.saturating_duration_since(at) < WARM);
+        if !self.hovers(id) {
+            self.body = ScrollHandle::new();
+        }
         self.hovered = Some(id.to_string());
         self.over_card = false;
         self.wait = None;
@@ -166,7 +168,7 @@ impl Workspace {
         }
         let id = session.id.clone();
         let card = self
-            .session_peek_card(session, mark, now, palette, window)
+            .session_peek_card(session, mark, now, palette, window, cx.reduce_motion())
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if !this.peek.shows(&id) {
                     return;
@@ -218,6 +220,7 @@ impl Workspace {
         now: i64,
         palette: Palette,
         window: &Window,
+        reduce_motion: bool,
     ) -> Stateful<Div> {
         let project = self
             .projects
@@ -287,8 +290,11 @@ impl Workspace {
         let line = |icon: Lucide, text: String| row(glyph(icon, palette.faint).size(px(14.)).into_any_element(), text);
         // The harness's own logo, as the new-session form and the session view draw it.
         let harness = super::model_menu::maker_mark(super::new_code::agent_maker(session.agent), 14., palette);
-        let own_pull = crate::pr_watch::summary(&session.id)
-            .and_then(|(watch, summary)| super::session_peek_pull::body(&watch, &summary, palette));
+        // The pull request's summary scrolls with the body; its action stays pinned in the foot.
+        let (own_pull, foot) = crate::pr_watch::summary(&session.id)
+            .and_then(|(watch, summary)| super::session_peek_pull::body(&watch, &summary, palette))
+            .map(|pull| (pull.body, pull.foot))
+            .unzip();
         // A parent's subsessions' pull requests, each under its title (`pull_rollup.rs`).
         let children = self
             .pull_card
@@ -319,69 +325,64 @@ impl Workspace {
         };
         let has_pull = pull.is_some();
         let parent = self.cross_project_line(session);
-        let content = v_flex()
-            .w_full()
-            .flex_none()
-            .p(px(12.))
-            .gap(px(8.))
-            .text_size(px(12.))
-            .text_color(palette.muted)
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.strong)
-                            .debug_selector(|| "session-peek-title".into())
-                            .child(session.title.clone()),
-                    )
-                    // Not known before a cloud session's machine is read.
-                    .when(session.updated_at > 0, |head| {
-                        head.child(
-                            div()
-                                .pt(px(1.))
-                                .child(hint(code::age(session.updated_at, now), palette)),
-                        )
-                    }),
+        // Which session it is stays in sight while the body scrolls.
+        let mut head = vec![
+            // The age is not known before a cloud session's machine is read.
+            title_row(
+                session.title.clone(),
+                (session.updated_at > 0).then(|| code::age(session.updated_at, now)),
+                palette,
             )
-            .when_some(state, |card, state| {
-                card.child(
-                    h_flex()
-                        .gap(px(6.))
-                        // The card is built in its row, while the list collects its moving marks, but it is drawn
-                        // over the overlay that moves them: its mark moves where it is drawn.
-                        .child(super::sidebar_marks::in_place_while(true, || {
-                            status_mark(&format!("peek-{}", session.id), mark, palette)
-                        }))
-                        .child(state),
-                )
-            })
-            .children(cloud_detail.map(|detail| div().text_color(palette.faint).child(detail)))
-            .children(wake)
-            .children(background)
-            .child(
-                v_flex()
-                    .gap(px(6.))
-                    .when_some(parent, |lines, parent| lines.child(parent_line(parent, palette)))
-                    .when_some(project, |lines, project| lines.child(line(Lucide::Folder, project)))
-                    .when_some(machine, |lines, machine| lines.child(line(Lucide::Server, machine)))
-                    .when_some(session.branch.clone(), |lines, branch| {
-                        lines.child(line(Lucide::GitBranch, branch))
-                    })
-                    .when(self.agent_known(session), |lines| {
-                        let selector = || format!("session-peek-agent={agent}");
-                        lines.child(row(harness, agent.clone()).debug_selector(selector))
-                    }),
-            )
-            .when_some(pull, |card, pull| {
-                card.child(div().pt(px(10.)).border_t_1().border_color(palette.border).child(pull))
-            });
-        frame(content, has_pull, palette, window)
+            .into_any_element(),
+        ];
+        head.extend(state.map(|state| {
+            h_flex()
+                .gap(px(6.))
+                // The card is built in its row, while the list collects its moving marks, but it is drawn over the
+                // overlay that moves them: its mark moves where it is drawn.
+                .child(super::sidebar_marks::in_place_while(true, || {
+                    status_mark(&format!("peek-{}", session.id), mark, palette)
+                }))
+                .child(state)
+                .into_any_element()
+        }));
+        head.extend(cloud_detail.map(|detail| div().text_color(palette.faint).child(detail).into_any_element()));
+        let mut body: Vec<AnyElement> = wake
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .chain(background.map(IntoElement::into_any_element))
+            .collect();
+        body.push(
+            v_flex()
+                .gap(px(6.))
+                .when_some(parent, |lines, parent| lines.child(parent_line(parent, palette)))
+                .when_some(project, |lines, project| lines.child(line(Lucide::Folder, project)))
+                .when_some(machine, |lines, machine| lines.child(line(Lucide::Server, machine)))
+                .when_some(session.branch.clone(), |lines, branch| {
+                    lines.child(line(Lucide::GitBranch, branch))
+                })
+                .when(self.agent_known(session), |lines| {
+                    let selector = || format!("session-peek-agent={agent}");
+                    lines.child(row(harness, agent.clone()).debug_selector(selector))
+                })
+                .into_any_element(),
+        );
+        body.extend(pull.map(|pull| {
+            div()
+                .pt(px(10.))
+                .border_t_1()
+                .border_color(palette.border)
+                .child(pull)
+                .into_any_element()
+        }));
+        frame(
+            Zones { head, body, foot },
+            has_pull,
+            &self.peek.body,
+            reduce_motion,
+            palette,
+            window,
+        )
     }
 }
 
@@ -414,26 +415,6 @@ fn parent_line(text: String, palette: Palette) -> Div {
                 .debug_selector(|| "session-peek-parent".into())
                 .child(text),
         )
-}
-
-pub(super) fn frame(content: Div, has_pull: bool, palette: Palette, window: &Window) -> Stateful<Div> {
-    let width = if has_pull { WIDE } else { WIDTH };
-    div()
-        .id("session-peek-card")
-        .relative()
-        .w(px(width).min((window.viewport_size().width - px(16.)).max(px(0.))))
-        .max_h(px(560.).min((window.viewport_size().height - px(16.)).max(px(0.))))
-        .overflow_y_scroll()
-        // It floats over the open session: the wheel scrolls the card, never the session under it.
-        .occlude()
-        .whitespace_normal()
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .rounded(px(12.))
-        .floating_scroll_ground(12., palette.menu, &palette)
-        .shadow(palette.pop_shadow(palette.border))
-        .debug_selector(|| "session-peek-card".into())
-        .child(content)
 }
 
 #[cfg(test)]

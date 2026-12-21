@@ -80,7 +80,7 @@ impl<O: Clone> Proposals<O> {
         let Some(reservation) = acceptance else {
             return Err(result.err().unwrap_or(SaveError::Stale));
         };
-        let id = prepared.commit(reservation?).map_err(SaveError::Retryable)?;
+        let id = prepared.commit(reservation?)?;
         Ok((id, origin))
     }
 }
