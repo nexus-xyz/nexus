@@ -627,9 +627,28 @@ async fn host_status_reports_idle_time() {
     }
     assert!(!beat.busy, "{beat:?}");
     assert!(beat.agent_idle_since.is_some_and(|t| t >= started_at), "{beat:?}");
+    {
+        use nexus_workbench::machine_awake::running::{Kind, Why};
+        let question = beat.running.iter().find(|item| item.kind == Kind::Question);
+        assert_eq!(question.map(|item| item.why), Some(Some(Why::Limit)), "{beat:?}");
+    }
     // A host replacement still waits for the question: the session's turn holds it.
     let status = call(&mut connection, "host_status", Value::Null, &mut log).await;
     assert_eq!(status["activeWork"], true, "{status}");
+    // Gateway's settings replace the machine's own answer wait: the question counts again for its 60 minutes.
+    host.server
+        .apply_heartbeat_answer(&json!({ "id": "m1", "keepAwake": { "answerWaitMinutes": 60 } }));
+    let beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(beat.busy, "{beat:?}");
+    let kept = call(&mut connection, "host_keep_awake", Value::Null, &mut log).await;
+    assert_eq!(kept["settings"]["answerWaitMinutes"], 60, "{kept}");
+    assert_eq!(kept["asking"][0]["counts"], true, "{kept}");
+    assert_eq!(kept["holds"][0]["kind"], "question", "{kept}");
+    assert_eq!(kept["holds"][0]["session"], json!(thread), "{kept}");
+    // An older Gateway's answer has none: the machine's own wait applies again.
+    host.server.apply_heartbeat_answer(&json!({ "id": "m1" }));
+    let beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(!beat.busy, "{beat:?}");
 
     let approval = log
         .events
