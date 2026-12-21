@@ -496,6 +496,17 @@ async fn a_cloud_machine_keeps_the_notes_copy_and_a_server_refuses_it() {
         json!({ "machineId": MACHINE, "gatewayUrl": "http://127.0.0.1:1" }).to_string(),
     )
     .unwrap_or_else(|e| panic!("{e}"));
+    // A change waits on disk, and this host has no relay to keep more: the copy still shows it.
+    let queue = nexus_agent_memory::ChangeQueue::new(running.root.join(nexus_host::files::MEMORY_QUEUE));
+    let waiting = nexus_agent_memory::QueuedChange::from_call(
+        "remember",
+        &json!({ "text": "Waits on disk" }),
+        &[],
+        None,
+        ("codex", "t1"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    queue.push(waiting.clone()).unwrap_or_else(|e| panic!("{e}"));
     let kept = running
         .server
         .answer(call(copy), nexus_host::server::Peer::Relayed)
@@ -504,10 +515,16 @@ async fn a_cloud_machine_keeps_the_notes_copy_and_a_server_refuses_it() {
         nexus_workbench::api::Answer::Ok(report) => assert_eq!(report, json!({ "notes": 1, "leftOut": 3 })),
         other => panic!("{other:?}"),
     }
-    let notes = store.entries(None).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].text, "Run the tests with just test");
+    let mut texts: Vec<_> = store
+        .entries(None)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .into_iter()
+        .map(|note| note.text)
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["Run the tests with just test", "Waits on disk"]);
     assert_eq!(store.copy_mark(), Some(nexus_agent_memory::CopyMark { left_out: 3 }));
+    queue.done(waiting.id).unwrap_or_else(|e| panic!("{e}"));
 
     let removed = running
         .server

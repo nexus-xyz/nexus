@@ -15,7 +15,7 @@ enum Step {
     Create(PathBuf, Vec<u8>),
     Sync(PathBuf),
     Rename(PathBuf, PathBuf),
-    SyncFolder,
+    SyncFolder(PathBuf),
 }
 
 /// A disk as POSIX promises it: a file's bytes outlive a crash only once synced, and a name only once its folder is.
@@ -45,7 +45,13 @@ impl Model {
                     self.live.insert(to.clone(), file);
                 }
             }
-            Step::SyncFolder => self.kept = self.live.clone(),
+            // Only the names in that folder.
+            Step::SyncFolder(folder) => {
+                let inside = |path: &PathBuf| path.parent() == Some(folder.as_path());
+                self.kept.retain(|path, _| !inside(path));
+                let live = self.live.iter().filter(|(path, _)| inside(path));
+                self.kept.extend(live.map(|(path, file)| (path.clone(), *file)));
+            }
         }
     }
 
@@ -110,8 +116,8 @@ impl Disk for CrashDisk {
         Ok(())
     }
 
-    fn sync_folder(&self, _folder: &Path) -> io::Result<()> {
-        self.step(Step::SyncFolder);
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        self.step(Step::SyncFolder(folder.to_path_buf()));
         Ok(())
     }
 }
@@ -134,6 +140,10 @@ impl FlakyChanges {
 
     pub(crate) fn fail_after_push(&self) {
         self.fail_after_push.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn fail(&self) {
+        self.failing.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn read_again(&self) {

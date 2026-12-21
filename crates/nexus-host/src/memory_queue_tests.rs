@@ -395,21 +395,68 @@ fn a_change_whose_queue_does_not_read_back_is_kept_once_and_shows() {
 }
 
 #[test]
-fn a_fresh_copy_that_arrives_while_the_queue_does_not_read_hides_no_kept_change() {
+fn a_copy_that_withdraws_the_notes_takes_effect_while_the_queue_does_not_read() {
     let tmp = tempfile::tempdir().expect("a folder");
     let changes = Arc::new(fakes::FlakyChanges::new(tmp.path().join("memory-queue.json")));
     let kept = queue_on(tmp.path(), Box::new(changes.clone()), Arc::new(Files));
     let (copy, _) = fresh(tmp.path());
+    kept.install(copy).expect("installed");
     kept.answer("t1", &message("remember", json!({"text": "Waits"})), false)
         .expect("kept here");
-    changes.fail_after_push();
-    kept.answer("t1", &message("remember", json!({"text": "Also waits"})), false)
-        .expect("kept here");
+    assert_eq!(shown(&kept), ["From the app", "Waits"]);
 
-    // The app's copy can't be shown with what waits on top: it is refused, and the copy keeps showing both changes.
-    assert!(kept.install(copy.clone()).is_err());
-    assert_eq!(shown(&kept), ["Also waits", "Waits"]);
+    // Sharing went off in the app: its empty copy removes the app's notes, even while the queue does not read.
+    changes.fail();
+    kept.install(CloudNotes::default()).expect("installed");
+    assert!(
+        shown(&kept).iter().all(|text| text != "From the app"),
+        "{:?}",
+        shown(&kept)
+    );
+
+    // The change still waits, and shows again once the queue reads.
     changes.read_again();
-    kept.install(copy).expect("installed");
-    assert_eq!(shown(&kept), ["Also waits", "From the app", "Waits"]);
+    kept.repair().expect("repaired");
+    assert_eq!(shown(&kept), ["Waits"]);
+}
+
+#[test]
+fn a_kept_change_the_copy_missed_shows_again_at_the_next_write_and_at_a_repair() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let (copy, _) = fresh(tmp.path());
+    kept.install(copy.clone()).expect("installed");
+    kept.answer("t1", &message("remember", json!({"text": "Waits"})), false)
+        .expect("kept here");
+    // The machine stopped after the push, before the copy took the change.
+    kept.copy.install_copy(&copy).expect("the copy as before");
+    assert_eq!(shown(&kept), ["From the app"]);
+
+    kept.answer("t1", &message("remember", json!({"text": "Next"})), false)
+        .expect("kept here");
+    assert_eq!(shown(&kept), ["From the app", "Next", "Waits"]);
+
+    // At a host start.
+    kept.copy.install_copy(&copy).expect("the copy as before");
+    kept.repair().expect("repaired");
+    assert_eq!(shown(&kept), ["From the app", "Next", "Waits"]);
+}
+
+#[test]
+fn with_an_app_connected_a_queue_that_does_not_read_keeps_a_note_change_from_the_app() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = Arc::new(fakes::FlakyChanges::new(tmp.path().join("memory-queue.json")));
+    let kept = queue_on(tmp.path(), Box::new(changes.clone()), Arc::new(Files));
+    let saved = kept
+        .answer("t1", &message("remember", json!({"text": "Draft"})), false)
+        .expect("kept");
+    let id = result(&saved).0["id"].clone();
+
+    // The app could take the edit before the change it waits behind: it is refused here, never sent there.
+    changes.fail();
+    let edit = message("edit", json!({"id": id, "text": "Final"}));
+    let (_, failed) = result(&kept.answer("t1", &edit, true).expect("answered here"));
+    assert!(failed);
+    changes.read_again();
+    assert_eq!(changes.inner.changes().expect("read").len(), 1);
 }

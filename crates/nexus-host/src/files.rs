@@ -86,7 +86,7 @@ impl Paths {
 
     /// On a cloud machine only: the note changes that wait for the person's app ([`crate::memory_queue`]).
     pub fn memory_queue(&self) -> PathBuf {
-        self.dir.join("memory-queue.json")
+        self.dir.join(MEMORY_QUEUE)
     }
 
     /// On a cloud machine only: where its own setup at boot stands (nexus-workbench `cloud_setup`).
@@ -217,6 +217,9 @@ pub const PAIRED: &str = "paired.json";
 
 /// [`Paths::memory_copy`]'s name in the host's folder.
 pub const MEMORY_COPY: &str = "memory-copy";
+
+/// [`Paths::memory_queue`]'s name in the host's folder.
+pub const MEMORY_QUEUE: &str = "memory-queue.json";
 
 /// Writes `path` readable by its person only, whatever mode it had.
 pub(crate) fn save_private(path: &Path, text: &str) -> Result<()> {

@@ -674,13 +674,14 @@ impl Server {
             .ok_or("Only a cloud machine keeps a copy of your notes.")?;
         let copy = serde_json::from_value::<nexus_agent_memory::CloudNotes>(args)
             .map_err(|e| format!("Not a copy of shared notes: {e}."))?;
-        let store = nexus_agent_memory::Store::new(places.root.join(crate::files::MEMORY_COPY));
         let report = json!({ "notes": copy.notes.len(), "leftOut": copy.left_out });
+        let root = places.root.clone();
         let queue = self.memory_queue();
+        // With the changes the app has not taken yet, so the copy hides none of them. With no relay, they are still
+        // the ones on disk.
         nexus_task::spawn_blocking(move || match queue {
-            // With the changes the app has not taken yet, so the copy hides none of them.
             Some(queue) => queue.install(copy),
-            None => store.install_copy(&copy),
+            None => crate::memory_queue::MemoryQueue::of_copy(&root).install(copy),
         })
         .await
         .map_err(|e| format!("Keeping the notes stopped: {e}"))?
