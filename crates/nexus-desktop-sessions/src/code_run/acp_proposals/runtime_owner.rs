@@ -589,7 +589,7 @@ impl GpuiHost {
     ) -> Result<(), String> {
         self.acp_proposals
             .as_ref()
-            .ok_or(UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?
             .with_publication(publish)
     }
 }
