@@ -36,6 +36,9 @@ pub(crate) fn stdio_args() -> Vec<String> {
 }
 
 static APP_HTTP: AppHttp = AppHttp {
+    #[cfg(not(feature = "grok"))]
+    prepare: None,
+    #[cfg(feature = "grok")]
     prepare: Some(|_, spawn| {
         Box::pin(async {
             let mut probe = super::acp_http::probe_spawn(spawn);
