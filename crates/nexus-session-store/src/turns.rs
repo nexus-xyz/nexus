@@ -5,6 +5,15 @@ use nexus_protocol::turns::{Turn, TurnState};
 use nexus_protocol::wire::{Seq, Time};
 use nexus_session_types::event::TurnStatus;
 
+/// The state a `turnEnd` event leaves its turn in.
+pub(crate) fn ended_as(status: TurnStatus) -> TurnState {
+    match status {
+        TurnStatus::Completed => TurnState::Done,
+        TurnStatus::Interrupted => TurnState::Interrupted,
+        TurnStatus::Error => TurnState::Failed,
+    }
+}
+
 /// One turn, from its `turnStart` event to its `turnEnd`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnSpan {
@@ -68,7 +77,7 @@ impl Turns {
     pub(crate) fn end(
         &mut self,
         id: &str,
-        status: TurnStatus,
+        state: TurnState,
         cost_usd: Option<f64>,
         error: Option<String>,
         stored: &StoredEvent,
@@ -79,11 +88,7 @@ impl Turns {
         let Some(span) = self.spans.iter_mut().rev().find(|span| span.id == id) else {
             return;
         };
-        span.state = match status {
-            TurnStatus::Completed => TurnState::Done,
-            TurnStatus::Interrupted => TurnState::Interrupted,
-            TurnStatus::Error => TurnState::Failed,
-        };
+        span.state = state;
         span.last = Some(stored.seq);
         span.ended_at = Some(stored.at.clone());
         span.cost_usd = cost_usd;

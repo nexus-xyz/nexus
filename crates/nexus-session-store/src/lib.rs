@@ -15,9 +15,10 @@ mod turns;
 
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::session::{EventBody, SessionLive, SessionPush, StoredEvent};
-use nexus_protocol::turns::{OpenPrompt, Turn};
+use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
+use serde_json::Value;
 
 pub use lists::{AccountList, SessionList};
 pub use partials::Partial;
@@ -168,8 +169,10 @@ impl SessionStore {
 
     /// What one new event says about the streaming text, the prompts and the turns.
     fn read(&mut self, stored: &StoredEvent) {
-        let EventBody::Known(event) = &stored.event else {
-            return;
+        let event = match &stored.event {
+            EventBody::Known(event) => event,
+            EventBody::Unknown(body) => return self.read_unknown(body, stored),
+            EventBody::Omitted { .. } => return,
         };
         match &**event {
             WbEvent::Text { id, .. } | WbEvent::Thinking { id, .. } => self.partials.finish(id),
@@ -190,7 +193,36 @@ impl SessionStore {
                 error,
                 ..
             } => {
-                self.turns.end(turn_id, *status, *cost_usd, error.clone(), stored);
+                let state = turns::ended_as(*status);
+                self.turns.end(turn_id, state, *cost_usd, error.clone(), stored);
+                self.partials.end_turn();
+            }
+            _ => {}
+        }
+    }
+
+    /// An event this version cannot read whole, such as an answer with a new `decision`. What it ends still ends:
+    /// an event with a known `kind` names its prompt, its turn or its text in a field that stays.
+    fn read_unknown(&mut self, body: &Value, stored: &StoredEvent) {
+        let text = |field: &str| body.get(field).and_then(Value::as_str);
+        match text("kind") {
+            Some("text" | "thinking") => {
+                if let Some(id) = text("id") {
+                    self.partials.finish(id);
+                }
+            }
+            Some("approvalResolved") => {
+                if let Some(id) = text("requestId") {
+                    self.prompts.retain(|prompt| prompt.request_id != id);
+                }
+            }
+            Some("turnEnd") => {
+                if let Some(id) = text("turnId") {
+                    let state = TurnState::Other(text("status").unwrap_or_default().to_owned());
+                    let cost = body.get("costUsd").and_then(Value::as_f64);
+                    self.turns
+                        .end(id, state, cost, text("error").map(str::to_owned), stored);
+                }
                 self.partials.end_turn();
             }
             _ => {}
