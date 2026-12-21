@@ -12,6 +12,8 @@ const LIMITS = {
   frameBytes: 1 << 20,
   pingIntervalMs: 20_000,
   quietTimeoutMs: 45_000,
+  reconnectBaseMs: 1_000,
+  reconnectMaxMs: 30_000,
   callsPerMinute: 300,
   subscriptions: 200,
   turnWaitMs: 60_000,
