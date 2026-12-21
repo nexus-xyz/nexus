@@ -462,7 +462,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -3092,133 +3092,90 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // GPUI Kit's bar pads its content for the window controls (80 on macOS, 12 elsewhere); the head reaches back
-        // over that padding and sets its own: the traffic-light slot on macOS, the sidebar's icon column elsewhere.
-        let kit_inset = if cfg!(target_os = "macos") { 80. } else { 12. };
+        // The head starts and ends `frost::INSET` further in inside the sidebar card (`window_head::head`).
         let ide = self.ide_active();
         let open = self.sidebar.open && !ide;
-        // Inside the sidebar card, the head starts and ends `frost::INSET` further in.
-        let card = if open && show_navigation {
-            crate::frost::INSET
-        } else {
-            0.
-        };
-        let lead = 10.
-            + card
-            + if cfg!(target_os = "macos") {
-                crate::tokens::TRAFFIC_LIGHTS + 2.
-            } else {
-                0.
-            };
-        let head = h_flex()
-            .relative()
-            .h_full()
-            .flex_none()
-            .ml(px(-kit_inset))
-            .pl(px(lead))
-            .gap(px(2.))
-            .when(open && show_navigation, |head| {
-                // Forward's icon ends 10 px in from the card's right edge (`sidebar_card`, under the head).
-                head.w(px(self.sidebar_width() + crate::frost::GUTTER))
-                    .pr(px(10. + crate::frost::INSET))
-            })
-            .when(!open, |head| head.pr(px(8.)))
-            .when(show_navigation, |head| {
-                head.children(self.render_ide_explorer_toggle(palette, cx))
-                    .when(!ide, |head| {
-                        let name = if open { "Hide sidebar" } else { "Show sidebar" };
-                        head.child(
-                            bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
-                                .tip_icon_with(name, move |window, cx| {
-                                    Tooltip::new(name).action(&ToggleSidebar, None).build(window, cx)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                        )
-                    })
-                    .child(
-                        bar_button("search", Lucide::Search, palette)
-                            .when(!self.overlay.palette().is_some(), |button| {
-                                button.tip_icon_with("Search", |window, cx| {
-                                    Tooltip::new("Search").action(&FindChat, None).build(window, cx)
-                                })
+        let head = window_head::head(open, show_navigation, self.sidebar_width()).when(show_navigation, |head| {
+            head.children(self.render_ide_explorer_toggle(palette, cx))
+                .when(!ide, |head| {
+                    let name = if open { "Hide sidebar" } else { "Show sidebar" };
+                    head.child(
+                        bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
+                            .tip_icon_with(name, move |window, cx| {
+                                Tooltip::new(name).action(&ToggleSidebar, None).build(window, cx)
                             })
-                            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     )
-                    .when(!open, |head| {
-                        head.child(
-                            bar_button("title-new-chat", Lucide::SquarePen, palette)
-                                .tip_icon_with("New session", |window, cx| {
-                                    Tooltip::new("New session").action(&NewChat, None).build(window, cx)
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| this.start_new_session(window, cx))),
-                        )
-                        .child(self.render_inbox_button(palette, cx))
-                        // 8 before Back: a 4 spacer between the two 2 gaps.
-                        .child(div().w(px(4.)).flex_none())
-                    })
-                    .when(open, |head| head.child(div().flex_1()))
-                    .child(
-                        nav_button("back", Lucide::ArrowLeft, self.journal.can_go_back(), palette)
-                            .aria_label("Back")
-                            .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
-                    )
-                    .child(
-                        nav_button("forward", Lucide::ArrowRight, self.journal.can_go_forward(), palette)
-                            .aria_label("Forward")
-                            .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
-                    )
-            });
-        // Every head is 44 (`tokens::HEAD`); GPUI Kit's is 34. No border on the bar: GPUI Kit's bottom border cut across
-        // the sidebar's tone. The rule under the session and the Workbench is `under_head`'s, beside the sidebar card.
-        // The head is art-free: a screen's art starts under it.
-        // It starts `frost::INSET` below the window's top, as the sidebar card does, and is clear: the window's ground
-        // and the card show under it.
-        TitleBar::new()
-            .h(px(crate::tokens::HEAD + crate::frost::INSET))
-            .pt(px(crate::frost::INSET))
-            .border_b_0()
-            .bg(transparent_black())
-            .child(
-                without_text_selection(h_flex().id("title-bar-content"))
-                    .debug_selector(|| "title-bar-content".into())
-                    // GPUI Kit's bar never shrinks below its content's width, so a crowded title ran past the window's
-                    // edge. A zero basis that grows takes the bar's width, not its content's (`title_fit.rs`).
-                    .h_full()
-                    .w(px(0.))
-                    .min_w(px(0.))
-                    .flex_grow(1.)
-                    // A double click follows the desktop's setting (`title_bar.rs`), before GPUI Kit's bar maximizes.
-                    // Controls and the title's rename stop the click first.
-                    .when(crate::title_bar::HANDLED_HERE, |bar| {
-                        bar.on_click(cx.listener(|_, event: &ClickEvent, window, cx| {
-                            if event.click_count() == 2 {
-                                cx.stop_propagation();
-                                crate::title_bar::double_click(event.position(), window, cx);
-                            }
-                        }))
-                    })
-                    .child(head)
-                    .when(show_navigation, |bar| {
-                        // The session's head holds the Workbench's open button while it is closed. The Workbench's
-                        // head holds the close button when it is open.
-                        // The title is a cached view of its own (`title_bar.rs`): typing in the composer leaves it as
-                        // it was drawn. Maximized, there is no title: its empty column would split the bar with the
-                        // Workbench's head.
-                        bar.when(!side_maximized, |bar| {
-                            bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
+                })
+                .child(
+                    bar_button("search", Lucide::Search, palette)
+                        .when(!self.overlay.palette().is_some(), |button| {
+                            button.tip_icon_with("Search", |window, cx| {
+                                Tooltip::new("Search").action(&FindChat, None).build(window, cx)
+                            })
                         })
-                        .children(self.render_ide_toggle(palette, cx))
-                        .children(self.render_bottom_panel_toggle(palette, cx))
-                        .children(self.render_ide_terminal_toggle(palette, cx))
-                        .children(self.render_ide_chat_toggle(palette, cx))
-                        .children(
-                            (!self.workbench_hidden())
-                                .then(|| self.render_side_toggle(palette, cx))
-                                .flatten(),
-                        )
-                        .children(side_head)
-                    }),
-            )
+                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+                )
+                .when(!open, |head| {
+                    head.child(
+                        bar_button("title-new-chat", Lucide::SquarePen, palette)
+                            .tip_icon_with("New session", |window, cx| {
+                                Tooltip::new("New session").action(&NewChat, None).build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.start_new_session(window, cx))),
+                    )
+                    .child(self.render_inbox_button(palette, cx))
+                    // 8 before Back: a 4 spacer between the two 2 gaps.
+                    .child(div().w(px(4.)).flex_none())
+                })
+                .when(open, |head| head.child(div().flex_1()))
+                .child(
+                    nav_button("back", Lucide::ArrowLeft, self.journal.can_go_back(), palette)
+                        .aria_label("Back")
+                        .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
+                )
+                .child(
+                    nav_button("forward", Lucide::ArrowRight, self.journal.can_go_forward(), palette)
+                        .aria_label("Forward")
+                        .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
+                )
+        });
+        // The rule under the session and the Workbench is `under_head`'s, beside the sidebar card. The head is
+        // art-free: a screen's art starts under it.
+        window_head::bar().child(
+            window_head::content()
+                // A double click follows the desktop's setting (`title_bar.rs`), before GPUI Kit's bar maximizes.
+                // Controls and the title's rename stop the click first.
+                .when(crate::title_bar::HANDLED_HERE, |bar| {
+                    bar.on_click(cx.listener(|_, event: &ClickEvent, window, cx| {
+                        if event.click_count() == 2 {
+                            cx.stop_propagation();
+                            crate::title_bar::double_click(event.position(), window, cx);
+                        }
+                    }))
+                })
+                .child(head)
+                .when(show_navigation, |bar| {
+                    // The session's head holds the Workbench's open button while it is closed. The Workbench's
+                    // head holds the close button when it is open.
+                    // The title is a cached view of its own (`title_bar.rs`): typing in the composer leaves it as
+                    // it was drawn. Maximized, there is no title: its empty column would split the bar with the
+                    // Workbench's head.
+                    bar.when(!side_maximized, |bar| {
+                        bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
+                    })
+                    .children(self.render_ide_toggle(palette, cx))
+                    .children(self.render_bottom_panel_toggle(palette, cx))
+                    .children(self.render_ide_terminal_toggle(palette, cx))
+                    .children(self.render_ide_chat_toggle(palette, cx))
+                    .children(
+                        (!self.workbench_hidden())
+                            .then(|| self.render_side_toggle(palette, cx))
+                            .flatten(),
+                    )
+                    .children(side_head)
+                }),
+        )
     }
 
     /// The session's title, as the title bar's view draws it (`title_bar.rs`): the Code session's top bar, the
@@ -3633,22 +3590,6 @@ impl Workspace {
 
 pub(crate) use crate::ui::buttons::{disclosure, glyph, status_glyph};
 
-/// Back or forward: faint, and inert, when there is nowhere to go.
-fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {
-    if enabled {
-        bar_button(id, icon, palette)
-    } else {
-        div()
-            .id(id)
-            .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(glyph(icon, palette.icon).size(px(16.)).opacity(0.4))
-    }
-    .debug_selector(move || id.into())
-}
-
 impl Workspace {
     /// Inbox in the collapsed bar: with unread items, a 6px dot at the slot's corner in the Needs-you look.
     fn render_inbox_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -3688,18 +3629,7 @@ pub(super) fn hairline(palette: Palette) -> Div {
         .bg(palette.border)
 }
 
-/// The columns under the window's head, beside the sidebar card: the session and the Workbench. One hairline runs along
-/// their top, under both column heads, and meets the divider between them, which starts under it.
-pub(super) fn under_head(palette: Palette) -> Div {
-    h_flex()
-        .relative()
-        .flex_1()
-        .min_w(px(0.))
-        .h_full()
-        .debug_selector(|| "under-head".into())
-        .border_t(px(crate::tokens::HAIRLINE))
-        .border_color(palette.border)
-}
+pub(super) use nexus_desktop_ui::window_head::under_head;
 
 /// [`under_head`] holding `row`, with the bottom panel under it; maximized, the panel alone.
 fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
@@ -3718,35 +3648,8 @@ fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyEl
     )
 }
 
-/// A 28px icon button in the title bar.
-fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .size(px(28.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(px(crate::tokens::radius::CONTROL))
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .active(|style| style.opacity(0.8))
-        .child(glyph(icon, palette.icon).size(px(16.)))
-        // A press here is the button's, as a menu trigger's is (`MenuTrigger`): it must not start the title bar's
-        // window move, which would take the release and the click with it. Registered first, so it runs after the
-        // caller's own `on_mouse_down` and `on_click` listeners in the bubble phase. GPUI's press-to-focus runs
-        // after it, so a `track_focus` on the button does not take the focus on a press.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-}
-
-/// A press on `element` starts no window text selection, and still bubbles to what is under it. For space that moves
-/// the window: on Wayland the compositor keeps the release of a window move, so a selection the press began would
-/// never end, and the pointer moving over text afterwards would select it.
-pub(crate) fn without_text_selection<E: InteractiveElement>(element: E) -> E {
-    element.on_mouse_down(MouseButton::Left, |_, _, cx| {
-        gpui_kit::base::GlobalState::suppress_text_selection(cx)
-    })
-}
+pub(crate) use nexus_desktop_ui::window_head::without_text_selection;
+use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
 
 /// Set the kit's theme (gpui-component's global `Theme`, which its inputs, scrollbars and every Markdown view read) to
 /// light or dark, with the interface font. It is one global, shared by every window, and other code can switch its mode
@@ -3804,21 +3707,13 @@ fn kit_theme_is(theme: &Theme, dark: bool) -> bool {
         && theme.mono_font_family.as_ref() == crate::tokens::CODE_FONT
 }
 
-/// Up to two initials of a name, for the avatars: "Ada Lovelace" is "AL", "nexus-xyz" is "NE".
-fn initials(name: &str) -> SharedString {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    let letters: String = match words.as_slice() {
-        [first, .., last] => first.chars().take(1).chain(last.chars().take(1)).collect(),
-        [only] => only.chars().filter(|c| c.is_alphanumeric()).take(2).collect(),
-        [] => "?".into(),
-    };
-    letters.to_uppercase().into()
-}
+// Up to two initials of a name, for the avatars (the sidebar crate's `panel.rs`).
+use nexus_desktop_sidebar::panel::initials;
 
 #[cfg(test)]
 mod tests {
     use super::navigation::history_step;
-    use super::{FONT, Theme, ThemeMode, initials, kit_theme_is};
+    use super::{FONT, Theme, ThemeMode, kit_theme_is};
 
     /// A title bar (a button, then plain space that moves the window) over a line of conversation text, laid out at
     /// known places.
@@ -3938,13 +3833,6 @@ mod tests {
         assert_eq!(history_step(2, 3, -1), Some(1));
         assert_eq!(history_step(1, 3, 1), Some(2));
         assert_eq!(history_step(2, 3, 1), None);
-    }
-
-    #[test]
-    fn initials_take_the_first_and_last_words() {
-        assert_eq!(initials("Ada Lovelace").as_ref(), "AL");
-        assert_eq!(initials("nexus-xyz").as_ref(), "NE");
-        assert_eq!(initials("").as_ref(), "?");
     }
 
     #[gpui_kit::test]
