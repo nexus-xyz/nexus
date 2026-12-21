@@ -53,6 +53,7 @@ pub mod live_fields;
 pub mod local_acp;
 pub mod local_providers_opt_in;
 pub mod local_store;
+mod log_file;
 pub mod logging;
 pub mod managed;
 pub mod mcp;
