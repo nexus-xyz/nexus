@@ -54,9 +54,15 @@ fn sheet(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Im
     })
 }
 
-fn run(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    let sheet = sheet(workspace, cx);
-    sheet.update_in(cx, |sheet, _, cx| sheet.run(cx));
+/// Press the sheet's Import button, or Retry once it finished, as the person does (#2069 item 5).
+fn run(_workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    draw(cx);
+    let button = cx
+        .debug_bounds("import-run")
+        .or_else(|| cx.debug_bounds("import-retry"))
+        .expect("the Import or Retry button");
+    cx.simulate_click(button.center(), gpui_kit::Modifiers::none());
     cx.run_until_parked();
 }
 

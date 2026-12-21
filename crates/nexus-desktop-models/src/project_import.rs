@@ -43,6 +43,17 @@ impl Outcome {
     }
 }
 
+/// The picker of a row that links: its label, and whether a click changes it. A row with nothing picked always takes
+/// a click; with one visible project the label names it, so the person sees what the click picks (#2069 item 4).
+pub fn pick_label(choices: &[(String, String)], pick: Option<&str>) -> (String, bool) {
+    let picked = choices.iter().find(|(id, _)| Some(id.as_str()) == pick);
+    match (picked, choices) {
+        (Some((_, name)), _) => (name.clone(), choices.len() > 1),
+        (None, [(_, name)]) => (format!("Pick {name}"), true),
+        (None, _) => ("Pick a project".into(), true),
+    }
+}
+
 /// One local project in the sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {

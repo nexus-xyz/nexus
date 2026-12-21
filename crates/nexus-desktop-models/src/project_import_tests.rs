@@ -183,3 +183,17 @@ fn nothing_to_import_is_an_empty_plan_with_only_what_stays() {
     assert_eq!(plan.movable(), 0);
     assert_eq!(plan.rows.len(), 1);
 }
+
+/// #2069 item 4: a row with nothing picked always takes a click, and with one visible project its label names it.
+#[test]
+fn an_unpicked_row_names_its_one_visible_project_and_takes_a_click() {
+    let one = [("web".to_string(), "Web App".to_string())];
+    let two = [
+        ("web".to_string(), "Web App".to_string()),
+        ("pay".to_string(), "Payments API".to_string()),
+    ];
+    assert_eq!(super::pick_label(&one, None), ("Pick Web App".into(), true));
+    assert_eq!(super::pick_label(&one, Some("web")), ("Web App".into(), false));
+    assert_eq!(super::pick_label(&two, None), ("Pick a project".into(), true));
+    assert_eq!(super::pick_label(&two, Some("pay")), ("Payments API".into(), true));
+}
