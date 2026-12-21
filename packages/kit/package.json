@@ -13,7 +13,6 @@
     "./cloud-session-helpers": "./src/cloud-session-helpers.ts",
     "./session-history": "./src/session-history.ts",
     "./session-timeline": "./src/session-timeline.ts",
-    "./session-server-protocol": "./src/session-server-protocol.ts",
     "./request-sites": "./src/request-sites.ts",
     "./theme-rules": "./src/theme-rules/index.ts",
     "./recipes/*.json": "./recipes/*.json",

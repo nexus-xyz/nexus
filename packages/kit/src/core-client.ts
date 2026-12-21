@@ -3,42 +3,13 @@
  * It is a thin HTTP client, not an SDK: the API is the contract.
  */
 import { knownAgentName } from "./agent-setup";
-import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult } from "./code-control-types";
-import type { ComputerList, ConnectedComputers, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
 import type {
   App, AppList, AppClaim, AppDeleted, DeployAppRequest, SetAppCapRequest,
   AgentAdoption,
-  ApproveDeviceRequest,
-  DeviceList,
-  SetThreadAnswerRating,
-  ThreadAnswerRating,
-  ThreadAnswerRatings,
-  SyncedEventPage,
   SessionPin,
   SessionPinList,
   SessionPinSource,
   SetSessionPin,
-  SyncedThread,
-  SyncedThreadDeleted,
-  SyncedThreadAdvanced,
-  SyncedThreadList,
-  SyncedThreadPresence,
-  ThreadKey,
-  ThreadKeyList,
-  PutThreadKeysRequest,
-  ThreadKeysStored,
-  RecoverDeviceRequest,
-  RecoveryChallenge,
-  E2eDevice,
-  RegisterDeviceRequest,
-  RevokeDeviceRequest,
-  DeviceReset,
-  DeviceResetResponse,
-  CancelDeviceResetRequest,
-  ClaimDeviceResetRequest,
-  TeamKeyHolderList,
-  TeamKeyState,
-  TeamThreadKeyList,
   AgentLink,
   AgentLinkList,
   DeveloperClient,
@@ -87,7 +58,6 @@ import type {
   CreateChatSessionRequest,
   DiagnosticReport,
   Feedback,
-  OrgRecoveryKeyState,
   OrgSettings,
   SendChatMessageRequest,
   AskCodeRequest,
@@ -245,7 +215,6 @@ import type {
 } from "./api";
 import { Etags, needsIfMatch, readPathOf, readsFirst } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
-import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
 
 export type Fetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -598,44 +567,6 @@ export function createCoreClient(options: CoreClientOptions) {
   }
 
   /**
-   * Follows a synced thread's live stream from `after`, the last event number you hold. `onAdvance` gets
-   * each `thread` event (no body: read the events after your last with `syncedEvents`). Resolves `"deleted"` after the
-   * `deleted` event, and `"closed"` when the stream ends otherwise; reconnect then with your new last. A refusal
-   * (404, 410, 429, 503) rejects with a `CoreError`. `onPresence` gets each watcher's `presence` event (ADR 0011, M11).
-   */
-  async function streamSyncedThread(
-    threadId: string,
-    after: number,
-    onAdvance: (event: SyncedThreadAdvanced) => void,
-    signal?: AbortSignal,
-    onOpen?: () => void,
-    onPresence?: (event: SyncedThreadPresence) => void,
-    /**
-     * Phone control, for the thread's person only: given, the stream asks for them (`commands=true`). `live`
-     * on the `commands` event, which says the stream carries the thread's command receipts (an older Gateway sends
-     * none), and `command` for each new state.
-     */
-    onCommands?: { live?: () => void; command?: (event: CodeCommandChanged) => void },
-  ): Promise<"deleted" | "closed"> {
-    const query = { after, commands: onCommands ? "true" : undefined };
-    const response = await send("GET", `/v1/threads/${encodeURIComponent(threadId)}/stream${search(query)}`, undefined, undefined, undefined, signal ?? new AbortController().signal, {
-      accept: "text/event-stream",
-    });
-    if (!response.ok) await read<never>(response);
-    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new CoreError(502, "the thread's stream answered without an event stream");
-    onOpen?.();
-    const deleted = await eachEvent(response.body, (type, data) => {
-      if (type === "deleted") return true;
-      if (type === "thread" && data) onAdvance(JSON.parse(data) as SyncedThreadAdvanced);
-      if (type === "presence" && data) onPresence?.(JSON.parse(data) as SyncedThreadPresence);
-      if (type === "commands") onCommands?.live?.();
-      if (type === "command" && data) onCommands?.command?.(JSON.parse(data) as CodeCommandChanged);
-      return false;
-    });
-    return deleted ? "deleted" : "closed";
-  }
-
-  /**
    * Follows a cloud session's live stream (`GET /v1/sessions/{id}/events`) from `after`, the last event number you hold.
    * `on.session` gets the session when it or its machine changed: it replaces the one you hold. `on.history` says the
    * session's thread holds events up to `event.lastSeq`: read them after your last with `cloudHistoryEvents`. Resolves
@@ -728,9 +659,7 @@ export function createCoreClient(options: CoreClientOptions) {
       call<ChatAttachment>("GET", `/v1/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`),
     /** an internal decision: the organization's settings (chat retention); owners and admins change them. */
     orgSettings: () => call<OrgSettings>("GET", "/v1/orgs/settings"),
-    setOrgSettings: (settings: { chatRetentionDays?: number | null; agentSubscriptions?: boolean | null; hiddenMobilePlaces?: OrgSettings["hiddenMobilePlaces"] | null; requireDeviceApprovals?: boolean | null } & Record<string, unknown>) => call<OrgSettings>("PUT", "/v1/orgs/settings", settings),
-    /** Rust gateway: the organization's recovery key and its fingerprint, or `key: null`; every member reads it. */
-    orgRecoveryKey: () => call<OrgRecoveryKeyState>("GET", "/v1/orgs/recovery-key"),
+    setOrgSettings: (settings: { chatRetentionDays?: number | null; agentSubscriptions?: boolean | null; hiddenMobilePlaces?: OrgSettings["hiddenMobilePlaces"] | null } & Record<string, unknown>) => call<OrgSettings>("PUT", "/v1/orgs/settings", settings),
     /** an internal decision: chat counts (never content): the organization's for owners and admins, your own otherwise. */
     chatUsage: (days?: number) => call<ChatUsageReport>("GET", `/v1/analytics/chat${search({ days })}`),
     /** `GET /v1/analytics/agents` (Rust gateway only): agent adoption per day, by route: through Nexus Gateway or on their own subscription. */
@@ -780,65 +709,11 @@ export function createCoreClient(options: CoreClientOptions) {
     /** A personal API key for CI, scripts and the API; the key is in the answer once. */
     createToken: (label: string) => call<TokenSummary & { token: string }>("POST", "/v1/auth/tokens", { label }),
     revokeToken: (id: string) => call<{ revoked: boolean }>("DELETE", `/v1/auth/tokens/${encodeURIComponent(id)}`),
-    /**
-     * The key directory: your devices for end-to-end encrypted session sync. `pairing.ts` builds
-     * the signatures; these only carry them.
-     */
-    e2eDevices: (signal?: AbortSignal) => call<DeviceList>("GET", "/v1/devices", undefined, undefined, signal),
-    registerE2eDevice: (body: RegisterDeviceRequest, signal?: AbortSignal) => call<E2eDevice>("POST", "/v1/devices", body, undefined, signal),
-    /** The way back's first step: a challenge sealed to each of your trusted recovery keys. */
-    recoverE2eChallenge: () => call<RecoveryChallenge>("POST", "/v1/devices/recover/challenge", {}),
-    /** The way back: with a recovery key's proof, revokes your devices and registers this one as a new root. */
-    recoverE2eDevice: (body: RecoverDeviceRequest) => call<E2eDevice>("POST", "/v1/devices/recover", body),
-    approveE2eDevice: (id: string, body: ApproveDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/approve`, body),
-    revokeE2eDevice: (id: string, body: RevokeDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`, body),
-    /** The open reset of your devices that an admin started, or null. */
-    e2eDeviceReset: (signal?: AbortSignal) => call<DeviceResetResponse>("GET", "/v1/devices/reset", undefined, undefined, signal),
-    /** Cancels the open reset, signed by one of your trusted devices (`resetCancelMessage`). */
-    cancelE2eDeviceReset: (body: CancelDeviceResetRequest) => call<DeviceReset>("POST", "/v1/devices/reset/cancel", body),
-    /** Registers this device as your new root with the admin's claim code, once the reset is ready. */
-    claimE2eDeviceReset: (body: ClaimDeviceResetRequest) => call<E2eDevice>("POST", "/v1/devices/reset/claim", body),
-    /** The team key's newest epoch and `holder`'s copies of every epoch (ADR 0011, M5). */
-    teamKey: (holder: string) => call<TeamKeyState>("GET", `/v1/orgs/team-key${search({ holder })}`),
-    /** A team-visible thread's content key versions locked to the team key (M6). */
-    teamThreadKeys: (threadId: string) => call<TeamThreadKeyList>("GET", `/v1/threads/${encodeURIComponent(threadId)}/team-keys`),
-    /** A member's trusted holders, to verify a team copy's signer (M7). */
-    memberKeyHolders: (userId: string) => call<TeamKeyHolderList>("GET", `/v1/orgs/members/${encodeURIComponent(userId)}/holders`),
-    /** A device's locked copies of thread content keys, a page at a time (`after` is the last page's `nextAfter`). */
-    deviceThreadKeys: (id: string, query: { after?: string; limit?: number } = {}) =>
-      call<ThreadKeyList>("GET", `/v1/devices/${encodeURIComponent(id)}/keys${search({ ...query })}`),
-    /** The copy of a thread's content key for `device`: at `version`, or the newest the device holds. */
-    threadKey: (threadId: string, device: string, version?: number) =>
-      call<ThreadKey>("GET", `/v1/threads/${encodeURIComponent(threadId)}/keys${search({ device, version })}`),
-    /** Stores copies of a thread's content key at one version, signed by your trusted device `senderDeviceId`. */
-    putThreadKeys: (threadId: string, body: PutThreadKeysRequest) =>
-      call<ThreadKeysStored>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/keys`, body),
-    /**
-     * The session store: your synced threads, newest first. Rust gateway only. `scope: "team"` lists the
-     * organization's team-visible threads instead, or one member's with `person` (ADR 0011, M10). `scope: "following"`
-     * lists the team-visible ones you follow.
-     */
-    syncedThreads: (query: { before?: string; limit?: number; scope?: "team" | "following"; person?: string } = {}) => call<SyncedThreadList>("GET", `/v1/threads${search({ ...query })}`),
-    activeSyncedThreads: (query: { cursor?: string; limit?: number; scope?: "team" } = {}, signal?: AbortSignal) =>
-      call<SyncedThreadList & { order: "activity"; nextCursor: string | null }>("GET", `/v1/threads${search({ ...query, order: "activity" })}`, undefined, undefined, signal),
-    syncedThread: (threadId: string) => call<SyncedThread>("GET", `/v1/threads/${encodeURIComponent(threadId)}`),
-    deleteSyncedThread: (threadId: string) =>
-      call<SyncedThreadDeleted>("DELETE", `/v1/threads/${encodeURIComponent(threadId)}`),
-    /** A page of sealed events in number order: after `after` (-1 for all), or ending just before `before`. */
-    syncedEvents: (threadId: string, query: { after?: number; before?: number; limit?: number } = {}) =>
-      call<SyncedEventPage>("GET", `/v1/threads/${encodeURIComponent(threadId)}/events${search({ ...query })}`),
-    streamSyncedThread,
     streamSessionEvents,
     sessionPins: (signal?: AbortSignal) =>
       call<SessionPinList>("GET", "/v1/session-pins", undefined, undefined, signal),
     setSessionPin: (source: SessionPinSource, id: string, request: SetSessionPin, signal?: AbortSignal) =>
       call<SessionPin>("PUT", `/v1/session-pins/${encodeURIComponent(source)}/${encodeURIComponent(id)}`, request, undefined, signal),
-    threadAnswerRatings: (threadId: string, before?: number, signal?: AbortSignal) =>
-      call<ThreadAnswerRatings>("GET", `/v1/threads/${encodeURIComponent(threadId)}/answer-ratings${search({ before })}`, undefined, undefined, signal),
-    orgThreadAnswerRatings: (threadId: string, before?: number, signal?: AbortSignal) =>
-      call<ThreadAnswerRatings>("GET", `/v1/threads/${encodeURIComponent(threadId)}/org-answer-ratings${search({ before })}`, undefined, undefined, signal),
-    setThreadAnswerRating: (threadId: string, answerSeq: number, body: SetThreadAnswerRating, signal?: AbortSignal) =>
-      call<ThreadAnswerRating>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/answer-ratings/${encodeURIComponent(answerSeq)}`, body, undefined, signal),
     /**
      * One page of your cloud agent sessions, newest first. Pass a page's `nextCursor` as `cursor` for the next one.
      * `nextCursor` is null on the last page and from an older Gateway. Answers 404 when `NEXUS_SESSIONS_API` is off.
@@ -936,102 +811,6 @@ export function createCoreClient(options: CoreClientOptions) {
      */
     cloudMachineLink: (machineId: string, body: CloudLinkRequest, idempotencyKey?: string, signal?: AbortSignal) =>
       call<CloudLink>("POST", `/v1/cloud/machines/${encodeURIComponent(machineId)}/links`, body, idempotencyKey ?? newIdempotencyKey(), signal),
-    /** ADR 0011, M2: keeps one of your threads from your teammates (`true`), or shares it with them again. */
-    setSyncedThreadPrivate: (threadId: string, value: boolean) => call<SyncedThread>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/private`, { private: value }),
-    /** Follow a teammate's thread; the thread, with its followers. */
-    followSyncedThread: (threadId: string) => call<SyncedThread>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/follow`),
-    /** Stop following a teammate's thread; the thread, with its followers. */
-    unfollowSyncedThread: (threadId: string) => call<SyncedThread>("DELETE", `/v1/threads/${encodeURIComponent(threadId)}/follow`),
-    /** ADR 0011, M11: your place on a thread you watch, relayed to its watchers as `presence`; `leave` when you stop. */
-    postSyncedThreadPresence: (threadId: string, body: { client: string; seq?: number | null; leave?: boolean }) =>
-      call<void>("POST", `/v1/threads/${encodeURIComponent(threadId)}/presence`, body),
-    /** A message for a sleeping computer: Gateway keeps it until the computer takes it on waking (`codeRunnerCommands`). */
-    sendCodeCommand: (threadId: string, body: CodeCommandEnvelope, signal?: AbortSignal) => call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands`, body, body.id, signal),
-    codeRunnerCommands: (runnerDeviceId: string) => call<{ commands: CodeCommand[] }>("GET", `/v1/devices/${encodeURIComponent(runnerDeviceId)}/code-commands`),
-    codeCommand: (threadId: string, id: string, signal?: AbortSignal) => call<CodeCommand>("GET", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}`, undefined, undefined, signal),
-    claimCodeCommand: (threadId: string, id: string, body: CodeCommandClaim) =>
-      call<{ claimed: boolean; command: CodeCommand }>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}/claim`, body),
-    finishCodeCommand: (threadId: string, id: string, body: CodeCommandResult) =>
-      call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}/result`, body),
-    /** Takes back a command this device sent, before a computer claims it. An older Gateway answers 404. */
-    cancelCodeCommand: (threadId: string, id: string, body: CodeCommandCancel, signal?: AbortSignal) =>
-      call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}/cancel`, body, undefined, signal),
-    computers: (signal?: AbortSignal) => call<ComputerList>("GET", "/v1/computers", undefined, undefined, signal),
-    /**
-     * Device link v1: your computers with a live link host connection now, on any Gateway copy. A plain read. An older
-     * Gateway answers 404: no computer speaks the link through it.
-     */
-    connectedComputers: (signal?: AbortSignal) => call<ConnectedComputers>("GET", "/v1/computers/connected", undefined, undefined, signal),
-    /**
-     * The devices that each computer's runner vouches for as on the same machine, unchecked: read them with
-     * `machine-devices.ts`, which verifies each row. A person token only. An older Gateway answers 404.
-     */
-    machineDevices: (signal?: AbortSignal) => call<unknown>("GET", "/v1/computers/machine-devices", undefined, undefined, signal),
-    /**
-     * Device link v1: the phone's leg of a link to one of your computers through Gateway's blind relay
-     * (`GET /v1/computers/{id}/link/connect`, a WebSocket). `proof` is the device's signed headers
-     * (`link/gateway-leg.ts`). `open` makes the platform's WebSocket from the address and the headers.
-     */
-    computerLinkConnect: <T>(computerId: string, proof: Record<string, string>, open: (url: string, headers: Record<string, string>) => T): T => {
-      if (!/^https?:\/\//.test(base)) throw new Error("A computer link needs the Gateway's full address.");
-      const headers: Record<string, string> = { ...options.headers, ...proof };
-      if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
-      if (options.client) headers["x-nexus-client"] = options.client;
-      return open(`${base.replace(/^http/, "ws")}/v1/computers/${encodeURIComponent(computerId)}/link/connect`, headers);
-    },
-    /**
-     * The session server's viewer socket (`GET /v1/computers/live`, a WebSocket): every session of every computer of
-     * the person on one connection (`session-server.ts`). `proof` is the device's signed headers
-     * (`sessionServerLiveHeaders`). `open` makes the platform's WebSocket from the address and the headers.
-     */
-    computersLiveConnect: <T>(proof: Record<string, string>, open: (url: string, headers: Record<string, string>) => T): T => {
-      if (!/^https?:\/\//.test(base)) throw new Error("The session server needs the Gateway's full address.");
-      const headers: Record<string, string> = { ...options.headers, ...proof, ...SESSION_SERVER_VIEWER };
-      if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
-      if (options.client) headers["x-nexus-client"] = options.client;
-      return open(`${base.replace(/^http/, "ws")}/v1/computers/live`, headers);
-    },
-    /** The session server: the person's sessions on every computer, newest first. Pass `nextCursor` as `cursor`. */
-    serverSessions: (proof: Record<string, string>, query: { cursor?: string; limit?: number } = {}, signal?: AbortSignal) =>
-      call<ServerSessionPage>("GET", `/v1/computers/sessions${search({ ...query })}`, undefined, undefined, signal, proof),
-    /** The session server: a page of a session's events, after `after` or ending before `before` (at most 100). */
-    serverSessionEvents: (proof: Record<string, string>, computerId: string, sessionId: string, query: { after?: number; before?: number; limit?: number } = {}, signal?: AbortSignal) =>
-      call<ServerEventPage>("GET", `${serverSessionPath(computerId, sessionId)}/events${search({ ...query })}`, undefined, undefined, signal, proof),
-    /**
-     * The session server: records that the person enabled Remote control on this device, with a `consent` proof
-     * (`sessionServerHeaders`). Idempotent: the phone sends it again on each start while its own consent is yes.
-     */
-    /**
-     * The session server: what Gateway keeps of this device's consent, with a `consent` proof. `undefined` for an
-     * answer that is not one.
-     */
-    readServerConsent: async (proof: Record<string, string>): Promise<ServerConsent | undefined> =>
-      readServerConsent(
-        await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
-      ),
-    recordServerConsent: (proof: Record<string, string>) =>
-      call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
-    /** The session server: the person withdrew Remote control on this device. */
-    withdrawServerConsent: (proof: Record<string, string>) =>
-      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
-    /** The session server: deletes a session and its events. */
-    deleteServerSession: (proof: Record<string, string>, computerId: string, sessionId: string) =>
-      call<Record<string, never>>("DELETE", serverSessionPath(computerId, sessionId), undefined, undefined, undefined, proof),
-    /**
-     * Takes an offline computer off the person's list. Its device stays trusted and keeps syncing; its next presence
-     * lists it again. An online one: 409 `computer_online`. Not listed: 404 `computer_not_found`. An older Gateway
-     * has no such route: 404 with another code.
-     */
-    removeComputerFromList: (computerId: string) => call<Record<string, never>>("DELETE", `/v1/computers/${encodeURIComponent(computerId)}`),
-    submitPhonePairingRequest: (inviterDeviceId: string, body: PhonePairingEnvelope, signal?: AbortSignal) =>
-      call<PhonePairingRequest>("POST", `/v1/devices/${encodeURIComponent(inviterDeviceId)}/pairing-requests`, body, body.id, signal),
-    // The pairing relay deduplicates the signed envelope by body.id. A fresh HTTP key avoids a cached pending receipt.
-    phonePairingReceipt: (body: PhonePairingEnvelope, signal?: AbortSignal) =>
-      call<PhonePairingRequest>("POST", `/v1/devices/${encodeURIComponent(body.inviterDeviceId)}/pairing-requests`, body, newIdempotencyKey(), signal),
-    phonePairingRequests: (inviterDeviceId: string, signal?: AbortSignal) =>
-      call<{ requests: PhonePairingRequest[] }>("GET", `/v1/devices/${encodeURIComponent(inviterDeviceId)}/pairing-requests`, undefined, undefined, signal),
-    finishPhonePairingRequest: (inviterDeviceId: string, id: string) =>
-      call<{ finished: boolean }>("POST", `/v1/devices/${encodeURIComponent(inviterDeviceId)}/pairing-requests/${encodeURIComponent(id)}/finish`, {}),
     /** Rust gateway only: your live agent links (`nxo_…`), never their tokens. */
     listAgentLinks: () => call<AgentLinkList>("GET", "/v1/agent-links"),
     /** End one of your agent links now; the agent's next call is refused. An ended link answers as it was. */
@@ -1066,12 +845,6 @@ export function createCoreClient(options: CoreClientOptions) {
     setMyTheme: (choice: ThemeChoice) => call<AccountTheme>("PUT", "/v1/theme", choice),
     recoverMember: (userId: string, options: { dryRun?: boolean } = {}) =>
       call<MemberRecovered>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/recover`, options),
-    /** Admin: starts a reset of a member's devices. The answer carries the claim code, once. */
-    startMemberDeviceReset: (userId: string) => call<DeviceReset>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`, {}),
-    /** Admin: a member's open device reset, or null. */
-    memberDeviceReset: (userId: string) => call<DeviceResetResponse>("GET", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`),
-    /** Admin: cancels a member's open device reset. */
-    cancelMemberDeviceReset: (userId: string) => call<DeviceReset>("DELETE", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`),
     /**
      * Rust gateway only: delete your own account, from a sign-in (an API key is refused). Refused while you
      * own a company organization (409 `owns_organization`). A deletion needs `confirm: "DELETE"`, which the person
@@ -1520,7 +1293,6 @@ export function createCoreClient(options: CoreClientOptions) {
 export type CoreClient = ReturnType<typeof createCoreClient>;
 
 const cloudMachinePath = (id: string) => `/v1/cloud/machines/${encodeURIComponent(id)}`;
-const serverSessionPath = (computerId: string, sessionId: string) => `/v1/computers/${encodeURIComponent(computerId)}/sessions/${encodeURIComponent(sessionId)}`;
 export type { SearchGroup, SearchQuery, SearchResponse, SearchResult, SearchSnippet, SearchType } from "./search";
 
 /**
