@@ -293,6 +293,39 @@ pub struct HeadlessHost {
     device_sign_in_wait: Duration,
     /// Where a plan launch looks for the machine's own sign-in: the agents' environment, or a test's.
     plan_sign_in_env: Option<HashMap<String, String>>,
+    /// What only the desktop app has ([`HeadlessHost::set_desktop`]). None, the default, on a server.
+    desktop: OnceLock<DesktopInputs>,
+}
+
+/// Where a Gateway launch runs: a cloud machine's; the app's own, with its usage-data consent, once the app handed it;
+/// else a host's.
+fn placement<F>(cloud: bool, desktop: &DesktopInputs, configure: F) -> Placement<F> {
+    match &desktop.usage_data {
+        _ if cloud => Placement::Cloud { configure },
+        Some(consent) => Placement::Desktop {
+            usage_data: consent(),
+            configure,
+        },
+        None => Placement::Headless { configure },
+    }
+}
+
+/// The desktop app's own store of MCP servers that app actions add to, as the app's sign-in has it now.
+pub type McpSetupSource = Arc<dyn Fn() -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> + Send + Sync>;
+
+/// What only the desktop app knows, handed to the host it runs on this computer ([`crate::local::set_desktop_inputs`]).
+/// Each is off until handed, so a service that is handed none runs as it did. A server ignores them.
+#[derive(Clone, Default)]
+pub struct DesktopInputs {
+    /// Open sessions may poll their plan's live usage ([`nexus_workbench::Host::allows_live_plan_usage`]).
+    pub live_plan_usage: bool,
+    /// App actions may add MCP servers to the app's settings ([`nexus_workbench::Host::mcp_setup`]).
+    pub mcp_setup: Option<McpSetupSource>,
+    /// The person's usage-data consent, read at each Gateway launch, which then starts as the app's own
+    /// (`Placement::Desktop`).
+    pub usage_data: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// A plan launch counts in the app's daily-active record (`nexus_desktop_core::daily_active`).
+    pub daily_active: bool,
 }
 
 /// One Gateway sign-in.
@@ -417,6 +450,7 @@ impl HeadlessHost {
             plan_sign_in_wait: PLAN_SIGN_IN_WAIT,
             device_sign_in_wait: nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT,
             plan_sign_in_env: None,
+            desktop: OnceLock::new(),
         }
     }
 
@@ -438,6 +472,17 @@ impl HeadlessHost {
             return Ok(None);
         }
         agent_cli_config::desktop::prepare_launch(spawn, home, self.data.clone(), sandbox).await
+    }
+
+    /// Takes what only the desktop app has, once. A server keeps none.
+    pub fn set_desktop(&self, inputs: DesktopInputs) {
+        if !self.on_server {
+            let _ = self.desktop.set(inputs);
+        }
+    }
+
+    fn desktop(&self) -> Option<&DesktopInputs> {
+        self.desktop.get()
     }
 
     /// The environment a launch reads the machine's own sign-ins in: a test's, else the agents'.
@@ -656,6 +701,27 @@ impl Host for HeadlessHost {
         agent_env(&self.shell).remove("PATH").unwrap_or_default()
     }
 
+    fn allows_live_plan_usage(&self) -> bool {
+        self.desktop().is_some_and(|desktop| desktop.live_plan_usage)
+    }
+
+    fn mcp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> {
+        self.desktop()?.mcp_setup.as_ref()?()
+    }
+
+    /// The app's service: the fingerprint of the app's sign-in, as the app records it for a restart after an update.
+    fn update_recovery_identity(&self) -> Option<String> {
+        if self.on_server {
+            return None;
+        }
+        self.current().token.as_deref().map(nexus_desktop_core::secrets::marker)
+    }
+
+    /// The app's service: a sync the app's device was not ready for is tried again at the next ask.
+    fn refresh_session_sync(&self) {
+        self.local_sync.retry_unavailable();
+    }
+
     fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.local_providers_opt_in
     }
@@ -864,7 +930,11 @@ impl Host for HeadlessHost {
         let plan_sign_in_wait = self.plan_sign_in_wait;
         let device_sign_in_wait = self.device_sign_in_wait;
         let plan_sign_in_env = self.plan_sign_in_env.clone();
+        let desktop = self.desktop().cloned().unwrap_or_default();
         let launched = async move {
+            if desktop.daily_active && request.via == Via::Subscription {
+                nexus_desktop_core::daily_active::note(nexus_desktop_core::daily_active::Mode::OwnSubscription);
+            }
             let local = sign_in.local_launch(&request, on_server, &local_providers_opt_in);
             let SignIn {
                 client,
@@ -1262,13 +1332,8 @@ impl Host for HeadlessHost {
                     session_mcp,
                 })
             };
-            let placement = if cloud {
-                Placement::Cloud { configure }
-            } else {
-                Placement::Headless { configure }
-            };
             start
-                .run(placement, |agent_token, env| {
+                .run(placement(cloud, &desktop, configure), |agent_token, env| {
                     if let Some(secrets) = history_secrets {
                         secrets.remember(agent_token.session());
                         secrets.remember_agent_env(env);
@@ -1321,10 +1386,12 @@ impl Host for HeadlessHost {
             launcher.end_run(&nexus_session);
         }
         let client = self.client();
+        let on_server = self.on_server;
         Box::pin(async move {
-            // Not signed in: no session was opened through this host's token, so there is nothing to end.
+            // Not signed in. The app's service is signed in again with the app's next hello, so it asks again then. A
+            // server opened no session without a token of its own, so there is nothing to end.
             let Some(client) = client else {
-                return true;
+                return on_server;
             };
             match session_end::end(&client, &nexus_session, &end).await {
                 Ok(()) => true,
@@ -1665,6 +1732,105 @@ mod tests {
             LocalProvidersOptIn::Disabled,
         );
         assert_eq!(host.plans().await, vec![reading]);
+    }
+
+    fn signed_out(on_server: bool) -> HeadlessHost {
+        HeadlessHost::new(
+            None,
+            std::env::temp_dir(),
+            Hub::new(),
+            Shell::sh(),
+            on_server,
+            LocalProvidersOptIn::Disabled,
+        )
+    }
+
+    fn lost_run() -> ProcessEnd {
+        ProcessEnd {
+            exit_code: 1,
+            signal: Some("lost".into()),
+            duration_ms: 0,
+        }
+    }
+
+    /// Signed out, the app's service keeps a session to end until the app signs it in again; a server, which opened
+    /// none without its own token, lets it go.
+    #[tokio::test]
+    async fn the_apps_service_ends_a_session_again_once_signed_in() {
+        assert!(!signed_out(false).ended("s_1".into(), lost_run()).await);
+        assert!(signed_out(true).ended("s_1".into(), lost_run()).await);
+    }
+
+    /// What only the app has reaches the app's service once handed, and never a server.
+    #[test]
+    fn only_the_apps_service_takes_the_apps_inputs() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let inputs = || {
+            let asked = asked.clone();
+            let source: McpSetupSource = Arc::new(move || {
+                asked.fetch_add(1, SeqCst);
+                None
+            });
+            DesktopInputs {
+                live_plan_usage: true,
+                mcp_setup: Some(source),
+                ..DesktopInputs::default()
+            }
+        };
+        let service = signed_out(false);
+        assert!(!service.allows_live_plan_usage());
+        assert!(service.mcp_setup().is_none());
+        service.set_desktop(inputs());
+        assert!(service.allows_live_plan_usage());
+        assert!(service.mcp_setup().is_none());
+        assert_eq!(asked.load(SeqCst), 1, "the app's store was asked");
+
+        let server = signed_out(true);
+        server.set_desktop(inputs());
+        assert!(!server.allows_live_plan_usage());
+        assert!(server.mcp_setup().is_none());
+        assert_eq!(asked.load(SeqCst), 1, "a server never asks");
+    }
+
+    /// A Gateway launch runs as the app's own, with the consent the app hands, only where the app handed one; a cloud
+    /// machine's stays a cloud launch.
+    #[test]
+    fn a_launch_is_the_apps_own_only_with_the_apps_consent() {
+        let consent = |allowed: bool| DesktopInputs {
+            usage_data: Some(Arc::new(move || allowed)),
+            ..DesktopInputs::default()
+        };
+        assert!(matches!(
+            placement(false, &DesktopInputs::default(), ()),
+            Placement::Headless { .. }
+        ));
+        assert!(matches!(
+            placement(false, &consent(true), ()),
+            Placement::Desktop { usage_data: true, .. }
+        ));
+        assert!(matches!(
+            placement(false, &consent(false), ()),
+            Placement::Desktop { usage_data: false, .. }
+        ));
+        assert!(matches!(placement(true, &consent(true), ()), Placement::Cloud { .. }));
+    }
+
+    /// The app's service records launches with the fingerprint of the app's sign-in, as the app does; a server none.
+    #[test]
+    fn the_apps_service_fingerprints_the_apps_sign_in_for_an_update_restart() {
+        let service = signed_out(false);
+        assert_eq!(service.update_recovery_identity(), None);
+        service.sign_in("https://gw.example", "nxc_one", "https://gw.example|acme");
+        let first = service.update_recovery_identity().expect("a fingerprint");
+        assert_eq!(first, nexus_desktop_core::secrets::marker("nxc_one"));
+        assert!(!first.contains("nxc_one"), "never the token");
+        service.sign_in("https://gw.example", "nxc_two", "https://gw.example|acme");
+        assert_ne!(service.update_recovery_identity(), Some(first));
+
+        let server = signed_out(true);
+        server.sign_in("https://gw.example", "nxc_one", "https://gw.example|acme");
+        assert_eq!(server.update_recovery_identity(), None);
     }
 
     #[test]

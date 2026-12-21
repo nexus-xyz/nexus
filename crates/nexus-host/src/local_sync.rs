@@ -50,6 +50,11 @@ impl LocalSync {
         *self.device.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = device;
     }
 
+    /// Tries again, at the next [`LocalSync::current`], a backend that could not be made; a ready one stays.
+    pub fn retry_unavailable(&self) {
+        self.slot.retry_unavailable();
+    }
+
     /// The backend for the sign-in on `client` (`token`, in `scope`), or None: no device key, not yet resolved, or
     /// refused.
     pub fn current(&self, client: Option<Client>, scope: &str, token: &str) -> Option<Arc<dyn Backend>> {

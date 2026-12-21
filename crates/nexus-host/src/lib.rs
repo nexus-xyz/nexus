@@ -192,6 +192,8 @@ fn build_host(
     ));
     if server {
         host.follow_credentials(paths.credentials());
+    } else if let Some(inputs) = local::desktop_inputs() {
+        host.set_desktop(inputs);
     }
     host
 }
