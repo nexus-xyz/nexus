@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn the_used_share_counts_holds() {
         let person = json!({ "limitUsd": 10.0, "spentUsd": 4.0, "reservedUsd": 5.0 });
-        assert!((limit_share(&person).unwrap() - 0.9).abs() < 1e-9);
+        assert!(limit_share(&person).is_some_and(|share| (share - 0.9).abs() < 1e-9));
         assert_eq!(limit_share(&json!({ "spentUsd": 4.0, "reservedUsd": 5.0 })), None);
         assert_eq!(limit_share(&json!({ "limitUsd": 0.0, "spentUsd": 0.0 })), Some(1.0));
         let plain = Style::new(false);
