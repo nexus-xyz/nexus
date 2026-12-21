@@ -248,10 +248,6 @@ impl Harness for Claude {
         self.entry().identity.name
     }
 
-    fn log_title(&self) -> &'static str {
-        self.entry().identity.name
-    }
-
     fn fault_component(&self) -> &'static str {
         "agent_spawn.claude"
     }
@@ -273,10 +269,6 @@ impl Harness for Claude {
     }
 
     fn switches(&self) -> bool {
-        true
-    }
-
-    fn syncs(&self) -> bool {
         true
     }
 

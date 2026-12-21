@@ -90,7 +90,6 @@ pub struct Overview {
     /// What this machine offers beyond the protocol, as a host's hello says it (`HostInfo::features`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
-    pub execution_identities: Vec<crate::computer::ExecutionIdentity>,
     /// What this workbench's agent runs read besides the session ([`Workbench::run_facts`]): outside access reports
     /// each session's settings from it ([`crate::runs_as`]).
     pub run_facts: crate::harness::RunFacts,
@@ -200,32 +199,8 @@ pub struct UpdateArgs {
 
 /// The commands [`Api::call`] answers, as contract.ts names them.
 pub const COMMANDS: &[&str] = &[
-    "wb_computer_list",
-    "wb_computer_remove_from_list",
-    "wb_computer_request",
-    "wb_computer_request_get",
-    "wb_synced_thread_page",
-    "wb_synced_command",
-    "wb_synced_command_get",
-    "wb_computer_info",
-    "wb_computer_name_set",
-    "wb_computer_join_begin",
-    "wb_computer_join_poll",
-    "wb_computer_join_allow",
-    "wb_phone_invitation_begin",
-    "wb_phone_invitation_poll",
-    "wb_phone_invitation_approve",
-    "wb_phone_invitation_cancel",
-    "wb_local_history",
     "wb_overview",
     "wb_threads",
-    "wb_code_control",
-    "wb_code_control_set",
-    "wb_same_network_set",
-    "wb_remote_control_answer",
-    "wb_controller_answer",
-    "wb_remote_control_sign_out",
-    "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
     "wb_project_clone",
@@ -901,189 +876,6 @@ impl Api {
     async fn call_unboxed(&self, name: &str, args: Value) -> Result<Value> {
         check_legacy_create(name, &args)?;
         match name {
-            "wb_computer_list" => json(self.computer_list().await),
-            "wb_computer_remove_from_list" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    computer_id: String,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.computer_remove_from_list(a.computer_id).await)
-            }
-            "wb_computer_request" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    computer_id: String,
-                    request_id: String,
-                    operation: crate::computer::Operation,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.computer_request(a.computer_id, a.request_id, a.operation).await)
-            }
-            "wb_computer_request_get" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    computer_id: String,
-                    request_id: String,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.computer_request_get(a.computer_id, a.request_id).await)
-            }
-            "wb_synced_thread_page" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    thread_id: String,
-                    before: Option<i64>,
-                    after: Option<i64>,
-                    limit: Option<usize>,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.synced_thread_page(a.thread_id, a.before, a.after, a.limit).await)
-            }
-            "wb_synced_command" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    thread_id: String,
-                    request_id: String,
-                    action: crate::session_sync::control::Action,
-                    #[serde(default)]
-                    computer_id: Option<String>,
-                }
-                let a: A = args_of(name, args)?;
-                json(
-                    self.synced_command(a.thread_id, a.request_id, a.action, a.computer_id)
-                        .await,
-                )
-            }
-            "wb_synced_command_get" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    thread_id: String,
-                    request_id: String,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.synced_command_get(a.thread_id, a.request_id).await)
-            }
-            "wb_computer_info" => json(self.computer_info().await),
-            "wb_computer_name_set" => {
-                #[derive(Deserialize)]
-                struct A {
-                    name: String,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.computer_name_set(a.name).await)
-            }
-            "wb_computer_join_begin" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct A {
-                    link: String,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.computer_join_begin(a.link).await)
-            }
-            "wb_computer_join_poll" | "wb_computer_join_allow" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    invite_id: String,
-                }
-                let a: A = args_of(name, args)?;
-                if name == "wb_computer_join_poll" {
-                    json(self.computer_join_poll(a.invite_id).await)
-                } else {
-                    json(self.computer_join_allow(a.invite_id).await)
-                }
-            }
-            "wb_phone_invitation_begin" => json(self.phone_invitation_begin().await),
-            "wb_phone_invitation_approve" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    invite_id: String,
-                    device_id: String,
-                    code: String,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.phone_invitation_approve(a.invite_id, a.device_id, a.code).await)
-            }
-            "wb_phone_invitation_poll" | "wb_phone_invitation_cancel" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct A {
-                    invite_id: String,
-                }
-                let a: A = args_of(name, args)?;
-                if name == "wb_phone_invitation_poll" {
-                    json(self.phone_invitation_poll(a.invite_id).await)
-                } else {
-                    json(self.phone_invitation_cancel(a.invite_id).await)
-                }
-            }
-            "wb_local_history" => {
-                #[derive(Deserialize)]
-                struct A {
-                    cursor: Option<String>,
-                    limit: Option<usize>,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.local_history(a.cursor, a.limit).await)
-            }
-            "wb_code_control" => json(self.code_control().await),
-            "wb_code_control_set" => {
-                #[derive(Deserialize)]
-                struct Choice {
-                    enabled: bool,
-                }
-                let choice: Choice = args_of(name, args)?;
-                json(self.set_code_control(choice.enabled).await)
-            }
-            "wb_same_network_set" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Choice {
-                    on: bool,
-                }
-                let choice: Choice = args_of(name, args)?;
-                json(self.set_same_network(choice.on).await)
-            }
-            "wb_remote_control_answer" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct Answer {
-                    accept: bool,
-                    #[serde(default)]
-                    signed_in_at: Option<i64>,
-                }
-                let answer: Answer = args_of(name, args)?;
-                json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
-            }
-            "wb_controller_answer" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    device_id: String,
-                    answer: crate::session_sync::control_ask::ControllerAnswer,
-                }
-                let a: A = args_of(name, args)?;
-                json(self.answer_controller(a.device_id, a.answer).await)
-            }
-            "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
-            "wb_control_recent" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct A {
-                    thread_id: String,
-                }
-                let a: A = args_of(name, args)?;
-                json(Ok(self.control_recent(a.thread_id).await))
-            }
             "wb_agent_models" => json(self.agent_models().await),
             "wb_overview" => json(self.overview().await),
             // The sessions with their live fields, and nothing else: no agent check and no Gateway call, so a window
@@ -1812,16 +1604,12 @@ impl Api {
         let (stored, allowed, agents) = tokio::join!(stored, allowed, self.agent_models());
         let agents = agents?;
         let (projects, threads, persistent) = stored?;
-        let execution_identities = self
-            .execution_identities(&threads.iter().map(|t| t.id.clone()).collect::<Vec<_>>())
-            .await?;
         Ok(Overview {
             projects,
             threads,
             agents,
             persistent,
             agent_subscriptions: allowed.unwrap_or(false),
-            execution_identities,
             features: self.wb.features(),
             run_facts: self.wb.run_facts(),
         })
@@ -2288,31 +2076,20 @@ impl Api {
         args: CreateArgs,
         scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
-        self.thread_create_guarded(args, None, scope).await
+        self.thread_create_timed(args, scope).await
     }
 
-    pub(crate) async fn thread_create_scoped(
-        &self,
-        args: CreateArgs,
-        identity: &crate::session_sync::Identity,
-        request: &crate::computer::RequestTarget,
-        selection: Option<(SessionAgent, crate::computer::Selection)>,
-    ) -> Result<ThreadSummary> {
-        let guard = crate::CreationGuard::of_request(identity, request, selection);
-        self.thread_create_guarded(args, Some(guard), None).await
-    }
     /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
-    async fn thread_create_guarded(
+    async fn thread_create_timed(
         &self,
         args: CreateArgs,
-        guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
         let timing = crate::start_timing::Timing::new();
         let created = timing
             .clone()
-            // Boxed: the steps future is large, and inline it overflowed the stack of the CLI's phone-session tests.
-            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope)))
+            // Boxed: the steps future is large, and inline it overflows a small stack.
+            .scope(Box::pin(self.thread_create_steps(args, expected_scope)))
             .await;
         if created.is_err() {
             timing.failed();
@@ -2323,7 +2100,6 @@ impl Api {
     async fn thread_create_steps(
         &self,
         mut args: CreateArgs,
-        guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
         let identity = (
@@ -2334,14 +2110,12 @@ impl Api {
             self.wb.check_start_scope(scope)?;
         }
         if args.provider.is_some() {
-            self.wb.check_saved_provider_creation(guard.as_ref())?;
+            self.wb.check_saved_provider_creation()?;
             if !args.files.is_empty() {
                 return Err("This build cannot save shared files for a local provider session.".into());
             }
             let text = args.text.clone();
-            return self
-                .thread_create_with(args, identity, text, guard, expected_scope)
-                .await;
+            return self.thread_create_with(args, identity, text, expected_scope).await;
         }
         self.wb.project(&args.project_id)?;
         // Attached files go in the new session's own folder, so its id is fixed first (as a creation request's).
@@ -2354,9 +2128,7 @@ impl Api {
             .prepare_files(id.as_deref().unwrap_or_default(), &args.text, files)
             .await?;
         crate::start_timing::mark("files");
-        let created = self
-            .thread_create_with(args, identity, text, guard, expected_scope)
-            .await;
+        let created = self.thread_create_with(args, identity, text, expected_scope).await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
         if let (Err(_), Some(folder), Some(id)) = (&created, folder, id.as_deref())
@@ -2377,7 +2149,6 @@ impl Api {
         args: CreateArgs,
         (agent, via): (SessionAgent, Via),
         text: String,
-        guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
         let project = self.wb.project(&args.project_id)?;
@@ -2385,7 +2156,7 @@ impl Api {
         // Mentions come from the text as typed, not the file references prepare_files adds to `text`.
         let local_provider = args.provider.is_some();
         if local_provider {
-            self.wb.check_saved_provider_creation(guard.as_ref())?;
+            self.wb.check_saved_provider_creation()?;
         }
         let context = if local_provider {
             String::new()
@@ -2445,11 +2216,10 @@ impl Api {
             name: args.name.filter(|name| !name.is_empty()),
             fast: args.fast.unwrap_or(false),
         };
-        self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {
             Some(id) => {
                 self.wb
-                    .create_thread_once_in_scope(new, &id, context, guard, expected_scope)
+                    .create_thread_once_in_scope(new, &id, context, expected_scope)
                     .await
             }
             None => self.wb.create_thread_in_scope(new, context, expected_scope).await,
@@ -2949,59 +2719,6 @@ impl Api {
 
     pub async fn send(&self, thread_id: &str, text: &str, images: Vec<Image>) -> Result<()> {
         self.wb.send_message(thread_id, text, images).await
-    }
-
-    pub async fn code_control(&self) -> Result<crate::session_sync::control::Settings> {
-        let wb = self.wb.clone();
-        blocking(move || wb.code_control()).await
-    }
-
-    /// The device whose command this computer last ran in the session, while that was recent.
-    pub async fn control_recent(&self, thread_id: String) -> Option<crate::session_sync::control::ControlledFrom> {
-        let wb = self.wb.clone();
-        blocking(move || Ok(wb.controlled_from(&thread_id)))
-            .await
-            .ok()
-            .flatten()
-    }
-
-    pub async fn set_code_control(&self, enabled: bool) -> Result<crate::session_sync::control::Settings> {
-        let wb = self.wb.clone();
-        blocking(move || wb.set_code_control(enabled)).await
-    }
-
-    /// Turns the same-network path on or off ([`Workbench::same_network`]).
-    pub async fn set_same_network(&self, on: bool) -> Result<crate::session_sync::control::Settings> {
-        let wb = self.wb.clone();
-        blocking(move || wb.set_same_network(on)).await
-    }
-
-    /// The person's answer to "Enable Remote control on this computer?" ([`crate::device_link::consent`]).
-    pub async fn answer_remote_control(
-        &self,
-        accept: bool,
-        signed_in_at: Option<i64>,
-    ) -> Result<crate::session_sync::control::Settings> {
-        let wb = self.wb.clone();
-        blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
-    }
-
-    /// The person's answer about a device that controls, or asks to control, this computer
-    /// ([`crate::session_sync::control_ask`]).
-    pub async fn answer_controller(
-        &self,
-        device_id: String,
-        answer: crate::session_sync::control_ask::ControllerAnswer,
-    ) -> Result<crate::session_sync::control::Settings> {
-        let wb = self.wb.clone();
-        blocking(move || wb.answer_controller(&device_id, answer)).await
-    }
-
-    /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes
-    /// ([`crate::Workbench::sign_out_remote_control`]).
-    pub async fn remote_control_sign_out(&self) -> Result<()> {
-        self.wb.sign_out_remote_control().await;
-        Ok(())
     }
 
     pub async fn approve(

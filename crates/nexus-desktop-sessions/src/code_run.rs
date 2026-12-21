@@ -2642,10 +2642,6 @@ impl Host for GpuiHost {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
     }
-    /// The person's input and the screen's lock, as the OS says: a push to their phones waits while they are here.
-    fn person_active(&self) -> Option<bool> {
-        crate::services::phone_presence::person_active()
-    }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
     /// source is for another Gateway. Archive ends a cloud child's machine as the sidebar's Archive does.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
@@ -2666,31 +2662,6 @@ impl Host for GpuiHost {
     }
     fn update_recovery_identity(&self) -> Option<String> {
         self.token().as_deref().map(nexus_desktop_core::secrets::marker)
-    }
-    fn computer_choices(
-        &self,
-        agents: Vec<SessionAgent>,
-        claude_account: Option<PathBuf>,
-    ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
-        let profiles = claude_account
-            .into_iter()
-            .map(|dir| (SessionAgent::Claude, dir))
-            .collect();
-        self.computer_choices_by_account(agents, profiles)
-    }
-
-    fn computer_choices_by_account(
-        &self,
-        agents: Vec<SessionAgent>,
-        profiles: nexus_workbench::computer::settings::AccountProfiles,
-    ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
-        let client = self.client();
-        Box::pin(async move {
-            let infos = nexus_task::spawn_blocking(move || agents.into_iter().map(agent_info).collect())
-                .await
-                .map_err(|_| "Could not inspect the installed agents.")?;
-            nexus_workbench::computer::settings::native_choices_by_account(client, infos, agent_env(), profiles).await
-        })
     }
     fn session_choice_identity(&self) -> Option<String> {
         self.token()

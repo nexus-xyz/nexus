@@ -158,6 +158,9 @@ impl LocalChildren for GatewayLocalChildren {
     }
 }
 
+/// How long a pass waits while the live stream is open.
+const LIVE_BACKSTOP: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// What one pass found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pass {
@@ -173,7 +176,7 @@ impl Pass {
     pub fn wait(self, live: bool) -> std::time::Duration {
         match (self, live) {
             (Pass::NotOffered, _) => std::time::Duration::from_secs(300),
-            (Pass::Offered, true) => crate::session_sync::LIVE_BACKSTOP,
+            (Pass::Offered, true) => LIVE_BACKSTOP,
             (Pass::Offered, false) => std::time::Duration::from_secs(20),
         }
     }

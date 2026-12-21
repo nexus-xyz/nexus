@@ -1,5 +1,4 @@
 use super::{custom::*, tests::record, *};
-use crate::session_sync::Identity;
 use uuid::Uuid;
 
 fn history(scope: &str, installation: u128, user: u128) -> Result<HistoryScope> {
@@ -241,10 +240,6 @@ fn old_readers_cannot_find_custom_history() -> Result<()> {
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
     let path = dir.join("workbench.sqlite3");
     let store = Store::open(&path)?;
-    let identity = Identity {
-        scope: "s".into(),
-        user: "u".into(),
-    };
     let mut rows = Vec::new();
     for status in [ThreadStatus::Starting, ThreadStatus::Running, ThreadStatus::Approval] {
         let id = status.as_str();
@@ -254,17 +249,8 @@ fn old_readers_cannot_find_custom_history() -> Result<()> {
         let mut builtin = record(id, "s");
         builtin.summary.status = status;
         store.insert_thread(&builtin)?;
-        store.sync_register(id, &identity)?;
         store.append(id, 1, &text("builtincontrol"))?;
     }
-    let custom_id = store
-        .db
-        .query_row("select id from custom_threads limit 1", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(sql)?;
-    store.sync_register(&custom_id, &identity)?;
-    assert!(store.sync_target(&custom_id)?.is_none());
     drop(store);
 
     // A bare connection has none of the current reader's temporary views or identity filters.
@@ -280,11 +266,6 @@ fn old_readers_cannot_find_custom_history() -> Result<()> {
     )?;
     assert_eq!(busy, expected);
     assert_eq!(legacy_ids(&old, "select thread_id from events")?, expected);
-    assert_eq!(
-        legacy_ids(&old, "select thread_id from session_sync_threads")?,
-        expected
-    );
-    assert!(legacy_ids(&old, "select thread_id from cli_transcripts")?.is_empty());
     let search = "
 with best as (
   select f.rowid as hit, t.updated_at as updated_at,
@@ -321,13 +302,6 @@ order by t.updated_at desc
             1
         );
     }
-    let pending="select thread_id from (
-        select s.thread_id,s.sync_id,s.last_attempt from session_sync_threads s
-        where s.scope='s' and s.owner='u' and (exists (select 1 from events e where e.thread_id=s.thread_id and e.seq>s.confirmed)
-        or exists (select 1 from session_sync_outbox o where o.thread_id=s.thread_id))
-        union all select thread_id,sync_id,last_attempt from session_sync_deletions where scope='s' and owner='u')
-        order by last_attempt,sync_id";
-    assert_eq!(legacy_ids(&old, pending)?, expected);
     drop(old);
 
     let store = Store::open(&path)?;

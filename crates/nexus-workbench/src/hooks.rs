@@ -2,7 +2,7 @@
 //! the pull request merged and the session settled, the session was snoozed or archived, or a pull request check
 //! failed. The person sets them in their own `settings.json` (`hooks`). The app that
 //! owns the store hands the workbench a [`Source`] that reads them ([`Workbench::set_hooks`]). A workbench with no
-//! source runs none: a remote machine's host, session sync and Gateway never set one.
+//! source runs none: a remote machine's host and Gateway never set one.
 //!
 //! The events of a cloud or server session run the same hooks, on this computer, in the app that is connected to the
 //! machine ([`remote`]).

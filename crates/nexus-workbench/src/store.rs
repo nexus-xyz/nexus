@@ -17,33 +17,8 @@ use crate::orchestra::grant::hash_token;
 use crate::schedules::Schedule;
 use crate::source_host::HostOfRepo;
 
-#[path = "session_sync/storage.rs"]
-mod session_sync;
-
-#[path = "session_sync/control_storage.rs"]
-pub(crate) mod code_control;
-
-#[path = "session_sync/control_asks.rs"]
-pub(crate) mod control_asks;
-
 #[path = "computer/storage.rs"]
 mod computer;
-
-#[path = "device_link/storage.rs"]
-mod device_link;
-
-#[path = "device_link/consent_storage.rs"]
-mod remote_consent;
-
-#[path = "device_link/serve_storage.rs"]
-mod session_server;
-pub(crate) use session_server::{Kept, Served};
-
-#[path = "device_link/desktop_sessions_storage.rs"]
-mod desktop_sessions;
-
-#[path = "cli_log/storage.rs"]
-mod cli_log;
 
 #[path = "hooks/storage.rs"]
 mod hooks;
@@ -89,6 +64,8 @@ mod queued_turns;
 #[path = "store/inbox.rs"]
 mod inbox;
 mod inbox_notes;
+#[path = "store/old_sync.rs"]
+mod old_sync;
 pub(crate) use inbox::{InboxRow, NewInbox};
 pub(crate) use inbox_notes::Note;
 pub use inbox_notes::{InboxKind, InboxNote};
@@ -892,18 +869,8 @@ impl Store {
         // Wait a moment for a lock instead of failing at once.
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         db.execute_batch(SCHEMA).map_err(sql)?;
-        db.execute_batch(session_sync::SCHEMA).map_err(sql)?;
         custom::initialize(&db)?;
-        db.execute_batch(code_control::SCHEMA).map_err(sql)?;
-        code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
-        db.execute_batch(device_link::SCHEMA).map_err(sql)?;
-        db.execute_batch(control_asks::SCHEMA).map_err(sql)?;
-        control_asks::migrate(&db, crate::now_ms())?;
-        db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
-        db.execute_batch(session_server::SCHEMA).map_err(sql)?;
-        db.execute_batch(desktop_sessions::SCHEMA).map_err(sql)?;
-        db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
         db.execute_batch(memory_sharing::SCHEMA).map_err(sql)?;
@@ -916,6 +883,7 @@ impl Store {
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
+        db.execute_batch(old_sync::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(reach::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
@@ -966,7 +934,6 @@ impl Store {
             ("projects", "orchestration", "integer not null default 0"),
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
-            ("session_sync_threads", "archived_synced", "integer"),
             // kind: what an inbox row holds (`store::inbox::InboxKind`); detail: what its kind keeps beside the body.
             ("inbox", "kind", "text not null default 'message'"),
             ("inbox", "detail", "text"),
@@ -994,7 +961,6 @@ impl Store {
         db.execute("update threads set acted_at = created_at where acted_at is null", [])
             .map_err(sql)?;
         identity::install(&db)?;
-        session_sync::unbind_unsynced_agents(&db)?;
         hash_plain_schedule_tokens(&db)?;
         db.execute_batch(LINK_INDEX).map_err(sql)?;
         db.execute_batch(
@@ -1642,12 +1608,7 @@ impl Store {
     }
 
     /// Transfer the checkout, name and child links atomically. A second handoff cannot replace the same owner.
-    pub(crate) fn replace_for_handoff(
-        &self,
-        old: &ThreadRecord,
-        next: &ThreadRecord,
-        identity: Option<&crate::session_sync::Identity>,
-    ) -> Result<Vec<ThreadRecord>> {
+    pub(crate) fn replace_for_handoff(&self, old: &ThreadRecord, next: &ThreadRecord) -> Result<Vec<ThreadRecord>> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         let handoff_at = crate::now_ms();
         let changed = self
@@ -1669,9 +1630,6 @@ impl Store {
             params![next.summary.id, handoff_at],
         )
         .map_err(sql)?;
-        if let Some(identity) = identity {
-            self.sync_register(&next.summary.id, identity)?;
-        }
         let children = self.children(&old.summary.id)?;
         self.db
             .execute(
@@ -1690,21 +1648,9 @@ impl Store {
         record: &ThreadRecord,
         events: impl IntoIterator<Item = (i64, &'a WbEvent)>,
     ) -> Result<()> {
-        self.insert_thread_with_identity(record, events, None)
-    }
-
-    pub(crate) fn insert_thread_with_identity<'a>(
-        &self,
-        record: &ThreadRecord,
-        events: impl IntoIterator<Item = (i64, &'a WbEvent)>,
-        identity: Option<&crate::session_sync::Identity>,
-    ) -> Result<()> {
         // Dropped without a commit, it rolls back.
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         self.insert_thread(record)?;
-        if let Some(identity) = identity {
-            self.sync_register(&record.summary.id, identity)?;
-        }
         for (at, event) in events {
             self.append(&record.summary.id, at, event)?;
         }
@@ -1801,16 +1747,7 @@ impl Store {
     /// is still open there gets ended in Gateway like any other.
     pub fn delete_thread(&self, id: &str) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
-        // Keep deletion intent until Gateway removes the encrypted copy and its locked keys.
-        tx.execute("insert into session_sync_deletions (thread_id, scope, owner, sync_id, last_attempt)
-                    select thread_id, scope, owner, sync_id, last_attempt from session_sync_threads where thread_id = ?1", [id])
-            .map_err(sql)?;
-        tx.execute("delete from session_sync_threads where thread_id = ?1", [id])
-            .map_err(sql)?;
-        tx.execute("delete from session_sync_outbox where thread_id = ?1", [id])
-            .map_err(sql)?;
-        tx.execute("delete from cli_transcripts where thread_id = ?1", [id])
-            .map_err(sql)?;
+        old_sync::delete(&tx, id)?;
         tx.execute("delete from terminal_command_events where command_id in (select id from terminal_commands where thread_id = ?1)", [id]).map_err(sql)?;
         tx.execute("delete from terminal_commands where thread_id = ?1", [id])
             .map_err(sql)?;
@@ -2769,7 +2706,7 @@ mod tests {
             inbox_ids: vec![],
         };
         let before_transfer = store.append("child", next.summary.created_at + 1, &message)?;
-        store.replace_for_handoff(&old, &next, None)?;
+        store.replace_for_handoff(&old, &next)?;
         let reader = store.reader();
         assert_eq!(
             reader

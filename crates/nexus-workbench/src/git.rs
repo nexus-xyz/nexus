@@ -1317,17 +1317,12 @@ const KEEP_BLANK_CONTEXT: &str = "diff.suppressBlankEmpty=false";
 /// Paths are relative to `dir` (and files outside it are left out), so a session whose folder sits below the
 /// repository's top still gets paths that resolve inside it.
 pub fn diff(dir: &Path, from: &str, to: &str, max: usize) -> Result<(String, bool), String> {
-    diff_with(dir, from, to, max, &[])
-}
-
-pub(crate) fn phone_diff(dir: &Path, from: &str, to: &str, max: usize) -> Result<(String, bool), String> {
-    diff_with(dir, from, to, max, &["--no-textconv"])
-}
-
-fn diff_with(dir: &Path, from: &str, to: &str, max: usize, options: &[&str]) -> Result<(String, bool), String> {
-    let mut args = vec!["-c", KEEP_BLANK_CONTEXT, "diff", "--no-color", "--no-ext-diff"];
-    args.extend_from_slice(options);
-    args.extend([
+    let args = [
+        "-c",
+        KEEP_BLANK_CONTEXT,
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
         "--find-renames",
         "--relative",
         "--src-prefix=a/",
@@ -1335,7 +1330,7 @@ fn diff_with(dir: &Path, from: &str, to: &str, max: usize, options: &[&str]) -> 
         from,
         to,
         "--",
-    ]);
+    ];
     let mut text = git_untrimmed(dir, &args, &[])?;
     let cut = cut_patch(&mut text, max);
     Ok((text, cut))

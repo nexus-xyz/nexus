@@ -93,10 +93,6 @@ impl Harness for Nexus {
         "Nexus"
     }
 
-    fn log_title(&self) -> &'static str {
-        "Nexus agent"
-    }
-
     fn fault_component(&self) -> &'static str {
         "agent_spawn.nexus"
     }
@@ -122,10 +118,6 @@ impl Harness for Nexus {
     /// No handoff carries a Nexus conversation.
     fn switches(&self) -> bool {
         false
-    }
-
-    fn syncs(&self) -> bool {
-        true
     }
 
     /// The Sandbox switch is agy's; Nexus's agent reads only the mode.

@@ -25,7 +25,6 @@ pub mod local_acp;
 pub mod local_provider;
 pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
-pub mod antigravity_steps;
 pub mod antigravity_usage;
 pub mod api;
 pub mod app_actions;
@@ -48,7 +47,6 @@ pub mod claude_transcripts;
 pub mod claude_trust;
 pub use nexus_local_agents::claude_models;
 pub mod cleanup;
-pub mod cli_log;
 pub mod clone;
 pub mod cloud_agent;
 pub mod cloud_approval;
@@ -72,7 +70,6 @@ pub mod credential_env;
 pub mod crew_chips;
 pub mod crew_fold;
 pub mod cycle;
-pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
 pub mod dirs;
@@ -182,7 +179,6 @@ pub mod session_pulls;
 pub mod session_results;
 pub mod session_scope;
 pub mod session_share;
-pub mod session_sync;
 pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
@@ -264,7 +260,6 @@ pub(crate) struct SendContext<'a> {
     /// not for automated `queue` wakes such as the pull request watcher. It resets the watch notice budget, as a message
     /// from the session's parent does; a peer's message does not.
     typed_by_person: bool,
-    admitted_execution: Option<&'a AdmittedExecution>,
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
@@ -348,40 +343,6 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
-    fn computer_choices(
-        &self,
-        _agents: Vec<SessionAgent>,
-        _claude_account: Option<PathBuf>,
-    ) -> BoxFuture<'static, Result<computer::settings::NativeChoices>> {
-        Box::pin(async { Err("Execution settings are not available on this computer.".into()) })
-    }
-    /// Execution choices for each requested agent's own selected profile.
-    /// The older host entry point takes only a Claude profile.
-    fn computer_choices_by_account(
-        &self,
-        agents: Vec<SessionAgent>,
-        mut profiles: computer::settings::AccountProfiles,
-    ) -> BoxFuture<'static, Result<computer::settings::NativeChoices>> {
-        self.computer_choices(agents, profiles.remove(&SessionAgent::Claude))
-    }
-    /// An enrolled, immutable account's encrypted-session adapter (`session_sync::GatewayBackend`). None, the default,
-    /// syncs nothing. Returning an adapter also binds newly created threads to its verified user.
-    fn session_sync(&self) -> Option<Arc<dyn session_sync::Backend>> {
-        None
-    }
-    /// A local setup action changed device availability; retry a failed backend without discarding a ready one.
-    fn refresh_session_sync(&self) {}
-    /// Whether this host answers the phone for its computer now. False while another runner answers here (the desktop
-    /// app beside a CLI's service): the presence then says phone control is off, and no request is taken.
-    fn serves_computer(&self) -> bool {
-        true
-    }
-    /// Whether another runner reads this device's command inbox too (a CLI's own `nexus claude` runs). Then only
-    /// commands for this store's own threads are claimed, and the others are left to their runner.
-    fn shares_device_inbox(&self) -> bool {
-        false
-    }
-
     /// An opaque sign-in identity for session-choice preferences. None always asks and cannot remember choices.
     fn session_choice_identity(&self) -> Option<String> {
         None
@@ -458,17 +419,6 @@ pub trait Host: Send + Sync + 'static {
 
     /// Gateway with the app's sign-in, for the bot tools ([`orchestra::bots`]). None, the default: no bot tools.
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
-        None
-    }
-    /// Gateway with the person's sign-in, for the pushes to their phones ([`phone_push`]). By default the bot tools'
-    /// client, which is that sign-in on every host that has one.
-    fn phone_push_gateway(&self) -> Option<nexus_client::Client> {
-        self.bots_gateway()
-    }
-    /// Whether the person is at this computer now: it had their input in the last two minutes, and its screen is not
-    /// locked. A push to their phones waits then ([`phone_push`]). None, the default: not known here, and Gateway
-    /// decides from the presence the person's computers report.
-    fn person_active(&self) -> Option<bool> {
         None
     }
     /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
@@ -694,8 +644,6 @@ pub struct Config {
     /// How many watched commands can wake one session between messages from the person or, for a subsession, from its
     /// parent.
     pub watch_notice_limit: WatchNoticeLimit,
-    /// Enables signed pairing invitations and native desktop-to-desktop control.
-    pub remote_pairing_preview: bool,
     /// The loopback port schedules' webhooks listen on ([`schedules::trigger`]), or a free one when it is taken; None:
     /// no webhooks here.
     pub trigger_port: Option<u16>,
@@ -712,20 +660,12 @@ pub struct Config {
     /// Where Nexus keeps its copy of each Claude Code transcript (`<this>/<session>/<id>.jsonl`,
     /// [`claude_transcripts`]); None: no copies.
     pub transcripts: Option<PathBuf>,
-    /// Other runners' stores on this computer whose record of who controlled it this one reads too, read only
-    /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
-    /// None by default.
-    pub control_records: Vec<PathBuf>,
     /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default,
     /// so a test's reopened store stays as it was: every host and the desktop app turn it on.
     pub resume_cut_turns: bool,
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
-    /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
-    /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
-    /// and by default.
-    pub desktop_link: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -753,17 +693,14 @@ impl Default for Config {
             local_bot_runs: false,
             bots: orchestra::bots::switch_by_env(),
             watch_notice_limit: WatchNoticeLimit::default(),
-            remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
             instructions: None,
             memory: None,
             schedule_clock: schedules::Clock::default(),
             shell: process::Shell::Login,
             transcripts: None,
-            control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
-            desktop_link: None,
         }
     }
 }
@@ -774,48 +711,6 @@ impl Default for Config {
 pub struct ForkSubscription {
     pub agent: SessionAgent,
     pub account: Option<String>,
-}
-
-#[derive(Clone)]
-pub(crate) struct CreationGuard {
-    pub identity: session_sync::Identity,
-    pub expires_at: i64,
-    pub generation: i64,
-    pub sender: String,
-    pub selection: Option<(SessionAgent, computer::Selection)>,
-    /// The desktop app's computer the request was for ([`computer::RequestTarget::desktop`]).
-    pub desktop: Option<device_link::consent_snapshot::Desktop>,
-}
-
-impl CreationGuard {
-    /// The guard of a phone's request to `target`, from `identity`'s account.
-    pub(crate) fn of_request(
-        identity: &session_sync::Identity,
-        target: &computer::RequestTarget,
-        selection: Option<(SessionAgent, computer::Selection)>,
-    ) -> CreationGuard {
-        CreationGuard {
-            identity: identity.clone(),
-            expires_at: target.expires_at,
-            generation: target.generation,
-            sender: target.sender.clone(),
-            selection,
-            desktop: target.desktop.clone(),
-        }
-    }
-}
-
-/// The execution choice checked at admission, carried with the first message.
-pub(crate) struct AdmittedExecution {
-    agent: SessionAgent,
-    profile: Option<PathBuf>,
-    selection: computer::Selection,
-}
-
-impl AdmittedExecution {
-    fn matches(&self, agent: SessionAgent, profile: Option<&Path>, selection: &computer::Selection) -> bool {
-        self.agent == agent && self.profile.as_deref() == profile && &self.selection == selection
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1550,33 +1445,11 @@ impl Live {
 struct Inner {
     #[cfg(all(test, unix))]
     close_launch_stderr: std::sync::atomic::AtomicBool,
-    session_sync: tokio::sync::Mutex<session_sync::Coordinator>,
-    session_sync_threads: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    session_sync_stop: watch::Sender<bool>,
-    /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
-    session_sync_wake: tokio::sync::Notify,
+    /// Set at shutdown: `deleted_copies` stops.
+    stopping: watch::Sender<bool>,
     /// Wakes the pass that learns whose the sign-in is and deletes Gateway's copies of deleted sessions
     /// (`deleted_copies`).
     deleted_copies: tokio::sync::Notify,
-    /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
-    session_sync_urgent: std::sync::atomic::AtomicBool,
-    /// Forwarding's queue, apart from the upload pass's lock (`session_sync::forwarding`).
-    session_forwarding: tokio::sync::Mutex<session_sync::Forwarding>,
-    /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
-    control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
-    /// The live command streams open here that stayed open [`session_sync::STREAM_SETTLED`]: while any is, the
-    /// command passes poll only every [`session_sync::LIVE_BACKSTOP`].
-    control_streams: std::sync::atomic::AtomicUsize,
-    /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
-    computer_presence: Mutex<Option<session_sync::control::Presence>>,
-    /// The last decision on a phone's pairing this computer failed to send, while it retries.
-    pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
-    /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
-    /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
-    control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
-    /// The failed inbox reads in a row, and when the last one failed: the next read waits
-    /// (`control_loop::lease_retry`), so a device Gateway does not trust is not asked about every pass.
-    control_read_failed: Mutex<Option<(tokio::time::Instant, u32)>>,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -2437,10 +2310,10 @@ impl Workbench {
         Ok(workbench)
     }
 
-    /// Opens the workbench over `store` beside the process that owns it, for a short task such as connecting a phone
-    /// (`nexus devices phone`). It recovers nothing, so the owner's running sessions and commands stay as they are. It
-    /// starts no agent.
-    pub fn attach(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
+    /// Opens the workbench over `store` beside the process that owns it. It recovers nothing, so the owner's running
+    /// sessions and commands stay as they are. It starts no agent.
+    #[cfg(test)]
+    pub(crate) fn attach(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
         Self::open(store, host, config, false, None)
     }
 
@@ -2463,19 +2336,8 @@ impl Workbench {
             inner: Arc::new(Inner {
                 #[cfg(all(test, unix))]
                 close_launch_stderr: std::sync::atomic::AtomicBool::new(false),
-                session_sync: tokio::sync::Mutex::new(session_sync::Coordinator::default()),
-                session_sync_threads: Mutex::new(HashMap::new()),
-                session_sync_stop: watch::channel(false).0,
-                session_sync_wake: tokio::sync::Notify::new(),
+                stopping: watch::channel(false).0,
                 deleted_copies: tokio::sync::Notify::new(),
-                session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
-                session_forwarding: tokio::sync::Mutex::new(session_sync::Forwarding::default()),
-                control_policy: Mutex::new(None),
-                control_streams: std::sync::atomic::AtomicUsize::new(0),
-                computer_presence: Mutex::new(None),
-                pairing_send: Mutex::new(None),
-                control_notices: Mutex::new(HashMap::new()),
-                control_read_failed: Mutex::new(None),
                 reader,
                 store,
                 host,
@@ -2805,9 +2667,6 @@ impl Workbench {
         drop(store);
         if let Some(fire) = hooks::fire_for(thread_id, &stored) {
             self.fire_hooks(fire);
-        }
-        if shown {
-            self.phone_push(&stored);
         }
         if !created.is_empty() {
             self.link_created(thread_id, created);
@@ -3285,28 +3144,6 @@ impl Workbench {
         accounts::dir(&self.accounts_root()?, agent, account)
     }
 
-    fn choice_profile(&self, agent: SessionAgent, account: Option<String>) -> Result<Option<PathBuf>> {
-        account.map(|id| self.account_dir(agent, &id)).transpose()
-    }
-
-    /// The profile New Session would choose from the current rotation readings.
-    fn active_choice_profile(&self, agent: SessionAgent) -> Option<PathBuf> {
-        let preferred = self.rotation_of(agent)?.active.clone();
-        let gone = preferred
-            .as_deref()
-            .is_some_and(|id| self.account_dir(agent, id).is_err());
-        let account = self.rotation_of(agent)?.choose(&preferred, gone);
-        self.choice_profile(agent, account).ok().flatten()
-    }
-
-    /// Available profiles for discovery of new sessions. One removed profile must not block the others.
-    fn available_choice_profiles(&self, agents: &[SessionAgent]) -> computer::settings::AccountProfiles {
-        agents
-            .iter()
-            .filter_map(|&agent| self.active_choice_profile(agent).map(|dir| (agent, dir)))
-            .collect()
-    }
-
     /// The Claude account a new session on the person's plan would start on ([`rotate`]); None: Claude Code's own
     /// login.
     pub fn active_account(&self) -> Option<String> {
@@ -3727,7 +3564,7 @@ impl Workbench {
 
     /// Creates a session and starts its agent with the first message.
     pub async fn create_thread(&self, new: NewThread) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, String::new(), None, None).await
+        self.create_thread_id(new, None, String::new(), None).await
     }
 
     /// [`Workbench::create_thread`] with `context` said to the agent after the first message, but not logged: what
@@ -3742,7 +3579,7 @@ impl Workbench {
         context: String,
         expected_scope: Option<&api::StartAuthority>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, context, None, expected_scope).await
+        self.create_thread_id(new, None, context, expected_scope).await
     }
 
     /// One session per renderer request, including retries after a lost command response.
@@ -3757,19 +3594,7 @@ impl Workbench {
         request_id: &str,
         context: String,
     ) -> Result<ThreadSummary> {
-        self.create_thread_once_mentioning_guarded(new, request_id, context, None)
-            .await
-    }
-
-    pub(crate) async fn create_thread_once_mentioning_guarded(
-        &self,
-        new: NewThread,
-        request_id: &str,
-        context: String,
-        guard: Option<CreationGuard>,
-    ) -> Result<ThreadSummary> {
-        self.create_thread_once_in_scope(new, request_id, context, guard, None)
-            .await
+        self.create_thread_once_in_scope(new, request_id, context, None).await
     }
 
     pub(crate) async fn create_thread_once_in_scope(
@@ -3777,7 +3602,6 @@ impl Workbench {
         new: NewThread,
         request_id: &str,
         context: String,
-        guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
@@ -3785,12 +3609,11 @@ impl Workbench {
             self.check_start_scope(scope)?;
         }
         if new.provider.is_some() {
-            self.check_saved_provider_creation(guard.as_ref())?;
+            self.check_saved_provider_creation()?;
         }
         let id = creation_thread_id(request_id)?;
         let gate = self.creation_gate(&id);
         let _guard = gate.lock().await;
-        let admitted = self.check_creation_admission(guard.as_ref()).await?;
         if let Some(scope) = expected_scope {
             self.check_start_scope(scope)?;
         }
@@ -3813,14 +3636,12 @@ impl Workbench {
                     .iter()
                     .all(|stored| !matches!(stored.event, WbEvent::User { .. }))
             {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
-                    .await?;
+                self.send_creation_message(&id, &new.text, new.images, &context).await?;
                 return self.record(&id).map(|record| record.summary);
             }
             return Ok(record.summary);
         }
-        self.create_thread_id(new, Some(id), context, guard, expected_scope)
-            .await
+        self.create_thread_id(new, Some(id), context, expected_scope).await
     }
 
     /// The lock retries of one creation (the session `id`) share.
@@ -3835,113 +3656,11 @@ impl Workbench {
         gate
     }
 
-    pub(crate) fn check_creation_guard(&self, guard: Option<&CreationGuard>) -> Result<()> {
-        if let Some(guard) = guard {
-            let trust = self
-                .inner
-                .host
-                .session_sync()
-                .map_or(session_sync::DeviceTrust::Approvals, |backend| backend.device_trust());
-            let desktop = guard.desktop.as_ref();
-            let current = self.config().scope == guard.identity.scope
-                && crate::now_ms() < guard.expires_at
-                && self.session_sync_identity(&guard.identity.scope).as_ref() == Some(&guard.identity)
-                && self.request_sender_allowed(&guard.identity, trust, &guard.sender, desktop)?
-                && self.request_generation(&guard.identity, desktop)? == Some(guard.generation);
-            if !current {
-                return Err("Computer request expired, was disabled, or its account changed.".into());
-            }
-        }
-        Ok(())
-    }
-    /// Whether `sender` may control the computer a request is for: this one by its store, or the desktop app's by the
-    /// consent it wrote (`device_link/consent_snapshot.rs`).
-    pub(crate) fn request_sender_allowed(
-        &self,
-        identity: &session_sync::Identity,
-        trust: session_sync::DeviceTrust,
-        sender: &str,
-        desktop: Option<&device_link::consent_snapshot::Desktop>,
-    ) -> Result<bool> {
-        match desktop {
-            Some(desktop) => Ok(desktop
-                .consent(identity)
-                .is_some_and(|consent| consent.allows(sender, now_ms()))),
-            None => self.store().control_allows_in(identity, trust, sender),
-        }
-    }
-
-    /// The generation of the computer a request is for, as [`Self::request_sender_allowed`] reads it. None: the
-    /// desktop's consent cannot be read.
-    fn request_generation(
-        &self,
-        identity: &session_sync::Identity,
-        desktop: Option<&device_link::consent_snapshot::Desktop>,
-    ) -> Result<Option<i64>> {
-        match desktop {
-            Some(desktop) => Ok(desktop.consent(identity).map(|consent| consent.generation)),
-            None => Ok(Some(
-                self.store().computer_info(&identity.scope, &identity.user)?.generation,
-            )),
-        }
-    }
-
-    async fn check_creation_admission(&self, guard: Option<&CreationGuard>) -> Result<Option<AdmittedExecution>> {
-        self.check_creation_guard(guard)?;
-        let Some(guard) = guard else { return Ok(None) };
-        let backend = self.inner.host.session_sync().ok_or("Computer connection changed.")?;
-        if !matches!(
-            self.sync_policy(backend.as_ref()).await,
-            Ok(session_sync::ContentPolicy::UserOnly | session_sync::ContentPolicy::UserAndOrgAdmins)
-        ) {
-            return Err("Encrypted session control is unavailable.".into());
-        }
-        let transport = backend.computer().ok_or("Computer connection changed.")?;
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(5), transport.admission_sender(guard.sender.clone())).await,
-            Ok(Ok(true))
-        ) {
-            return Err("The requesting device is no longer trusted.".into());
-        }
-        let admitted = if let Some((agent, selection)) = &guard.selection {
-            let profile = self.active_choice_profile(*agent);
-            self.check_execution_selection(*agent, profile.clone(), selection)
-                .await?;
-            Some(AdmittedExecution {
-                agent: *agent,
-                profile,
-                selection: selection.clone(),
-            })
-        } else {
-            None
-        };
-        self.check_creation_guard(Some(guard))?;
-        Ok(admitted)
-    }
-
-    async fn check_execution_selection(
-        &self,
-        agent: SessionAgent,
-        profile: Option<PathBuf>,
-        selection: &computer::Selection,
-    ) -> Result<()> {
-        let profiles = profile.into_iter().map(|dir| (agent, dir)).collect();
-        let choices = self
-            .inner
-            .host
-            .computer_choices_by_account(vec![agent], profiles)
-            .await?;
-        if !computer::settings::accepts(&choices.agents, agent, selection) {
-            return Err("The selected model or payer is no longer available. Refresh the choices.".into());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn check_saved_provider_creation(&self, guard: Option<&CreationGuard>) -> Result<()> {
+    pub(crate) fn check_saved_provider_creation(&self) -> Result<()> {
         if !SessionScope::decode(&self.config().scope).is_local() {
             return Err(provider::saved_provider_refusal(true));
         }
-        if !self.inner.host.local_providers_opt_in().enabled() || guard.is_some() {
+        if !self.inner.host.local_providers_opt_in().enabled() {
             return Err(provider::saved_provider_refusal(false));
         }
         self.inner.host.check_saved_provider_owner()
@@ -3956,7 +3675,7 @@ impl Workbench {
         if record.summary.provider.is_none() {
             return Ok(());
         }
-        self.check_saved_provider_creation(None)?;
+        self.check_saved_provider_creation()?;
         if !SessionScope::decode(&record.scope).is_local() {
             return Err(provider::saved_provider_refusal(true));
         }
@@ -3976,39 +3695,26 @@ impl Workbench {
         new: NewThread,
         id: Option<String>,
         context: String,
-        guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
-            self.check_saved_provider_creation(guard.as_ref())?;
+            self.check_saved_provider_creation()?;
             if new.parent.is_some() {
                 return Err("This computer cannot start a linked local provider session.".into());
             }
         }
-        self.check_creation_admission(guard.as_ref()).await?;
         let is_local_provider = new.provider.is_some();
         let scope = if is_local_provider {
             SessionScope::Local.into_text()
         } else {
-            guard
-                .as_ref()
-                .map(|g| g.identity.scope.clone())
-                .unwrap_or_else(|| self.config().scope)
+            self.config().scope
         };
         if let Some(expected_scope) = expected_scope
             && expected_scope.scope != scope
         {
             return Err("The account changed before the session could start.".into());
         }
-        let sync_identity = if is_local_provider {
-            None
-        } else {
-            guard
-                .as_ref()
-                .map(|g| g.identity.clone())
-                .or_else(|| self.session_sync_identity(&scope))
-        };
         let _update_activity = UpdateActivity::begin(self)?;
         if new.text.trim().is_empty() && new.images.is_empty() {
             return Err("Write a first message for the agent.".into());
@@ -4034,7 +3740,6 @@ impl Workbench {
             _ => None,
         };
         start_timing::mark("worktree");
-        self.check_creation_admission(guard.as_ref()).await?;
         let now = now_ms();
         let record = ThreadRecord {
             summary: ThreadSummary {
@@ -4102,11 +3807,6 @@ impl Workbench {
             delivered_seq: 0,
             halt: None,
         };
-        self.check_creation_admission(guard.as_ref()).await?;
-        if let Some((_, selection)) = guard.as_ref().and_then(|g| g.selection.as_ref()) {
-            self.store()
-                .computer_require_payer(&record.summary.id, &record.scope, selection.payer)?;
-        }
         let id = record.summary.id.clone();
         if let Some(scope) = expected_scope {
             self.check_start_scope(scope)?;
@@ -4120,20 +3820,17 @@ impl Workbench {
         {
             self.arm_live_result_resume(parent, &live);
         }
-        self.register_session_sync(&id, sync_identity.as_ref());
         self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
         start_timing::mark("saved");
         let outcome = async {
             // A new worktree's setup script runs first: the first message waits for it, without holding this up.
-            let admitted = self.check_creation_admission(guard.as_ref()).await?;
             if let Some(scope) = expected_scope {
                 self.check_start_scope(scope)?;
             }
             if self.begin_setup(&record.summary, &project.path)? {
-                self.send_after_setup(id.clone(), new.text, new.images, context, admitted);
+                self.send_after_setup(id.clone(), new.text, new.images, context);
             } else {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
-                    .await?;
+                self.send_creation_message(&id, &new.text, new.images, &context).await?;
             }
             self.record(&id).map(|record| record.summary)
         }
@@ -4416,9 +4113,6 @@ impl Workbench {
                 return Err(error);
             }
         }
-        // Drain uploads only after the filesystem checks succeed. The tombstone then follows every upload.
-        let sync = self.session_sync_lock(thread_id);
-        let _sync = sync.lock().await;
         // Under its message gate no new message lands: each waiting one bounces, then its rows go with the session.
         let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
         let _gate = gate.lock().await;
@@ -4475,7 +4169,6 @@ impl Workbench {
                 self.account_dir(subscription.agent, account)?;
             }
         }
-        let sync_identity = self.inherited_sync_identity(&source);
         let project = self
             .store()
             .project(&source.summary.project_id)?
@@ -4662,11 +4355,7 @@ impl Workbench {
             ),
         };
         let copied = events.iter().map(|stored| (stored.at, &stored.event));
-        let sync_identity =
-            sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
-        let saved =
-            self.store()
-                .insert_thread_with_identity(&record, copied.chain([(now, &notice)]), sync_identity.as_ref());
+        let saved = self.store().insert_thread_with(&record, copied.chain([(now, &notice)]));
         // Not saved (a full disk): the worktree made for it goes too, so a failed fork leaves nothing behind.
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
@@ -5245,7 +4934,6 @@ impl Workbench {
         text: &str,
         images: Vec<Image>,
         context: &str,
-        admitted_execution: Option<&AdmittedExecution>,
     ) -> Result<()> {
         self.send_with(
             thread_id,
@@ -5257,7 +4945,6 @@ impl Workbench {
                 mentions: context,
                 creating: true,
                 typed_by_person: true,
-                admitted_execution,
                 ..Default::default()
             },
         )
@@ -5365,7 +5052,6 @@ impl Workbench {
             queued,
             creating,
             typed_by_person,
-            admitted_execution,
             inbox_ids,
             note_id,
             setup_authority,
@@ -5583,7 +5269,7 @@ impl Workbench {
             .await;
         }
         start_timing::mark("checkpoint");
-        // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
+        // Boxed: `start` is a large future, and every caller would carry it inline.
         let turn = if inbox_delivery.is_some() {
             StartTurn::INBOX
         } else {
@@ -5595,7 +5281,7 @@ impl Workbench {
             setup_authority
         };
         let turn = turn.with_setup(setup_authority);
-        let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
+        let started = Box::pin(self.start(record, say, user_seq, turn, 0))
             .await
             .inspect_err(|_| {
                 // A refused message is not owed: the sender has the error. One that a shutdown cut stays owed, and the
@@ -6443,7 +6129,6 @@ impl Workbench {
         seq: i64,
         turn: StartTurn,
         retry_unread: usize,
-        admitted_execution: Option<&AdmittedExecution>,
     ) -> Result<bool> {
         let person = turn.kind == StartKind::Person;
         let idle_result = turn.kind == StartKind::IdleResult;
@@ -6991,40 +6676,6 @@ impl Workbench {
         }
         if live.state().stop.is_some() {
             return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
-        }
-        // Rotation or a settings edit may change the choice between admission and launch.
-        // Reuse admission on an exact match. A pre-spawn retry without it checks the current choice.
-        if !record.native_started
-            && request.provider.is_none()
-            && request.via == Via::Subscription
-            && let Some(payer) = request.required_payer
-            && (request.model.is_some() || record.summary.effort.is_some())
-        {
-            let selection = computer::Selection {
-                via: request.via,
-                payer,
-                model: request.model.clone(),
-                effort: record.summary.effort,
-            };
-            let admitted = admitted_execution
-                .is_some_and(|admitted| admitted.matches(agent, request.account_dir.as_deref(), &selection));
-            if !admitted {
-                let spawned = match self.reader().has_spawned_agent(&thread_id) {
-                    Ok(spawned) => spawned,
-                    Err(error) => return fail(self, UNSAVED.into(), Some(error)),
-                };
-                if !spawned {
-                    let checked = self
-                        .check_execution_selection(agent, request.account_dir.clone(), &selection)
-                        .await;
-                    if stopped(&live) {
-                        return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
-                    }
-                    if let Err(error) = checked {
-                        return fail(self, error, None);
-                    }
-                }
-            }
         }
         start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
@@ -8813,9 +8464,8 @@ impl Workbench {
         self.queue_message(thread_id, reason, vec![]).await
     }
 
-    /// [`Self::approve`] with the raw rule to remember, picked already: a phone's "Allow for this session" picks it on
-    /// the computer (`session_sync/control/answer.rs`).
-    pub(crate) fn answer_approval(
+    /// [`Self::approve`] with the raw rule to remember, picked already.
+    fn answer_approval(
         &self,
         thread_id: &str,
         request_id: &str,
@@ -9776,7 +9426,7 @@ impl Workbench {
             lives.values().cloned().collect()
         };
         self.inner.terminals.clear();
-        self.inner.session_sync_stop.send_replace(true);
+        self.inner.stopping.send_replace(true);
         for live in &lives {
             self.stop_live(live, StopReason::Quit, None);
         }

@@ -189,12 +189,15 @@ async fn a_served_copy_goes_only_once_its_session_is_gone_from_this_computer() {
             format!("/v1/computers/{computer}/sessions/served")
         ]
     );
-    let ada = crate::session_sync::Identity {
-        scope: SCOPE.into(),
-        user: "ada".into(),
-    };
-    let kept = f.wb.store().kept(&ada).expect("kept");
-    assert_eq!(kept.len(), 1, "the session still here keeps its row");
+    let kept: i64 = rusqlite::Connection::open(f.root.join("test.sqlite3"))
+        .expect("open")
+        .query_row(
+            "select count(*) from session_server_sessions where local = 'here'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("kept");
+    assert_eq!(kept, 1, "the session still here keeps its row");
 }
 
 #[tokio::test]

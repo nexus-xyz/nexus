@@ -77,7 +77,7 @@ async fn person(client: &Client) -> Result<Option<String>> {
 impl Workbench {
     /// Sends the waiting deletions until shutdown. A host runs this once after it opens its workbench.
     pub async fn delete_copies_until_shutdown(&self) {
-        let mut stop = self.inner.session_sync_stop.subscribe();
+        let mut stop = self.inner.stopping.subscribe();
         let mut failures = 0;
         loop {
             let pass = async {

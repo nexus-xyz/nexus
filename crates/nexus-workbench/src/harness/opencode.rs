@@ -276,10 +276,6 @@ impl Harness for Opencode {
         self.entry().identity.name
     }
 
-    fn log_title(&self) -> &'static str {
-        self.label()
-    }
-
     fn fault_component(&self) -> &'static str {
         "agent_spawn.opencode"
     }
@@ -302,10 +298,6 @@ impl Harness for Opencode {
 
     fn switches(&self) -> bool {
         false
-    }
-
-    fn syncs(&self) -> bool {
-        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {

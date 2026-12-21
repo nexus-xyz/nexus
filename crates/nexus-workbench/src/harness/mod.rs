@@ -324,8 +324,6 @@ pub trait Harness: Sync {
     fn usual_efforts(&self) -> &'static [Effort];
     /// The agent as people name it.
     fn label(&self) -> &'static str;
-    /// The agent as a CLI run's thread title names it ([`crate::cli_log`]).
-    fn log_title(&self) -> &'static str;
     /// Where the app's client errors report that it did not start ([`crate::faults`]).
     fn fault_component(&self) -> &'static str;
     /// A policy id (`openai/gpt-6.1-terra`) as the agent names the model (`gpt-6.1-terra`).
@@ -341,9 +339,6 @@ pub trait Harness: Sync {
     /// Whether a session may switch to or from this agent: its conversation is one the handoff carries
     /// ([`crate::agent_switch`]).
     fn switches(&self) -> bool;
-    /// Whether Gateway's session store takes its sessions: the agents its `SyncedAgent` names
-    /// ([`crate::session_sync`]).
-    fn syncs(&self) -> bool;
     /// The agent's own settings for a Nexus mode. Each agent maps every mode to its own mechanism; Nexus only picks
     /// the setting.
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings;
@@ -493,31 +488,20 @@ mod tests {
     fn every_session_agent_has_a_harness() {
         // (label, CLI log title, a policy model id, that id as the agent takes it)
         let expected = |agent| match agent {
-            SessionAgent::Claude => (
-                "Claude Code",
-                "Claude Code",
-                "anthropic/claude-fable-5.1",
-                "claude-fable-5-1",
-            ),
-            SessionAgent::Codex => ("Codex", "Codex", "openai/gpt-6.1-terra", "gpt-6.1-terra"),
-            SessionAgent::Acp => ("Custom ACP", "Custom ACP session", "configured", "configured"),
-            SessionAgent::Nexus => (
-                "Nexus",
-                "Nexus agent",
-                "anthropic/claude-fable-5.1",
-                "anthropic/claude-fable-5.1",
-            ),
-            SessionAgent::Antigravity => ("Antigravity", "Antigravity", "gemini-3.8-flash", "gemini-3.8-flash"),
+            SessionAgent::Claude => ("Claude Code", "anthropic/claude-fable-5.1", "claude-fable-5-1"),
+            SessionAgent::Codex => ("Codex", "openai/gpt-6.1-terra", "gpt-6.1-terra"),
+            SessionAgent::Acp => ("Custom ACP", "configured", "configured"),
+            SessionAgent::Nexus => ("Nexus", "anthropic/claude-fable-5.1", "anthropic/claude-fable-5.1"),
+            SessionAgent::Antigravity => ("Antigravity", "gemini-3.8-flash", "gemini-3.8-flash"),
             #[cfg(feature = "grok")]
-            SessionAgent::Grok => ("Grok", "Grok", "default", "default"),
+            SessionAgent::Grok => ("Grok", "default", "default"),
             #[cfg(feature = "opencode")]
-            SessionAgent::Opencode => ("OpenCode", "OpenCode", "fake/model", "fake/model"),
+            SessionAgent::Opencode => ("OpenCode", "fake/model", "fake/model"),
         };
         for agent in SessionAgent::ALL.into_iter().chain([SessionAgent::Acp]) {
-            let (label, title, policy_id, native) = expected(agent);
+            let (label, policy_id, native) = expected(agent);
             let harness = harness(agent);
             assert_eq!(harness.label(), label, "{agent:?}");
-            assert_eq!(harness.log_title(), title, "{agent:?}");
             assert_eq!(harness.native_model(policy_id), native, "{agent:?}");
             assert_eq!(
                 harness.fault_component(),

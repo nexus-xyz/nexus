@@ -56,10 +56,8 @@ nexus-credentials.workspace = true
 base64 = "=0.22.1"
 # The same URL parser/version the native browser uses.
 url = "=2.5.9"
-# Session sync's Gateway adapter (src/session_sync/gateway.rs): the HTTP client and the crypto core (`e2e`).
+# The Gateway client.
 nexus-client = { path = "../nexus-client" }
-# The device link's wire and transports (src/device_link/, session_sync/LINK.md).
-nexus-link = { path = "../nexus-link" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 # The coding agents and their facts: a session agent's `coding()` (src/event.rs).
 nexus-agent-memory = { path = "../nexus-agent-memory" }
@@ -82,7 +80,7 @@ tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "process"
 futures = "=0.3.34"
 # The browser's purchase rule (src/browser_routing/purchase.rs): prices as pages write them. The app's version.
 regex = "=1.13.1"
-rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled", "functions", "hooks"] }
+rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled", "functions"] }
 unicase = "=2.10.0"
 uuid = { version = "=1.28.0", features = ["v4", "v5", "v7"] }
 # The loopback MCP server the agents call for linked sessions (src/orchestra/): HTTP/1 only, the versions the app's
@@ -109,8 +107,6 @@ serde_json = "=1.0.157"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
-# RustCrypto AES-GCM exercises encrypted replay in tests. Production crypto stays in the shared client core.
-aes-gcm = "=0.11.1"
 tokio = { version = "=1.53.3", features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]

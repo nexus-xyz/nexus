@@ -6687,7 +6687,6 @@ dependencies = [
 name = "nexus-workbench"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -6702,7 +6701,6 @@ dependencies = [
  "nexus-client",
  "nexus-credentials",
  "nexus-importers",
- "nexus-link",
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-providers",

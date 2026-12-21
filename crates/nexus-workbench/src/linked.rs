@@ -1215,7 +1215,6 @@ impl Workbench {
             {
                 eprintln!("nexus-workbench: {}: {error}", parent.summary.id);
             }
-            self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());
             trees.entry(root).or_default().starts += 1;
         }
         Ok((

@@ -32,7 +32,6 @@ const NOTICE_CHILD_READY: &str = "NEXUS_TEST_NOTICE_CHILD_READY";
 #[derive(Default)]
 struct TestHost {
     local_providers_opt_in: provider::LocalProvidersOptIn,
-    sync_lookups: AtomicUsize,
     launches: AtomicUsize,
     keyed_spawn: Option<PathBuf>,
     revoked: AtomicUsize,
@@ -140,11 +139,6 @@ impl Host for TestHost {
         let generation = self.source_generation.load(Ordering::Relaxed);
         (generation != 0).then(|| generation.to_string())
     }
-
-    fn session_sync(&self) -> Option<Arc<dyn session_sync::Backend>> {
-        self.sync_lookups.fetch_add(1, Ordering::Relaxed);
-        None
-    }
 }
 
 impl api::Machine for TestHost {
@@ -212,7 +206,6 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
         "This build cannot switch the agent on a saved local provider.",
     );
     assert!(!wb.is_live(id));
-    assert!(wb.store().sync_target(id).expect("sync target").is_none());
 }
 
 #[tokio::test]
@@ -271,20 +264,8 @@ async fn saved_provider_session_admission_and_launches() {
         name: None,
         fast: false,
     };
-    let guard = CreationGuard {
-        identity: session_sync::Identity {
-            scope: session_scope::SessionScope::local_text().into(),
-            user: "test".into(),
-        },
-        expires_at: i64::MAX,
-        generation: 1,
-        sender: "test".into(),
-        selection: None,
-        desktop: None,
-    };
-    let before = host.sync_lookups.load(Ordering::Relaxed);
     if mode.enabled() {
-        refused(wb.check_saved_provider_creation(Some(&guard)), DISABLED);
+        refused(wb.check_saved_provider_creation(), DISABLED);
         host.source_generation.store(1, Ordering::Relaxed);
         let source = api::StartAuthority {
             scope: session_scope::SessionScope::local_text().into(),
@@ -321,7 +302,6 @@ async fn saved_provider_session_admission_and_launches() {
                 .count(),
             2,
         );
-        assert_eq!(host.sync_lookups.load(Ordering::Relaxed), before);
         #[cfg(feature = "opencode")]
         prove_saved_server_model_updates(&wb, &saved.id);
         prove_credential_preparation(&project_dir).await;
@@ -337,7 +317,7 @@ async fn saved_provider_session_admission_and_launches() {
         assert_launches_refused(&wb, &api, &signed_in.summary.id, SIGN_OUT).await;
     } else {
         refused(wb.create_thread(new()).await, DISABLED);
-        refused(wb.check_saved_provider_creation(Some(&guard)), DISABLED);
+        refused(wb.check_saved_provider_creation(), DISABLED);
     }
     wb.shutdown().await;
     drop(api);
@@ -480,7 +460,7 @@ async fn prove_bound_start_rollback(root: &Path, project: &Path, mut new: NewThr
     };
     let request = uuid::Uuid::new_v4().to_string();
     let id = creation_thread_id(&request).expect("creation id");
-    let create = wb.create_thread_once_in_scope(new.clone(), &request, String::new(), None, Some(&source));
+    let create = wb.create_thread_once_in_scope(new.clone(), &request, String::new(), Some(&source));
     let send = async {
         tokio::time::timeout(Duration::from_secs(5), pause.reached.notified())
             .await

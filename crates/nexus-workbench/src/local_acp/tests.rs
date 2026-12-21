@@ -175,7 +175,6 @@ mod unix {
         assert!(!adapter.reports_plan_snapshots());
         assert!(!adapter.offers_local_plan());
         assert!(!adapter.allows_subscription_fork());
-        assert!(!adapter.syncs());
         assert!(!adapter.answers_asks());
         assert!(adapter.offered_modes().is_empty());
         assert!(adapter.plan_payer().is_none());

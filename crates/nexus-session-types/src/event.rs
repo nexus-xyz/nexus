@@ -1567,8 +1567,8 @@ mod tests {
         .expect("a summary")
     }
 
-    /// A session agent's serde value, its id and its parse are one string, in `ALL`'s order. The webview, stored rows
-    /// and session sync read these values.
+    /// A session agent's serde value, its id and its parse are one string, in `ALL`'s order. The app and stored rows
+    /// read these values.
     #[test]
     fn session_agent_serde_value_is_the_id_parse_reads() {
         for agent in SessionAgent::ALL {

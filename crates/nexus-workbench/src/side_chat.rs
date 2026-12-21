@@ -99,7 +99,6 @@ impl Workbench {
         {
             return Err("This session's worktree was removed, so a side chat has no folder to work in.".into());
         }
-        let sync_identity = self.inherited_sync_identity(&session);
         // The session's last finished turn that was not reverted (0: none yet).
         let (kept, rewind) = conversation(&all, session.summary.agent);
         let at = kept.last().map_or(0, |(seq, _)| *seq);
@@ -188,10 +187,8 @@ impl Workbench {
             ),
         };
         let copied = events.iter().map(|stored| (stored.at, &stored.event));
-        let sync_identity =
-            sync_identity.filter(|identity| self.session_sync_identity(&session.scope).as_ref() == Some(identity));
         self.store()
-            .insert_thread_with_identity(&record, copied.chain([(now, &notice)]), sync_identity.as_ref())?;
+            .insert_thread_with(&record, copied.chain([(now, &notice)]))?;
         if self.in_scope(&record.scope) {
             self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
         }

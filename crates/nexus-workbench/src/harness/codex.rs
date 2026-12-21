@@ -142,10 +142,6 @@ impl Harness for Codex {
         self.entry().identity.name
     }
 
-    fn log_title(&self) -> &'static str {
-        self.entry().identity.name
-    }
-
     fn fault_component(&self) -> &'static str {
         "agent_spawn.codex"
     }
@@ -167,10 +163,6 @@ impl Harness for Codex {
     }
 
     fn switches(&self) -> bool {
-        true
-    }
-
-    fn syncs(&self) -> bool {
         true
     }
 

@@ -277,7 +277,6 @@ impl Workbench {
             halt: None,
         };
         let id = record.summary.id.clone();
-        let identity = self.inherited_sync_identity(&caller);
         let account_lock = if same_agent && self.reader().account_is_pinned(&c.id)? {
             c.account
                 .as_deref()
@@ -286,7 +285,7 @@ impl Workbench {
         } else {
             None
         };
-        let children = self.store().replace_for_handoff(&caller, &record, identity.as_ref())?;
+        let children = self.store().replace_for_handoff(&caller, &record)?;
         let key = if root == caller_id {
             let counters = trees.remove(&root).unwrap_or_default();
             trees.insert(id.clone(), counters);

@@ -446,10 +446,6 @@ impl Harness for Antigravity {
         self.entry().identity.name
     }
 
-    fn log_title(&self) -> &'static str {
-        self.entry().identity.name
-    }
-
     fn fault_component(&self) -> &'static str {
         "agent_spawn.antigravity"
     }
@@ -473,10 +469,6 @@ impl Harness for Antigravity {
     /// No handoff carries an agy conversation.
     fn switches(&self) -> bool {
         false
-    }
-
-    fn syncs(&self) -> bool {
-        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {

@@ -8,13 +8,12 @@ The shared local session layer will give custom and built-in sessions the same i
 ## Storage invariants
 
 Store custom sessions in `custom_threads` and `custom_events`.
-Keep their rows out of the shared `threads`, `events`, search and sync tables.
+Keep their rows out of the shared `threads`, `events`, and search tables.
 
 ### Locality
 
 Custom sessions stay on the machine that runs them.
-Encrypted session sync and the device link to the phone read built-in session records.
-Host history and status also read built-in records across process boundaries.
+Host history and status read built-in records across process boundaries.
 These readers use the shared tables.
 Older binaries can query those tables directly.
 
