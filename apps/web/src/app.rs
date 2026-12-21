@@ -389,10 +389,9 @@ impl Render for NexusWeb {
             .font_family(tokens::UI_FONT)
             .text_sm();
         match self.phase {
-            Phase::Starting => root
-                .items_center()
-                .justify_center()
-                .child(div().text_color(palette.muted).child("Opening Nexus…")),
+            // The empty workspace frame, the same as the page's loading shell (web/index.html), so the page shows one
+            // steady frame from first paint until the chats arrive.
+            Phase::Starting => root.children((!narrow(window)).then(|| sidebar_frame(palette))),
             Phase::SignedOut => root.items_center().justify_center().child(self.signed_out(palette, cx)),
             Phase::Ready => root
                 .child(self.sidebar(palette, cx))
@@ -450,15 +449,7 @@ impl NexusWeb {
                 .child(div().truncate().child(title))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_chat(id.clone(), cx)))
         });
-        div()
-            .w(px(tokens::SIDEBAR))
-            .h_full()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .bg(palette.sidebar)
-            .border_r_1()
-            .border_color(palette.border)
+        sidebar_frame(palette)
             .child(
                 div()
                     .h(px(tokens::HEAD))
@@ -608,6 +599,27 @@ impl NexusWeb {
                 ),
             )
     }
+}
+
+/// The sidebar's empty column.
+fn sidebar_frame(palette: Palette) -> gpui_kit::Div {
+    div()
+        .w(px(tokens::SIDEBAR))
+        .h_full()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .bg(palette.sidebar)
+        .border_r_1()
+        .border_color(palette.border)
+}
+
+/// The width under which the window shows one column: the page's loading shell switches at the same width.
+pub const NARROW: f32 = 640.;
+
+/// Whether the window is narrower than [`NARROW`], such as a phone held upright.
+fn narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(NARROW)
 }
 
 /// One message as Desktop's chat draws it (`nexus_desktop_ui::chat_message`): the person's in its bubble on the
