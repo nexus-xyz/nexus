@@ -521,7 +521,7 @@ impl CodeRunner {
     }
 
     pub fn refresh_acp_sidebar_admission(&self) {
-        let Some(adapter) = self.host.acp_proposals.clone() else {
+        let Ok(adapter) = self.host.acp_proposals.clone() else {
             return;
         };
         let keep_running = self.keep_running.clone();
@@ -556,7 +556,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) fn reopen_local_acp_after_cancelled_update(&self) {
-        if let Some(adapter) = &self.host.acp_proposals
+        if let Ok(adapter) = &self.host.acp_proposals
             && let Ok(mut control) = adapter.control.lock()
             && control.runtime == Admission::Updating
         {
@@ -565,7 +565,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench, update: bool) {
-        if let Some(adapter) = &self.host.acp_proposals {
+        if let Ok(adapter) = &self.host.acp_proposals {
             adapter.close(wb, update);
             let _transition = adapter.runtime_owner.drain.lock().await;
             if let Err(error) = adapter.drain_runs(wb).await {
@@ -580,7 +580,7 @@ impl GpuiHost {
         &self,
         action: impl FnOnce(&str, LocalScope) -> T,
     ) -> Result<T, String> {
-        self.acp_proposals.as_ref().ok_or(UNAVAILABLE)?.with_owner(action)
+        self.acp_proposals.as_ref().map_err(|_| UNAVAILABLE)?.with_owner(action)
     }
 
     pub(in crate::code_run) fn local_acp_publication(
@@ -589,7 +589,7 @@ impl GpuiHost {
     ) -> Result<(), String> {
         self.acp_proposals
             .as_ref()
-            .ok_or(UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?
             .with_publication(publish)
     }
 }

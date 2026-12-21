@@ -102,6 +102,11 @@ fn a_failed_start_wraps_its_full_safe_reason_and_keeps_its_actions_visible(cx: &
             assert!(bounds.top() >= notice.top() && bounds.bottom() <= notice.bottom() + px(1.));
         }
         assert!(text.right() <= actions.left() || text.bottom() <= actions.top());
+        // The icon centers on the reason's first line, at every width.
+        let icon = cx.debug_bounds("cloud-start-failure-icon").unwrap();
+        let first_line = text.top() + px(super::FAILURE_LINE / 2.);
+        let icon_middle = icon.top() + icon.size.height / 2.;
+        assert!((icon_middle - first_line).abs() <= px(0.5), "{icon:?} {text:?}");
         text.size.height
     });
     assert!(heights[0] > heights[1] && heights[1] > px(0.), "{heights:?}");

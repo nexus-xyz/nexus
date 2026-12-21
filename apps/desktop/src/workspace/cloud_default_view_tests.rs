@@ -9,11 +9,14 @@ mod test_backend;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use nexus_cloud::desktop::{ClaudeAccount, CloudAvailability, GithubAccount};
+use nexus_desktop_new_session::host::NewSessionHost as _;
+use nexus_desktop_new_session::machine_menu::{DefaultPlace, MachinePick, SetDefault};
 use serde_json::json;
 
 use super::cloud_default::{InProject, RunDefault, Why};
 use super::new_code::LaunchMenu;
-use super::overlay::Overlay;
+use super::overlay::{Overlay, OverlaySlot as _};
+use super::project_page::Tab;
 use super::{View, Workspace};
 use crate::cloud::{CloudAccount, CloudRepo};
 use crate::code::CodeProject;
@@ -101,16 +104,8 @@ fn chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Str
     })
 }
 
-/// A project whose setup was never checked: Runs on has its row checked, with no line and no button that sends the
-/// person to Setup first.
-#[gpui_kit::test]
-fn runs_on_never_sends_the_person_to_setup_first(cx: &mut TestAppContext) {
-    // A fixed agent catalog: New session reads none from the code thread.
-    let _agents = crate::code_run::fixture_agents(Vec::new());
-    let (workspace, backend, cx) = window(cx);
-    gateway_ready(&workspace, &backend, "ok", "unknown", cx);
-    open_in(&workspace, "f-pay", cx);
-    // The runs-on chip's menu, drawn settled: a test frame has no animation to run.
+/// Open the runs-on chip's menu, drawn settled: a test frame has no animation to run.
+fn open_runs_on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         cx.set_reduce_motion(true);
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Machine));
@@ -122,18 +117,52 @@ fn runs_on_never_sends_the_person_to_setup_first(cx: &mut TestAppContext) {
         draw(cx);
         cx.run_until_parked();
     }
-    assert!(
-        cx.debug_bounds("launch-cloud-default-blocked").is_none(),
-        "no line keeps the session here"
-    );
-    let row = workspace.update(cx, |workspace, cx| {
-        workspace.default_row(cx).map(|row| (row.checked, row.blocked))
-    });
+}
+
+/// A project whose setup was never checked: Runs on tags Cloud as the default, with no line that sends the person to
+/// Setup first. Its footer holds Set default….
+#[gpui_kit::test]
+fn runs_on_never_sends_the_person_to_setup_first(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "unknown", cx);
+    open_in(&workspace, "f-pay", cx);
+    // What Runs on draws (`machine_menu_tests` draws each part): Cloud tagged, Set default… with no line.
+    let default = workspace.update(cx, |workspace, cx| workspace.menu_default(cx));
     assert_eq!(
-        row,
-        Some((true, None)),
-        "checked: the session follows the cloud default"
+        default,
+        (Some(DefaultPlace::Cloud), SetDefault::Shown { why: None }),
+        "Cloud carries the tag, and no line keeps the session here"
     );
+}
+
+/// Set default… opens the project's settings on This computer, with the focus on where new sessions run.
+#[gpui_kit::test]
+fn set_default_opens_this_computer_on_where_new_sessions_run(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "unknown", cx);
+    open_in(&workspace, "f-web", cx);
+    open_runs_on(&workspace, cx);
+    // The pick Set default… sends (`machine_menu_tests` clicks it).
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.pick_machine(MachinePick::SetDefault, window, cx)
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.overlay.launch_menu().is_none(), "Runs on closed");
+        let page = workspace
+            .org_scope
+            .project_ui
+            .page()
+            .expect("the project's settings")
+            .read(cx);
+        assert_eq!(page.gateway_id(), Some("web"));
+        assert_eq!(page.tab, Tab::Computer);
+        assert!(page.runs_focus.is_focused(window), "the focus is on New sessions run");
+    });
 }
 
 #[gpui_kit::test]
@@ -221,15 +250,19 @@ fn an_organization_without_cloud_runs_here_until_it_has_it(cx: &mut TestAppConte
     for reason in ["not_enabled", "not_allowed", "unconfigured"] {
         cloud_reads(&workspace, Some(reason), cx);
         assert!(!on_cloud(&workspace, cx), "{reason}: here, with no pick");
-        let (folder, row, kept) = workspace.update(cx, |workspace, cx| {
+        let (folder, default, kept) = workspace.update(cx, |workspace, cx| {
             (
                 workspace.code_form.project.clone(),
-                workspace.default_row(cx).is_some(),
+                workspace.menu_default(cx),
                 workspace.groups.groups.runs_here("web"),
             )
         });
         assert_eq!(folder.as_deref(), Some("f-web"), "{reason}: the folder stays");
-        assert!(!row, "{reason}: no cloud default is offered");
+        assert_eq!(
+            default,
+            (None, SetDefault::Shown { why: None }),
+            "{reason}: no tag, and Set default… stays"
+        );
         assert!(!kept, "{reason}: not kept as the person's pick");
         cloud_reads(&workspace, None, cx);
         assert!(on_cloud(&workspace, cx), "{reason}: on again, the default follows");
@@ -254,6 +287,12 @@ fn the_default_flips_when_nexus_is_back(cx: &mut TestAppContext) {
     workspace.read_with(cx, |workspace, cx| {
         let project = workspace.cloud_ui.project.clone().expect("in the project");
         assert_eq!(run_default(workspace, &project, cx), RunDefault::Here(Why::Offline));
+        let (place, footer) = workspace.menu_default(cx);
+        assert_eq!(place, None, "offline: no tag");
+        assert!(
+            matches!(footer, SetDefault::Shown { why: Some(why) } if why.contains("reached")),
+            "Set default… says why"
+        );
     });
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
@@ -346,6 +385,11 @@ fn a_pick_is_kept_only_when_it_changes_the_default(cx: &mut TestAppContext) {
     workspace.read_with(cx, |workspace, cx| {
         let project = workspace.cloud_ui.project.clone().expect("in the project");
         assert_eq!(run_default(workspace, &project, cx), RunDefault::Here(Why::Kept));
+        assert_eq!(
+            workspace.menu_default(cx).0,
+            Some(DefaultPlace::Here),
+            "the tag moves to This computer"
+        );
     });
     // The project's row brings the default back, and the kept pick goes.
     workspace.update_in(cx, |workspace, window, cx| workspace.pick_project_default(window, cx));
