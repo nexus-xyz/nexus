@@ -212,6 +212,36 @@ const QUICK: Patience = Patience {
     most: std::time::Duration::from_millis(60),
 };
 
+/// A machine that does not run for Gateway (gone, failed, still booting) can't run the session: the app's own failure
+/// stands, and Gateway is not asked. A session Gateway ended says Gateway's reason; one it never starts says the
+/// app's failure, not the wait's.
+#[tokio::test]
+async fn only_a_running_machine_waits_for_gateway_to_start_the_session() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let failure = || "Could not install nexus-host.".to_string();
+    let asked = std::cell::Cell::new(0);
+    let never = || {
+        asked.set(asked.get() + 1);
+        async { Ok(session(State::Starting, None, None)) }
+    };
+    assert_eq!(
+        gateway_runs_it(&start, &run, failure(), false, QUICK, never).await,
+        Err(failure())
+    );
+    assert_eq!(asked.get(), 0, "a machine that is not up: Gateway is not asked");
+    assert_eq!(
+        gateway_runs_it(&start, &run, failure(), true, QUICK, never).await,
+        Err(failure()),
+        "Gateway never started it"
+    );
+    assert!(asked.get() > 0);
+
+    let ended = || async { Ok(session(State::Failed, None, Some("setup failed"))) };
+    let said = gateway_runs_it(&start, &run, failure(), true, QUICK, ended).await;
+    assert!(said.is_err_and(|error| error.contains("setup failed")));
+}
+
 #[tokio::test]
 async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
     let start = start(Via::Nexus);

@@ -11,6 +11,9 @@
 //!
 //! Once the relay reaches the machine, the start sends it the read-only copy of this computer's notes, as a repository
 //! start does (`send_memory`).
+//!
+//! When the app can't reach a machine that runs, the start is not failed yet: Gateway starts the session there once
+//! its wait for the app ends, and the start answers that session (`gateway_runs_it`).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,6 +47,17 @@ impl Patience {
     pub const START: Patience = Patience {
         look: Duration::from_secs(1),
         most: Duration::from_secs(300),
+    };
+
+    /// How long a start the app could not attach waits for Gateway to start its session (`gateway_runs_it`): as a
+    /// start waits, which is longer than Gateway's own wait for the app. Short in tests, where a fake Gateway that
+    /// holds its threads never starts one.
+    #[cfg(not(test))]
+    const GATEWAY_RUNS: Patience = Patience::START;
+    #[cfg(test)]
+    const GATEWAY_RUNS: Patience = Patience {
+        look: Duration::from_millis(50),
+        most: Duration::from_secs(1),
     };
 }
 
@@ -397,39 +411,54 @@ async fn start_run(
         running(machines, &machine, failed, &start.waiting),
         start_steps::watch_machine(machines, &machine, run),
     );
-    clock.step("running", comes_up.await)?;
+    // The app could not reach the machine: Gateway may still start the session there (`gateway_runs_it`).
+    let by_gateway = match comes_up.await {
+        Ok(()) => {
+            clock.lap("running");
+            None
+        }
+        Err(failure) => {
+            let up = machine_up(machines, &machine);
+            let ran = gateway_runs_it(start, run, failure, up, Patience::GATEWAY_RUNS, || {
+                cloud.gateway_session(&session.id)
+            });
+            Some(clock.step("running", ran.await)?)
+        }
+    };
     run.with(|state| state.reconnecting = false);
-    run.with_steps(|steps| steps.nexus_ready(Instant::now()));
-    // Gateway may have started the agent already: its `recall` reads the copy once it lands.
-    send_memory(cloud, &machine, start).await;
-    // Codex on the ChatGPT plan signs in on its new machine first, with the code the start card shows: the first
-    // message waits for it (`codex_sign_in`). A machine that keeps its sign-in answers at once.
-    if nexus_workbench::cloud_agent::signs_in_on_machine(start.new.agent, start.new.via) {
-        let waiting = start.waiting.clone();
-        let ended = move || waiting.ended();
-        clock.step("codex", cloud.codex_sign_in(&machine, &ended).await)?;
-    }
-    // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
     let prompt = first_prompt(&start.new.text, &start.new.attachments);
     let creation = session.app_creation_id.as_deref();
-    if let (Some(creation), None) = (creation, &session.thread_id)
-        && let Err(error) = beside(
-            super::first_message::start_thread(
-                machines,
-                &machine,
-                start,
-                &run.target,
-                &prompt,
-                (&session.id, creation),
-            ),
-            start_steps::watch_host(machines, &machine, run),
-        )
-        .await
-    {
-        // Gateway starts the thread with the prompt alone once its wait ends; the attachments go after it.
-        eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
+    if by_gateway.is_none() {
+        run.with_steps(|steps| steps.nexus_ready(Instant::now()));
+        // Gateway may have started the agent already: its `recall` reads the copy once it lands.
+        send_memory(cloud, &machine, start).await;
+        // Codex on the ChatGPT plan signs in on its new machine first, with the code the start card shows: the first
+        // message waits for it (`codex_sign_in`). A machine that keeps its sign-in answers at once.
+        if nexus_workbench::cloud_agent::signs_in_on_machine(start.new.agent, start.new.via) {
+            let waiting = start.waiting.clone();
+            let ended = move || waiting.ended();
+            clock.step("codex", cloud.codex_sign_in(&machine, &ended).await)?;
+        }
+        // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
+        if let (Some(creation), None) = (creation, &session.thread_id)
+            && let Err(error) = beside(
+                super::first_message::start_thread(
+                    machines,
+                    &machine,
+                    start,
+                    &run.target,
+                    &prompt,
+                    (&session.id, creation),
+                ),
+                start_steps::watch_host(machines, &machine, run),
+            )
+            .await
+        {
+            // Gateway starts the thread with the prompt alone once its wait ends; the attachments go after it.
+            eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
+        }
     }
-    let thread = match session.thread_id.clone() {
+    let thread = match by_gateway.or(session.thread_id.clone()) {
         Some(thread) => {
             clock.lap("session");
             thread
@@ -608,10 +637,50 @@ where
     }
 }
 
+/// Whether machine `id` runs for Gateway: it can start a session there without the app.
+fn machine_up(machines: &Machines, id: &str) -> bool {
+    machines
+        .cloud_view(id)
+        .is_some_and(|machine| machine.info.state == CloudState::Ready)
+}
+
+/// The app could not reach a machine that runs (`up`), with `failure`: that alone is no failed start. Gateway starts
+/// the session's first turn on the machine's own host once its wait for the app ends, so the start waits for that
+/// thread ([`thread_of`]) and answers it, rather than say "could not start" while the session runs (#2170). It fails
+/// with `failure` when the machine is not up, or when Gateway does not start the session in time; with Gateway's own
+/// reason when it ended the session.
+pub(super) async fn gateway_runs_it<F, Fut>(
+    start: &CloudStart,
+    run: &ProjectRun,
+    failure: String,
+    up: bool,
+    patience: Patience,
+    read: F,
+) -> Result<String, String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<CloudSession, Error>>,
+{
+    if failure == ENDED || !up {
+        return Err(failure);
+    }
+    log::warn!(
+        "cloud start: the app could not reach its machine ({failure}); waiting for Gateway to start the session"
+    );
+    match thread_of(start, run, patience, read).await {
+        Ok(thread) => Ok(thread),
+        Err(error) if error == ENDED || error.starts_with(ENDED_BEFORE) => Err(error),
+        Err(_) => Err(failure),
+    }
+}
+
+/// How [`ended_line`] begins.
+const ENDED_BEFORE: &str = "The session ended before it started";
+
 fn ended_line(error: Option<String>) -> String {
     match error {
-        Some(error) => format!("The session ended before it started: {error}"),
-        None => "The session ended before it started.".into(),
+        Some(error) => format!("{ENDED_BEFORE}: {error}"),
+        None => format!("{ENDED_BEFORE}."),
     }
 }
 
