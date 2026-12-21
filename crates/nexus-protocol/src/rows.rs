@@ -34,6 +34,10 @@ pub struct SessionRow {
     pub archived: bool,
     pub created_at: Time,
     pub updated_at: Time,
+    /// When a person last acted on it: made it, or sent it a message or a command. What an agent does never changes it.
+    /// Absent: use `createdAt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted_at: Option<Time>,
 }
 
 open_enum! {

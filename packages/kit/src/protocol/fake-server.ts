@@ -390,6 +390,7 @@ export class FakeServer implements Target {
     switch (name) {
       case "sendSessionMessage": {
         const id = `tu_${this.turnCounter++}`;
+        session.row.actedAt = this.now();
         if (session.running) {
           session.turns.set(id, { id, state: "queued" });
           session.queue.push(id);
