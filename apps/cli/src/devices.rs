@@ -39,6 +39,7 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
 
 /// The `nexus devices` commands of session sync, phone control and Remote control. They run only while the build has
 /// them ([`nexus_workbench::session_sync::AVAILABLE`]); otherwise each says it was removed, and help lists none.
+/// Only `serve --uninstall` still works.
 const REMOVED_COMMANDS: &[&str] = &[
     "pair", "org-key", "reset", "recover", "control", "trust", "serve", "phone", "folders",
 ];
@@ -141,6 +142,10 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         "serve" if SYNC => crate::devices_serve::serve_command(cmd),
         "phone" if SYNC => crate::devices_serve::phone_command(args, cmd),
         "folders" if SYNC => crate::devices_serve::folders_command(args, cmd),
+        // A login item an earlier version installed outlives its command: this still stops and removes it.
+        "serve" if cmd.has("uninstall") || cmd.flag("uninstall").is_some() => {
+            crate::devices_serve::uninstall_command(cmd)
+        }
         // Removed: one line, and success, so a script or a login item that still runs it goes on.
         removed if REMOVED_COMMANDS.contains(&removed) => {
             if cmd.json {
