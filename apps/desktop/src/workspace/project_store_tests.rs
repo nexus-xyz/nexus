@@ -487,7 +487,8 @@ fn an_agent_link_retried_after_a_failed_save_reaches_the_file(cx: &mut TestAppCo
                 .gateway_link("l-mine"),
             None
         );
-        workspace.on_window_command(&link, window, cx).expect("the retry");
+        let retry = workspace.on_window_command(&link, window, cx).expect("the retry");
+        assert_eq!(retry["changed"], true, "the retry wrote the link");
         assert_eq!(
             crate::project_groups::load("agent-retry")
                 .unwrap()

@@ -490,6 +490,11 @@ impl Groups {
         !self.changed_picks.is_empty()
     }
 
+    /// Whether local project `local`'s pick or drop changed here since the last save.
+    pub fn pick_unsaved(&self, local: &str) -> bool {
+        self.changed_picks.contains(local)
+    }
+
     /// Takes the Gateway picks `before` made into these groups: where each folder was put or taken out, and the
     /// accounts that closed the import offer. `before`'s pick of a folder wins, and saves as a change. The groups the
     /// window had before its organization's file was read hold only those, as the Gateway projects can draw before
