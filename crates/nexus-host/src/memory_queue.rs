@@ -91,22 +91,7 @@ impl MemoryQueue {
             let folder = nexus_workbench::reader::folder(&sessions, thread).ok()?;
             Some((agent, folder.path))
         };
-        let queue = Self::new(paths.memory_queue(), paths.memory_copy(), Arc::new(session));
-        // A crash between a push and the copy's update left a kept change out of the copy.
-        if let Err(error) = queue.repair() {
-            eprintln!("nexus-host: the notes' copy shows the waiting changes at the next write: {error}");
-        }
-        queue
-    }
-
-    /// The queue in the host's folder `root`, for the app's copy alone: it knows no session.
-    pub(crate) fn of_copy(root: &std::path::Path) -> Self {
-        use crate::files::{MEMORY_COPY, MEMORY_QUEUE};
-        Self::new(
-            root.join(MEMORY_QUEUE),
-            root.join(MEMORY_COPY),
-            Arc::new(|_: &str| None),
-        )
+        Self::new(paths.memory_queue(), paths.memory_copy(), Arc::new(session))
     }
 
     fn hold(&self) -> MutexGuard<'_, ()> {
@@ -135,18 +120,8 @@ impl MemoryQueue {
                 self.retried(operation, thread, name, arguments),
             ));
         }
-        if connected {
-            match self.has_waiting(arguments) {
-                Ok(false) => return None,
-                Ok(true) => {}
-                // The app could change the note before a change that waits for it.
-                Err(error) => {
-                    return Some(nexus_workbench::memory::kept(
-                        message,
-                        Err(format!("The note was not saved: {error}")),
-                    ));
-                }
-            }
+        if connected && !self.has_waiting(arguments) {
+            return None;
         }
         let kept = self.keep(name, arguments, repository.as_ref(), (&agent, thread), operation);
         Some(nexus_workbench::memory::kept(message, kept))
@@ -234,16 +209,16 @@ impl MemoryQueue {
         nexus_workbench::memory::kept(message, session.call("recall", &message["params"]["arguments"]))
     }
 
-    /// Whether the note that `arguments` name has a change waiting. Changes that do not read are an error, never taken
-    /// as none.
-    fn has_waiting(&self, arguments: &Value) -> std::io::Result<bool> {
+    /// Whether the note that `arguments` name has a change waiting.
+    fn has_waiting(&self, arguments: &Value) -> bool {
         let Some(id) = arguments["id"].as_str() else {
-            return Ok(false);
+            return false;
         };
-        let changes = self.queue.changes()?;
-        Ok(changes
-            .iter()
-            .any(|change| change.note().to_string().eq_ignore_ascii_case(id.trim())))
+        self.queue.changes().is_ok_and(|changes| {
+            changes
+                .iter()
+                .any(|change| change.note().to_string().eq_ignore_ascii_case(id.trim()))
+        })
     }
 
     fn keep(
@@ -270,20 +245,20 @@ impl MemoryQueue {
             };
             self.record(operation, record).map_err(failed)?;
         }
-        if let Err(error) = self.queue.push(change.clone()) {
+        if let Err(error) = self.queue.push(change) {
             if let Err(error) = self.prune() {
                 eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
             }
             return Err(error);
         }
-        // On disk from here: the change is kept. The copy takes every waiting change on top, so it also shows one that a
-        // crash or a failed update left out. While the queue does not read, it takes this one alone.
-        let waiting = self.queue.changes().unwrap_or_else(|error| {
-            eprintln!("nexus-host: the notes' copy shows only the newest kept change: {error}");
-            vec![change]
-        });
-        if let Err(error) = self.show(shown, &waiting) {
-            eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
+        // On disk from here: the change is kept, whatever the copy can show now.
+        match self.queue.changes() {
+            Ok(changes) => {
+                if let Err(error) = self.show(shown, &changes) {
+                    eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
+                }
+            }
+            Err(error) => eprintln!("nexus-host: the kept changes did not read back: {error}"),
         }
         Ok(answer)
     }
@@ -293,26 +268,14 @@ impl MemoryQueue {
         self.copy.install_copy(&notes.with_queued(changes))
     }
 
-    /// The app sent the fresh copy `notes`: the copy is it, with what still waits on top. While the waiting changes do
-    /// not read, the copy is the app's alone: a copy that withdraws notes always takes effect. The changes stay on disk,
-    /// still go to the app, and show again at the next write or [`Self::repair`].
+    /// The app sent the fresh copy `notes`: the copy is it, with what still waits on top.
     pub(crate) fn install(&self, notes: CloudNotes) -> std::io::Result<()> {
         let _held = self.hold();
         let changes = self.queue.changes().unwrap_or_else(|error| {
-            eprintln!("nexus-host: the app's notes' copy shows no waiting change yet: {error}");
+            eprintln!("nexus-host: could not read the note changes that wait for the app: {error}");
             Vec::new()
         });
         self.show(notes, &changes)
-    }
-
-    /// Puts every waiting change on top of the copy again. Showing a change twice changes nothing.
-    pub(crate) fn repair(&self) -> std::io::Result<()> {
-        let _held = self.hold();
-        let changes = self.queue.changes()?;
-        if changes.is_empty() {
-            return Ok(());
-        }
-        self.show(self.copy.copied_notes()?, &changes)
     }
 
     /// Removes the change the app is done with, if any, and answers the oldest one left.

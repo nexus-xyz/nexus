@@ -1,14 +1,11 @@
-//! Test fakes for [`super::ports`]: a disk a test can crash after any step, and a queue whose reads fail on demand.
+//! A test fake for [`super::ports::Disk`]: a disk a test can crash after any step.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use nexus_agent_memory::{ChangeQueue, QueuedChange, Uuid};
-
-use super::ports::{Changes, Disk};
+use super::ports::Disk;
 
 #[derive(Clone)]
 enum Step {
@@ -119,70 +116,5 @@ impl Disk for CrashDisk {
     fn sync_folder(&self, folder: &Path) -> io::Result<()> {
         self.step(Step::SyncFolder(folder.to_path_buf()));
         Ok(())
-    }
-}
-
-/// The real queue, whose reads fail on demand: from now, or from right after the next push.
-pub(crate) struct FlakyChanges {
-    pub(crate) inner: ChangeQueue,
-    failing: AtomicBool,
-    fail_after_push: AtomicBool,
-}
-
-impl FlakyChanges {
-    pub(crate) fn new(path: PathBuf) -> Self {
-        Self {
-            inner: ChangeQueue::new(path),
-            failing: AtomicBool::new(false),
-            fail_after_push: AtomicBool::new(false),
-        }
-    }
-
-    pub(crate) fn fail_after_push(&self) {
-        self.fail_after_push.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn fail(&self) {
-        self.failing.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn read_again(&self) {
-        self.failing.store(false, Ordering::SeqCst);
-    }
-}
-
-impl Changes for FlakyChanges {
-    fn changes(&self) -> io::Result<Vec<QueuedChange>> {
-        if self.failing.load(Ordering::SeqCst) {
-            return Err(io::Error::other("the queue did not read back"));
-        }
-        self.inner.changes()
-    }
-
-    fn push(&self, change: QueuedChange) -> Result<(), String> {
-        let pushed = self.inner.push(change);
-        if pushed.is_ok() && self.fail_after_push.swap(false, Ordering::SeqCst) {
-            self.failing.store(true, Ordering::SeqCst);
-        }
-        pushed
-    }
-
-    fn done(&self, id: Uuid) -> io::Result<()> {
-        self.inner.done(id)
-    }
-}
-
-/// A test keeps its own handle on the queue it hands over.
-impl Changes for Arc<FlakyChanges> {
-    fn changes(&self) -> io::Result<Vec<QueuedChange>> {
-        FlakyChanges::changes(self)
-    }
-
-    fn push(&self, change: QueuedChange) -> Result<(), String> {
-        FlakyChanges::push(self, change)
-    }
-
-    fn done(&self, id: Uuid) -> io::Result<()> {
-        FlakyChanges::done(self, id)
     }
 }
