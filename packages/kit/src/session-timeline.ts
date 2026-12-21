@@ -1,5 +1,5 @@
 /**
- * A synced session's opened events as the timeline a viewer draws. Each event is the desktop's stored
+ * A cloud session's stored events as the timeline a viewer draws. Each event is the desktop's stored
  * `WbEvent` JSON (`desktop/src/workbench/contract.ts`), and this reads it into the {@link SessionEvent}s that Nexus UI's
  * session timeline already folds and draws as the desktop does. It reads what the desktop's "Share as
  * artifact" (`desktop/src/workbench/session-share.ts`) keeps, the same way: prompts as edited and without those taken
@@ -9,10 +9,25 @@
  * The JSON comes from another program's database, so every field is checked here rather than cast: a field of the
  * wrong type is left out, and an event this viewer does not know is skipped.
  */
-import type { OpenedEvent } from "./synced-sessions";
 import type { SessionEvent } from "./session-share";
 
-/** An image a synced event carried inline, named by the id its {@link SessionEvent} gives it. */
+/** The session an event belongs to. */
+export interface PrivateThread {
+  localId: string;
+  title: string;
+  projectName: string;
+  projectPath: string;
+}
+
+/** One stored event, read. `seq` starts at 0. */
+export interface OpenedEvent {
+  seq: number;
+  at: number;
+  thread: PrivateThread;
+  event: { kind: string } & Record<string, unknown>;
+}
+
+/** An image a stored event carried inline, named by the id its {@link SessionEvent} gives it. */
 export interface InlineImage {
   id: string;
   mediaType: string;
@@ -21,7 +36,7 @@ export interface InlineImage {
   name: string | null;
 }
 
-export interface SyncedTimeline {
+export interface SessionTimeline {
   events: SessionEvent[];
   /** The stored sequence of each turn end, keyed by its index in events. */
   turnEnds: ReadonlyMap<number, number>;
@@ -42,8 +57,8 @@ const TURN_STATUSES = ["completed", "interrupted", "error"] as const;
 const DECISIONS = ["allow", "allowSession", "deny", "expired"] as const;
 const TASK_STATUSES = ["running", "completed", "failed", "stopped"] as const;
 
-/** The timeline of `opened`, in number order. Events that did not open are left to the page to account for. */
-export function syncedTimeline(opened: readonly OpenedEvent[]): SyncedTimeline {
+/** The timeline of `opened`, in number order. */
+export function sessionTimeline(opened: readonly OpenedEvent[]): SessionTimeline {
   const images: InlineImage[] = [];
   const named = (list: unknown, seq: number): string[] | undefined => {
     if (!Array.isArray(list) || !list.length) return undefined;
@@ -56,11 +71,10 @@ export function syncedTimeline(opened: readonly OpenedEvent[]): SyncedTimeline {
       return [id];
     });
   };
-  const open = opened.filter((entry): entry is Extract<OpenedEvent, { state: "open" }> => entry.state === "open");
-  // The queue's own events name a message by its local number, which starts at 1; a synced number starts at 0.
+  // The queue's own events name a message by its stored number, which starts at 1; `seq` here starts at 0.
   const cancelled = new Set<number>();
   const edited = new Map<number, string>();
-  for (const { event } of open) {
+  for (const { event } of opened) {
     const seq = num(event.seq);
     if (seq === undefined) continue;
     if (event.kind === "queueCancel") cancelled.add(seq - 1);
@@ -69,7 +83,7 @@ export function syncedTimeline(opened: readonly OpenedEvent[]): SyncedTimeline {
   let model: string | null = null;
   const events: SessionEvent[] = [];
   const turnEnds = new Map<number, number>();
-  for (const { seq, at, event: e } of open) {
+  for (const { seq, at, event: e } of opened) {
     const add = (event: SessionEvent) => events.push(withoutEmpty({ ...event, at }));
     const parent = nullableStr(e.parent);
     switch (e.kind) {
@@ -158,4 +172,15 @@ export function syncedTimeline(opened: readonly OpenedEvent[]): SyncedTimeline {
 /** Absent rather than undefined or null, as a shared session's events are. */
 function withoutEmpty(event: SessionEvent): SessionEvent {
   return Object.fromEntries(Object.entries(event).filter(([, value]) => value !== undefined && value !== null)) as SessionEvent;
+}
+
+/** Only unresolved requests from the current turn can be answered. Older pages never revive ended approvals. */
+export function pendingCodeApprovals(events: readonly SessionEvent[]): Extract<SessionEvent, { kind: "approval" }>[] {
+  const pending = new Map<string, Extract<SessionEvent, { kind: "approval" }>>();
+  for (const event of events) {
+    if (event.kind === "approval") pending.set(event.requestId, event);
+    else if (event.kind === "approvalResolved") pending.delete(event.requestId);
+    else if (event.kind === "turnEnd" || event.kind === "turnStart") pending.clear();
+  }
+  return [...pending.values()];
 }

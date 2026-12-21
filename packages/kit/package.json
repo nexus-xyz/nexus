@@ -25,7 +25,7 @@
     "./cloud-session-helpers": "./src/cloud-session-helpers.ts",
     "./session-history": "./src/session-history.ts",
     "./synced-sessions": "./src/synced-sessions.ts",
-    "./synced-timeline": "./src/synced-timeline.ts",
+    "./session-timeline": "./src/session-timeline.ts",
     "./synced-follow": "./src/synced-follow.ts",
     "./session-server": "./src/session-server.ts",
     "./session-server-protocol": "./src/session-server-protocol.ts",

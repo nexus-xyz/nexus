@@ -2,14 +2,14 @@
  * What a Code session does now, in the words the desktop puts over its composer (GPUI `composer.rs`, `code_dock.rs`):
  * "Working 1m 20s" or "Waiting for you". Pure: no React Native, so vitest runs it.
  */
-import type { OpenedEvent } from "@nexus/kit/synced-sessions";
+import type { OpenedEvent } from "@nexus/kit/session-timeline";
 import { duration } from "./code-timeline";
 
 /** When the current turn started, in milliseconds since 1970: its `turnStart` event's time. Null before one. */
 export function turnStartedAt(events: readonly OpenedEvent[]): number | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
-    if (event.state === "open" && (event.event.kind === "turnStart" || event.event.kind === "user")) {
+    if (event.event.kind === "turnStart" || event.event.kind === "user") {
       return event.event.kind === "turnStart" ? event.at : null;
     }
   }

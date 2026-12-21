@@ -5,6 +5,8 @@
  */
 import { MAX_NOISE_PLAINTEXT } from "./noise";
 
+export { base64 } from "../base64";
+
 /** The largest JSON object on the link, reassembled from its chunks. */
 export const MAX_LINK_OBJECT = 16 * 1024 * 1024;
 /** One chunk's JSON bytes: a transport message's plaintext less its flag byte. */
@@ -13,19 +15,6 @@ const LAST = 0x00;
 const MORE = 0x01;
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
-
-/** Standard base64 with padding, as the link's `sig` and Gateway's proof header are written. */
-export function base64(bytes: Uint8Array): string {
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i]! << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-    out += alphabet[(n >>> 18) & 63]! + alphabet[(n >>> 12) & 63]!;
-    out += i + 1 < bytes.length ? alphabet[(n >>> 6) & 63]! : "=";
-    out += i + 2 < bytes.length ? alphabet[n & 63]! : "=";
-  }
-  return out;
-}
 
 /** The bytes of standard base64 with padding (unpadded is read too), or `undefined` for any other text. */
 export function fromBase64(text: string): Uint8Array | undefined {

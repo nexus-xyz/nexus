@@ -1,13 +1,13 @@
-import type { OpenedEvent } from "@nexus/kit/synced-sessions";
+import type { OpenedEvent } from "@nexus/kit/session-timeline";
 import { describe, expect, it } from "vitest";
 import { activityText, turnStartedAt } from "./session-activity";
 
 describe("when the current turn started", () => {
-  const open = (seq: number, at: number, kind: string): OpenedEvent => ({ state: "open", seq, at, thread: {} as never, event: { kind } });
+  const open = (seq: number, at: number, kind: string): OpenedEvent => ({ seq, at, thread: {} as never, event: { kind } });
   it("is the latest turn's start, and none once you wrote again", () => {
     expect(turnStartedAt([open(1, 10, "user"), open(2, 20, "turnStart"), open(3, 30, "text")])).toBe(20);
     expect(turnStartedAt([open(1, 10, "turnStart"), open(2, 40, "user")])).toBeNull();
-    expect(turnStartedAt([{ state: "no-key", seq: 1, at: 5 }])).toBeNull();
+    expect(turnStartedAt([open(1, 5, "text")])).toBeNull();
   });
 });
 

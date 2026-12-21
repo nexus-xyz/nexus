@@ -31,7 +31,7 @@ function pinOwner(core: CoreClient, userId: string, load: () => PinSnapshot | un
 }
 
 const pinnedRows = ({ chats }: SessionPinList): UnifiedSession[] =>
-  chats.map((chat) => ({ source: "chat", id: chat.id, updatedAt: chat.updatedAt, chat, origin: { kind: "chat" } }));
+  chats.map((chat) => ({ source: "chat", id: chat.id, updatedAt: chat.updatedAt, chat }));
 
 export function useSessionPins(core: CoreClient, opened: boolean, local: readonly string[]) {
   const [account, setAccount] = useState<{ core: CoreClient; userId: string }>();

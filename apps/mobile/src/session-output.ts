@@ -15,8 +15,7 @@
  * Pure: no React Native, so vitest runs it.
  */
 import type { SessionEvent } from "@nexus/kit";
-import type { OpenedEvent } from "@nexus/kit/synced-sessions";
-import type { InlineImage } from "@nexus/kit/synced-timeline";
+import type { InlineImage, OpenedEvent } from "@nexus/kit/session-timeline";
 import { spokenAgo } from "./ago";
 import { isFileEdit } from "./turn-output";
 
@@ -96,7 +95,7 @@ const NOTHING_LEFT_OUT: LeftOut = { events: 0, images: new Map() };
 export function leftOut(history: { opened: readonly OpenedEvent[]; omitted: number }): LeftOut {
   const images = new Map<string, number>();
   for (const entry of history.opened) {
-    if (entry.state !== "open" || entry.event.kind !== "toolResult") continue;
+    if (entry.event.kind !== "toolResult") continue;
     const { id, imagesOmitted } = entry.event;
     if (typeof id === "string" && typeof imagesOmitted === "number" && imagesOmitted > 0) images.set(id, (images.get(id) ?? 0) + imagesOmitted);
   }
@@ -120,7 +119,7 @@ interface Call {
   denied: boolean;
 }
 
-/** What `timeline` (a cloud session's `syncedTimeline`) produced. `left` is what its history left out. */
+/** What `timeline` (a cloud session's `sessionTimeline`) produced. `left` is what its history left out. */
 export function sessionOutput(timeline: { events: readonly SessionEvent[]; images: readonly InlineImage[] }, left: LeftOut = NOTHING_LEFT_OUT): SessionOutput {
   const images = new Map(timeline.images.map((image) => [image.id, image]));
   let shotsLeftOut = 0;

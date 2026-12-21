@@ -4,7 +4,6 @@ import type { CodeAction, CodeCommandCancel, CodeCommandEnvelope } from "./code-
 import { b64u, type DeviceKey, fromB64u, lockContentKey, sealEvent, sign } from "./e2e";
 import { type DeviceTrust, DeviceTrustError, deviceTrustStore, type DeviceTrustMode, type DeviceTrustStore, trustedDevices } from "./device-trust";
 import { holderKind, thisDevice } from "./pairing";
-import type { SessionEvent } from "./session-share";
 
 export const CODE_COMMAND_TTL_MS = 60_000;
 /** How long a message may wait for a computer that is asleep. */
@@ -133,15 +132,4 @@ export async function sealCodeCommand({ threadId, action, reader, devices, runne
     raw.fill(0);
     plaintext.fill(0);
   }
-}
-
-/** Only unresolved requests from the current turn can be answered. Older pages never revive ended approvals. */
-export function pendingCodeApprovals(events: readonly SessionEvent[]): Extract<SessionEvent, { kind: "approval" }>[] {
-  const pending = new Map<string, Extract<SessionEvent, { kind: "approval" }>>();
-  for (const event of events) {
-    if (event.kind === "approval") pending.set(event.requestId, event);
-    else if (event.kind === "approvalResolved") pending.delete(event.requestId);
-    else if (event.kind === "turnEnd" || event.kind === "turnStart") pending.clear();
-  }
-  return [...pending.values()];
 }

@@ -1,5 +1,5 @@
 import type { CloudHistoryEvent, ModelEntry, Session } from "./api";
-import type { OpenedEvent } from "./synced-sessions";
+import type { OpenedEvent } from "./session-timeline";
 
 /** Coding agents that can run a headless cloud session. */
 export type CloudSessionAgent = "opencode" | "claude" | "codex";
@@ -119,8 +119,8 @@ export function mergeCloudHistoryEvents(
 
 /**
  * Converts Gateway cloud machine history events (`GET /v1/cloud/machines/{id}/history/{threadId}/events`)
- * into `OpenedEvent[]` that `@nexus/kit/synced-timeline`'s `syncedTimeline` folds into `SessionTimeline`.
- * Cloud history sequences start at 1 while `syncedTimeline` indexes `queueCancel`/`queueEdit` against 0-based seq.
+ * into `OpenedEvent[]` that `@nexus/kit/session-timeline`'s `sessionTimeline` folds into a `SessionTimeline`.
+ * Cloud history sequences start at 1 while `sessionTimeline` indexes `queueCancel`/`queueEdit` against 0-based seq.
  */
 export function cloudEventsToOpened(
   events: readonly CloudHistoryEvent[],
@@ -145,7 +145,6 @@ export function cloudEventsToOpened(
       const parsed = JSON.parse(entry.body) as unknown;
       if (parsed && typeof parsed === "object" && typeof (parsed as { kind?: unknown }).kind === "string") {
         opened.push({
-          state: "open",
           seq,
           at: entry.at,
           thread,

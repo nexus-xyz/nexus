@@ -13,7 +13,6 @@ const chat = (id: string, minutesAgo = 0): UnifiedSession => ({
   id,
   updatedAt: at(minutesAgo),
   chat: { id, title: id, updatedAt: at(minutesAgo) } as ChatSessionSummary,
-  origin: { kind: "chat" },
 });
 
 describe("a session's mark, as the desktop's sidebar draws it", () => {

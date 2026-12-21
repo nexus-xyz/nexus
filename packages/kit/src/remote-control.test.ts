@@ -5,7 +5,7 @@ import type { CodeAction } from "./code-control-types";
 import { createCoreClient } from "./core-client";
 import { confirmDeviceApprover, memoryDeviceTrust } from "./device-trust";
 import { approvalMessage, b64u, type DeviceKey, fromB64u, generateDeviceKey, importDeviceSecret, openEvent, sign, unlockContentKey, verify } from "./e2e";
-import { CODE_COMMAND_WAIT_MS, codeCommandCancelMessage, codeCommandMessage, controlNow, pendingCodeApprovals, recordClockOffset, sealCodeCommand, signCodeCommandCancel, trustedRunner } from "./remote-control";
+import { CODE_COMMAND_WAIT_MS, codeCommandCancelMessage, codeCommandMessage, controlNow, recordClockOffset, sealCodeCommand, signCodeCommandCancel, trustedRunner } from "./remote-control";
 
 const threadId = "0192f3a4-0000-7000-8000-000000000001";
 const now = 1_793_959_200_000;
@@ -191,13 +191,5 @@ describe("encrypted Code commands", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("offers only unresolved approvals from the latest turn, including a sub-agent's request", () => {
-    const old = { kind: "approval", requestId: "old", tool: "Bash", input: { command: "pwd" } } as const;
-    const first = { kind: "approval", requestId: "first", tool: "Bash", input: { command: "ls" } } as const;
-    const question = { kind: "approval", requestId: "question", tool: "AskUserQuestion", parent: "task_1", input: { questions: [{ question: "Where?" }] } } as const;
-    expect(pendingCodeApprovals([old, { kind: "turnEnd", status: "completed" }, { kind: "turnStart" }, first, question, { kind: "user", text: "A message queued while you wait" }, { kind: "approvalResolved", requestId: "first", decision: "deny" }])).toEqual([question]);
-    expect(pendingCodeApprovals([question, { kind: "turnEnd", status: "interrupted" }])).toEqual([]);
   });
 });
