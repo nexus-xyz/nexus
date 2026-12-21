@@ -1,0 +1,27 @@
+# The plain data of Code sessions: the workbench's events and summaries, and the small types they name. No I/O, so it
+# builds for every target, WebAssembly included. `nexus-workbench` re-exports each module at its old path and keeps
+# the methods that touch the computer as extension traits.
+[package]
+name = "nexus-session-types"
+description = "Nexus's Code session data: the workbench's events, summaries and the types they name, with no I/O."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+# Portable only: no tokio, no file system, no processes. The browser app's wasm32 lint (`web.yml`) keeps it so.
+[dependencies]
+nexus-agents.workspace = true
+nexus-providers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# The same optional agents as `nexus-workbench`, which turns these on with its own. Turn them on through workbench
+# where it is in the build: on their own they add `SessionAgent` variants that workbench's matches do not cover.
+opencode = []
+grok = ["nexus-agents/grok"]
+
+[lints]
+workspace = true

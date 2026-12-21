@@ -80,6 +80,9 @@ fn kind(claim: &Claim, hold: Option<&Hold>) -> Option<Kind> {
         Work::Approval => Kind::Question,
         Work::Command | Work::Watch | Work::Shell => Kind::Command,
         Work::Linked | Work::Subagent | Work::Wakeup => Kind::Subagent,
+        Work::Browser => Kind::Browser,
+        Work::Mcp => Kind::Mcp,
+        Work::Preview => Kind::Preview,
         Work::KeepAwake => match hold {
             Some(hold) if hold.by == HeldBy::Agent => Kind::AgentRequest,
             _ => return None,
@@ -102,7 +105,10 @@ fn switched_on(kind: Kind, keeps: &Keeps) -> bool {
 
 /// Whether `claim` is a command or background task past the task limit at `now`.
 fn past_task_limit(claim: &Claim, settings: &CloudSettings, now: i64) -> bool {
-    let task = matches!(claim.work, Work::Command | Work::Watch | Work::Shell | Work::Subagent);
+    let task = matches!(
+        claim.work,
+        Work::Command | Work::Watch | Work::Shell | Work::Subagent | Work::Mcp
+    );
     let limit = i64::try_from(settings.task_hold().as_millis()).unwrap_or(i64::MAX);
     task && claim.since.is_some_and(|since| now.saturating_sub(since) >= limit)
 }
@@ -128,6 +134,9 @@ fn label(claim: &Claim, title: &dyn Fn(&str) -> String) -> String {
         Work::Subagent => "a sub-agent".into(),
         Work::Wakeup => "a wake-up".into(),
         Work::KeepAwake => "an agent's request to stay awake".into(),
+        Work::Browser => "a browser tab".into(),
+        Work::Mcp => "an MCP tool call".into(),
+        Work::Preview => "a previewed server".into(),
     };
     text.chars().take(MAX_LABEL_CHARS).collect()
 }
@@ -153,6 +162,11 @@ pub fn running(
     let mut items = Vec::new();
     for claim in lease.claims() {
         if claim.work == Work::Watch && commands.contains(claim.thread.as_str()) {
+            continue;
+        }
+        // Under the person's settings, a server left running holds the machine only while someone previews it: its
+        // preview is its item. With an older Gateway it holds as a command, as before.
+        if claim.serves && settings.is_some() {
             continue;
         }
         let Some(kind) = kind(claim, hold) else {

@@ -2,12 +2,14 @@
 //! activity (the display, and later power rules such as battery), how long one piece of work may hold it, and which
 //! activities count, and Remote control's own rule. Below them, what holds the computer now, with Let it sleep. The worker applies each saved change
 //! at once (`nexus_desktop_keep_awake::configure`, through `DeviceCtx::settings_saved`).
+//!
+//! Signed in, a second tab holds the person's cloud machines' rules (`keep_awake_cloud.rs`).
 
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Side, v_flex};
+use gpui_kit::component::{Disableable, Side, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::keep_awake::{KeepAwake, LIMIT_CHOICES, limit_label};
@@ -15,7 +17,8 @@ use nexus_desktop_core::settings::Settings;
 use nexus_workbench::awake::Activity;
 
 use super::desktop_app::{read_only_note, save_settings};
-use super::{DeviceCtx, palette, ui};
+use super::keep_awake_cloud::CloudKeepAwake;
+use super::{Ctx, DeviceCtx, palette, ui};
 use crate::desktop_settings::Changed;
 use crate::palette::Palette;
 #[cfg(test)]
@@ -123,9 +126,19 @@ pub(super) fn summary(settings: &Settings) -> String {
     }
 }
 
-pub(super) fn build(device: DeviceCtx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+/// The page's tabs: this computer's rules, and the cloud machines' (signed in only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Computer,
+    Cloud,
+}
+
+pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
+        let cloud = account.map(|ctx| cx.new(|cx| CloudKeepAwake::new(ctx, cx)));
         let mut page = KeepAwakePage {
+            tab: Tab::Computer,
+            cloud,
             device: None,
             settings: Settings::default(),
             status: nexus_desktop_keep_awake::status(),
@@ -182,6 +195,9 @@ pub(super) fn build(device: DeviceCtx, window: &mut Window, cx: &mut App) -> Opt
 }
 
 struct KeepAwakePage {
+    tab: Tab,
+    /// The Cloud machines tab, while signed in.
+    cloud: Option<Entity<CloudKeepAwake>>,
     device: Option<DeviceCtx>,
     settings: Settings,
     status: Status,
@@ -359,6 +375,30 @@ impl KeepAwakePage {
 impl Render for KeepAwakePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
+        let Some(cloud) = self.cloud.clone() else {
+            return self.computer(palette, cx);
+        };
+        let tabs = h_flex().mb(px(16.)).child(ui::tabs(palette).flex_none().children(
+            [(Tab::Computer, "This computer"), (Tab::Cloud, "Cloud machines")].map(|(tab, label)| {
+                ui::tab(("keep-awake-tab", tab as usize), label, self.tab == tab, palette).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.tab = tab;
+                        cx.notify();
+                    },
+                ))
+            }),
+        ));
+        let body = match self.tab {
+            Tab::Computer => self.computer(palette, cx),
+            Tab::Cloud => v_flex().child(cloud),
+        };
+        v_flex().child(tabs).child(body)
+    }
+}
+
+impl KeepAwakePage {
+    /// This computer's rules.
+    fn computer(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let options = self.settings.keep_awake_options();
         let master = self.settings.keeps_awake();
         let locked = self.locked();
@@ -487,8 +527,11 @@ impl Render for KeepAwakePage {
             ))
             .child(ui::group_head("Activity scope", palette))
             .child(self.field("keep-awake-scope", scope, cx))
-            .child(ui::group_head("Remote control", palette))
-            .child(remote_control)
+            // Remote control is off in this build (`session_sync::AVAILABLE`): its row is not shown.
+            .when(nexus_workbench::session_sync::AVAILABLE, |page| {
+                page.child(ui::group_head("Remote control", palette))
+                    .child(remote_control)
+            })
             .child(ui::group_head("Now", palette))
             .child(self.now_card(palette, cx))
             .children(nexus_desktop_keep_awake::problem().map(|problem| ui::error_line(problem, palette)))

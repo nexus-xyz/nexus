@@ -133,6 +133,8 @@ features = [
     "ClipboardItem",
     "CompositionEvent",
     "CssStyleDeclaration",
+    "CustomEvent",
+    "CustomEventInit",
     "DataTransfer",
     "DataTransferItem",
     "DataTransferItemList",

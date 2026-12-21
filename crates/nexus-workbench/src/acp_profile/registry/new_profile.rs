@@ -1,4 +1,4 @@
-use super::{Entry, LocalProfile, LocalScope, ProfileId, Profiles, Review};
+use super::{Entry, IconPreview, LocalProfile, LocalScope, ProfileId, Profiles, Review};
 use crate::acp_profile::setup::SaveError;
 
 /// A registry review for an entry that has never been inserted.
@@ -46,6 +46,7 @@ impl Profiles {
         &self,
         scope: LocalScope,
         local: LocalProfile,
+        icon: IconPreview,
     ) -> Result<NewReview, SaveError> {
         self.check_scope(scope).map_err(SaveError::Retryable)?;
         self.durable_storage().map_err(SaveError::Retryable)?;
@@ -58,6 +59,7 @@ impl Profiles {
             id,
             revision: entry.revision,
             declaration,
+            icon,
         };
         Ok(NewReview { entry, review })
     }
@@ -86,6 +88,11 @@ impl Profiles {
         });
         approved.revision = entry.revision;
         let current = Self::check_current(None, id, &mut approved).map_err(|_| SaveError::PreviewChanged)?;
+        let bytes = review
+            .icon
+            .freeze(approved.local.profile().icon_path())
+            .map_err(|_| SaveError::PreviewChanged)?;
+        approved.with_icon(bytes);
         approved.fingerprint = Some(
             review
                 .checked_fingerprint(&approved, &current)
@@ -136,7 +143,7 @@ fn a_new_review_cannot_overwrite_a_row_created_by_another_registry() {
     let open = || Profiles::open(&database, "workspace", scope, |_, _| BTreeMap::new()).expect("open registry");
     let mut profiles = open();
     let new = profiles
-        .review_new(scope, local("Proposal"))
+        .review_new(scope, local("Proposal"), IconPreview::Absent)
         .expect("review unsaved entry");
     let id = new.review.id;
     let mut concurrent = open();
