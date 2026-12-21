@@ -139,7 +139,6 @@ impl NexusWeb {
 
     /// The window under the page: Desktop's wash, the sidebar's card, the head, and the sidebar beside `main`.
     pub fn render_frame(&self, palette: Palette, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::at(Frost::OPAQUE, &palette);
         let open = self.shell.open;
         let width = tokens::SIDEBAR;
         v_flex()
@@ -148,10 +147,7 @@ impl NexusWeb {
             .size_full()
             .text_color(palette.foreground)
             .font_family(tokens::UI_FONT)
-            .child(frost::ground(look, |window, paint| paint(window)))
-            .when(open, |root| {
-                root.child(panel::card().w(px(width)).child(frost::panel(look)))
-            })
+            .child(empty_frame(palette, open))
             .child(self.render_head(palette, cx))
             .child(
                 div().flex_1().min_h(px(0.)).child(
@@ -174,6 +170,20 @@ impl NexusWeb {
                         .child(window_head::under_head(palette).child(main)),
                 ),
             )
+            // Under the person's menu: a click anywhere else closes it, as on Desktop.
+            .when(self.shell.person_menu, |root| {
+                root.child(
+                    div()
+                        .id("menu-veil")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.shell.person_menu = false;
+                            cx.notify();
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -358,4 +368,17 @@ impl NexusWeb {
             )
         })
     }
+}
+
+/// The window's ground and, when `sidebar`, the sidebar's empty card. The page's loading shell (`web/index.html`) draws
+/// the same frame, so nothing moves when the app takes over.
+pub fn empty_frame(palette: Palette, sidebar: bool) -> impl IntoElement {
+    let look = Look::at(Frost::OPAQUE, &palette);
+    div()
+        .absolute()
+        .inset_0()
+        .child(frost::ground(look, |window, paint| paint(window)))
+        .when(sidebar, |frame| {
+            frame.child(panel::card().w(px(tokens::SIDEBAR)).child(frost::panel(look)))
+        })
 }

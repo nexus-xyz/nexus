@@ -401,10 +401,9 @@ impl Render for NexusWeb {
             .font_family(tokens::UI_FONT)
             .text_sm();
         match self.phase {
-            Phase::Starting => root
-                .items_center()
-                .justify_center()
-                .child(div().text_color(palette.muted).child("Opening Nexus…")),
+            // The empty workspace frame, the same as the page's loading shell (web/index.html), so the page shows one
+            // steady frame from first paint until the chats arrive.
+            Phase::Starting => root.child(crate::shell::empty_frame(palette, !narrow(window))),
             Phase::SignedOut => root.items_center().justify_center().child(self.signed_out(palette, cx)),
             Phase::Ready => {
                 let main = self.main(palette, window, cx).into_any_element();
@@ -507,6 +506,14 @@ impl NexusWeb {
                 ),
             )
     }
+}
+
+/// The width under which the window shows one column: the page's loading shell switches at the same width.
+pub const NARROW: f32 = 640.;
+
+/// Whether the window is narrower than [`NARROW`], such as a phone held upright.
+fn narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(NARROW)
 }
 
 /// One message as Desktop's chat draws it (`nexus_desktop_ui::chat_message`): the person's in its bubble on the
