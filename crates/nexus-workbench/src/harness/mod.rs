@@ -227,6 +227,12 @@ pub struct SessionFeatures {
     pub live_rename: bool,
     pub reads_account: bool,
     pub skill_probe: Option<SkillProbe>,
+    /// Whether Desktop runs its built-in install and sign-in checks before launch.
+    pub uses_desktop_launch_setup: bool,
+    /// Whether the composer offers a worktree or pull request checkout.
+    pub offers_workspace_choice: bool,
+    /// Whether this harness takes only allow-once or deny without a message.
+    pub uses_simple_approvals: bool,
     /// Whether the composer offers reasoning effort.
     pub effort_selection: bool,
     /// A cursor can mark an agent-started turn.

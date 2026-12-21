@@ -24,6 +24,8 @@ mod decline;
 mod origin;
 mod queue;
 pub(super) mod runtime_owner;
+#[cfg(all(feature = "test-support", target_os = "linux"))]
+pub use runtime_owner::picker_fixture::PickerFixture;
 mod save;
 use crate::backend::SESSION_AUTH_TRANSITION;
 pub use decline::AcpProposalDecline;

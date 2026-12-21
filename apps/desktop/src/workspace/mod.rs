@@ -344,6 +344,7 @@ mod offline_strip;
 mod onboarding;
 mod queue_drag;
 use nexus_desktop_sessions::queue_hold;
+mod acp_picker;
 pub(crate) mod acp_review;
 mod action_card;
 mod card_input;
