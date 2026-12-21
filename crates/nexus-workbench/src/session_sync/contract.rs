@@ -97,6 +97,12 @@ pub trait Backend: Send + Sync {
     fn set_archived(&self, _thread: &str, _archived: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_ARCHIVES.to_string()) })
     }
+    /// Whether a synced thread is a team session, which its person's teammates read sealed: team sharing is on, and the
+    /// thread is not private. Only a team session keeps sealed content in an organization that is not end-to-end
+    /// (`Workbench::sealed_policy`). A backend without team sharing has none.
+    fn team_session(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
     /// Keep a synced thread from the person's teammates. Gateway takes it before the first event once this person's
     /// keys for the thread are stored, and then makes the thread private. A backend that cannot refuses, so a thread
     /// that must stay private is never uploaded.
@@ -136,11 +142,13 @@ pub trait Backend: Send + Sync {
     fn supports_control(&self) -> bool {
         false
     }
+    /// This computer's lease for `thread`: Gateway lists a command queued for it, and lets this computer claim it, only
+    /// while the lease is on. The device link's drain publishes it before it reads the inbox.
     fn control_lease(&self, _thread: &str, _enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
     /// An ended run's last lease: disabled, and it lapses about a second later by Gateway's clock, so the phone reads
-    /// the session offline. A backend without its own publishes a disabled lease.
+    /// the session offline at once. A backend without its own publishes a disabled lease.
     fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
         self.control_lease(thread, false)
     }
@@ -199,10 +207,9 @@ pub trait Backend: Send + Sync {
     fn control_finish(&self, _thread: &str, _id: &str, _completed: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    /// Phone control's wake-up: follow the person's live events, notify `wakes.commands` when a command may wait in
-    /// this computer's inbox, and `wakes.sessions` when a local session has an input for this computer. Both once when
-    /// the stream opens. Returns when the stream ends, and an error when it cannot open. A backend without one never
-    /// wakes the loops: their polls go on.
+    /// The live stream: follow the person's live events, and notify `wakes.sessions` when a local session has an input
+    /// for this computer, and once when the stream opens. Returns when the stream ends, and an error when it cannot
+    /// open. A backend without one never wakes the local-children pass: its poll goes on.
     fn control_watch(&self, _wakes: Wakes) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_CONTROL_WATCH.to_string()) })
     }
@@ -253,6 +260,11 @@ pub trait Backend: Send + Sync {
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
     /// elsewhere is dropped within a minute.
     fn link_peers(&self, _linked: bool) {}
+    /// Whether the organization lets its people open sessions in a browser: `webSessionViewer` of `GET
+    /// /v1/orgs/settings`, on unless it says false. An error when the settings cannot be read: a browser is then refused.
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Forwarding's plan (README, Forwarding): the synced threads (ids) whose keys this device holds only as its copies
     /// in Gateway, and that a device it trusts lacks, the newest first. Empty while forwarding is off.
     fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
@@ -303,13 +315,9 @@ pub struct ConsentRecord {
     /// When Gateway recorded a yes, in Unix ms. Never an answer here: only the person's answer here is.
     #[serde(default)]
     pub accepted_at: Option<i64>,
-    /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked.
-    #[serde(default)]
+    /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked. Required:
+    /// an answer without it is no answer, so the sealed path stays (`Workbench::end_to_end_org` is None).
     pub end_to_end: bool,
-    /// Every phone on the account reads the session server, so a served session's sealed copy may go. Absent reads
-    /// as false.
-    #[serde(default)]
-    pub viewers_ready: bool,
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].
@@ -335,10 +343,9 @@ pub struct MachineProof {
     pub device_signature: String,
 }
 
-/// What the live stream wakes ([`Backend::control_watch`]): the command pass and the local-children pass.
+/// What the live stream wakes ([`Backend::control_watch`]): the local-children pass.
 #[derive(Clone, Default)]
 pub struct Wakes {
-    pub commands: Arc<tokio::sync::Notify>,
     pub sessions: Arc<tokio::sync::Notify>,
 }
 

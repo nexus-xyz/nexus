@@ -11,6 +11,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 # Persisted query answers.
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 # The managed config (`config`) and the device key's crypto (`e2e`).
@@ -23,6 +24,7 @@ nexus-workbench = { path = "../nexus-workbench" }
 nexus-providers = { path = "../nexus-providers" }
 # Settings' check of an SSH destination before a server is added (`ssh::valid_destination`).
 nexus-remote = { path = "../nexus-remote" }
+nexus-desktop-values = { path = "../nexus-desktop-values" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 base64 = "=0.22.1"

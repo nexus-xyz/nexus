@@ -18,10 +18,10 @@ type Calls = Arc<Mutex<Vec<String>>>;
 async fn fake_browser(calls: Calls) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let calls = calls.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
                     return;
                 };
@@ -146,12 +146,16 @@ impl Launch for Fake {
 }
 
 async fn browsers() -> (Arc<Browsers>, Calls, Hub, PathBuf) {
+    browsers_at_most(MIN_BROWSERS).await
+}
+
+async fn browsers_at_most(most: usize) -> (Arc<Browsers>, Calls, Hub, PathBuf) {
     let calls = Calls::default();
     let port = fake_browser(calls.clone()).await;
     let hub = Hub::new();
     let dir = std::env::temp_dir().join(format!("nh-browser-{}-{}", std::process::id(), port));
     (
-        Browsers::with_launcher(hub.clone(), dir.clone(), Arc::new(Fake(port))),
+        Browsers::with_launcher(hub.clone(), dir.clone(), Arc::new(Fake(port)), most),
         calls,
         hub,
         dir,
@@ -374,7 +378,7 @@ async fn at_most_three_browsers_run_and_the_one_idle_longest_closes() {
         .values()
         .filter(|slot| lock(&slot.machine).is_some())
         .count();
-    assert_eq!(running, MAX_BROWSERS);
+    assert_eq!(running, MIN_BROWSERS);
     // Idle ones close; the next call starts its browser again.
     browsers.close_idle(Duration::ZERO).await;
     assert!(lock(&browsers.slots).values().all(|slot| lock(&slot.machine).is_none()));
@@ -417,7 +421,36 @@ async fn a_fourth_browser_waits_for_a_busy_one_to_become_idle() {
         .values()
         .filter(|slot| lock(&slot.machine).is_some())
         .count();
-    assert_eq!(running, MAX_BROWSERS);
+    assert_eq!(running, MIN_BROWSERS);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A 32 GB machine runs a browser per 2 GB: four sessions' browsers run together, and none closes for another.
+#[tokio::test]
+async fn a_machine_with_more_memory_runs_more_browsers_at_once() {
+    let most = most_browsers(Some(32 * 1024 * 1024));
+    assert_eq!(most, 16);
+    let (browsers, _calls, hub, dir) = browsers_at_most(most).await;
+    let mut pushes = hub.subscribe();
+    for thread in ["a", "b", "c", "d"] {
+        tool(&browsers, thread, "browser_tabs", json!({})).await;
+    }
+    let mut closed = Vec::new();
+    while let Ok(Ok(push)) = tokio::time::timeout(Duration::from_millis(100), pushes.recv()).await {
+        let push: Value = serde_json::from_str(&push).expect("json");
+        if push["payload"]["tabs"] == json!([]) {
+            closed.push(push["payload"]["thread"].clone());
+        }
+    }
+    assert_eq!(closed, Vec::<Value>::new(), "no browser closed for another");
+    let running = lock(&browsers.slots)
+        .values()
+        .filter(|slot| lock(&slot.machine).is_some())
+        .count();
+    assert_eq!(running, 4);
+    // A small machine, or one whose memory cannot be read, still runs three.
+    assert_eq!(most_browsers(Some(4 * 1024 * 1024)), MIN_BROWSERS);
+    assert_eq!(most_browsers(None), MIN_BROWSERS);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -431,7 +464,7 @@ async fn a_cloud_relay_runs_browser_calls_on_the_machine_not_in_the_app() {
     relay.browse_here(browsers);
     let token = relay.grant("t1", "gw|acme", "ns_1", "me");
     let address = relay.address();
-    let reply = tokio::task::spawn_blocking(move || {
+    let reply = nexus_task::spawn_blocking(move || {
         let request = json!({"token": token, "message": {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
             "params": {"name": "browser_open", "arguments": {"url": "https://shop.example.com/"}}}});
         app_socket::relay(&address, &request, Duration::from_secs(20)).expect("a reply")
@@ -448,7 +481,7 @@ async fn a_cloud_relay_runs_browser_calls_on_the_machine_not_in_the_app() {
     // Other tools still go to the app: with none connected, they say so at once.
     drop(pushes);
     let token = relay.grant("t1", "gw|acme", "ns_1", "me");
-    let reply = tokio::task::spawn_blocking(move || {
+    let reply = nexus_task::spawn_blocking(move || {
         let request = json!({"token": token, "tools": nexus_workbench::mcp_servers::PULL_REQUEST_TOOLS,
             "message": {"jsonrpc": "2.0", "id": 5}});
         app_socket::relay(&address, &request, Duration::from_secs(20)).expect("a reply")

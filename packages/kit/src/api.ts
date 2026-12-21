@@ -1196,6 +1196,8 @@ export interface Session {
 /** `GET /v1/sessions`: one page of the caller's cloud agent sessions, newest first (by `createdAt`, then `id`). */
 export interface SessionList {
   sessions: Session[];
+  /** Agent IDs available for new Cloud sessions. An empty list enables none. Older Gateways omit this field. */
+  enabledCloudAgents?: string[];
   /** Where the next page starts; null on the last page. An older Gateway omits it and returns one page. */
   nextCursor?: string | null;
 }
@@ -1207,8 +1209,7 @@ export interface SessionListQuery {
 }
 
 /** One page of cloud agent sessions. `nextCursor` is null on the last page, and always from an older Gateway. */
-export interface SessionPage {
-  sessions: Session[];
+export interface SessionPage extends SessionList {
   nextCursor: string | null;
 }
 
@@ -4573,32 +4574,6 @@ export interface ApproveDeviceRequest {
 export interface RevokeDeviceRequest {
   revokerDeviceId: string;
   /** Ed25519 over `nexus-device-revoke:v1:{deviceId}`, base64url. */
-  signature: string;
-}
-
-/** A device a person added, which their older devices see until one dismisses it or revokes the device. */
-export interface DeviceNotice {
-  deviceId: string;
-  name: string;
-  /** ISO 3166 alpha-2 country of the request that added it, or null when Gateway does not know it. */
-  country: string | null;
-  /** Milliseconds since the epoch. */
-  createdAt: number;
-  state: "trusted" | "pending";
-}
-
-/** `GET /v1/devices/notices`: newest first. A client hides the notice for its own device. */
-export interface DeviceNoticesResponse {
-  notices: DeviceNotice[];
-}
-
-/**
- * `POST /v1/devices/{id}/notice/dismiss`: "It was me". Only a device older than the new one dismisses
- * (403 `dismisser_not_older`). "Not me" is `RevokeDeviceRequest`.
- */
-export interface DismissNoticeRequest {
-  dismisserDeviceId: string;
-  /** Ed25519 over `nexus-device-notice-dismiss:v1:{deviceId}`, base64url. */
   signature: string;
 }
 

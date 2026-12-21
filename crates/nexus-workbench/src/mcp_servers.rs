@@ -582,7 +582,8 @@ mod antigravity_grants;
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
 
-/// Built-in Nexus tools that can run without approval. Ask can spend model budget.
+/// Built-in Nexus tools that can run without approval: the contract's reads, memory's reads and the docs tools. Ask
+/// can spend model budget.
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
     nexus_client::mcp::tools()
@@ -599,6 +600,8 @@ pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String>
                 }),
         )
         .filter(|name| name != nexus_client::mcp_catalog::ASK_TOOL_NAME)
+        // The docs tools read nexus.inc's public docs, and nothing else (`nexus_client::mcp_docs`).
+        .chain(nexus_client::mcp_catalog::DOCS_TOOL_NAMES.map(String::from))
         .collect()
 }
 
@@ -631,6 +634,21 @@ pub fn with_shared_memory(
 ) {
     if let Ok(store) = nexus_agent_memory::Store::local() {
         add_memory_env(server, values, agent, session, sharing, &store);
+    }
+    // The synced project's memory the session launched with, even while local memory is off.
+    if let Some(project) = crate::project_memory_launch::of_session(session) {
+        use nexus_agent_memory::tools::{AGENT_ENV, SESSION_ENV};
+        let names = [
+            (AGENT_ENV, agent.as_str().to_owned()),
+            (SESSION_ENV, session.to_owned()),
+        ];
+        let own = values.entry(server.name.clone()).or_default();
+        for (name, value) in names.into_iter().chain(project.env()) {
+            if !server.secrets.iter().any(|known| known == name) {
+                server.secrets.push(name.into());
+            }
+            own.insert(name.into(), value);
+        }
     }
 }
 
@@ -965,13 +983,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nexus-acp-memory-launch-{}", uuid::Uuid::new_v4()));
         let store = Store::new(root.clone());
         store.set_enabled(true).expect("enable shared memory");
-        for agent in [
-            SessionAgent::Antigravity,
-            #[cfg(feature = "grok")]
-            SessionAgent::Grok,
-            #[cfg(feature = "opencode")]
-            SessionAgent::Opencode,
-        ] {
+        let check = |agent| {
             let (mut server, mut values) =
                 builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
             add_memory_env(
@@ -1003,7 +1015,12 @@ mod tests {
             assert_eq!(env[SESSION_ENV], "test-session");
             assert_eq!(env[ROOT_ENV], root.to_str().expect("UTF-8 store path"));
             assert_eq!(env[SHARING_ENV], Sharing::Repository.as_str());
-        }
+        };
+        check(SessionAgent::Antigravity);
+        #[cfg(feature = "grok")]
+        check(SessionAgent::Grok);
+        #[cfg(feature = "opencode")]
+        check(SessionAgent::Opencode);
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 

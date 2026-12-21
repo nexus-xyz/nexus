@@ -60,9 +60,7 @@ impl CloudEnv for TestEnv {
     }
 
     fn source(&self) -> Source {
-        Source::Local {
-            path: self.data.join("unused"),
-        }
+        Source::release("http://127.0.0.1:1", "1.0.0+test", None)
     }
 
     fn fetch(&self) -> Option<Fetch> {
@@ -90,6 +88,8 @@ impl CloudEnv for TestEnv {
 struct NoSink;
 
 impl Sink for NoSink {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _push: &Pushed) {}
     fn status(&self, _status: &Status) {}
 }
@@ -267,7 +267,7 @@ async fn a_late_empty_answer_cannot_replace_a_new_connection() {
     let previous = cloud.clone();
     // The observer waits synchronously. Keep the runtime free to serve the next Gateway request.
     let runtime = tokio::runtime::Handle::current();
-    let pending = tokio::task::spawn_blocking(move || runtime.block_on(previous.account()));
+    let pending = nexus_task::spawn_blocking(move || runtime.block_on(previous.account()));
     tokio::time::timeout(Duration::from_secs(10), waiting)
         .await
         .expect("response")

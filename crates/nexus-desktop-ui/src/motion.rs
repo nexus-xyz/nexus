@@ -4,6 +4,9 @@
 mod dot_strip;
 mod field;
 mod hover;
+mod launch_mark;
+mod loader;
+mod loading;
 #[cfg(test)]
 mod loops_capped;
 mod mark;
@@ -23,6 +26,9 @@ use std::time::Duration;
 pub use dot_strip::dot_strip;
 pub use field::field;
 pub use hover::hover_fill;
+pub use launch_mark::{LaunchMark, TURN_AT_MOST, launch_pose};
+pub use loader::{LOADER_TURN, loader};
+pub use loading::{STAGGER, STAGGER_ROWS, WAIT_AT_MOST, land, landing, row_delay, waiting, waiting_opacity};
 pub use mark::{avatar, breathing_mark};
 pub use presence::{Phase, presence, presence_for, presence_of, presence_of_for};
 pub use reveal::reveal;

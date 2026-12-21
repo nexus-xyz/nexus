@@ -24,14 +24,18 @@ impl Prepared<'_> {
     pub(in crate::acp_profile) fn commit<O: Clone>(
         self,
         reservation: crate::acp_profile::setup::Reservation<'_, O>,
-    ) -> Result<ProfileId, &'static str> {
-        let id = self.persist()?;
-        reservation.saved();
-        Ok(id)
+    ) -> Result<ProfileId, SaveError> {
+        let result = self.persist();
+        if matches!(result, Ok(_) | Err(SaveError::Conflict(_))) {
+            reservation.completed();
+        }
+        result
     }
 
-    fn persist(self) -> Result<ProfileId, &'static str> {
-        self.storage.insert(self.id, &self.approved)?;
+    fn persist(self) -> Result<ProfileId, SaveError> {
+        let approved = self.approved.approval.as_ref().expect("prepared approval");
+        self.storage
+            .insert_approved(self.id, &self.approved, &approved.resolved)?;
         self.entries.insert(self.id, self.approved);
         Ok(self.id)
     }
@@ -110,7 +114,7 @@ fn a_new_review_cannot_overwrite_a_row_created_by_another_registry() {
     use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
     use uuid::Uuid;
 
-    let dir = tempfile::tempdir().expect("fixture directory");
+    let dir = crate::acp_profile::test_registry_directory().expect("fixture directory");
     let database = dir.path().join("profiles.db");
     let command = dir.path().join("example");
     fs::write(&command, "fixture contents, never executed").expect("write fixture");

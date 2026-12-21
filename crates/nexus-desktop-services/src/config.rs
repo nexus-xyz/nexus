@@ -10,6 +10,9 @@
 
 use std::ffi::OsString;
 
+mod board;
+
+const BOARD_URL: &str = "NEXUS_BOARD_URL";
 const CANON_KEYS: &str = "NEXUS_DESKTOP_CANON_KEYS";
 const CANON_TRANSCRIPT_ACTIONS: &str = "NEXUS_DESKTOP_CANON_TRANSCRIPT_ACTIONS";
 const CEF_OZONE: &str = "NEXUS_CEF_OZONE";
@@ -21,6 +24,7 @@ const DESKTOP_APP_ID: &str = "NEXUS_DESKTOP_APP_ID";
 const DESKTOP_BOTTOM_PANEL: &str = "NEXUS_DESKTOP_BOTTOM_PANEL";
 const DESKTOP_GUEST: &str = "NEXUS_DESKTOP_GUEST";
 const DESKTOP_GUEST_TURNSTILE_TOKEN: &str = "NEXUS_DESKTOP_GUEST_TURNSTILE_TOKEN";
+const DESKTOP_LOCAL_ACP: &str = "NEXUS_DESKTOP_LOCAL_ACP";
 const DESKTOP_IDE_BETA: &str = "NEXUS_DESKTOP_IDE_BETA";
 const DESKTOP_KEYCHAIN_SERVICE: &str = "NEXUS_DESKTOP_KEYCHAIN_SERVICE";
 const DESKTOP_RECORD: &str = "NEXUS_DESKTOP_RECORD";
@@ -48,6 +52,8 @@ const SHIFT_TAB_MODES: &str = "NEXUS_DESKTOP_SHIFT_TAB_MODES";
 const SHOW_FEEDBACK: &str = "NEXUS_DESKTOP_SHOW_FEEDBACK";
 const SHOW_PANEL: &str = "NEXUS_DESKTOP_SHOW_PANEL";
 const UI_BOTS: &str = "NEXUS_UI_BOTS";
+const UI_PROJECT_MEMORY: &str = "NEXUS_UI_PROJECT_MEMORY";
+const UPDATES_THIN: &str = "NEXUS_UPDATES_THIN";
 const UI_WATCHDOG: &str = "NEXUS_UI_WATCHDOG";
 const URL: &str = "NEXUS_URL";
 const WEB_CHROME_FLAGS: &str = "NEXUS_WEB_CHROME_FLAGS";
@@ -69,6 +75,7 @@ const WEB_URL: &str = "NEXUS_WEB_URL";
 
 /// Every setting read through this module.
 pub const NAMES: &[&str] = &[
+    BOARD_URL,
     CANON_KEYS,
     CANON_TRANSCRIPT_ACTIONS,
     CEF_OZONE,
@@ -81,6 +88,7 @@ pub const NAMES: &[&str] = &[
     DESKTOP_GUEST_TURNSTILE_TOKEN,
     DESKTOP_IDE_BETA,
     DESKTOP_KEYCHAIN_SERVICE,
+    DESKTOP_LOCAL_ACP,
     DESKTOP_RECORD,
     FROST_PREVIEW,
     GPUI_UPDATE,
@@ -106,7 +114,9 @@ pub const NAMES: &[&str] = &[
     SHOW_PANEL,
     nexus_client::bots::SWITCH,
     UI_BOTS,
+    UI_PROJECT_MEMORY,
     UI_WATCHDOG,
+    UPDATES_THIN,
     URL,
     WEB_CHROME_FLAGS,
     WEB_CONSOLE,
@@ -135,17 +145,31 @@ pub fn ide_beta_enabled() -> bool {
     is(DESKTOP_IDE_BETA, "on")
 }
 
-/// The bots UI (`NEXUS_UI_BOTS` set to `on`, `1` or `true`) stays off until the person opts in at launch. Off, the app
-/// makes no bots model and calls no bot route. On, bots still show only where Gateway serves them for the sign-in
-/// ([`bots_override`], `bots_rows::shown`).
+/// The bots UI: on in a beta build (`<x.y.z>-beta.<N>`), off in every other build until the person opts in at launch.
+/// `NEXUS_UI_BOTS` set to `on`, `1` or `true` turns it on, and `off`, `0` or `false` turns it off, in any build. Off,
+/// the app makes no bots model and calls no bot route. On, bots still show only where Gateway serves them for the
+/// sign-in ([`bots_override`], `bots_rows::shown`).
 pub fn bots_enabled() -> bool {
-    nexus_client::bots::switch(std::env::var(UI_BOTS).ok().as_deref()) == Some(true)
+    bots_ui(std::env::var(UI_BOTS).ok().as_deref(), crate::channel::VERSION)
+}
+
+/// [`bots_enabled`] for a `NEXUS_UI_BOTS` value and a build version.
+fn bots_ui(value: Option<&str>, version: &str) -> bool {
+    nexus_client::bots::switch(value)
+        .unwrap_or_else(|| nexus_desktop_updates::Channel::of(version) == Some(nexus_desktop_updates::Channel::Beta))
 }
 
 /// The client's bots switch (`NEXUS_BOTS`, [`nexus_client::bots::switch`]): Some(on) overrides Gateway's
 /// `features.bots`, None follows it.
 pub fn bots_override() -> Option<bool> {
     nexus_client::bots::switch(std::env::var(nexus_client::bots::SWITCH).ok().as_deref())
+}
+
+/// A project's shared memory: off in every build until the person opts in at launch with `NEXUS_UI_PROJECT_MEMORY`
+/// set to `on`, `1` or `true`. Off, the app syncs no project memory, calls no memory route and binds no session to a
+/// project cache.
+pub fn project_memory_enabled() -> bool {
+    nexus_client::bots::switch(std::env::var(UI_PROJECT_MEMORY).ok().as_deref()).unwrap_or(false)
 }
 
 /// The bottom panel holds the terminals only when the person opts in at launch.
@@ -296,6 +320,12 @@ pub fn record_seconds() -> Option<u64> {
         .and_then(|value| value.parse::<u64>().ok())
 }
 
+/// `NEXUS_UPDATES_THIN=on`: updates download the package without CEF when the feed has one for the installed CEF. Off
+/// until thin packages have shipped on the beta.
+pub fn thin_updates() -> bool {
+    is(UPDATES_THIN, "on")
+}
+
 /// `NEXUS_GPUI_UPDATE=ready`: a development build shows an update as ready.
 pub fn gpui_update_is_ready() -> bool {
     is(GPUI_UPDATE, "ready")
@@ -431,7 +461,39 @@ pub fn measure_page_hover_ms() -> Option<u64> {
     std::env::var(MEASURE_PAGE_HOVER_MS).ok().and_then(|ms| ms.parse().ok())
 }
 
+/// The platforms where Desktop offers custom ACP setup.
+pub const LOCAL_ACP_SUPPORTED: bool = cfg!(target_os = "linux");
+
+/// Local ACP profile setup requires explicit opt-in on Linux.
+pub fn local_acp_enabled() -> bool {
+    LOCAL_ACP_SUPPORTED && std::env::var(DESKTOP_LOCAL_ACP).is_ok_and(|value| value == "1")
+}
+
 // Addresses and launch
+
+/// Released builds read only the beta's compiled configuration. Source builds can use a local test server.
+pub fn board_url(gateway: &str, org: &str) -> Option<String> {
+    use board::BoardTarget;
+
+    if let Some(configured) = gateway_url()
+        && configured.trim_end_matches('/') != gateway.trim_end_matches('/')
+    {
+        return None;
+    }
+    if !crate::channel::RELEASE_BUILD {
+        return BoardTarget::for_build(None, std::env::var(BOARD_URL).ok().as_deref(), None, None)
+            .workspace(gateway, org);
+    }
+    static TARGET: std::sync::LazyLock<BoardTarget> = std::sync::LazyLock::new(|| {
+        BoardTarget::for_build(
+            Some(crate::channel::VERSION),
+            None,
+            option_env!("NEXUS_DESKTOP_BETA_BOARD_ORIGIN"),
+            option_env!("NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256"),
+        )
+    });
+    TARGET.workspace(gateway, org)
+}
 
 /// `NEXUS_URL`: the Gateway to use at launch; unset or empty means none.
 pub fn gateway_url() -> Option<String> {
@@ -465,7 +527,20 @@ pub fn phone_app_url() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::NAMES;
+    use super::{NAMES, bots_ui};
+
+    #[test]
+    fn bots_ui_is_on_in_a_beta_build_and_the_switch_wins() {
+        assert!(bots_ui(None, "0.16.0-beta.3"));
+        assert!(!bots_ui(None, "0.16.0"));
+        assert!(!bots_ui(None, "0.16.0-dev"));
+        assert!(!bots_ui(Some("0"), "0.16.0-beta.3"));
+        assert!(!bots_ui(Some("off"), "0.16.0-beta.3"));
+        assert!(bots_ui(Some("1"), "0.16.0"));
+        assert!(bots_ui(Some("on"), "0.16.0-beta.3"));
+        assert!(bots_ui(Some("maybe"), "0.16.0-beta.3"));
+        assert!(!bots_ui(Some("maybe"), "0.16.0"));
+    }
 
     #[test]
     fn names_are_unique_nexus_settings() {

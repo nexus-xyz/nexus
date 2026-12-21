@@ -135,9 +135,9 @@ impl Workspace {
         if quote.trim().is_empty() {
             return;
         }
-        let agent = self
-            .code_session()
-            .map_or("the agent", |session| super::code_dock::agent_name(session.agent));
+        let agent = self.code_session().map_or("the agent", |session| {
+            super::session_peek::session_agent_label(session, super::code_dock::agent_name)
+        });
         let placeholder: SharedString = format!("Reply to {agent}").into();
         self.replies.composing = Some(Composing { thread, quote, at });
         self.replies.input.update(cx, |input, cx| {

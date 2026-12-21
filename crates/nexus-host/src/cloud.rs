@@ -8,6 +8,12 @@
 //! `nextRunAt` is when the machine's next scheduled run is due: Gateway wakes a sleeping machine for it, and the host's
 //! once-a-minute tick starts the run (nexus-workbench `schedules`). An older Gateway ignores the field.
 //!
+//! The body also has `heldUntil` (a keep-awake hold's end) and `running`: at most 50 items of what keeps the machine
+//! awake, each `{ "kind", "label", "counted", "why" }` (nexus-workbench `machine_awake::running`). Gateway answers
+//! the machine's view, with the person's keep-awake settings as `keepAwake` (nexus-workbench `machine_awake::cloud`).
+//! The host saves them and applies them from the next heartbeat. An older Gateway's answer has none: every kind of
+//! work counts, with no limit, and the machine's own answer wait applies.
+//!
 //! On a person's own server there is no `cloud.json`, and the host sends nothing.
 //!
 //! The machine's own setup. When Gateway made the machine for a session on a GitHub repository, for a
@@ -289,6 +295,17 @@ fn rfc3339(ms: Option<i64>) -> Value {
 
 /// The heartbeat's body.
 pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
+    let running: Vec<Value> = nexus_workbench::machine_awake::running::reported(&beat.running)
+        .into_iter()
+        .map(|item| {
+            json!({
+                "kind": item.kind,
+                "label": item.label,
+                "counted": item.counted,
+                "why": item.why,
+            })
+        })
+        .collect();
     json!({
         "busy": beat.busy,
         "agentIdleSince": rfc3339(beat.agent_idle_since),
@@ -296,6 +313,7 @@ pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
         "oomKills": oom_kills,
         "nextRunAt": rfc3339(beat.next_run_at),
         "heldUntil": rfc3339(beat.held_until),
+        "running": running,
     })
 }
 
@@ -336,11 +354,13 @@ pub async fn beat(server: &Server, sources: &Sources) {
     ));
     let body = body(&beat, oom_kills(&sources.memory_events, &sources.vmstat));
     // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/cloud/machines/{}/activity`).
-    if let Err(error) = client
+    match client
         .post(&format!("/v1/cloud/machines/{}/activity", file.machine_id), body)
         .await
     {
-        eprintln!("nexus-host: heartbeat: {error}");
+        // The answer carries the person's keep-awake settings; an older Gateway's has none.
+        Ok(answer) => server.apply_heartbeat_answer(&answer),
+        Err(error) => eprintln!("nexus-host: heartbeat: {error}"),
     }
 }
 
@@ -410,7 +430,7 @@ pub async fn begin_setup(
     if file.check.is_some()
         && let Some(secrets) = report_secrets
     {
-        tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
+        nexus_task::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }
 }
 
@@ -620,6 +640,7 @@ mod tests {
             interacted_at: None,
             next_run_at: None,
             held_until: None,
+            running: Vec::new(),
         };
         assert_eq!(
             body(&beat, 2),
@@ -630,6 +651,7 @@ mod tests {
                 "oomKills": 2,
                 "nextRunAt": null,
                 "heldUntil": null,
+                "running": [],
             })
         );
         let scheduled = Heartbeat {
@@ -639,6 +661,35 @@ mod tests {
         };
         assert_eq!(body(&scheduled, 0)["nextRunAt"], "2023-11-14T22:14:20.000Z");
         assert_eq!(body(&scheduled, 0)["heldUntil"], "2023-11-14T23:13:20.000Z");
+    }
+
+    #[test]
+    fn running_reports_kind_label_and_why_only() {
+        use nexus_workbench::machine_awake::running::{Kind, Running, Why};
+        let item = |label: &str, counted: bool| Running {
+            kind: Kind::Command,
+            label: label.into(),
+            counted,
+            why: (!counted).then_some(Why::Off),
+            since: Some(1),
+            session: "s1".into(),
+            turn: false,
+        };
+        let beat = Heartbeat {
+            busy: true,
+            agent_idle_since: None,
+            interacted_at: None,
+            next_run_at: None,
+            held_until: None,
+            running: vec![item("npm run dev", false), item("pnpm e2e", true)],
+        };
+        assert_eq!(
+            body(&beat, 0)["running"],
+            json!([
+                { "kind": "command", "label": "pnpm e2e", "counted": true, "why": null },
+                { "kind": "command", "label": "npm run dev", "counted": false, "why": "off" },
+            ])
+        );
     }
 
     #[test]

@@ -32,10 +32,12 @@ use nexus_desktop_sessions::transcript_reading::Receipt;
 use nexus_desktop_ui::buttons::ghost_button;
 use nexus_desktop_ui::motion;
 use nexus_workbench::event::SessionAgent;
+use nexus_workbench::plans::PlanUsage;
 
 use super::BotPage;
 use super::closed_line::closed_line;
 use super::run_blocks::{ChatBlocks, chat_blocks, ms};
+use super::who_pays::PlanFix;
 use crate::palette::Palette;
 use crate::ui;
 
@@ -98,6 +100,8 @@ struct Foot {
     closed: Option<String>,
     /// Gateway refused it just now, at the person's ask: the reason rises into place.
     arriving: bool,
+    /// Where the next runs change model after this finished run. The run at work has its marks after its live line.
+    marks: Vec<String>,
 }
 
 /// The line of the run at work, at the chat's end.
@@ -217,6 +221,7 @@ impl BotPage {
             let mut hasher = DefaultHasher::new();
             (
                 self.live(cx).map(|live| (live.run, live.starting)),
+                self.live_marks(cx),
                 f32::from(self.dock_height.room()).to_bits(),
             )
                 .hash(&mut hasher);
@@ -249,9 +254,13 @@ impl BotPage {
                 let foot = self.foot_at(ix, cx).map(|foot| self.render_foot(foot, p, cx));
                 column.child(row).children(foot)
             }
-            None => column
-                .children(self.render_live(p, cx))
-                .child(div().h(self.dock_height.room() + px(20.)).flex_none()),
+            None => {
+                let (run, marks) = self.live_marks(cx);
+                column
+                    .children(self.render_live(p, cx))
+                    .children(render_marks(&run, marks, p))
+                    .child(div().h(self.dock_height.room() + px(20.)).flex_none())
+            }
         };
         // The list lays each item out as a root, where auto margins do nothing: the column centres in a full-width
         // parent, as the session's rows do.
@@ -299,12 +308,18 @@ impl BotPage {
                 _ => None,
             },
             arriving,
+            marks: if live {
+                Vec::new()
+            } else {
+                self.model_marks_after(run, cx)
+            },
         };
         let empty = !foot.read_only
             && foot.answer.is_none()
             && foot.note.is_none()
             && foot.closed.is_none()
-            && foot.show == Show::Hidden;
+            && foot.show == Show::Hidden
+            && foot.marks.is_empty();
         (!empty).then_some(foot)
     }
 
@@ -363,6 +378,7 @@ impl BotPage {
                 .children(show)
         });
         let note = foot.note.map(|note| self.render_note(&run, note, p, cx));
+        let marks = render_marks(&run, foot.marks, p);
         v_flex()
             .debug_selector(move || format!("bot-run-foot-{run}"))
             .w_full()
@@ -375,7 +391,27 @@ impl BotPage {
             .children(note)
             .children(closed)
             .children(row)
+            .children(marks)
             .into_any_element()
+    }
+
+    /// The marks after the chat's last run while it is queued or at work: they sit under its live line.
+    fn live_marks(&self, cx: &App) -> (String, Vec<String>) {
+        let Some(segment) = self.transcript.chat.segments.last() else {
+            return (String::new(), Vec::new());
+        };
+        let bots = self.bots.read(cx);
+        let live = bots
+            .chat(&self.id)
+            .ready()
+            .and_then(|chat| chat.cards.iter().find(|card| card.run.id == segment.run))
+            .is_some_and(live_status);
+        let marks = if live {
+            self.model_marks_after(&segment.run, cx)
+        } else {
+            Vec::new()
+        };
+        (segment.run.clone(), marks)
     }
 
     /// What happened to a run, or what it waits for, with the one thing to do about it.
@@ -385,18 +421,25 @@ impl BotPage {
         } else {
             (Lucide::Clock, p.faint)
         };
-        let act = note.act.filter(|act| self.offers(*act, run, cx)).map(|act| {
-            let (id, label) = match act {
-                Act::TakeBack => ("bot-run-take-back", "Take back"),
-                Act::SendAgain => ("bot-run-send-again", "Send again"),
-                Act::SwitchAccount => ("bot-run-switch-account", "Switch account"),
-                Act::Connect => ("bot-run-connect", "Connect"),
-                Act::UsePlan => ("bot-run-use-plan", "Use Claude plan"),
-            };
-            let target = run.to_string();
-            ghost_button(SharedString::from(format!("{id}-{run}")), label, p)
-                .debug_selector(move || id.into())
-                .on_click(cx.listener(move |this, _, window, cx| this.act(act, &target, window, cx)))
+        let act = note.act.filter(|act| self.offers(*act, run, cx));
+        let (press, detail) = match act {
+            Some(act) => self.press(act, note.detail, cx),
+            None => (None, note.detail),
+        };
+        let act = press.map(|press| {
+            let (id, label) = press.words();
+            let button =
+                ghost_button(SharedString::from(format!("{id}-{run}")), label, p).debug_selector(move || id.into());
+            match press {
+                // Its approval waits in the browser: the button stays, greyed, until the person approves.
+                Press::Waiting => button.opacity(nexus_desktop_ui::menu::UNAVAILABLE),
+                press => {
+                    let target = run.to_string();
+                    button.on_click(
+                        cx.listener(move |this, _, window, cx| this.press_note(press.clone(), &target, window, cx)),
+                    )
+                }
+            }
         });
         h_flex()
             .debug_selector(|| "bot-run-note".into())
@@ -410,7 +453,7 @@ impl BotPage {
                     .min_w_0()
                     .text_size(px(13.))
                     .child(div().text_color(p.foreground).child(note.title))
-                    .children(note.detail.map(|line| div().text_color(p.muted).child(line))),
+                    .children(detail.map(|line| div().text_color(p.muted).child(line))),
             )
             .children(act)
             .into_any_element()
@@ -431,9 +474,51 @@ impl BotPage {
         }
     }
 
+    /// The note's button for `act`, and its detail line. Connect and Use Claude plan read the login the bot's run takes:
+    /// Set up in place while it has no cloud approval, Sign in with no Claude login here (boards N2 and N3).
+    fn press(&self, act: Act, detail: Option<String>, cx: &App) -> (Option<Press>, Option<String>) {
+        let fix = match act {
+            Act::Connect | Act::UsePlan => self.plan_fix(cx),
+            _ => return (Some(Press::Act(act)), detail),
+        };
+        let waiting = Some("Approve in your browser…".to_string());
+        match (act, fix) {
+            (_, PlanFix::SignIn) => (Some(Press::SignIn), detail),
+            (_, PlanFix::SettingUp) => (Some(Press::Waiting), waiting),
+            (Act::Connect, PlanFix::SetUp { login, name }) => (
+                Some(Press::SetUp(login)),
+                Some(format!(
+                    "{name} is not set up on Cloud. Or change who pays in the gauge."
+                )),
+            ),
+            (Act::Connect, PlanFix::Ready(_)) => (None, Some("It starts on your Claude plan soon.".into())),
+            (_, PlanFix::SetUp { login, name }) => (
+                Some(Press::SetUp(login)),
+                Some(join(
+                    detail,
+                    format!("Set up {name} on Cloud to run it on your Claude plan."),
+                )),
+            ),
+            (_, PlanFix::Ready(name)) => (
+                Some(Press::Act(act)),
+                Some(join(detail, format!("Your Claude plan ({name}) can run it now."))),
+            ),
+            (_, PlanFix::Unread) => (Some(Press::Act(act)), detail),
+        }
+    }
+
+    fn press_note(&mut self, press: Press, run: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match press {
+            Press::Act(act) => self.act(act, run, window, cx),
+            Press::SetUp(login) => self.set_up_login(login, window, cx),
+            Press::SignIn => self.open_page(crate::PageId::Agents, window, cx),
+            Press::Waiting => {}
+        }
+    }
+
     fn act(&mut self, act: Act, run: &str, window: &mut Window, cx: &mut Context<Self>) {
         match act {
-            Act::SwitchAccount => return self.open_accounts(cx),
+            Act::SwitchAccount => return self.open_accounts(window, cx),
             Act::Connect => return self.open_page(crate::PageId::Cloud, window, cx),
             Act::UsePlan => return self.use_plan(cx),
             Act::TakeBack | Act::SendAgain => {}
@@ -509,12 +594,65 @@ impl BotPage {
     }
 }
 
+/// The session's divider with "Next runs use …", 16 px under what comes before it (design board C3). It fades in over
+/// `motion::fade_in` when the pick lands.
+fn render_marks(run: &str, marks: Vec<String>, p: Palette) -> Vec<AnyElement> {
+    marks
+        .into_iter()
+        .enumerate()
+        .map(|(ix, words)| {
+            let id = SharedString::from(format!("bot-model-mark-{run}-{ix}"));
+            let row = div()
+                .debug_selector(|| "bot-model-mark".into())
+                .w_full()
+                .pt(px(10.))
+                .child(transcript_lines::notice_row(ix, words, p));
+            motion::fade_in(row, id).into_any_element()
+        })
+        .collect()
+}
+
+/// What a run note's button does.
+#[derive(Clone)]
+enum Press {
+    Act(Act),
+    /// Ask for the login's cloud approval in the browser.
+    SetUp(PlanUsage),
+    /// No Claude login here: Settings › Agents, where one signs in.
+    SignIn,
+    /// The approval waits in the browser: the button greys out.
+    Waiting,
+}
+
+impl Press {
+    /// The button's selector and its label.
+    fn words(&self) -> (&'static str, &'static str) {
+        match self {
+            Press::Act(Act::TakeBack) => ("bot-run-take-back", "Take back"),
+            Press::Act(Act::SendAgain) => ("bot-run-send-again", "Send again"),
+            Press::Act(Act::SwitchAccount) => ("bot-run-switch-account", "Switch account"),
+            Press::Act(Act::Connect) => ("bot-run-connect", "Connect"),
+            Press::Act(Act::UsePlan) => ("bot-run-use-plan", "Use Claude plan"),
+            Press::SetUp(_) | Press::Waiting => ("bot-run-set-up", "Set up"),
+            Press::SignIn => ("bot-run-sign-in", "Sign in"),
+        }
+    }
+}
+
+/// A note's detail with one more sentence after it.
+fn join(detail: Option<String>, more: String) -> String {
+    match detail {
+        Some(detail) => format!("{detail} {more}"),
+        None => more,
+    }
+}
+
 fn live_status(card: &RunCard) -> bool {
     nexus_desktop_models::bots::chat::live(card.run.status)
 }
 
 /// The moment `at` (ms since 1970), on this computer's clock.
-fn ago(at: i64) -> Instant {
+pub(super) fn ago(at: i64) -> Instant {
     let ago = Duration::from_millis((now_ms() - at).max(0) as u64);
     Instant::now().checked_sub(ago).unwrap_or_else(Instant::now)
 }

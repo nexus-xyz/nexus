@@ -35,7 +35,7 @@
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
 //! app as `host:app_call` pushes, which the app answers with `host_app_reply` ([`crate::app_relay`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -48,8 +48,10 @@ use futures::{SinkExt, StreamExt};
 use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
-use nexus_workbench::event::ThreadStatus;
-use nexus_workbench::lease::{Lease, Reserve, Work};
+use nexus_workbench::event::{ThreadStatus, ThreadSummary};
+use nexus_workbench::lease::{Lease, Reserve};
+use nexus_workbench::machine_awake::HeldBy;
+use nexus_workbench::machine_awake::running::{self, Running};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -98,16 +100,26 @@ fn working(status: ThreadStatus) -> bool {
     matches!(status, ThreadStatus::Starting | ThreadStatus::Running)
 }
 
-/// Whether the machine's lease holds work that no working session's status shows ([`working`]): a question to the
-/// person within its answer wait, a command, a watch, a sub-agent or a wake-up left past or under a turn, a wait on
-/// linked sessions, the machine's setup, a job in the person's own shells, or work on its way to an agent. The
-/// heartbeat's idle clock starts when that work ends, not at the turn that left it. A keep-awake hold is left out:
-/// the heartbeat reports it on its own (`heldUntil`).
-fn held_past_turns(lease: &Lease, turning: &HashSet<&str>) -> bool {
-    lease.live().any(|claim| {
-        claim.work != Work::KeepAwake
-            && !(claim.work.is_turn() && claim.work != Work::Approval && turning.contains(claim.thread.as_str()))
+/// Whether an item that counts holds the machine past what working sessions' status shows ([`working`]): a question
+/// to the person within its answer wait, a command, a watch, a sub-agent or a wake-up left past or under a turn, a
+/// wait on linked sessions, the machine's setup, a job in the person's own shells, or work on its way to an agent. The
+/// heartbeat's idle clock starts when that work ends, not at the turn that left it. An agent's request to stay awake
+/// is left out: the heartbeat reports it on its own (`heldUntil`), as the person's hold.
+fn held_past_turns(items: &[Running], turning: &HashSet<&str>) -> bool {
+    items.iter().any(|item| {
+        item.counted
+            && item.kind != running::Kind::AgentRequest
+            && !(item.turn && item.kind != running::Kind::Question && turning.contains(item.session.as_str()))
     })
+}
+
+/// The sessions whose agent is working now ([`working`]).
+fn turning(threads: &[ThreadSummary]) -> HashSet<&str> {
+    threads
+        .iter()
+        .filter(|t| working(t.status))
+        .map(|t| t.id.as_str())
+        .collect()
 }
 
 fn now_ms() -> i64 {
@@ -139,12 +151,16 @@ struct Activity {
     working: HashSet<String>,
     /// Unix ms: when the host started, or when the machine's work was last seen to end.
     agent_since: i64,
-    /// The lease held work past the turns at the last heartbeat ([`held_past_turns`]).
+    /// Work held the machine past the turns at the last heartbeat ([`Server::heartbeat`]).
     background: bool,
     /// The last heartbeat said busy. A turn that starts after an idle one sends the next at once ([`Hub::beat_now`]).
     reported_busy: bool,
     /// Unix ms: the last call from a client that was the person using the machine. None until the first one.
     interacted: Option<i64>,
+    /// Unix ms: since when work has held the machine without a break, as the heartbeats saw it. None while nothing
+    /// holds it. The machine limit counts from it, or from the person's last call if that is later
+    /// ([`nexus_workbench::machine_awake::running::past_machine_limit`]).
+    held_since: Option<i64>,
 }
 
 /// Since when, given the sessions remembered as active and how many are active right now: None while any is.
@@ -170,7 +186,14 @@ impl Activity {
             background: false,
             reported_busy: false,
             interacted: None,
+            held_since: None,
         }
+    }
+
+    /// A heartbeat saw work hold the machine (`held`) or none. Answers since when it has held it without a break.
+    fn held(&mut self, held: bool, now: i64) -> Option<i64> {
+        self.held_since = held.then(|| self.held_since.unwrap_or(now));
+        self.held_since
     }
 
     /// A thread update: its session is busy or it is not. True when a turn starts while the last heartbeat said idle:
@@ -222,8 +245,18 @@ pub struct Heartbeat {
     pub interacted_at: Option<i64>,
     /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
     pub next_run_at: Option<i64>,
-    /// Unix ms: until when the person or an agent asked to keep the machine awake. None when nothing holds it.
+    /// Unix ms: until when the person or an agent asked to keep the machine awake. None when nothing holds it. An
+    /// agent's request that does not count (its switch is off, or the machine limit) is left out.
     pub held_until: Option<i64>,
+    /// What holds the machine now, item by item, and what would but does not count
+    /// ([`nexus_workbench::machine_awake::running`]).
+    pub running: Vec<Running>,
+}
+
+/// What holds the machine now, as the heartbeat and `host_keep_awake` read it.
+struct Judged {
+    items: Vec<Running>,
+    held_until: Option<i64>,
 }
 
 impl Default for Hub {
@@ -246,6 +279,12 @@ impl Hub {
     /// the cloud heartbeat sends the next one at once, not up to a minute later.
     pub async fn beat_now(&self) {
         self.beat.notified().await;
+    }
+
+    /// Sends the next heartbeat at once ([`Hub::beat_now`]): what keeps the machine awake changed, and Gateway must
+    /// hear it before it decides on a sleep.
+    pub fn ask_beat(&self) {
+        self.beat.notify_one();
     }
 
     /// Sends `emit` to every client connected now; with none, it is dropped (the event log keeps what matters).
@@ -655,7 +694,7 @@ impl Server {
             let accounts = provision.plan_accounts.iter();
             secrets.remember(accounts.filter_map(|account| account.token.as_deref()).map(str::trim));
         }
-        let report = tokio::task::spawn_blocking(move || crate::provision::apply(&places, &provision))
+        let report = nexus_task::spawn_blocking(move || crate::provision::apply(&places, &provision))
             .await
             .map_err(|e| format!("The machine setup stopped: {e}"))??;
         // The person's credentials are in place now: the repository's `.agents/resume` runs (nothing before the setup is ready).
@@ -677,7 +716,7 @@ impl Server {
         let store = nexus_agent_memory::Store::new(places.root.join(crate::files::MEMORY_COPY));
         let report = json!({ "notes": copy.notes.len(), "leftOut": copy.left_out });
         let queue = self.memory_queue();
-        tokio::task::spawn_blocking(move || match queue {
+        nexus_task::spawn_blocking(move || match queue {
             // With the changes the app has not taken yet, so the copy hides none of them.
             Some(queue) => queue.install(copy),
             None => store.install_copy(&copy),
@@ -742,7 +781,7 @@ impl Server {
         }
         workbench.set_scope(&body.scope);
         // Once per run: the list of lost sessions is taken by the first call.
-        tokio::spawn(async move { workbench.end_lost_sessions().await });
+        nexus_task::spawn(async move { workbench.end_lost_sessions().await });
         Ok(())
     }
 
@@ -807,18 +846,66 @@ impl Server {
 
     /// `host_keep_awake` and `host_keep_awake_set` ([`crate::keep_awake`]).
     fn keep_awake(&self, call: &str, args: Value) -> Result<Value, String> {
-        let awake = crate::keep_awake::of(self.api.workbench())?;
-        let asking = self.api.workbench().lease().asking();
-        let now = now_ms();
+        let workbench = self.api.workbench();
+        let awake = crate::keep_awake::of(workbench)?;
         if call == crate::keep_awake::SET_CALL {
-            crate::keep_awake::set(&awake, args, &asking, now)
-        } else {
-            Ok(crate::keep_awake::read(&awake, &asking, now))
+            crate::keep_awake::apply(&awake, args, now_ms())?;
+            // Gateway hears the change at once, not up to a minute later.
+            self.hub.ask_beat();
         }
+        let threads = workbench.threads()?;
+        let lease = workbench.lease();
+        let now = now_ms();
+        let turning = turning(&threads);
+        let judged = {
+            let mut activity = self
+                .hub
+                .activity
+                .lock()
+                .map_err(|_| "The host's activity is unavailable.")?;
+            self.judge(&threads, &lease, &turning, &mut activity, false, now)
+        };
+        Ok(crate::keep_awake::read(&awake, &lease.asking(), &judged.items, now))
+    }
+
+    /// What holds the machine now ([`Judged`]), judged by the person's settings from Gateway. The machine limit reads
+    /// the heartbeat's clock of how long work has held the machine: a heartbeat moves it (`advance`), a read does not.
+    fn judge(
+        &self,
+        threads: &[ThreadSummary],
+        lease: &Lease,
+        turning: &HashSet<&str>,
+        activity: &mut Activity,
+        advance: bool,
+        now: i64,
+    ) -> Judged {
+        let awake = self.api.workbench().machine_awake();
+        let hold = awake.as_ref().and_then(|awake| awake.hold(now));
+        let settings = awake.as_ref().and_then(|awake| awake.cloud_settings());
+        let titles: HashMap<&str, &str> = threads.iter().map(|t| (t.id.as_str(), t.title.as_str())).collect();
+        let title = |id: &str| titles.get(id).map(|title| title.to_string()).unwrap_or_default();
+        let mut items = running::running(lease, hold.as_ref(), settings.as_ref(), &title);
+        let held = !turning.is_empty() || items.iter().any(|item| item.counted);
+        let held_since = if advance {
+            activity.held(held, now)
+        } else {
+            activity.held_since.filter(|_| held)
+        };
+        if running::past_machine_limit(settings.as_ref(), held_since, activity.interacted, now) {
+            running::limit_machine(&mut items);
+        }
+        let agent_counts = items
+            .iter()
+            .any(|item| item.kind == running::Kind::AgentRequest && item.counted);
+        let held_until = hold
+            .filter(|hold| hold.by == HeldBy::Person || agent_counts)
+            .map(|hold| hold.until);
+        Judged { items, held_until }
     }
 
     /// What a cloud machine's heartbeat sends: whether the machine's lease holds work now, since when it has held none,
-    /// the person's last call, when the next scheduled run is due, and until when a hold keeps the machine awake.
+    /// the person's last call, when the next scheduled run is due, until when a hold keeps the machine awake, and what
+    /// holds it item by item.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
         let workbench = self.api.workbench();
         let next_run_at = workbench.next_schedule_at();
@@ -836,23 +923,23 @@ impl Server {
                     interacted_at: self.hub.interacted_at(),
                     next_run_at,
                     held_until: awake.and_then(|awake| awake.hold(now)).map(|hold| hold.until),
+                    running: Vec::new(),
                 });
             }
         };
-        let turning: HashSet<&str> = threads
-            .iter()
-            .filter(|t| working(t.status))
-            .map(|t| t.id.as_str())
-            .collect();
+        let turning = turning(&threads);
         // Read before the activity's lock: it looks at the sessions and the shells.
         let lease = workbench.lease();
-        // A question to the person holds the machine as background work does: its idle time starts when it stops.
-        let background = held_past_turns(&lease, &turning);
         let mut activity = self
             .hub
             .activity
             .lock()
             .map_err(|_| "The host's activity is unavailable.")?;
+        let judged = self.judge(&threads, &lease, &turning, &mut activity, true, now);
+        // Work that holds the machine past the turns its sessions' status shows: a question to the person within its
+        // answer wait, a command, a sub-agent. Its idle time starts when it stops. An agent's request to stay awake
+        // is reported on its own (`heldUntil`).
+        let background = held_past_turns(&judged.items, &turning);
         let busy = !turning.is_empty() || background;
         activity.reported_busy = busy;
         Ok(Heartbeat {
@@ -860,8 +947,24 @@ impl Server {
             agent_idle_since: activity.agent_idle_since(turning.len(), background, now),
             interacted_at: activity.interacted,
             next_run_at,
-            held_until: lease.held_until(),
+            held_until: judged.held_until,
+            running: judged.items,
         })
+    }
+
+    /// Applies the settings of a heartbeat's answer ([`nexus_workbench::machine_awake::CloudSettings::of_answer`]):
+    /// none from an older Gateway. When they changed, the next heartbeat goes at once, so Gateway hears what holds the
+    /// machine under them.
+    pub fn apply_heartbeat_answer(&self, answer: &Value) {
+        let Some(awake) = self.api.workbench().machine_awake() else {
+            return;
+        };
+        let settings = nexus_workbench::machine_awake::CloudSettings::of_answer(answer);
+        match awake.apply_cloud_settings(settings) {
+            Ok(true) => self.hub.ask_beat(),
+            Ok(false) => {}
+            Err(error) => eprintln!("nexus-host: heartbeat: {error}"),
+        }
     }
 
     /// `host_reserve`: reserves the machine for a stop ([`nexus_workbench::Workbench::reserve`]). Refused, with what holds it, while
@@ -891,7 +994,7 @@ pub async fn serve_unix(listener: UnixListener, server: Arc<Server>, mut stop: w
             _ = stopped(&mut stop) => return,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    tokio::spawn(connection(stream, server.clone(), stop.clone()));
+                    nexus_task::spawn(connection(stream, server.clone(), stop.clone()));
                 }
                 Err(error) => {
                     eprintln!("nexus-host: accept: {error}");
@@ -909,7 +1012,7 @@ pub async fn serve_tcp(listener: TcpListener, server: Arc<Server>, mut stop: wat
             _ = stopped(&mut stop) => return,
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) if peer.ip().is_loopback() => {
-                    tokio::spawn(connection(stream, server.clone(), stop.clone()));
+                    nexus_task::spawn(connection(stream, server.clone(), stop.clone()));
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -1268,7 +1371,7 @@ pub async fn serve_socket<S>(
                         let relay=server.app_tools().and_then(|tools| tools.relay.clone());
                         let owner=authority.clone();
                         let replies=replies.clone();
-                        tokio::task::spawn_blocking(move||{
+                        nexus_task::spawn_blocking(move||{
                             let answer=match (controls,relay,owner) {
                                 (true,Some(relay),Some(owner))=>match relay.active_secrets(&owner,&request.call,request.args) {
                                     Ok(value)=>Answer::Ok(value),
@@ -1282,7 +1385,7 @@ pub async fn serve_socket<S>(
                     // Each call runs on its own: a long one (starting a session) does not hold up the others.
                     Ok(request) => {
                         let (server, replies) = (server.clone(), replies.clone());
-                        tokio::spawn(async move {
+                        nexus_task::spawn(async move {
                             let _ = replies.send(server.answer(request, peer).await);
                         });
                     }
@@ -1464,7 +1567,7 @@ mod tests {
         let (_stop, stopped) = watch::channel(false);
         let connect = |auth: Value| {
             let (client, stream) = tokio::io::duplex(65536);
-            tokio::spawn(connection(stream, server.clone(), stopped.clone()));
+            nexus_task::spawn(connection(stream, server.clone(), stopped.clone()));
             let token = server.token.clone();
             async move {
                 let (socket, info, pushes) = nexus_remote::client::open(Box::new(client), &token, Some(&auth))
@@ -1532,7 +1635,7 @@ mod tests {
         let ask = || {
             let address = relay.address();
             let token = relay.grant("thread", "scope", "run", "me");
-            tokio::task::spawn_blocking(move || {
+            nexus_task::spawn_blocking(move || {
                 let input = json!({"token":token,"tools":SECRET_TOOLS,"message":{"jsonrpc":"2.0","id":1}});
                 let reply = app_socket::relay(&address, &input, REPLY_WAIT).expect("reply");
                 serde_json::from_str::<Value>(&reply).expect("JSON reply")
@@ -1794,9 +1897,13 @@ mod tests {
     /// question to the person until its answer wait runs out. A keep-awake hold is reported on its own.
     #[test]
     fn only_work_no_working_session_shows_counts_past_the_turns() {
-        use nexus_workbench::lease::Claim;
+        use nexus_workbench::lease::{Claim, Work};
         const NOW: i64 = 1_000_000;
         let lease = |claims: Vec<Claim>| Lease::of(claims, NOW);
+        // With no settings from Gateway (an older one), as before them.
+        let held_past_turns = |lease: &Lease, turning: &HashSet<&str>| {
+            super::held_past_turns(&running::running(lease, None, None, &|_| String::new()), turning)
+        };
         let turning: HashSet<&str> = ["a"].into_iter().collect();
         assert!(!held_past_turns(&lease(vec![]), &turning));
         assert!(!held_past_turns(&lease(vec![Claim::new("a", Work::Turn)]), &turning));
@@ -1821,6 +1928,17 @@ mod tests {
         let held = lease(vec![hold]);
         assert!(!held_past_turns(&held, &HashSet::new()));
         assert_eq!(held.held_until(), Some(NOW + 60_000));
+    }
+
+    /// The machine limit's clock runs while work holds the machine without a break, and starts again after a break.
+    #[test]
+    fn the_held_clock_runs_without_a_break_only() {
+        let mut activity = Activity::new(100);
+        assert_eq!(activity.held(false, 200), None);
+        assert_eq!(activity.held(true, 300), Some(300));
+        assert_eq!(activity.held(true, 900), Some(300));
+        assert_eq!(activity.held(false, 1_000), None);
+        assert_eq!(activity.held(true, 1_100), Some(1_100));
     }
 
     /// A sub-agent or a command left running after the turn keeps the machine up; its idle time starts when it ends.
@@ -1859,7 +1977,7 @@ mod tests {
         let (near, mut far) = tokio::io::duplex(64);
         let mut stream = WriteDeadline::new(near, Duration::from_secs(30));
         // 64 bytes every 20 s: the whole write takes far longer than the limit, but no wait is longer than it.
-        let reader = tokio::spawn(async move {
+        let reader = nexus_task::spawn(async move {
             let mut got = 0;
             let mut chunk = [0; 64];
             while got < 1024 {

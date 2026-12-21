@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nexus_cloud::Error;
 use nexus_cloud::desktop::sessions::{CloudSession, SessionStart, Target};
+use nexus_cloud::{Error, LocalHostError};
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::event::Via;
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,8 @@ struct RunState {
     thread: Option<String>,
     /// Why Gateway refused the start, in the person's words.
     refused: Option<String>,
+    /// A local failure before the request, not a refusal from Gateway.
+    local_host_error: Option<LocalHostError>,
     /// The start's files as its first message, made once per session: Try again does not send them again, and a
     /// session Gateway started after the last one ended gets them.
     files: Option<Waiting>,
@@ -101,6 +103,8 @@ pub struct SavedRun {
     attempt: u32,
     /// The start's files went: they do not go again.
     files_sent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_host_error: Option<LocalHostError>,
 }
 
 impl ProjectRun {
@@ -141,6 +145,7 @@ impl ProjectRun {
             machine: state.machine.clone(),
             thread: state.thread.clone(),
             attempt: self.attempt.load(Ordering::SeqCst),
+            local_host_error: state.local_host_error,
             files_sent: state
                 .files
                 .as_ref()
@@ -165,7 +170,9 @@ impl ProjectRun {
                 sent.close_empty();
                 sent
             });
-            state.reconnecting = true;
+            state.local_host_error = saved.local_host_error;
+            // A local check can stop a start before there is a session to reconnect to.
+            state.reconnecting = state.session.is_some() || state.local_host_error.is_none();
         });
         run
     }
@@ -211,6 +218,10 @@ impl ProjectRun {
     /// The session on its machine, once the host started it.
     pub fn thread(&self) -> Option<String> {
         self.with(|state| state.thread.clone())
+    }
+
+    pub(super) fn local_host_error(&self) -> Option<LocalHostError> {
+        self.with(|state| state.local_host_error)
     }
 
     /// Why Gateway refused the start. Read once: Try again starts clean.
@@ -319,6 +330,7 @@ async fn start_run(
     if start.waiting.ended() {
         return Err(ENDED.into());
     }
+    run.with(|state| state.local_host_error = None);
     let mut clock = StartClock::new();
     run.with_steps(|steps| steps.begin(&crate::paths::cloud_start_times(), Instant::now()));
     let reconnecting = run.reconnecting();
@@ -353,6 +365,11 @@ async fn start_run(
             error.code()
         }) {
             Ok(started) => started,
+            Err(Error::LocalHost(cause)) => {
+                log::warn!("Cloud start: {}", cause.message());
+                run.with(|state| state.local_host_error = Some(cause));
+                return Err(cause.message().into());
+            }
             Err(error) => return Err(refuse(run, refusal(&error))),
         };
         run.with(|state| state.session = Some(started.session.id.clone()));

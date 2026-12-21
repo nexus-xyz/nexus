@@ -257,6 +257,11 @@ struct Asking {
     call: Option<String>,
 }
 
+/// A path from a location or diff, with blank values treated as absent.
+fn usable_file_path(location: &Value) -> Option<&str> {
+    field(location, "path").filter(|path| !path.trim().is_empty())
+}
+
 /// A tool call as its updates describe it so far.
 #[derive(Default)]
 struct Call {
@@ -308,6 +313,7 @@ enum PromptState {
 
 pub struct Driver {
     profile: Profile,
+    opening_commands: Option<(String, Vec<String>)>,
     cwd: String,
     native_id: String,
     resume: bool,
@@ -409,6 +415,7 @@ impl Driver {
             steering: profile.steering.before_initialize(),
             accepts_images: !profile.is_generic(),
             profile,
+            opening_commands: None,
             cwd: start.cwd.to_string(),
             native_id: start.native_id.to_string(),
             resume: start.resume,
@@ -708,6 +715,11 @@ impl Driver {
             model: self.model.clone(),
             version: self.version.clone(),
         }];
+        if let Some((id, commands)) = self.opening_commands.take()
+            && self.session.as_deref() == Some(&id)
+        {
+            out.push(Out::Event(WbEvent::Commands { commands }));
+        }
         if self.profile.is_generic() && !self.resume {
             out.push(Out::Event(WbEvent::notice(format!(
                 "{} manages its own permission mode.",
@@ -1418,15 +1430,10 @@ impl Driver {
             .content
             .iter()
             .find(|entry| entry.get("type").and_then(Value::as_str) == Some("diff"));
-        let path = diff
-            .and_then(|diff| diff.get("path"))
-            .and_then(Value::as_str)
-            .map(String::from)
-            .or_else(|| call.path.clone())
-            .unwrap_or_default();
-        match call.kind.as_str() {
-            "read" => ("Read".into(), json!({ "file_path": path })),
-            "edit" => {
+        let path = diff.and_then(usable_file_path).or(call.path.as_deref());
+        match (call.kind.as_str(), path) {
+            ("read", Some(path)) => ("Read".into(), json!({ "file_path": path })),
+            ("edit", Some(path)) => {
                 let (old, new) = match &profile.tool_presentation {
                     Some(presentation) => (presentation.edit_text)(diff),
                     None => (
@@ -1444,6 +1451,11 @@ impl Driver {
                         json!({ "file_path": path, "content": new.unwrap_or("") }),
                     ),
                 }
+            }
+            (kind @ ("read" | "edit"), None) => {
+                let title = call.title.trim();
+                let name = if title.is_empty() { kind } else { title };
+                (crate::tool_rows::acp_title_name(name), call.raw_input.clone())
             }
             _ => {
                 let name = [&call.name, &call.title]
@@ -1543,8 +1555,12 @@ impl Driver {
         {
             call.status = status;
         }
-        if let Some(path) = update.pointer("/locations/0/path").and_then(Value::as_str) {
-            call.path = Some(path.to_string());
+        if let Some(locations) = update["locations"].as_array() {
+            if let Some(path) = locations.iter().find_map(usable_file_path) {
+                call.path = Some(path.to_string());
+            } else if locations.first().and_then(|location| field(location, "path")).is_some() {
+                call.path = None;
+            }
         }
         if let Some(input) = update.get("rawInput") {
             call.raw_input = input.clone();
@@ -1636,6 +1652,20 @@ impl Driver {
             }
         }
         out
+    }
+
+    fn advertised_commands(&mut self, params: &Value, update: &Value) -> Vec<Out> {
+        let Some((id, commands)) = field(params, "sessionId").zip(crate::code_skills::acp_commands(update)) else {
+            return Vec::new();
+        };
+        if self.matches_session(params) {
+            return vec![Out::Event(WbEvent::Commands { commands })];
+        }
+        // Some peers send the update before answering session/new. Publish it only if that answer names this session.
+        if self.session.is_none() && self.asked.values().any(|ask| matches!(ask, Asked::Open)) {
+            self.opening_commands = Some((id.into(), commands));
+        }
+        Vec::new()
     }
 
     fn matches_session(&self, params: &Value) -> bool {
@@ -1835,7 +1865,7 @@ impl Driver {
 }
 
 impl Driver {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn read_after_exit(&mut self, line: &str) -> Vec<Out> {
         self.read_frame(line, true)
     }
@@ -1883,12 +1913,16 @@ impl Driver {
                     .to_string(),
             )],
             (Some("session/update"), None) => {
-                if self.profile.is_generic() && !self.matches_session(&message["params"]) {
-                    return Vec::new();
-                }
                 let Some(update) = message.pointer("/params/update") else {
                     return Vec::new();
                 };
+                let params = &message["params"];
+                if field(update, "sessionUpdate") == Some("available_commands_update") {
+                    return self.advertised_commands(params, update);
+                }
+                if self.profile.is_generic() && !self.matches_session(params) {
+                    return Vec::new();
+                }
                 if field(update, "sessionUpdate") == Some("config_option_update") {
                     self.config_updated(update);
                     return Vec::new();

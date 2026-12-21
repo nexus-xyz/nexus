@@ -137,7 +137,7 @@ impl ProjectPage {
         let local = matches!(self.target, Target::Local { .. });
         let admin = local || self.admin(cx);
         let writes_on = local || self.mode.read(cx).writes_on();
-        let mut column = v_flex().max_w(px(super::view::COLUMN));
+        let mut column = super::view::column();
         if !admin {
             column = column.child(info_line(
                 "project-general-lock",
@@ -153,6 +153,9 @@ impl ProjectPage {
             column = column
                 .child(self.render_repos(admin, writes_on, palette, cx))
                 .child(self.render_belongs(admin, palette, cx));
+            if let Some(memory) = self.render_memory(palette, cx) {
+                column = column.child(memory);
+            }
             if admin {
                 column = column.child(self.render_delete(writes_on, palette, cx));
             }

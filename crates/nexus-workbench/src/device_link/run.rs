@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 
 use super::host::{Computer, Ended, Host};
+use super::leasing::Leasing;
 use crate::Workbench;
 use crate::api::Api;
 use crate::computer::Info;
@@ -31,16 +32,18 @@ use crate::session_sync::{Backend, Identity};
 
 /// How long a process that is not the host waits before it tries again.
 const AGAIN: Duration = Duration::from_secs(5);
+/// The longest a stopped run waits for Gateway to take its last lease. Past it, the lease lapses on its own.
+const END_LEASE: Duration = Duration::from_secs(5);
 /// After handing the host over, a run only attaches for this long, so the process that wanted the lock gets it.
 const HANDED_OVER: Duration = Duration::from_secs(30);
 /// How long a process that answers requests keeps trying for the lock after it asked a run to hand it over.
 #[cfg(unix)]
 const TAKE_OVER: Duration = Duration::from_secs(5);
 /// The capabilities a computer that answers requests offers, as its signed presence names them.
-const CAPABILITIES: [&str; 4] = ["changes", "projects", "settings", "start"];
+pub(super) const CAPABILITIES: [&str; 4] = ["changes", "projects", "settings", "start"];
 
 /// A computer that answers requests: the desktop app, its service, `nexus-host`, `nexus devices serve`.
-struct Answering(Api);
+pub(super) struct Answering(pub(super) Api);
 
 impl Computer for Answering {
     fn workbench(&self) -> &Workbench {
@@ -59,15 +62,12 @@ impl Computer for Answering {
         Arc::new(OwnedDesktop(self.0.workbench().clone()))
     }
 
-    /// Every session in this computer's own store is its own.
+    /// Every session in this computer's own store is its own, except one `nexus devices serve` started under the
+    /// desktop app's computer: that one stays the desktop's (`desktop_sessions.rs`).
     fn owns(&self, identity: &Identity, thread: &str) -> Option<String> {
-        self.0
-            .workbench()
-            .store()
-            .control_by_sync(identity, thread)
-            .ok()
-            .flatten()
-            .map(|target| target.local)
+        let wb = self.0.workbench();
+        let target = wb.store().control_by_sync(identity, thread).ok().flatten()?;
+        (!wb.desktop_holds(identity, &target.local)).then_some(target.local)
     }
 
     fn capabilities(&self) -> Vec<String> {
@@ -87,26 +87,86 @@ impl Computer for Answering {
 impl Api {
     /// Hosts this computer's device link until the workbench shuts down, while this process holds the computer's lock.
     /// Another process that holds it (the desktop app beside its service) leaves this one waiting.
+    ///
+    /// With [`crate::Config::desktop_link`] (`nexus devices serve`), while the desktop app does not run and a CLI run
+    /// kept its computer for this account, the service hosts the desktop's computer instead (`away.rs`).
     pub async fn run_device_link_until_shutdown(&self) {
         let wb = self.workbench().clone();
         let Some(dir) = wb.link_dir() else { return };
         let stop = wb.inner.session_sync_stop.subscribe();
+        let mut handed_over: Option<tokio::time::Instant> = None;
         loop {
             if *stop.borrow() {
                 return;
             }
+            if let Some((machine, desktop)) = self.desktop_to_host(handed_over)
+                && let Some(ended) = self.host_desktop_away(machine, &desktop, &stop).await
+            {
+                if ended == Ended::Yielded {
+                    // The desktop app took its computer back: its host runs before this one looks again.
+                    handed_over = Some(tokio::time::Instant::now());
+                }
+                continue;
+            }
             if let Some(lock) = take_lock(&dir).await {
-                Host::new(Arc::new(Answering(self.clone())))
-                    .run(dir.clone(), stop.clone())
-                    .await;
+                let moved = self.host_own(&dir, &stop, handed_over).await;
                 drop(lock);
-                return;
+                if !moved {
+                    return;
+                }
+                continue;
             }
             tokio::select! {
                 _ = tokio::time::sleep(AGAIN * 2) => {}
                 () = nexus_link::stopped(&stop) => return,
             }
         }
+    }
+
+    /// The desktop's computer to host now, unless the desktop app took it back less than [`HANDED_OVER`] ago.
+    fn desktop_to_host(&self, handed_over: Option<tokio::time::Instant>) -> Option<(Offer, PathBuf)> {
+        handed_over
+            .is_none_or(|at| at.elapsed() >= HANDED_OVER)
+            .then(|| self.desktop_away())
+            .flatten()
+    }
+
+    /// Hosts this computer's own link from `dir` until `stop`, or until the desktop's computer may be hosted. That
+    /// needs two looks in a row, [`AGAIN`] apart: the desktop app quit at least that long ago, and a restart of the
+    /// desktop app does not make the link flap. True when the service moves to the desktop's computer.
+    async fn host_own(
+        &self,
+        dir: &std::path::Path,
+        stop: &watch::Receiver<bool>,
+        handed_over: Option<tokio::time::Instant>,
+    ) -> bool {
+        let (stepped_down, hosting) = watch::channel(false);
+        let hosted = Host::new(Arc::new(Answering(self.clone()))).run(dir.to_path_buf(), hosting);
+        tokio::pin!(hosted);
+        let watched = async {
+            let mut away = false;
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(AGAIN) => {}
+                    () = nexus_link::stopped(stop) => return false,
+                }
+                let now = self.desktop_to_host(handed_over).is_some();
+                if away && now {
+                    return true;
+                }
+                away = now;
+            }
+        };
+        // Beside it, the sessions this service started under the desktop's computer go back to the desktop app's host.
+        let moved = tokio::select! {
+            _ = &mut hosted => return false,
+            moved = watched => moved,
+            () = self.hand_back(stop) => false,
+        };
+        // The host sees `stepped_down` and says goodbye to its phones.
+        let _ = stepped_down.send(true);
+        hosted.await;
+        moved
     }
 }
 
@@ -145,6 +205,9 @@ pub(super) struct ThreadRun {
     pub(super) machine: Option<Offer>,
     /// Gateway refused this device the desktop's computer: the run stops hosting it.
     pub(super) void: tokio::sync::Notify,
+    /// The run's part in its computer's lease, which it ends when it stops as the computer's last live run. Shared by
+    /// the run's tries.
+    pub(super) leasing: Arc<Leasing>,
 }
 
 impl ThreadRun {
@@ -166,15 +229,7 @@ impl Computer for ThreadRun {
         Box::pin(async move {
             let backend = self.backend()?;
             if let Some(machine) = &self.machine {
-                return Some(Info {
-                    available: false,
-                    computer_id: machine.computer_id.clone(),
-                    name: machine.name.clone(),
-                    enabled: false,
-                    scope: None,
-                    runner_device_id: Some(machine.runner_device_id.clone()),
-                    generation: machine.generation,
-                });
+                return Some(super::machine::info(machine));
             }
             let identity = backend.identity();
             let store = crate::store::Store::open(&self.computer).ok()?;
@@ -187,7 +242,7 @@ impl Computer for ThreadRun {
             crate::computer::link_request::refusal_reply(
                 &body,
                 "unavailable",
-                "To start sessions here from your phone, run `nexus devices serve` on this computer.",
+                "To start sessions here from your phone, run `nexus devices control on` on this computer.",
             )
         })
     }
@@ -220,10 +275,13 @@ impl Computer for ThreadRun {
             let switch = self.wb.store().control_enabled_in(identity, trust).unwrap_or(false);
             let on = switch && self.performer.ready() && self.wb.control_policy_allows(backend.as_ref()).await;
             // Gateway lists and hands out a waiting command only while the computer's lease is on: publish it first.
-            if on && backend.control_lease(&target.sync_id, true).await.is_err() {
-                eprintln!(
-                    "nexus-workbench: device link: the control lease was not published; the drain may find nothing"
-                );
+            if on {
+                match backend.control_lease(&target.sync_id, true).await {
+                    Ok(()) => self.leasing.leased(),
+                    Err(_) => eprintln!(
+                        "nexus-workbench: device link: the control lease was not published; the drain may find nothing"
+                    ),
+                }
             }
             self.wb
                 .control_commands_once(backend.as_ref(), on, Some(&target.sync_id), self.performer.as_ref())
@@ -329,6 +387,10 @@ impl Workbench {
     /// There the desktop vouches for the run's device on its computer (`machine.rs`). While the desktop app does not
     /// run, a vouched run hosts the link under the desktop's computer, in the desktop's link folder, and hands it over
     /// when the desktop app asks for the lock.
+    ///
+    /// When `stop` comes, the last live run of this computer ends the computer's lease ([`Workbench::end_thread_lease`]),
+    /// so the phone reads the session offline at once and not 45 seconds later. While another run still lives, the
+    /// lease stays on, so that run's session does not read offline (`leasing.rs`).
     pub async fn run_thread_link(
         &self,
         local: String,
@@ -338,7 +400,45 @@ impl Workbench {
         desktop: Option<PathBuf>,
         mut stop: watch::Receiver<bool>,
     ) {
+        let leasing = Arc::new(Leasing::start(&dir));
         let places = Places { dir, computer, desktop };
+        self.thread_link_until_stopped(&local, &performer, &places, &leasing, &mut stop)
+            .await;
+        self.end_thread_lease(&local, &leasing).await;
+    }
+
+    /// Ends the computer's lease through the run's thread `local`, once, when no other run of this computer still lives
+    /// and a run published the lease: Gateway keeps one lease for each computer. The last lease is disabled, so no command is taken, and
+    /// it lapses about a second later ([`Backend::control_lease_end`]). Without it the lease lapses 45 seconds after
+    /// the last drain published it, which stays the fallback when the run crashes.
+    async fn end_thread_lease(&self, local: &str, leasing: &Leasing) {
+        if !leasing.last() {
+            return;
+        }
+        let Some(backend) = self.inner.host.session_sync() else {
+            return;
+        };
+        if !self.sync_current(backend.as_ref()) {
+            return;
+        }
+        let Ok(Some(target)) = self.store().sync_target(local) else {
+            return;
+        };
+        let ended = tokio::time::timeout(END_LEASE, backend.control_lease_end(&target.sync_id)).await;
+        if !matches!(ended, Ok(Ok(()))) {
+            eprintln!("nexus-workbench: device link: the run's last lease was not published; it lapses on its own");
+        }
+    }
+
+    /// Attaches to the link host, or hosts the link, until `stop`.
+    async fn thread_link_until_stopped(
+        &self,
+        local: &str,
+        performer: &Arc<dyn Performer>,
+        places: &Places,
+        leasing: &Arc<Leasing>,
+        stop: &mut watch::Receiver<bool>,
+    ) {
         let mut handed_over: Option<tokio::time::Instant> = None;
         loop {
             if *stop.borrow() {
@@ -346,7 +446,7 @@ impl Workbench {
             }
             let may_host = handed_over.is_none_or(|at| at.elapsed() >= HANDED_OVER);
             match self
-                .thread_link_once(&local, &performer, &places, may_host, &mut stop)
+                .thread_link_once(local, performer, places, leasing, may_host, stop)
                 .await
             {
                 Tried::Yielded => {
@@ -360,7 +460,7 @@ impl Workbench {
             }
             tokio::select! {
                 _ = tokio::time::sleep(AGAIN) => {}
-                () = nexus_link::stopped(&stop) => return,
+                () = nexus_link::stopped(stop) => return,
             }
         }
     }
@@ -371,6 +471,7 @@ impl Workbench {
         local: &str,
         performer: &Arc<dyn Performer>,
         places: &Places,
+        leasing: &Arc<Leasing>,
         may_host: bool,
         stop: &mut watch::Receiver<bool>,
     ) -> Tried {
@@ -394,6 +495,7 @@ impl Workbench {
                 computer: places.computer.clone(),
                 machine,
                 void: tokio::sync::Notify::new(),
+                leasing: leasing.clone(),
             })
         };
         let run = thread_run(None);
@@ -549,7 +651,7 @@ impl Workbench {
                         let replier = replier.clone();
                         async move { replier.send(peer, message).await }
                     });
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         let id = command.id.clone();
                         let state = move |state: &str, reason: Option<&str>| {
                             let _ = states.send(Message::CommandState(CommandState {
@@ -572,7 +674,7 @@ impl Workbench {
                         let replier = replier.clone();
                         Box::pin(async move { replier.send(peer, message).await })
                     });
-                    let task = tokio::spawn(super::watch::watch(
+                    let task = nexus_task::spawn(super::watch::watch(
                         self.clone(),
                         backend.clone(),
                         device,
@@ -658,7 +760,7 @@ impl Carried {
             Serving::Offer(offer) => {
                 if self.vouches && self.ours && self.offered.is_none() {
                     self.offered = Some(offer.clone());
-                    tokio::spawn(answer_offer(run.clone(), backend.clone(), replier.clone(), offer));
+                    nexus_task::spawn(answer_offer(run.clone(), backend.clone(), replier.clone(), offer));
                 }
             }
             Serving::Vouched { computer_id, refused } => {
@@ -681,14 +783,14 @@ impl Carried {
         let (outbox, mut ups) = mpsc::channel::<Up>(64);
         let (inbox, downs) = mpsc::unbounded_channel();
         let replier = replier.clone();
-        let forward = tokio::spawn(async move {
+        let forward = nexus_task::spawn(async move {
             while let Some(up) = ups.recv().await {
                 if !replier.serve_up(up).await {
                     break;
                 }
             }
         });
-        let session = tokio::spawn(super::serve::carried(
+        let session = nexus_task::spawn(super::serve::carried(
             run.clone(),
             backend.clone(),
             nexus_link::serve::Link { outbox, inbox: downs },
