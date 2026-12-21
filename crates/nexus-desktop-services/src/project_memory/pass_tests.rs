@@ -301,6 +301,13 @@ fn a_revocation_found_while_memory_is_off_drops_the_notes() {
     let cache = ProjectCache::open(&path).expect("open");
     assert!(!cache.memory_off().expect("off"), "still no off mark");
     drop(cache);
+    // #2060 delta 2 item 1: a 409 `project_memory_off` doesn't bring the off mark back either.
+    gateway.with(|state| state.state_says_off = true);
+    assert_eq!(pass(&path, &gateway), Status::NoAccess);
+    let cache = ProjectCache::open(&path).expect("open");
+    assert!(!cache.memory_off().expect("off"), "no off mark from a refusal");
+    drop(cache);
+    gateway.with(|state| state.state_says_off = false);
     // Access back and memory on: the notes sync again.
     gateway.with(|state| {
         state.read = true;

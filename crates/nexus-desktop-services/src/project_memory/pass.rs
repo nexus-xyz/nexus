@@ -266,6 +266,8 @@ pub(super) fn refused(cache: &mut ProjectCache, reply: &Reply) -> io::Result<Sta
             cache.purge_notes()?;
             Status::NoAccess
         }
+        // As in a state that says off: with no synced notes here (a revocation dropped them), the revocation stands.
+        Refusal::MemoryOff if !cache.finished_a_sync()? => Status::NoAccess,
         Refusal::MemoryOff => {
             let local = cache.generation()?;
             cache.set_memory_off(local)?;
