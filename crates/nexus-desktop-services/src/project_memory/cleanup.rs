@@ -41,12 +41,28 @@ pub fn sign_out(root: PathBuf) {
 
 /// A sign-out dropped the token: mark it now, under the cache gate with a new epoch, before any sign-in can come. A
 /// sign-in that comes before the app handles the sign-out then finds the cleanup pending, and no cache opens until it
-/// ran.
+/// ran. The removal starts at once in the background ([`sweep`]), so the caches go even if no project syncs after.
 pub fn mark_sign_out(root: PathBuf) {
     gate::advance(&root, |_| {
         if let Err(error) = mark(&root) {
             log::warn!("project memory: the sign-out mark wasn't written: {}", error.kind());
             unmarked().insert(root.clone());
+        }
+    });
+    sweep(root);
+}
+
+/// Remove every cache under `root` now, on the runtime the retry runs on, then keep retrying what failed. It never
+/// runs on the caller's thread: Gateway calls [`mark_sign_out`] under its credential lock, and a cache a session still
+/// writes to can keep a removal waiting on SQLite.
+fn sweep(root: PathBuf) {
+    crate::runtime::runtime().spawn_boxed(async move {
+        if gate::locked(|| cleared(&root)) {
+            return;
+        }
+        log::warn!("project memory: some caches were not removed at sign-out; no cache opens until they are");
+        if !retry_until_cleared(root, retry_wait).await {
+            log::warn!("project memory: some caches could not be removed at sign-out; each sync start tries again");
         }
     });
 }

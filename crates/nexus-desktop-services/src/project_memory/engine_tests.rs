@@ -144,6 +144,38 @@ fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
     assert!(!super::super::cleanup::sign_out_pending(root));
 }
 
+/// #2083 item 2: the sign-out's mark starts the removal in the background. The next sign-in links no project, so no
+/// sync ever opens a cache to run the pending cleanup: the old cache and its unsent change go anyway, and the mark
+/// with them.
+#[test]
+fn a_sign_out_removes_the_caches_when_no_project_syncs_after_it() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path();
+    let leftover = ProjectCache::path(root, "gw|person|org", PROJECT);
+    {
+        let mut cache = ProjectCache::open(&leftover).expect("open");
+        let gateway = Fake::new();
+        assert_eq!(
+            block_on(sync_once(&mut cache, &gateway, PROJECT, now)).expect("pass"),
+            Status::Synced
+        );
+        cache
+            .create(nexus_agent_memory::project::Draft::default())
+            .expect("an unsent change");
+    }
+    super::super::cleanup::mark_sign_out(root.to_path_buf());
+    // Nothing here opens a cache: only the removal the mark started can take it away.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while (leftover.exists() || super::super::cleanup::sign_out_pending(root)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!leftover.exists(), "the cache and its unsent change went");
+    assert!(
+        !super::super::cleanup::sign_out_pending(root),
+        "the mark went with them"
+    );
+}
+
 /// #2072 judge item 8: the populated cache itself won't go at sign-out. The same account signs in again before the
 /// background retry runs: nothing opens or restores it, and the retry, which outlives the sign-in, deletes it unread.
 #[test]
