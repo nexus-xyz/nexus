@@ -339,7 +339,7 @@ impl Channels {
     }
 
     pub(super) fn composer(&self, pane: Pane, width: f32, compact: bool, p: Palette, cx: &Context<Self>) -> Div {
-        let busy = self.writing.is_some() || self.destination.path.is_none();
+        let busy = self.destination.path.is_none() || (self.writing.is_some() && self.pane(pane).editor.edit.is_some());
         let inset = if width < 520. || compact { 12. } else { 24. };
         let panel = v_flex()
             .id(if pane == Pane::Thread {
@@ -382,6 +382,19 @@ impl Channels {
                     .map(|s| div().mx(px(12.)).text_size(px(12.)).text_color(p.destructive).child(s)),
             );
         let mut panel = panel;
+        if self.pane(pane).editor.draft.following.is_some() {
+            panel = panel.child(
+                action("restore-following", "Discard failed message and restore next draft", p)
+                    .mx(px(12.))
+                    .truncate()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.writing.is_none() && this.pane(pane).editor.draft.following.is_some() {
+                            this.pane_mut(pane).take_post(w, cx);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         if !self.pane(pane).editor.draft.files.is_empty() {
             let mut files = h_flex()
                 .id("attached-files")

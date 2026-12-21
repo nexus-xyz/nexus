@@ -395,6 +395,9 @@ impl Workspace {
                         this.org_scope.team_presence.own = None;
                         this.org_scope.team_presence.members.clear();
                         this.org_scope.team_presence.show_online = None;
+                        if this.org_scope.board.is_some() {
+                            super::channels::ChannelsOpen::prepare(this, window, cx);
+                        }
                     } else {
                         if let Some(snapshot) = list
                             .ok()
@@ -408,12 +411,8 @@ impl Workspace {
                             );
                             this.org_scope.team_presence.own = own;
                             this.org_scope.team_presence.members = members;
-                            // Populate Board's sidebar group in place, without navigating or taking keyboard focus.
-                            if !this.org_scope.team_presence.loaded
-                                && super::channels::ChannelsOpen::available(this, cx)
-                            {
-                                super::channels::ChannelsOpen::prepare(this, window, cx);
-                            }
+                            // An open Board may predate the first presence snapshot.
+                            super::channels::ChannelsOpen::prepare(this, window, cx);
                             this.org_scope.team_presence.loaded = true;
                             this.org_scope.team_presence.read_failed = false;
                             if preference_read_current(

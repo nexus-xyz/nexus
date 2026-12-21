@@ -468,6 +468,10 @@ pub fn save_board_groups(scope: &str, value: Value) {
 
 /// Only remember the dismissed prompt. Link status always comes from the board.
 pub fn slack_intro_dismissed(key: &str) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return false;
+    }
     stored_setting("dismissedSlackIntros").is_some_and(|value| value.get(key) == Some(&Value::Bool(true)))
 }
 

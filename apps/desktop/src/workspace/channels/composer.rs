@@ -7,6 +7,8 @@ pub(super) struct Draft {
     text: String,
     pub files: Vec<Attachment>,
     retry: Option<NewMessage>,
+    // On failure, keep the next message distinct from the one to retry (including its files).
+    pub following: Option<String>,
 }
 
 #[derive(Default)]
@@ -94,6 +96,25 @@ impl Composer {
         }
     }
 
+    // Transfer ownership before spawning the POST. Its acknowledgement must never clear newer input.
+    pub(super) fn take_post(&mut self, window: &mut Window, cx: &mut Context<Channels>) -> Draft {
+        let mut sent = std::mem::take(&mut self.editor).draft;
+        let following = sent.following.take().unwrap_or_default();
+        self.input.update(cx, |s, cx| s.set_value(following, window, cx));
+        sent
+    }
+
+    fn restore_post(&mut self, mut sent: Draft, window: &mut Window, cx: &mut Context<Channels>) {
+        let next = self.input.read(cx).value();
+        sent.following = (!next.is_empty()).then(|| next.to_string());
+        self.input
+            .update(cx, |s, cx| s.set_value(sent.text.clone(), window, cx));
+        self.editor = Editor {
+            draft: sent,
+            ..Default::default()
+        };
+    }
+
     pub fn has_draft(&self, cx: &App) -> bool {
         !self.editor.draft.files.is_empty() || !self.input.read(cx).value().trim().is_empty()
     }
@@ -145,7 +166,7 @@ async fn run(board: Board, action: Action) -> Result<Written, String> {
 }
 
 fn read_file(path: PathBuf) -> Result<Vec<u8>, String> {
-    const MAX: u64 = 4 * 1024 * 1024;
+    const MAX: u64 = nexus_board_client::MAX_ATTACHMENT_BYTES;
     if !path.is_file() {
         return Err("Select a regular file.".into());
     }
@@ -228,7 +249,7 @@ impl Channels {
         if field.editor.edit.is_none() {
             let mut draft = std::mem::take(&mut field.editor.draft);
             draft.text = field.input.read(cx).value().to_string();
-            if !draft.text.is_empty() || !draft.files.is_empty() {
+            if !draft.text.is_empty() || !draft.files.is_empty() || draft.following.is_some() {
                 self.drafts.insert(self.target(pane), draft);
             }
         }
@@ -367,7 +388,7 @@ impl Channels {
             return;
         }
         let Some(board) = self.board() else { return };
-        let clear = matches!(action, Action::Post(_) | Action::Edit(..));
+        let editing = matches!(action, Action::Edit(..));
         let tagged =
             matches!(&action, Action::Post(post) if self.can_request_turn(pane) && sessions::tagged(&post.text));
         if tagged && self.turn_pending(pane) {
@@ -375,6 +396,12 @@ impl Channels {
             cx.notify();
             return;
         }
+        let submitted = matches!(action, Action::Post(_)).then(|| {
+            let field = self.pane_mut(pane);
+            let sent = field.take_post(window, cx);
+            field.input.update(cx, |input, cx| input.focus(window, cx));
+            sent
+        });
         let job = runtime().spawn_boxed(run(board, action));
         self.pane_mut(pane).editor.problem = None;
         self.deleting = None;
@@ -384,10 +411,16 @@ impl Channels {
                 .update_in(cx, |this, window, cx| {
                     this.writing = None;
                     match result {
-                        Err(error) => this.pane_mut(pane).editor.problem = Some(error),
+                        Err(error) => {
+                            let field = this.pane_mut(pane);
+                            if let Some(sent) = submitted {
+                                field.restore_post(sent, window, cx);
+                            }
+                            field.editor.problem = Some(error);
+                        }
                         Ok(Written::Uploaded(file)) => this.pane_mut(pane).editor.draft.files.push(file),
                         Ok(saved) => {
-                            if clear {
+                            if editing {
                                 this.restore_draft(pane, window, cx);
                                 if this.visible(cx) && !this.nexus.open && this.conversations.mode.is_none() {
                                     this.pane(pane).input.update(cx, |s, cx| s.focus(window, cx));
@@ -434,6 +467,30 @@ mod tests {
             assert_eq!(post.text, example);
             assert!(!super::super::sessions::tagged(&post.text));
         }
+    }
+
+    #[gpui_kit::test]
+    fn failed_send_keeps_the_original_retry_key_and_the_next_draft_separate(cx: &mut gpui_kit::TestAppContext) {
+        super::super::init_test_window(cx);
+        let (board, cx) = cx.add_window_view(|window, cx| super::Channels::new(None, window, cx));
+        board.update_in(cx, |view, w, cx| {
+            let to = Destination {
+                path: Some("general".into()),
+                root: None,
+            };
+            let field = &mut view.channel_box;
+            field.editor.draft.text = "original".into();
+            let original = field.editor.draft.post(&to).expect("nonempty post");
+            let sent = field.take_post(w, cx);
+            field.input.update(cx, |s, cx| s.set_value("separate follow-up", w, cx));
+            field.restore_post(sent, w, cx);
+            assert_eq!(field.input.read(cx).value().to_string(), "original");
+            assert_eq!(field.editor.draft.post(&to), Some(original));
+            let retry = field.take_post(w, cx);
+            assert!(retry.following.is_none());
+            assert_eq!(field.input.read(cx).value().to_string(), "separate follow-up");
+            assert!(field.editor.draft.retry.is_none());
+        });
     }
 
     #[test]

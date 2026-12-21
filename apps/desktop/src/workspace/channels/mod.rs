@@ -5,6 +5,7 @@ mod download;
 mod feed;
 mod groups;
 mod link;
+mod members;
 mod mentions;
 mod nexus;
 mod position;
@@ -53,6 +54,11 @@ struct Session {
 }
 
 impl ChannelsOpen {
+    #[cfg(test)]
+    pub(super) fn fixture(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        Self::new(None, window, cx)
+    }
+
     fn new(session: Option<Session>, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let host = cx.weak_entity();
         let entity = cx.new(|cx| {
@@ -133,53 +139,49 @@ impl ChannelsOpen {
     }
 
     pub(super) fn prepare(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        if workspace.org_scope.board.is_some() {
+        let Some((gateway, url)) = Self::target(workspace, cx) else {
+            return;
+        };
+        let Some(account) = workspace.org_scope.account(cx) else {
+            return;
+        };
+        let Some(user_id) = account.user_id.as_deref() else {
+            return;
+        };
+        let actor = format!("nexus:user:{user_id}");
+        let intro_key = format!("{url} {actor}");
+        let members = members::Members::new(workspace.team_live(cx).members, user_id, &account.email);
+        if let Some(open) = &workspace.org_scope.board {
+            open.entity.update(cx, |view, cx| {
+                if let Some(session) = &mut view.session
+                    && session.gateway.current()
+                    && session.intro_key == intro_key
+                    && members.refresh(session)
+                {
+                    view.conversations.check_recipients(&session.people);
+                    cx.notify();
+                }
+            });
             return;
         }
-        let session = (|| {
-            let (gateway, url) = Self::target(workspace, cx)?;
-            let account = workspace.org_scope.account(cx)?;
-            let actor = format!("nexus:user:{}", account.user_id.as_ref()?);
-            let client = gateway.live_client()?;
-            let board = Board::new(&url, client.options().api_key.clone()?).ok()?;
-            let members = workspace.team_live(cx).members;
-            Some(Session {
-                gateway,
-                board,
-                name: account.org_name.clone(),
-                own_name: account.name.clone(),
-                agent: workspace.assistant_available(),
-                intro_key: format!("{url} {actor}"),
-                handles: members
-                    .iter()
-                    .filter_map(|person| {
-                        let username = person.email.as_deref()?.split('@').next()?.trim();
-                        (!username.is_empty()).then(|| (person.user_id.clone(), username.to_owned()))
-                    })
-                    .chain(account.user_id.iter().filter_map(|id| {
-                        let handle = account.email.split('@').next()?.trim();
-                        (!handle.is_empty()).then(|| (id.clone(), handle.to_owned()))
-                    }))
-                    .collect(),
-                people: members
-                    .into_iter()
-                    .filter(|person| Some(&person.user_id) != account.user_id.as_ref())
-                    .map(|person| {
-                        let label = person
-                            .name
-                            .filter(|s| !s.trim().is_empty())
-                            .or(person.email.filter(|s| !s.trim().is_empty()))
-                            .unwrap_or_else(|| "Workspace member".to_owned());
-                        (person.user_id, label)
-                    })
-                    .collect(),
-                actor,
-            })
-        })();
-        if session.is_some() {
-            workspace.org_scope.board = Some(ChannelsOpen::new(session, window, cx));
-            cx.notify();
-        }
+        let Some(client) = gateway.live_client() else { return };
+        let Some(token) = client.options().api_key.clone() else {
+            return;
+        };
+        let Ok(board) = Board::new(&url, token) else { return };
+        let session = Session {
+            gateway,
+            board,
+            name: account.org_name.clone(),
+            own_name: account.name.clone(),
+            agent: workspace.assistant_available(),
+            intro_key,
+            handles: members.handles,
+            people: members.people,
+            actor,
+        };
+        workspace.org_scope.board = Some(ChannelsOpen::new(Some(session), window, cx));
+        cx.notify();
     }
 
     pub(super) fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -431,6 +433,7 @@ impl Channels {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.problem = None;
         self.directory.channels = list.channels;
         self.directory.rooms = list.rooms;
         if self.destination != selected {

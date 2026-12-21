@@ -260,3 +260,34 @@ fn a_bad_url_is_an_error_and_debug_hides_the_token() {
     let board = Board::new("https://example.com/api/board", "t0k").expect("board");
     assert!(!format!("{board:?}").contains("t0k"));
 }
+
+#[tokio::test]
+async fn downloads_respect_both_the_declared_size_and_the_hard_limit() {
+    let fixed = Answer::Full {
+        status: 200,
+        content_type: "application/octet-stream",
+        body: vec![1; 5],
+    };
+    let chunked = || Answer::Stream {
+        chunks: vec!["ab".into(), "cde".into()],
+        end: true,
+    };
+    let (server, board) = board(vec![fixed, chunked(), chunked()]).await;
+    assert!(
+        board
+            .download_limited("oversize", crate::MAX_ATTACHMENT_BYTES + 1)
+            .await
+            .is_err()
+    );
+    assert!(server.requests().is_empty());
+    for name in ["known", "chunked"] {
+        assert!(matches!(
+            board.download_limited(name, 4).await,
+            Err(Error::Transport(_))
+        ));
+    }
+    assert_eq!(
+        board.download_limited("ok", 5).await.expect("at the limit").bytes,
+        b"abcde"
+    );
+}

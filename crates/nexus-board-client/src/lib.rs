@@ -38,6 +38,9 @@ use error::transport;
 pub type Result<T> = std::result::Result<T, Error>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The Desktop attachment limit for uploads and downloads.
+pub const MAX_ATTACHMENT_BYTES: u64 = 4 * 1024 * 1024;
 /// The longest wait for the next bytes of an answer. The event feed pings every 15 s, so this also ends a feed whose
 /// connection died without closing.
 const READ_TIMEOUT: Duration = Duration::from_secs(45);
@@ -56,6 +59,21 @@ impl fmt::Debug for Board {
             .field("base", &self.base.as_str())
             .finish_non_exhaustive()
     }
+}
+
+async fn bounded_body(mut response: Response, limit: u64) -> Result<Vec<u8>> {
+    let too_large = || transport("Board response exceeds the expected size");
+    if response.content_length().is_some_and(|length| length > limit) {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport)? {
+        if chunk.len() as u64 > limit.saturating_sub(bytes.len() as u64) {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 impl Board {
@@ -178,6 +196,14 @@ impl Board {
 
     /// A file a message carries, by its attachment ID.
     pub async fn download(&self, id: &str) -> Result<File> {
+        self.download_limited(id, MAX_ATTACHMENT_BYTES).await
+    }
+
+    /// Stop before buffering more than the size in the message or the Desktop limit.
+    pub async fn download_limited(&self, id: &str, size: u64) -> Result<File> {
+        if size > MAX_ATTACHMENT_BYTES {
+            return Err(transport("attachment exceeds the 4 MB limit"));
+        }
         let response = self
             .answer(self.request(Method::GET, self.url(&["attachments", id], &[])))
             .await?;
@@ -187,12 +213,12 @@ impl Board {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_string();
-        let bytes = response.bytes().await.map_err(transport)?.to_vec();
+        let bytes = bounded_body(response, size).await?;
         Ok(File { content_type, bytes })
     }
 
     /// Board events as they happen, in `channel` (`www/` for it and the channels under it) or everywhere, from
-    /// `cursor` (an event's) or from now. It never ends on its own: an error the board would repeat (a 4xx, or 501)
+    /// `cursor` (an event's) or from now. It never ends on its own: an error the board would repeat (most 4xx, or 501)
     /// is its last item, and any other error is an item after which it reconnects.
     pub fn events(
         &self,
@@ -229,7 +255,7 @@ impl Board {
             return Ok(response);
         }
         let status = response.status().as_u16();
-        let body = response.bytes().await.unwrap_or_default();
+        let body = bounded_body(response, 64 * 1024).await.unwrap_or_default();
         Err(Error::from_answer(status, &body))
     }
 
