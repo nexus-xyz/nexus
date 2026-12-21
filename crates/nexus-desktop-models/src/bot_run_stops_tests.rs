@@ -69,11 +69,11 @@ fn a_limit_that_refused_the_start_says_which_and_what_to_do() {
     assert_eq!(
         line("cloud_trial_limit"),
         "On Free, your organization runs one cloud machine at a time, and another was running. Put it to sleep, or \
-         pick a plan in Billing. It tried 3 times."
+         see Billing to run more. It tried 3 times."
     );
     assert_eq!(
         line("cloud_trial_busy"),
-        "Free cloud machines were all in use. Try again in a few minutes, or pick a plan in Billing. It tried 3 times."
+        "Free cloud machines were all in use. Try again in a few minutes, or see Billing to skip the wait. It tried 3 times."
     );
     assert_eq!(
         line("cloud_machine_limit"),
@@ -116,7 +116,7 @@ fn a_session_that_never_reached_its_turn_says_what_happened() {
     );
     assert_eq!(
         line("session_not_created"),
-        "Its cloud machine did not start. It tried once."
+        "No session was made for it in time. It tried once."
     );
 }
 

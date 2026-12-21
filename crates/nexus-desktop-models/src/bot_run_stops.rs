@@ -41,10 +41,10 @@ fn cause(code: Option<&str>) -> &'static str {
         // The organization's free plan runs one machine at a time, and another was running.
         Some("cloud_trial_limit") => {
             "On Free, your organization runs one cloud machine at a time, and another was running. Put it to sleep, \
-             or pick a plan in Billing."
+             or see Billing to run more."
         }
         Some("cloud_trial_busy") => {
-            "Free cloud machines were all in use. Try again in a few minutes, or pick a plan in Billing."
+            "Free cloud machines were all in use. Try again in a few minutes, or see Billing to skip the wait."
         }
         Some("cloud_machine_limit") => "You have the most cloud machines you can keep. Delete one you no longer use.",
         Some("cloud_daily_starts") => {
@@ -53,6 +53,8 @@ fn cause(code: Option<&str>) -> &'static str {
         Some("session_failed") => "Its session failed before its turn.",
         Some("session_stopped") => "Its session stopped before its turn.",
         Some("session_not_ready") => "Its session did not reach its turn in time.",
+        // Gateway saw no session when it checked: it cannot tell a start that never answered from a slow one.
+        Some("session_not_created") => "No session was made for it in time.",
         _ => "Its cloud machine did not start.",
     }
 }
