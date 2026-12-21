@@ -1,0 +1,92 @@
+use nexus_workbench::{
+    acp_profile::ProfileId,
+    event::{SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, UNREADABLE, Via, WbEvent},
+    harness::harness,
+    local_acp::SessionIdentity,
+    store::custom::{CustomEvent, CustomEventBody, CustomThread, CustomThreadStatus},
+};
+
+use super::local_sessions::LocalSession;
+
+pub(super) fn session(thread: CustomThread) -> Result<LocalSession, String> {
+    let profile = ProfileId::parse(&thread.profile).ok_or("Unknown custom ACP profile ID.")?;
+    let agent = SessionAgent::Acp;
+    Ok(LocalSession {
+        identity: SessionIdentity::Acp(profile),
+        summary: ThreadSummary {
+            id: thread.id,
+            project_id: thread.project_id,
+            title: thread.title,
+            name: thread.name,
+            agent,
+            model: None,
+            permission_mode: harness(agent).default_mode(),
+            effort: None,
+            fast: false,
+            via: Via::Subscription,
+            provider: None,
+            account: None,
+            status: match thread.status {
+                CustomThreadStatus::Known(status) => status,
+                CustomThreadStatus::Unsupported(_) => ThreadStatus::Idle,
+            },
+            cost_usd: 0.0,
+            nexus_sessions: Vec::new(),
+            context_tokens: None,
+            context_window: None,
+            created_at: thread.created_at,
+            updated_at: thread.updated_at,
+            listed_at: None,
+            acted_at: None,
+            archived: thread.archived,
+            pinned: thread.pinned,
+            worktree: None,
+            pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
+            pending: None,
+            capabilities: None,
+            started_mode: None,
+            parent_thread_id: None,
+            source_thread_id: None,
+            side_chat: false,
+            spawned_by: None,
+            handoff_from: None,
+            group_id: None,
+            depth: 0,
+            cross_project: false,
+            orchestration: false,
+            waits_on: Vec::new(),
+            pending_results: 0,
+            start_choices: Vec::new(),
+            action_requests: Vec::new(),
+            halt: None,
+            crew_paused: false,
+            crew_tripped: false,
+            crew_spend_trip: None,
+            in_background: false,
+            background: Vec::new(),
+            background_total: 0,
+            wake: None,
+            at_depth_limit: false,
+            opencode_mcp_reads: None,
+            limited: None,
+            aside: Default::default(),
+        },
+    })
+}
+
+pub(super) fn event(thread_id: &str, after: i64, row: CustomEvent) -> Option<StoredEvent> {
+    let seq = row.seq.filter(|seq| *seq > after)?;
+    let at = row.at?;
+    let event = match row.body {
+        CustomEventBody::Event(event) => *event,
+        CustomEventBody::Gap => WbEvent::notice(UNREADABLE),
+        CustomEventBody::Missing { .. } => return None,
+    };
+    Some(StoredEvent {
+        thread_id: thread_id.to_owned(),
+        seq,
+        at,
+        event,
+    })
+}

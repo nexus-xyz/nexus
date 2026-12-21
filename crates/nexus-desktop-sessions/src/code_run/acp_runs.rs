@@ -9,15 +9,16 @@ use std::{
 use nexus_workbench::{
     Workbench,
     acp_profile::{ProfileId, Profiles},
+    api::StartAuthority,
     event::WbEvent,
-    local_acp::{LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, launch_configured},
+    local_acp::{History, LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, launch_configured},
     store::custom::{CustomEvent, CustomThread},
 };
 use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
 use uuid::Uuid;
 
 use super::{CodeRunner, acp_proposals::Adapter};
-use crate::services::model::title_from;
+use crate::services::{browser_calls::Guard, model::title_from};
 
 pub(super) type Runs = HashMap<String, LocalProcess>;
 
@@ -86,12 +87,27 @@ impl AcpRunner {
     }
 
     pub async fn start(&self, profile: ProfileId, project: String, prompt: String) -> Result<String, String> {
+        self.start_thread(profile, project, prompt, None)
+            .await
+            .map(|thread| thread.id)
+    }
+
+    pub(super) async fn start_thread(
+        &self,
+        profile: ProfileId,
+        project: String,
+        prompt: String,
+        source: Option<StartAuthority>,
+    ) -> Result<CustomThread, String> {
         let runner = self.clone();
         self.adapter
             .use_profiles(
                 &self.runtime,
                 |_, _| BTreeMap::new(),
                 move |_, epoch, owner, profiles| {
+                    if let Some(source) = &source {
+                        runner.wb.check_start_scope(source)?;
+                    }
                     if profiles
                         .get(profile, owner)
                         .is_some_and(|saved| !saved.profile().environment_names().is_empty())
@@ -104,7 +120,7 @@ impl AcpRunner {
                         .custom_acp_history()
                         .select(SessionIdentity::Acp(profile), profiles)?;
                     let title = title_from(&prompt);
-                    runner.launch(
+                    let id = runner.launch(
                         epoch,
                         StartLocal::Fresh {
                             selection,
@@ -114,7 +130,8 @@ impl AcpRunner {
                         profiles,
                         Path::new(&project.path),
                         prompt,
-                    )
+                    )?;
+                    runner.wb.custom_acp_history().thread(&id)
                 },
             )
             .await
@@ -124,6 +141,8 @@ impl AcpRunner {
         let runner = self.clone();
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, installation| {
+                let history = runner.wb.custom_acp_history();
+                let thread = history.thread(&id)?;
                 let pending = adapter.with_runs(epoch, |runs| match runs.get(&id) {
                     Some(process) => {
                         process.prompt(text)?;
@@ -132,13 +151,6 @@ impl AcpRunner {
                     None => Ok(Some(text)),
                 })?;
                 if let Some(text) = pending {
-                    let thread = runner
-                        .wb
-                        .custom_acp_history()
-                        .threads()?
-                        .into_iter()
-                        .find(|thread| thread.id == id)
-                        .ok_or("This custom session is unavailable.")?;
                     let project = runner.wb.project(&thread.project_id)?;
                     let (_, mut profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
                     runner.launch(
@@ -149,22 +161,59 @@ impl AcpRunner {
                         text,
                     )?;
                 }
+                if thread.archived {
+                    history.set_archived(&id, false)?;
+                }
                 Ok(())
             })
             .await
     }
 
     pub async fn events(&self, id: String) -> Result<Vec<CustomEvent>, String> {
-        let wb = self.wb.clone();
-        self.adapter
-            .run_operation(&self.runtime, move |_, _, _| wb.custom_acp_history().events(&id))
-            .await
+        self.read_history(move |history| history.events(&id)).await
     }
 
     pub async fn threads(&self) -> Result<Vec<CustomThread>, String> {
+        self.read_history(|history| history.threads()).await
+    }
+
+    pub(super) async fn read_history<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(History<'_>) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
         let wb = self.wb.clone();
         self.adapter
-            .run_operation(&self.runtime, move |_, _, _| wb.custom_acp_history().threads())
+            .run_operation(&self.runtime, move |_, _, _| read(wb.custom_acp_history()))
+            .await
+    }
+
+    pub(super) async fn update_details(
+        &self,
+        id: String,
+        archived: Option<bool>,
+        pinned: Option<bool>,
+        name: Option<Option<String>>,
+    ) -> Result<CustomThread, String> {
+        let wb = self.wb.clone();
+        let runtime = self.runtime.clone();
+        self.adapter
+            .run_operation(&self.runtime, move |adapter, epoch, _| {
+                let thread = wb.custom_acp_history().update_details(
+                    &id,
+                    archived,
+                    pinned,
+                    name.as_ref().map(|name| name.as_deref()),
+                )?;
+                if archived == Some(true)
+                    && let Some(process) = adapter.with_runs(epoch, |runs| Ok(runs.remove(&id)))?
+                {
+                    if let Err(error) = runtime.block_on(process.stop()) {
+                        log::debug!("stop archived local ACP session: {error}");
+                    }
+                    return wb.custom_acp_history().thread(&id);
+                }
+                Ok(thread)
+            })
             .await
     }
 
@@ -174,7 +223,22 @@ impl AcpRunner {
     }
 
     pub async fn interrupt(&self, id: String) -> Result<(), String> {
-        self.on_process(id, LocalProcess::interrupt).await
+        self.interrupt_guarded(id, Arc::new(|| true)).await
+    }
+
+    pub(super) async fn interrupt_guarded(&self, id: String, valid: Guard) -> Result<(), String> {
+        let wb = self.wb.clone();
+        self.adapter
+            .run_operation(&self.runtime, move |adapter, epoch, _| {
+                wb.custom_acp_history().thread(&id)?;
+                adapter.with_runs(epoch, |runs| {
+                    if !valid() {
+                        return Err("This command's original source authority expired.".into());
+                    }
+                    runs.get(&id).map_or(Ok(()), LocalProcess::interrupt)
+                })
+            })
+            .await
     }
 
     async fn on_process(
@@ -254,4 +318,4 @@ async fn wait_ready(process: &mut LocalProcess) -> Result<(), String> {
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "acp_runs_tests.rs"]
-mod tests;
+pub(super) mod tests;

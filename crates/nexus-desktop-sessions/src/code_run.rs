@@ -59,6 +59,10 @@ use nexus_workbench::{
 };
 use serde_json::{Map, Value, json};
 
+mod local_session_projection;
+mod local_sessions;
+pub use local_sessions::{LocalSession, LocalSessions};
+
 mod acp_runs;
 pub use acp_runs::{AcpProfileStatus, AcpRunner};
 
@@ -1615,16 +1619,11 @@ impl CodeRunner {
     ) {
         let authority = self.host.mcp_setup.authority();
         let mut place = crate::outbox::join(&thread_id);
-        let (api, events) = (self.api.clone(), self.host.events());
+        let (sessions, events) = (self.local_sessions(), self.host.events());
         self.runtime.spawn_boxed(async move {
             place.wait().await;
-            let sent = async {
-                let files = upload(&api, &thread_id, &attachments).await?;
-                let images = crate::attachments::session_images(&attachments);
-                let send = api.send_files_as(&thread_id, &text, images, files, queued);
-                nexus_workbench::app_actions::mcp::with_desktop_input(authority, send).await
-            };
-            let event = match sent.await {
+            let sent = sessions.send(&thread_id, &text, &attachments, queued, authority).await;
+            let event = match sent {
                 // The window's message on its way ends here, even one the log never shows (a native command).
                 Ok(()) => CodeEvent::Sent { thread_id, message_id },
                 Err(error) => CodeEvent::Unsent {
@@ -1712,7 +1711,8 @@ impl CodeRunner {
 
     /// Stop the current turn.
     pub fn interrupt(&self, thread_id: String) {
-        self.run(move |api| async move { api.interrupt(&thread_id).await.map(|()| None) });
+        let sessions = self.local_sessions();
+        self.run(move |_| async move { sessions.interrupt(thread_id).await.map(|()| None) });
     }
 
     /// A retained browser's Stop must still own its source when its queued command actually runs.
@@ -1730,14 +1730,14 @@ impl CodeRunner {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let (api, events) = (self.api.clone(), self.host.events());
+        let (sessions, events) = (self.local_sessions(), self.host.events());
         self.runtime.spawn_boxed(async move {
             ready.await;
             if !valid() {
                 return false;
             }
             // Engine carries this same proof across service readiness and checks before its wire enqueue.
-            let result = api.interrupt_guarded(&thread_id, valid.as_ref()).await;
+            let result = sessions.interrupt_guarded(thread_id, valid.clone()).await;
             if valid() {
                 let event = match result {
                     Ok(()) => CodeEvent::Changed,
@@ -1761,8 +1761,10 @@ impl CodeRunner {
         suggestion: Option<usize>,
         answers: Option<Map<String, Value>>,
     ) {
-        self.run(move |api| async move {
-            api.approve(thread_id, request_id, decision, message, suggestion, answers)
+        let sessions = self.local_sessions();
+        self.run(move |_| async move {
+            sessions
+                .approve(thread_id, request_id, decision, message, suggestion, answers)
                 .await
                 .map(|()| None)
         });
@@ -1869,7 +1871,8 @@ impl CodeRunner {
     /// Change what the session's menu changes (`wb_thread_update`): its title, pin, archive, snooze or "Keep in
     /// list". Fill in only the fields that change.
     pub fn update_session(&self, args: UpdateArgs) {
-        self.run(move |api| async move { api.thread_update(args).await.map(|_| None) });
+        let sessions = self.local_sessions();
+        self.run(move |_| async move { sessions.update(args).await.map(|_| None) });
     }
 
     /// Take the session's worktree off the disk, unless that would lose work (`wb_worktree_remove`).
@@ -1895,7 +1898,8 @@ impl CodeRunner {
         &self,
         thread_id: String,
     ) -> futures::channel::oneshot::Receiver<Result<Vec<nexus_workbench::event::StoredEvent>, String>> {
-        self.ask(move |api| async move { api.thread_events(thread_id, 0).await })
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move { sessions.events(thread_id, 0).await })
     }
 
     /// End the agent process; the next message starts it again.
@@ -2009,6 +2013,7 @@ impl CodeRunner {
         let original = self.source_guard();
         let host = self.host.clone();
         let marker = host.token().as_deref().map(nexus_desktop_core::secrets::marker);
+        let sessions = self.local_sessions();
         self.run(move |api| async move {
             let made = async move {
                 let current =
@@ -2033,7 +2038,9 @@ impl CodeRunner {
                 } else {
                     vec![]
                 };
-                let create = api.thread_create_at_scope(
+                let identity = nexus_workbench::local_acp::SessionIdentity::new(new.agent, None)?;
+                let create = sessions.start(
+                    identity,
                     CreateArgs {
                         request_id: (!files.is_empty()).then_some(request),
                         project_id: new.project_id,
@@ -2060,7 +2067,7 @@ impl CodeRunner {
                     guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
                 );
                 let thread = nexus_workbench::app_actions::mcp::with_desktop_input(authority, create).await?;
-                Ok::<_, String>(thread.id)
+                Ok::<_, String>(thread.summary.id)
             }
             .await;
             Ok(Some(match made {

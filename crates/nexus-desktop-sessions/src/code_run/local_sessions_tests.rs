@@ -1,0 +1,470 @@
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use futures::future::BoxFuture;
+use nexus_workbench::{
+    Emit, Host, Launch, LaunchRequest, ProcessEnd,
+    acp_profile::LocalScope,
+    api::Api,
+    event::{TurnStatus, Usage, WbEvent},
+    process::Spawn,
+};
+
+use super::*;
+use crate::code_run::{
+    GpuiHost, GpuiMachine,
+    acp_runs::tests::{SessionFixture, wait_until},
+};
+
+/// Run the existing ACP peer through Antigravity's built-in protocol and the normal Workbench runtime.
+struct PeerHost(Arc<GpuiHost>);
+
+impl Host for PeerHost {
+    fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        assert_eq!(request.agent, SessionAgent::Antigravity);
+        let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../nexus-workbench/tests/fixtures/acp/load")
+            .canonicalize()
+            .unwrap();
+        let path = std::env::var("PATH").unwrap();
+        Box::pin(async move {
+            Ok(Launch {
+                spawn: Spawn {
+                    program,
+                    args: vec!["--stdio".into()],
+                    env: [
+                        ("PATH".into(), path),
+                        ("HOME".into(), request.cwd.display().to_string()),
+                    ]
+                    .into(),
+                    cwd: request.cwd,
+                },
+                attribution: None,
+                nexus_session: None,
+                subscription_usage: None,
+                local_run: None,
+                local_provider: None,
+                model: None,
+                session_mcp: Default::default(),
+            })
+        })
+    }
+
+    fn with_local_acp_owner(&self, action: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
+        self.0.local_acp_owner(action)
+    }
+
+    fn with_local_acp_publication(&self, action: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
+        self.0.local_acp_publication(action)
+    }
+
+    fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
+        panic!("the fixture must not use Gateway")
+    }
+
+    fn price(&self, _: &str, _: &Usage) -> Option<f64> {
+        None
+    }
+
+    fn emit(&self, _: Emit) {}
+}
+
+struct Pair {
+    fixture: SessionFixture,
+    layer: LocalSessions,
+    service: Arc<AtomicBool>,
+    builtin: LocalSession,
+    custom: LocalSession,
+}
+
+impl Pair {
+    async fn new() -> Self {
+        let fixture = SessionFixture::with_host(|host| Arc::new(PeerHost(host))).await;
+        let machine = Arc::new(GpuiMachine {
+            host: fixture.bound.host.clone(),
+            home: fixture.bound.dir.path().into(),
+        });
+        let engine = Engine::here(Arc::new(Api::new(fixture.bound.wb.clone(), machine)));
+        let service = Arc::new(AtomicBool::new(false));
+        let keep_running = {
+            let service = service.clone();
+            Arc::new(move || service.load(Ordering::SeqCst))
+        };
+        let layer = LocalSessions::new(engine, Some(fixture.runner.clone()), keep_running);
+        let builtin_identity = SessionIdentity::new(SessionAgent::Antigravity, None).unwrap();
+        let custom_identity = SessionIdentity::Acp(fixture.approve("load", false).await);
+        let builtin = layer
+            .start(
+                builtin_identity,
+                start_args(SessionAgent::Antigravity, &fixture.project),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("start the built-in agent");
+        let custom = layer
+            .start(
+                custom_identity,
+                start_args(SessionAgent::Acp, &fixture.project),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("start the custom agent");
+        let pair = Self {
+            fixture,
+            layer,
+            service,
+            builtin,
+            custom,
+        };
+        for id in pair.ids() {
+            pair.allow(id, 0).await;
+            pair.turn(id, 0, TurnStatus::Completed).await;
+        }
+        pair
+    }
+
+    fn ids(&self) -> [&str; 2] {
+        [&self.builtin.summary.id, &self.custom.summary.id]
+    }
+
+    async fn turn(&self, id: &str, after: i64, wanted: TurnStatus) {
+        let turn = async {
+            loop {
+                let events = self.layer.events(id.into(), after).await.unwrap();
+                if let Some(end) = events.iter().find_map(|row| match &row.event {
+                    WbEvent::TurnEnd { status, .. } => Some(*status),
+                    _ => None,
+                }) {
+                    assert_eq!(end, wanted, "session {id}: {events:#?}");
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(10), turn)
+            .await
+            .is_err()
+        {
+            panic!(
+                "session {id} did not end its turn: {:#?}",
+                self.layer.events(id.into(), after).await.unwrap()
+            );
+        }
+    }
+
+    async fn allow(&self, id: &str, after: i64) {
+        let request = if id == self.custom.summary.id {
+            self.fixture.ask(id).await
+        } else {
+            wait_until(|| async {
+                self.layer
+                    .events(id.into(), after)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find_map(|row| match row.event {
+                        WbEvent::Approval { request_id, .. } => Some(request_id),
+                        _ => None,
+                    })
+            })
+            .await
+        };
+        self.layer
+            .approve(id.into(), request, Decision::Allow, None, None, None)
+            .await
+            .unwrap();
+    }
+
+    async fn send(&self, id: &str, text: &str) {
+        self.layer.send(id, text, &Draft::default(), false, None).await.unwrap();
+    }
+
+    async fn update(&self, id: &str, args: UpdateArgs) -> ThreadSummary {
+        self.layer
+            .update(UpdateArgs {
+                thread_id: id.into(),
+                ..args
+            })
+            .await
+            .unwrap()
+            .summary
+    }
+
+    async fn finish(self) {
+        self.fixture.bound.wb.shutdown().await;
+        self.fixture.bound.wb.drain_local_acp().await;
+    }
+}
+
+fn start_args(agent: SessionAgent, project: &str) -> CreateArgs {
+    CreateArgs {
+        request_id: None,
+        project_id: project.into(),
+        agent: agent.as_str().into(),
+        model: None,
+        permission_mode: PermissionMode::Default.as_str().into(),
+        effort: None,
+        fast: None,
+        via: Via::Subscription.as_str().into(),
+        provider: None,
+        text: "ask".into(),
+        images: Vec::new(),
+        files: Vec::new(),
+        worktree: None,
+        orchestration: None,
+        name: None,
+    }
+}
+
+#[tokio::test]
+async fn list_includes_both_agents_in_the_project() {
+    let pair = Pair::new().await;
+    let sessions = pair.layer.list().await.unwrap();
+    assert_eq!(sessions.len(), 2);
+    for id in pair.ids() {
+        let row = sessions.iter().find(|row| row.summary.id == id).unwrap();
+        assert_eq!(row.summary.project_id, pair.fixture.project);
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn resolve_keeps_the_session_identity() {
+    let pair = Pair::new().await;
+    for session in [&pair.builtin, &pair.custom] {
+        let result = pair.layer.resolve(&session.summary.id).await.unwrap();
+        assert_eq!(result.identity, session.identity);
+        assert_eq!(result.summary.agent, session.identity.agent());
+        assert_eq!(result.summary.title, session.summary.title);
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn start_refuses_mismatched_agent_identities() {
+    let pair = Pair::new().await;
+    for (identity, agent) in [
+        (pair.builtin.identity, SessionAgent::Acp),
+        (pair.custom.identity, SessionAgent::Antigravity),
+    ] {
+        assert!(
+            pair.layer
+                .start(identity, start_args(agent, &pair.fixture.project), None, None, None)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(pair.layer.list().await.unwrap().len(), 2);
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn transcript_preserves_the_prompt_and_cursor() {
+    let pair = Pair::new().await;
+    for id in pair.ids() {
+        let events = pair.layer.events(id.into(), 0).await.unwrap();
+        assert!(events.iter().all(|row| row.thread_id == id && row.at > 0));
+        let prompt = events
+            .iter()
+            .find(|row| matches!(&row.event, WbEvent::User { text, .. } if text == "ask"))
+            .unwrap();
+        let after = pair.layer.events(id.into(), prompt.seq).await.unwrap();
+        assert!(after.iter().all(|row| row.seq > prompt.seq));
+        assert!(after.iter().any(|row| matches!(row.event, WbEvent::Text { .. })));
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn send_runs_another_turn() {
+    let pair = Pair::new().await;
+    for id in pair.ids() {
+        let after = pair.layer.events(id.into(), 0).await.unwrap().last().unwrap().seq;
+        pair.send(id, "ask again").await;
+        pair.allow(id, after).await;
+        pair.turn(id, after, TurnStatus::Completed).await;
+        let events = pair.layer.events(id.into(), after).await.unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|row| matches!(&row.event, WbEvent::User { text, .. } if text == "ask again"))
+        );
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn interrupt_ends_the_current_turn() {
+    let pair = Pair::new().await;
+    for id in pair.ids() {
+        let after = pair.layer.events(id.into(), 0).await.unwrap().last().unwrap().seq;
+        pair.send(id, "ask").await;
+        wait_until(|| async {
+            pair.layer
+                .events(id.into(), after)
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| matches!(row.event, WbEvent::Approval { .. }))
+                .then_some(())
+        })
+        .await;
+        pair.layer.interrupt(id.into()).await.unwrap();
+        pair.turn(id, after, TurnStatus::Interrupted).await;
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn approval_reaches_the_waiting_agent() {
+    let pair = Pair::new().await;
+    for id in pair.ids() {
+        let after = pair.layer.events(id.into(), 0).await.unwrap().last().unwrap().seq;
+        pair.send(id, "ask").await;
+        pair.allow(id, after).await;
+        pair.turn(id, after, TurnStatus::Completed).await;
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn archive_persists_in_the_session_list() {
+    let pair = Pair::new().await;
+    for id in pair.ids() {
+        pair.update(
+            id,
+            UpdateArgs {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    let sessions = pair.layer.list().await.unwrap();
+    for id in pair.ids() {
+        assert!(
+            sessions
+                .iter()
+                .find(|session| session.summary.id == id)
+                .unwrap()
+                .summary
+                .archived
+        );
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn pin_persists_in_the_session_summary() {
+    let pair = Pair::new().await;
+    for id in pair.ids() {
+        pair.update(
+            id,
+            UpdateArgs {
+                pinned: Some(true),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(pair.layer.resolve(id).await.unwrap().summary.pinned);
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn name_can_be_set_and_cleared() {
+    let pair = Pair::new().await;
+    for id in pair.ids() {
+        pair.update(
+            id,
+            UpdateArgs {
+                name: Some("saved-name".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            pair.layer.resolve(id).await.unwrap().summary.name.as_deref(),
+            Some("saved-name")
+        );
+        pair.update(
+            id,
+            UpdateArgs {
+                name: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(pair.layer.resolve(id).await.unwrap().summary.name.is_none());
+    }
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn switching_accounts_withdraws_the_custom_row() {
+    let pair = Pair::new().await;
+    assert_eq!(pair.layer.list().await.unwrap().len(), 2);
+    let switch = pair.fixture.bound.switch("account B");
+    let sessions = pair.layer.list().await.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].summary.id, pair.builtin.summary.id);
+    switch.await.unwrap().unwrap();
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn a_stale_custom_id_cannot_send_after_switching_accounts() {
+    let pair = Pair::new().await;
+    pair.fixture.switch("account B").await;
+    let id = &pair.custom.summary.id;
+    assert!(
+        pair.layer
+            .send(id, "session-id", &Draft::default(), false, None)
+            .await
+            .is_err()
+    );
+    assert!(pair.layer.resolve(id).await.is_err());
+    assert!(pair.layer.events(id.clone(), 0).await.is_err());
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn switching_to_service_mode_withdraws_custom_sessions_from_the_retained_layer() {
+    let pair = Pair::new().await;
+    pair.service.store(true, Ordering::SeqCst);
+    assert_eq!(pair.layer.list().await.unwrap().len(), 1);
+    assert!(pair.layer.resolve(&pair.custom.summary.id).await.is_err());
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn policy_withdrawal_hides_custom_sessions() {
+    let pair = Pair::new().await;
+    pair.fixture.bound.disallow_by_policy();
+    assert_eq!(pair.layer.list().await.unwrap().len(), 1);
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn the_legacy_engine_cannot_read_or_serialize_the_custom_session() {
+    let pair = Pair::new().await;
+    let wire = pair.layer.engine.call("wb_threads", Value::Null).await.unwrap();
+    let threads: Vec<ThreadSummary> = serde_json::from_value(wire).unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].id, pair.builtin.summary.id);
+    assert!(
+        pair.layer
+            .engine
+            .thread_events(pair.custom.summary.id.clone(), 0)
+            .await
+            .is_err()
+    );
+    assert!(serde_json::to_value(&pair.custom.summary).is_err());
+    pair.finish().await;
+}
