@@ -70,7 +70,7 @@ pub fn launch_options(agent: SessionAgent) -> LaunchOptions {
         model: harness.reads_model_catalog(),
         effort: harness.session_features().effort_selection,
         mode: !harness.offered_modes().is_empty(),
-        workspace: harness.offers_workspace_choice(),
+        workspace: harness.session_features().offers_workspace_choice,
     }
 }
 

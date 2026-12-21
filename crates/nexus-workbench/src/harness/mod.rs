@@ -227,6 +227,12 @@ pub struct SessionFeatures {
     pub live_rename: bool,
     pub reads_account: bool,
     pub skill_probe: Option<SkillProbe>,
+    /// Whether Desktop runs its built-in install and sign-in checks before launch.
+    pub uses_desktop_launch_setup: bool,
+    /// Whether the composer offers a worktree or pull request checkout.
+    pub offers_workspace_choice: bool,
+    /// Whether this harness takes only allow-once or deny without a message.
+    pub uses_simple_approvals: bool,
     /// Whether the composer offers reasoning effort.
     pub effort_selection: bool,
     /// A cursor can mark an agent-started turn.
@@ -317,19 +323,6 @@ pub trait Harness: Sync {
     fn native_model(&self, id: &str) -> String;
     /// Whether the machine supplies installed model information for this harness.
     fn reads_model_catalog(&self) -> bool;
-    /// Whether Desktop runs its built-in install and sign-in checks before launch.
-    fn uses_desktop_launch_setup(&self) -> bool {
-        true
-    }
-
-    /// Whether the composer offers a worktree or pull request checkout.
-    fn offers_workspace_choice(&self) -> bool {
-        true
-    }
-    /// Whether this harness takes only allow-once or deny without a message.
-    fn uses_simple_approvals(&self) -> bool {
-        false
-    }
     /// Whether Gateway's model policy can handle choices for this harness.
     fn uses_gateway_model_policy(&self) -> bool;
     /// Whether the workbench may answer this agent's permission asks, in a mode that runs tools unasked

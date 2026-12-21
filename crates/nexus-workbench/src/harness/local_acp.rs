@@ -47,6 +47,9 @@ impl Harness for Acp {
             live_rename: false,
             reads_account: false,
             skill_probe: None,
+            uses_desktop_launch_setup: false,
+            offers_workspace_choice: false,
+            uses_simple_approvals: true,
             effort_selection: false,
             cursor_starts_turn: false,
             local_only: true,
@@ -95,18 +98,6 @@ impl Harness for Acp {
 
     fn reads_model_catalog(&self) -> bool {
         false
-    }
-
-    fn uses_desktop_launch_setup(&self) -> bool {
-        false
-    }
-
-    fn offers_workspace_choice(&self) -> bool {
-        false
-    }
-
-    fn uses_simple_approvals(&self) -> bool {
-        true
     }
 
     fn uses_gateway_model_policy(&self) -> bool {

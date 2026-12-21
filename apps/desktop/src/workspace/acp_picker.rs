@@ -67,7 +67,9 @@ pub(super) fn launch_agent(workspace: &Workspace, cx: &App) -> SessionAgent {
 }
 
 pub(super) fn uses_desktop_launch_setup(workspace: &Workspace, cx: &App) -> bool {
-    nexus_workbench::harness::harness(launch_agent(workspace, cx)).uses_desktop_launch_setup()
+    nexus_workbench::harness::harness(launch_agent(workspace, cx))
+        .session_features()
+        .uses_desktop_launch_setup
 }
 
 pub(super) fn composer_launch_options(workspace: &Workspace, cx: &App) -> LaunchOptions {

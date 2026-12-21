@@ -298,7 +298,10 @@ impl Workspace {
             self.session_payer()?
         } else {
             let behavior = harness(super::acp_picker::launch_agent(self, cx));
-            if !behavior.uses_desktop_launch_setup() && !behavior.reads_plan_usage() && behavior.accounts().is_none() {
+            if !behavior.session_features().uses_desktop_launch_setup
+                && !behavior.reads_plan_usage()
+                && behavior.accounts().is_none()
+            {
                 return None;
             }
             self.home_payer(cx)

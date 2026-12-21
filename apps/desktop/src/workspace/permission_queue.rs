@@ -240,7 +240,7 @@ impl Workspace {
                 nexus_workbench::local_acp::is_custom_thread_id(&view.id)
                     .then_some(nexus_workbench::event::SessionAgent::Acp)
             })
-            .is_some_and(|agent| harness(agent).uses_simple_approvals());
+            .is_some_and(|agent| harness(agent).session_features().uses_simple_approvals);
         let agent_label = agent.map_or("The agent", super::code_title::code_meter::agent_name);
         let mut footer = None;
         let rows: Vec<_> = pending
