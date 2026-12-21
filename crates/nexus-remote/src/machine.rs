@@ -857,6 +857,52 @@ impl Inner {
             }
         }
     }
+
+    /// Reads `thread` again past its durable prefix when a live row passed a row that never arrived
+    /// ([`Transcript::hole`]), before the next live row. Without it the row stays missing until the next connection: an
+    /// approval's answer lost this way left its card waiting on a request the agent no longer has.
+    async fn heal(&self, connection: &Connection, thread: &str) {
+        let Some(after) = self
+            .transcript
+            .lock()
+            .ok()
+            .and_then(|transcript| transcript.hole(thread))
+        else {
+            return;
+        };
+        let args = json!({ "threadId": thread, "afterSeq": after });
+        let answer = tokio::time::timeout(HEAL_LIMIT, connection.call("wb_thread_events", args)).await;
+        if !self.current_connection(connection) {
+            return;
+        }
+        let read = match answer {
+            Ok(Ok(Value::Array(events))) => {
+                let last = events.iter().filter_map(|event| event.get("seq")?.as_i64()).max();
+                for event in events {
+                    let push = Pushed {
+                        event: "wb:event".into(),
+                        payload: event,
+                    };
+                    self.deliver(push, Source::CatchUp);
+                }
+                Ok(last)
+            }
+            _ => Err(()),
+        };
+        if let Ok(mut transcript) = self.transcript.lock() {
+            transcript.healed(thread, read);
+        }
+    }
+}
+
+/// How long [`Inner::heal`] waits for the host: the live rows behind it wait as long.
+const HEAL_LIMIT: Duration = Duration::from_secs(20);
+
+/// The session a pushed row belongs to.
+fn event_thread(push: &Pushed) -> Option<String> {
+    (push.event == "wb:event")
+        .then(|| push.payload.get("threadId")?.as_str().map(str::to_owned))
+        .flatten()
 }
 
 async fn run(inner: Arc<Inner>) {
@@ -941,7 +987,11 @@ async fn run(inner: Arc<Inner>) {
                         }
                         continue;
                     }
+                    let thread = event_thread(&push);
                     inner.deliver(push, Source::Wire);
+                    if let Some(thread) = thread {
+                        inner.heal(&session.connection, &thread).await;
+                    }
                 }
                 if let Ok(mut current) = inner.current.lock()
                     && current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &session.connection))

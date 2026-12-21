@@ -76,6 +76,7 @@ impl CloudEnv for TestEnv {
                 error: payload["error"].as_str().map(String::from),
                 code: None,
                 wake: payload["wake"].as_bool().unwrap_or(false),
+                retry: payload["retry"].as_u64().and_then(|n| u32::try_from(n).ok()),
             };
             self.progress.lock().expect("progress").push(progress);
         }
@@ -87,7 +88,7 @@ impl CloudEnv for TestEnv {
 
     fn source(&self) -> Source {
         Source::Local {
-            path: self.data.join("unused"),
+            path: self.data.join("nexus-host"),
         }
     }
 
@@ -135,6 +136,8 @@ pub(super) async fn running() -> Rig {
     options.api_key = Some(TOKEN.into());
     let client = Client::new(options);
     let data = std::env::temp_dir().join(format!("nexus-reconnect-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&data).expect("host folder");
+    std::fs::write(data.join("nexus-host"), b"host for another OS").expect("readable host");
     let env = Arc::new(TestEnv {
         settings: Mutex::new(Settings::default()),
         vault: Vault::Memory(Default::default()),
@@ -211,6 +214,32 @@ fn start_steps(progress: &[CloudProgress], id: &str) -> Vec<CloudProgress> {
         .filter(|p| p.machine == id && p.error.is_none() && p.step != CloudStep::Ready)
         .cloned()
         .collect()
+}
+
+#[tokio::test]
+async fn a_missing_local_host_stops_the_connect_before_ssh() {
+    let rig = running().await;
+    let owner = rig.cloud.inner.owner().expect("signed in");
+    let live = rig.cloud.inner.live_get(&rig.id).expect("live");
+    let gate = live.gate.lock().await;
+    std::fs::remove_file(rig.env.data.join("nexus-host")).expect("remove the host");
+    let accesses = || {
+        rig.gateway
+            .calls()
+            .iter()
+            .filter(|c| c.path.ends_with("/access"))
+            .count()
+    };
+    let before = accesses();
+    drop(gate);
+    let Err(error) = rig.cloud.inner.reach(owner, &rig.id).await else {
+        panic!("the host is missing");
+    };
+    assert!(!error.heals, "the connection must not repeat setup");
+    assert_eq!(accesses(), before);
+    assert!(error.message.contains("nexus-host"));
+    assert!(!error.message.contains(&*rig.env.data.to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&rig.env.data);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
