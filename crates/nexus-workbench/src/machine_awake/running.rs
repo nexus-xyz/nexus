@@ -83,6 +83,7 @@ fn kind(claim: &Claim, hold: Option<&Hold>) -> Option<Kind> {
         Work::Browser => Kind::Browser,
         Work::Mcp => Kind::Mcp,
         Work::Preview => Kind::Preview,
+        Work::SessionHold => Kind::SessionHold,
         Work::KeepAwake => match hold {
             Some(hold) if hold.by == HeldBy::Agent => Kind::AgentRequest,
             _ => return None,
@@ -137,6 +138,10 @@ fn label(claim: &Claim, title: &dyn Fn(&str) -> String) -> String {
         Work::Browser => "a browser tab".into(),
         Work::Mcp => "an MCP tool call".into(),
         Work::Preview => "a previewed server".into(),
+        Work::SessionHold => match session {
+            Some(session) => format!("{session}: kept awake until you archive it"),
+            None => "a session kept awake until you archive it".into(),
+        },
     };
     text.chars().take(MAX_LABEL_CHARS).collect()
 }
