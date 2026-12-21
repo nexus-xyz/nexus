@@ -186,6 +186,30 @@ fn profile(name: &str) -> LocalProfile {
 }
 
 #[tokio::test]
+async fn listing_drops_a_revoked_profile() {
+    nexus_workbench::local_acp::install_launch_setup(|| Ok(()), || None);
+    let fixture = Fixture::new().await;
+    let adapter = fixture.adapter();
+    let (_surface, _receiver) = adapter.mount().expect("mount review surface");
+    let authority = adapter.authority().expect("current review authority");
+    let listed_as_launchable = || {
+        let entries = fixture.host.approved_acp_profiles().expect("list approved profiles");
+        entries["profiles"]
+            .as_array()
+            .expect("profile list")
+            .iter()
+            .any(|entry| entry["id"] == fixture.id.to_string() && entry["launchable"] == true)
+    };
+    assert!(listed_as_launchable());
+    let target = adapter
+        .revoke_target(&authority, fixture.id)
+        .expect("read target")
+        .expect("saved profile");
+    adapter.revoke_profile(&authority, &target).expect("revoke the profile");
+    assert!(!listed_as_launchable());
+}
+
+#[tokio::test]
 async fn delayed_registry_open_drains_before_the_next_account_and_skips_the_stale_operation() {
     let fixture = Fixture::new().await;
     let runtime = tokio::runtime::Handle::current();
