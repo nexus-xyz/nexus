@@ -19,7 +19,9 @@ mod cache;
 mod outbox;
 mod reconcile;
 
-pub use cache::{Access, NextRead, NoteView, ReviewPage, Reviewed, SyncState, WRITE_FORBIDDEN, is_stale, stale};
+pub use cache::{
+    Access, NextRead, NoteView, ReviewPage, Reviewed, SyncState, WRITE_FORBIDDEN, is_memory_off, is_stale, stale,
+};
 pub use outbox::{
     Draft, GENERATION_CHANGED, IN_REVIEW, Kept, NOT_SYNCED, Op, OpKind, OpState, Outcome, Request, SEND_WINDOW_SECS,
     Seen,
