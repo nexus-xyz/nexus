@@ -999,7 +999,7 @@ export const OPERATIONS = [
   },
   {
     "name": "createSession",
-    "level": "stable",
+    "level": "beta",
     "scope": "sessions.start",
     "servers": [
       "gateway",
