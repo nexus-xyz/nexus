@@ -33,8 +33,6 @@ import type {
   E2eDevice,
   RegisterDeviceRequest,
   RevokeDeviceRequest,
-  DeviceNoticesResponse,
-  DismissNoticeRequest,
   DeviceReset,
   DeviceResetResponse,
   CancelDeviceResetRequest,
@@ -795,10 +793,6 @@ export function createCoreClient(options: CoreClientOptions) {
     recoverE2eDevice: (body: RecoverDeviceRequest) => call<E2eDevice>("POST", "/v1/devices/recover", body),
     approveE2eDevice: (id: string, body: ApproveDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/approve`, body),
     revokeE2eDevice: (id: string, body: RevokeDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`, body),
-    /** The devices you added lately, newest first, for your other devices to confirm or remove. */
-    e2eNotices: (signal?: AbortSignal) => call<DeviceNoticesResponse>("GET", "/v1/devices/notices", undefined, undefined, signal),
-    /** "It was me": hides the notice of device `id`, signed by an older trusted device (`noticeDismissMessage`). */
-    dismissE2eNotice: (id: string, body: DismissNoticeRequest) => call<void>("POST", `/v1/devices/${encodeURIComponent(id)}/notice/dismiss`, body),
     /** The open reset of your devices that an admin started, or null. */
     e2eDeviceReset: (signal?: AbortSignal) => call<DeviceResetResponse>("GET", "/v1/devices/reset", undefined, undefined, signal),
     /** Cancels the open reset, signed by one of your trusted devices (`resetCancelMessage`). */
