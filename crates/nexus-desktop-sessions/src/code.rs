@@ -43,6 +43,9 @@ pub const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
     "This computer"
 };
 
+/// The Desktop label when a custom session has no approved profile name.
+pub const CUSTOM_AGENT_LABEL: &str = "Custom agent";
+
 /// A session's transcript as read: its blocks from event `start` to the end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transcript {

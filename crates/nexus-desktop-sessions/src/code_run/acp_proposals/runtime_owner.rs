@@ -43,9 +43,17 @@ struct SidebarAdmission {
     rows: Option<SidebarRows>,
 }
 
+pub(in crate::code_run) type ProfileRevision = Option<std::time::SystemTime>;
+
+// The profile registry has its own database. Revocation does not advance the history revision.
+pub(in crate::code_run) fn profile_revision() -> ProfileRevision {
+    let path = local_acp::existing_profile_database().ok()?;
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
 struct SidebarRows {
     epoch: Uuid,
-    revision: u64,
+    revision: (u64, ProfileRevision),
     rows: Vec<crate::code_run::LocalSession>,
 }
 
@@ -239,7 +247,7 @@ impl Adapter {
     pub(in crate::code_run) fn sidebar_rows(
         &self,
         epoch: Uuid,
-        revision: u64,
+        revision: (u64, ProfileRevision),
     ) -> Option<Vec<crate::code_run::LocalSession>> {
         let sidebar = self.runtime_owner.sidebar.lock().ok()?;
         let cached = sidebar.rows.as_ref()?;
@@ -249,7 +257,7 @@ impl Adapter {
     pub(in crate::code_run) fn remember_sidebar_rows(
         &self,
         epoch: Uuid,
-        revision: u64,
+        revision: (u64, ProfileRevision),
         rows: &[crate::code_run::LocalSession],
     ) {
         if let Ok(mut sidebar) = self.runtime_owner.sidebar.lock()
@@ -412,6 +420,7 @@ impl CodeRunner {
                 .flatten();
             let (_watcher, mut settings) = watch.unzip();
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            let mut profiles = None;
             loop {
                 tokio::select! {
                     changed = history.changed() => {
@@ -434,12 +443,20 @@ impl CodeRunner {
                 }
                 let Some(adapter) = adapter.upgrade() else { break };
                 let keep_running = keep_running.clone();
-                if nexus_task::spawn_blocking(move || adapter.check_sidebar_admission(keep_running.as_ref()))
-                    .await
-                    .is_ok_and(|changed| changed)
-                    && events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged).is_err()
+                if let Ok((admission_changed, revision)) = nexus_task::spawn_blocking(move || {
+                    let changed = adapter.check_sidebar_admission(keep_running.as_ref());
+                    (changed, profile_revision())
+                })
+                .await
                 {
-                    break;
+                    let profiles_changed = std::mem::replace(&mut profiles, revision) != revision;
+                    if admission_changed {
+                        if events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged).is_err() {
+                            break;
+                        }
+                    } else if profiles_changed && events.unbounded_send(CodeEvent::LocalAcpHistoryChanged).is_err() {
+                        break;
+                    }
                 }
             }
         });

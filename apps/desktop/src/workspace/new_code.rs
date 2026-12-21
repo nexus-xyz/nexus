@@ -1833,7 +1833,7 @@ impl Workspace {
 
     /// The agents an open session's panel would list if it could switch to any of them: listed here, offered on the
     /// session's machine, and installed. The ones it can't switch to show dim, with the reason.
-    fn session_offered_agents(&self) -> Vec<SessionAgent> {
+    pub(super) fn session_offered_agents(&self) -> Vec<SessionAgent> {
         let remote = self.picker_machine().is_some();
         SessionAgent::ALL
             .into_iter()
@@ -2267,6 +2267,9 @@ impl Workspace {
         if matches!(self.view, View::Code(_)) {
             self.refresh_picker_harness(cx);
         }
+        if super::acp_picker::custom_picker_session(self).is_some() {
+            return;
+        }
         self.reset_model_search(window, cx);
         self.composer.edit(cx, |composer, _| composer.picker.browse = false);
         // The pane opens on the model in use (`panel_state.rs`, Opened).
@@ -2371,6 +2374,9 @@ impl Workspace {
     /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
     /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(session) = super::acp_picker::custom_picker_session(self) {
+            return super::acp_picker::render_custom_session_picker(self, session, palette, cx);
+        }
         // The rows follow catalogs, machines, Favorites, the search and the organization's policy, which change in too
         // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
         self.sync_model_rows(cx);

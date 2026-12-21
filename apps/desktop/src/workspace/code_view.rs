@@ -1536,9 +1536,9 @@ impl Workspace {
                 .child(code::message_time(at, code::now_ms()));
             super::message_actions::fade("user-time-fade", time, frame)
         });
-        let agent = self
-            .code_session()
-            .map_or("The agent", |session| nexus_workbench::driver::label(session.agent));
+        let agent = self.code_session().map_or("The agent", |session| {
+            super::session_peek::session_agent_label(session, nexus_workbench::driver::label)
+        });
         // Under the bubble, at its right: one check once sent, two once the agent read it. The hover spells it out.
         let dropped = matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped));
         let receipt = (!rewound && !linked && !dropped && editing.is_none())

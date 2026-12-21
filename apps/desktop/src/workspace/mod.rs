@@ -2880,6 +2880,15 @@ impl Workspace {
             return;
         }
         if (launch_model || session_picker) && plain {
+            if acp_picker::custom_picker_session(self).is_some() {
+                match key {
+                    "escape" => self.dismiss_code_model_menu(window, cx),
+                    "up" | "down" | "enter" => {}
+                    _ => return,
+                }
+                cx.stop_propagation();
+                return;
+            }
             if local_picker
                 && key == "enter"
                 && !self

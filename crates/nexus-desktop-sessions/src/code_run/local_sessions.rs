@@ -394,7 +394,7 @@ pub(super) fn check_attachments(images: bool, files: bool) -> Result<(), String>
     if images {
         return Err(format!(
             "{} does not support images. Remove the image and send the message again.",
-            harness(SessionAgent::Acp).label()
+            crate::code::CUSTOM_AGENT_LABEL
         ));
     }
     if files {
