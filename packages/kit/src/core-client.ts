@@ -857,7 +857,13 @@ export function createCoreClient(options: CoreClientOptions) {
      */
     cloudSessions: async (query: SessionListQuery = {}, signal?: AbortSignal): Promise<SessionPage> => {
       const page = await call<SessionList>("GET", `/v1/sessions${search({ ...query })}`, undefined, undefined, signal);
-      return { sessions: page.sessions, nextCursor: page.nextCursor ?? null };
+      if (!Array.isArray(page?.sessions)) throw new CoreError(502, "Could not read the Cloud session list.");
+      const { sessions, enabledCloudAgents, nextCursor = null } = page;
+      if (enabledCloudAgents === undefined) return { sessions, nextCursor };
+      if (!Array.isArray(enabledCloudAgents) || enabledCloudAgents.some((id) => typeof id !== "string")) {
+        throw new CoreError(502, "Could not read the enabled Cloud agents.");
+      }
+      return { sessions, nextCursor, enabledCloudAgents };
     },
     /** Start a cloud coding agent session. Always sends `Idempotency-Key`. */
     createCloudSession: (body: CreateSession, options: { idempotencyKey?: string; githubToken?: string; githubAccount?: string; signal?: AbortSignal } = {}) =>
