@@ -252,13 +252,15 @@ fn after(
             cache: cache.to_owned(),
             name: name.to_owned(),
             instance,
+            off: false,
         }),
         // Off keeps the cache, notes and outbox (the pilot pauses): a session launched now still gets its tools,
-        // which say memory is off until it is on again, and then work.
+        // which say memory is off until it is on again, and then work. The Memory page stops showing the project.
         (Status::Off, Some(instance)) => Some(ProjectMemoryLaunch::Ready {
             cache: cache.to_owned(),
             name: name.to_owned(),
             instance,
+            off: true,
         }),
         // No synced instance to hand out: a cache never synced, or one this pass couldn't read, gives no tools.
         (Status::Off, None) => None,
@@ -277,11 +279,15 @@ mod tests {
     fn a_session_gets_the_cache_only_after_a_synced_pass_and_nothing_once_memory_is_off() {
         let cache = Path::new("/c.db");
         let pending = Some(ProjectMemoryLaunch::Pending { name: "Atlas".into() });
-        let ready = Some(ProjectMemoryLaunch::Ready {
-            cache: cache.into(),
-            name: "Atlas".into(),
-            instance: "i1".into(),
-        });
+        let synced = |off| {
+            Some(ProjectMemoryLaunch::Ready {
+                cache: cache.into(),
+                name: "Atlas".into(),
+                instance: "i1".into(),
+                off,
+            })
+        };
+        let (ready, off) = (synced(false), synced(true));
         assert_eq!(after(Status::Retry, None, cache, "Atlas", None), pending);
         assert_eq!(
             after(Status::Synced, Some("i1".into()), cache, "Atlas", pending.clone()),
@@ -289,9 +295,15 @@ mod tests {
         );
         // A failed pass after a synced one keeps the cache: its notes are still there.
         assert_eq!(after(Status::Retry, None, cache, "Atlas", ready.clone()), ready);
-        // Off keeps the session's tools on the synced cache; they say memory is off. With no synced instance, even
-        // after a Ready, there is none.
-        assert_eq!(after(Status::Off, Some("i1".into()), cache, "Atlas", None), ready);
+        // Off keeps the session's tools on the synced cache; they say memory is off, and the page hides the project.
+        // A failed pass while off stays off; the next synced pass shows it again. With no synced instance, even after
+        // a Ready, there is none.
+        assert_eq!(
+            after(Status::Off, Some("i1".into()), cache, "Atlas", ready.clone()),
+            off
+        );
+        assert_eq!(after(Status::Retry, None, cache, "Atlas", off.clone()), off);
+        assert_eq!(after(Status::Synced, Some("i1".into()), cache, "Atlas", off), ready);
         assert_eq!(after(Status::Off, None, cache, "Atlas", ready.clone()), None);
         assert_eq!(after(Status::Off, None, cache, "Atlas", pending.clone()), None);
         assert_eq!(after(Status::NoAccess, None, cache, "Atlas", ready), None);
