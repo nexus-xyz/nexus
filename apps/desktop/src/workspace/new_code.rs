@@ -42,6 +42,7 @@ use crate::code_run::AgentAccess;
 use crate::code_run::{NewSession, Payer};
 use crate::motion;
 use crate::palette::Palette;
+use crate::project_groups::RunAt;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 use nexus_desktop_new_session::chips::{effort_name, home_note};
 #[cfg(test)]
@@ -849,8 +850,12 @@ impl Workspace {
         self.cloud_ui.missing = None;
         let (id, name) = (project.id.clone(), project.name.clone());
         let repo = project.repo.clone().filter(|_| cloud);
+        // New sessions set to run on a server: entering the project follows that default there.
+        let kept_server = server.is_none() && !cloud && self.groups.groups.run_server(&id).is_some();
         self.enter_project(Some(project), window, cx);
-        if !self.cloud_ui.on && repo.is_some() {
+        if kept_server {
+            // The default took it to its copy there, or opened its set-up there.
+        } else if !self.cloud_ui.on && repo.is_some() {
             self.cloud_ui.repo = repo;
             // The project's own default, read again later, does not move it back to a computer with no copy.
             self.cloud_ui.run_picked = true;
@@ -858,7 +863,7 @@ impl Workspace {
         } else if !self.cloud_ui.on
             && let Some(server) = server
         {
-            super::project_clone_here::CloneHere::open_on_server(self, &id, server, true, window, cx);
+            self.set_up_on_server(server, window, cx);
         } else if !self.cloud_ui.on {
             let summary = self
                 .org_scope
@@ -1413,13 +1418,14 @@ impl Workspace {
             .map(|copy| copy.id.clone())
     }
 
-    /// The new session is in a Gateway project with no copy of its own on server `server`: the project's set-up opens
-    /// there, and the message waits for it (design `pag_CAq2QUD3PExg`, board N2). False outside a Gateway project.
-    fn set_up_on_server(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(project) = self.cloud_ui.project.as_ref().map(|project| project.id.clone()) else {
+    /// The new session is in a Gateway project with no copy of its own on server `server`: the dialog that sets it up
+    /// there opens, and the message waits for it (design `pag_CAq2QUD3PExg`, board N2). False outside a Gateway
+    /// project, and for one with no repository to clone.
+    pub(super) fn set_up_on_server(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(project) = self.cloud_ui.project.clone() else {
             return false;
         };
-        if !super::project_clone_here::CloneHere::open_on_server(self, &project, server, true, window, cx) {
+        if !self.set_project_missing(&project, server, window, cx) {
             return false;
         }
         cx.notify();
@@ -3217,7 +3223,7 @@ impl NewSessionHost for Workspace {
                 cx.notify();
             }
             MachinePick::Here => {
-                self.run_picked(false, cx);
+                self.run_picked(RunAt::Here, cx);
                 self.run_on(None, window, cx);
             }
             // Cloud tagged "Default": the session follows the project's default again, as it does with no pick.
@@ -3226,12 +3232,12 @@ impl NewSessionHost for Workspace {
             }
             MachinePick::Cloud => {
                 if !self.new_plain() {
-                    self.run_picked(true, cx);
+                    self.run_picked(RunAt::Cloud, cx);
                 }
                 self.pick_cloud(window, cx)
             }
             MachinePick::Server(id) => {
-                self.run_picked(false, cx);
+                self.run_picked(RunAt::Server(id.clone()), cx);
                 self.run_on(Some(&id), window, cx)
             }
             MachinePick::Running(id) => self.run_on_running(&id, window, cx),
