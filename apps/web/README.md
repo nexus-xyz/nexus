@@ -65,6 +65,16 @@ The page names the base: `<meta name="nexus-base" content="">` serves the app fr
 A page under `/app/gpui` with no tag keeps that base. Every path under the base must serve the same page, or a reload on a
 chat's address finds nothing: `web/vercel.json` does this for the bundle's own host.
 
+## In the browser
+
+- Messages are Markdown, drawn with gpui-kit's `TextView`: select and copy (Ctrl or Cmd + C), links open in a new tab.
+- Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
+- The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
+  in the composer.
+- Under 640 px wide the window shows one column: the chat list, or the open chat with a way back.
+- Chinese, Japanese and Korean draw with the browser's fonts. Other scripts the bundled fonts lack draw as boxes.
+- A failed request or a dropped answer says so in one sentence (`src/notice.rs`).
+
 ## Loading
 
 The page loads one script, `boot.js`. It names the content-hashed glue and WebAssembly under `assets/`.
@@ -92,6 +102,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
 | `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. |
+| `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
 | `src/gateway.rs` | Gateway's chat API over the browser's `fetch`, and the nexus.inc session token. |
@@ -119,7 +130,7 @@ to "shared", and the copy here goes away.
    either leaves the feature out or does it through Gateway. Code sessions in the browser would run on cloud machines
    only.
 5. **Product gaps to decide.** Accessibility (a canvas has nothing for a screen reader; GPUI's accessibility tree has
-   no web output yet), the browser's own shortcuts (Ctrl+W, Ctrl+T, Ctrl+N), and load time (3.1 MB to download before the first frame, once: it is cached).
+   no web output yet), scripts other than Latin and CJK (fallback fonts), and load time (3.1 MB to download before the first frame, once: it is cached).
 6. **Code highlighting.** tree-sitter grammars built for WebAssembly.
 
 What stays in Next.js: the public site, sign-in, onboarding, billing (Stripe) and the catalog and profile pages.

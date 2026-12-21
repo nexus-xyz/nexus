@@ -48,3 +48,8 @@ pub fn on_history(changed: impl FnMut() + 'static) {
         listener.forget();
     }
 }
+
+/// Whether the browser thinks it is online (`navigator.onLine`).
+pub fn online() -> bool {
+    web_sys::window().is_none_or(|window| window.navigator().on_line())
+}

@@ -7,6 +7,7 @@ pub mod app;
 #[cfg(target_family = "wasm")]
 mod browser;
 pub mod gateway;
+mod notice;
 mod preview;
 pub mod route;
 pub mod sse;
@@ -37,7 +38,14 @@ pub fn start() {
     report_panics();
     // web_init logs at debug, which floods the console with renderer detail.
     log::set_max_level(log::LevelFilter::Info);
-    gpui_kit::platform::single_threaded_web().run(run);
+    // The canvas fallback also draws Chinese, Japanese and Korean with the browser's fonts: the bundled fonts have
+    // no CJK glyphs, and the default fallback covers emoji only.
+    let platform = gpui_kit::web::WebPlatform::new_with_backend_and_font_fallback(
+        false,
+        gpui_kit::web::WebBackendPreference::Auto,
+        gpui_kit::web::CanvasFontFallback::EmojiAndCjk,
+    );
+    gpui_kit::Application::with_platform(std::rc::Rc::new(platform)).run(run);
 }
 
 /// After a panic the app cannot go on. The page's boot.js shows a Reload panel; this hook asks it to, through

@@ -195,6 +195,10 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   - `gpui-pre-web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
     `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
     Reload button in place of the raw error text.
+  - `gpui-pre-web/src/events.rs`: Ctrl + wheel, and a trackpad pinch (browsers send it as one), go to the browser, so
+    page zoom works. Page zoom changes `devicePixelRatio`, and the window redraws at the new scale.
+  - `gpui-pre-web/src/window.rs`: the scale is the canvas's device pixels per CSS pixel, not `devicePixelRatio`. They
+    disagree under Chrome's device emulation, and the window drew at half or double size.
 - `gpui-pre-wgpu/src/shared_texture.rs`: in WebAssembly, wgpu's device and queue are not `Send` or `Sync`, so the
   published device lives in a `thread_local` there in place of the `static Mutex`. Nothing on the web publishes one yet.
 

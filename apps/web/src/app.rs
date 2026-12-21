@@ -7,6 +7,7 @@
 //! nexus.inc's sign-in, and Sign out goes to nexus.inc's sign-out (`/app/gpui/sign-out`). Served anywhere else (a
 //! static preview), the app has no sign-in and offers a preview with sample chats instead.
 
+use gpui_kit::base::text::TextView;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
@@ -61,6 +62,8 @@ pub struct NexusWeb {
     org: Option<String>,
     /// The tab's title as last set.
     shown_title: String,
+    /// In a narrow window, whether the chat list fills it (else the open chat does).
+    list_open: bool,
     error: Option<SharedString>,
     composer: Entity<InputState>,
     transcript: ScrollHandle,
@@ -86,6 +89,7 @@ impl NexusWeb {
             base,
             org: None,
             shown_title: String::new(),
+            list_open: true,
             error: None,
             composer,
             transcript: ScrollHandle::new(),
@@ -124,6 +128,7 @@ impl NexusWeb {
             None => {
                 self.new_chat_draft();
                 self.error = None;
+                self.list_open = true;
                 cx.notify();
             }
         }
@@ -201,7 +206,7 @@ impl NexusWeb {
                     Err(Failure::SignedOut) => this.phase = Phase::SignedOut,
                     Err(error) => {
                         this.phase = Phase::SignedOut;
-                        this.error = Some(error.to_string().into());
+                        this.error = Some(crate::notice::explain(&error, online()).into());
                     }
                 }
                 cx.notify();
@@ -266,12 +271,13 @@ impl NexusWeb {
             self.phase = Phase::SignedOut;
             self.session = None;
         }
-        self.error = Some(error.to_string().into());
+        self.error = Some(crate::notice::explain(&error, online()).into());
     }
 
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_chat_draft();
         self.set_address(true);
+        self.list_open = false;
         self.error = None;
         self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         cx.notify();
@@ -297,6 +303,7 @@ impl NexusWeb {
     /// keeps it.
     fn show_chat(&mut self, id: String, cx: &mut Context<Self>) {
         self.turn += 1;
+        self.list_open = false;
         let title = self
             .chats
             .iter()
@@ -471,9 +478,12 @@ impl NexusWeb {
             };
             let mut decoder = sse::Decoder::default();
             while let Some(bytes) = answer.next().await {
+                // A broken stream may never end: read no further after its first error.
+                let broken = bytes.is_err();
                 let events = match bytes {
                     Ok(bytes) => decoder.push(&bytes),
-                    Err(error) => vec![sse::Event::Error(error.to_string())],
+                    // The part of the answer that came stays; the person can send again.
+                    Err(_) => vec![sse::Event::Error(crate::notice::dropped(online()).to_string())],
                 };
                 let open = this.update(cx, |this, cx| {
                     let here = this.turn == turn;
@@ -506,6 +516,9 @@ impl NexusWeb {
                 });
                 if open.is_err() {
                     return;
+                }
+                if broken {
+                    break;
                 }
             }
             this.update(cx, |this, cx| this.finish_answer(turn, cx)).ok();
@@ -570,9 +583,12 @@ impl Render for NexusWeb {
             // steady frame from first paint until the chats arrive.
             Phase::Starting => root.children((!narrow(window)).then(|| sidebar_frame(palette))),
             Phase::SignedOut => root.items_center().justify_center().child(self.signed_out(palette, cx)),
+            // A narrow window shows one column: the chat list, or the open chat with a way back to the list.
+            Phase::Ready if narrow(window) && self.list_open => root.child(self.sidebar(palette, cx).w_full()),
+            Phase::Ready if narrow(window) => root.child(self.main(palette, true, cx)),
             Phase::Ready => root
                 .child(self.sidebar(palette, cx))
-                .child(self.main(palette, window, cx)),
+                .child(self.main(palette, false, cx)),
         }
     }
 }
@@ -598,7 +614,7 @@ impl NexusWeb {
             )
     }
 
-    fn sidebar(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, palette: Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let who = match (&self.session, self.preview) {
             (_, true) => "Preview".to_string(),
             (Some(session), _) => session.tenant.name.clone(),
@@ -704,12 +720,13 @@ impl NexusWeb {
             )
     }
 
-    fn main(&self, palette: Palette, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn main(&self, palette: Palette, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows: Vec<gpui_kit::AnyElement> = self
             .open
             .messages
             .iter()
-            .map(|message| message_row(message.role == "user", message.content.clone(), palette))
+            .enumerate()
+            .map(|(index, message)| message_row(index, message.role == "user", message.content.clone(), palette))
             .collect();
         if let Some(answer) = &self.open.streaming {
             let text = if answer.is_empty() {
@@ -717,7 +734,7 @@ impl NexusWeb {
             } else {
                 answer.clone()
             };
-            rows.push(message_row(false, text, palette));
+            rows.push(message_row(rows.len(), false, text, palette));
         }
         let empty = rows.is_empty();
         div()
@@ -732,8 +749,27 @@ impl NexusWeb {
                     .px_4()
                     .flex()
                     .items_center()
+                    .gap_2()
                     .border_b_1()
                     .border_color(palette.border)
+                    .children(narrow.then(|| {
+                        div()
+                            .id("chat-list")
+                            .h(px(theme::ROW_HEIGHT))
+                            .px_2()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .rounded(px(theme::ROW_RADIUS))
+                            .text_color(palette.muted)
+                            .hover(|style| style.bg(palette.hover))
+                            .cursor_pointer()
+                            .child("Chats")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.list_open = true;
+                                cx.notify();
+                            }))
+                    }))
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
@@ -798,6 +834,14 @@ impl NexusWeb {
     }
 }
 
+/// Whether the browser thinks it is online. Native builds (the tests) are.
+fn online() -> bool {
+    #[cfg(target_family = "wasm")]
+    return browser::online();
+    #[cfg(not(target_family = "wasm"))]
+    true
+}
+
 /// The base path and the route the page's address names.
 #[cfg(target_family = "wasm")]
 fn address() -> (String, Route) {
@@ -833,8 +877,10 @@ fn narrow(window: &Window) -> bool {
     window.viewport_size().width < px(NARROW)
 }
 
-fn message_row(mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
-    let body = div().child(text);
+/// One message. Its Markdown draws as text people can select and copy (Ctrl or Cmd + C), with links that open in a
+/// new tab.
+fn message_row(index: usize, mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
+    let body = TextView::markdown(("message", index), text).text_color(palette.foreground);
     if mine {
         div()
             .flex()
