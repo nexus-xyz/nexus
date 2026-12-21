@@ -6638,6 +6638,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-session-store"
+version = "0.1.0"
+dependencies = [
+ "nexus-protocol",
+ "nexus-session-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-session-types"
 version = "0.1.0"
 dependencies = [

@@ -104,6 +104,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-theme-rules` | The colour theme and layout rules every app shares, with fixtures for other languages. No UI, no I/O; builds for wasm. | none |
 | `nexus-protocol` | The core protocol's wire types, and the `protocol.json` schema made from them. No I/O; builds for wasm. | `nexus-session-types` |
 | `nexus-protocol-fake` | An in-memory protocol server with a fake clock, for tests. It plays the conformance scenarios. | `nexus-protocol` |
+| `nexus-session-store` | One session as an app holds it, built from what `watchSession` pushes. No I/O, no UI toolkit; builds for wasm. | `nexus-protocol`, `nexus-session-types` |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
 | `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory` |
 

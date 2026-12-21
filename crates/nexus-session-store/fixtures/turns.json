@@ -1,0 +1,19 @@
+[
+  {"name": "a turn runs from turnStart to turnEnd", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}]}}, "applied": "changed", "expect": {"turn": "tu_1", "turns": [["tu_1", "running"]]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": 0.02, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"turn": null, "turns": [["tu_1", "done"]]}}
+  ]},
+  {"name": "failed and interrupted turns say so", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "error", "costUsd": null, "durationMs": 1000, "error": "Out of credit."}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "turn": "tu_2", "event": {"kind": "turnStart", "turnId": "tu_2"}}, {"seq": 4, "at": "2026-12-21T07:00:04Z", "turn": "tu_2", "event": {"kind": "turnEnd", "turnId": "tu_2", "status": "interrupted", "costUsd": null, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"turn": null, "turns": [["tu_1", "failed"], ["tu_2", "interrupted"]]}}
+  ]},
+  {"name": "sessionLive says which turn runs, whatever the events said", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}]}}, "expect": {"turn": "tu_1"}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 1, "partials": [], "prompts": [], "turn": null}}, "applied": "changed", "expect": {"turn": null}},
+    {"watchAgain": null},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 1, "partials": [], "prompts": [], "turn": {"id": "tu_9", "state": "running", "startedAt": "2026-12-21T07:00:01Z"}}}, "applied": "changed", "expect": {"turn": "tu_9"}}
+  ]},
+  {"name": "the end of an earlier turn leaves the current one alone", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_2", "event": {"kind": "turnStart", "turnId": "tu_2"}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"turn": "tu_2", "turns": [["tu_1", "done"], ["tu_2", "running"]]}}
+  ]}
+]
