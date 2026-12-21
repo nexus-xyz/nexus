@@ -57,7 +57,8 @@ pub fn pick<'a>(fonts: &'a [Fallback], grapheme: &str) -> Option<&'a Fallback> {
         .find(|font| font.covers.iter().any(|&(start, end)| (start..=end).contains(&point)))
 }
 
-/// From now on, fetches the fallback font for each character GPUI cannot draw, once per file and page load.
+/// From now on, fetches the fallback font for each character GPUI cannot draw, once per file and page load. A fetch
+/// that fails may run again.
 #[cfg(target_family = "wasm")]
 pub fn watch(cx: &mut gpui_kit::App) {
     use std::cell::RefCell;
@@ -78,6 +79,7 @@ pub fn watch(cx: &mut gpui_kit::App) {
                 continue;
             }
             let url = format!("{base}{}", font.file);
+            let asked = Rc::clone(&asked);
             cx.spawn(async move |cx| match crate::browser::fetch_bytes(&url).await {
                 Ok(bytes) => cx.update(|cx| {
                     match cx.text_system().add_fonts(vec![bytes.into()]) {
@@ -86,7 +88,11 @@ pub fn watch(cx: &mut gpui_kit::App) {
                     }
                     cx.refresh_windows();
                 }),
-                Err(error) => log::warn!("fonts: {url}: {error}"),
+                Err(error) => {
+                    // GPUI reports a character once, so the next new character of this script tries the file again.
+                    asked.borrow_mut().remove(font.file);
+                    log::warn!("fonts: {url}: {error}");
+                }
             })
             .detach();
         }
