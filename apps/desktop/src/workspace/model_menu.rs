@@ -150,7 +150,10 @@ pub(super) fn session_mark(
 ) -> AnyElement {
     if session.agent == SessionAgent::Acp {
         nexus_desktop_ui::profile_mark::mark(
-            session.profile_name.as_deref().unwrap_or("Custom agent"),
+            session
+                .profile_name
+                .as_deref()
+                .unwrap_or(crate::code::CUSTOM_AGENT_LABEL),
             session.profile_icon.as_ref(),
             size,
             palette,
