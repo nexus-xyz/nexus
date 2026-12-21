@@ -84,8 +84,8 @@ mod parts;
 mod tests;
 
 use self::format::{
-    NUM_W, calls_filter, cell, cents_signed, day_number, error_text, is_refusal, loading_or_failed, long_date,
-    members_of, number, pricing_of, refusal_text, right, sparkline, text_of,
+    BudgetPeriod, NUM_W, calls_filter, cell, cents_signed, day_number, error_text, is_refusal, loading_or_failed,
+    long_date, members_of, number, pricing_of, refusal_text, right, sparkline, text_of,
 };
 pub(super) use self::format::{
     amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name, next_month, query,

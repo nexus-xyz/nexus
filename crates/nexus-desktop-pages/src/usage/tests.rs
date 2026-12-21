@@ -233,3 +233,55 @@ fn paces_the_month() {
     assert_eq!(last, "2026-11-30");
     assert_eq!(verdict, "over");
 }
+
+/// Overview and Limits name the budget's own period: a weekly budget's $15 is never "this month" or "a month", and
+/// its meter starts on the week's first day, not the month's.
+#[test]
+fn the_budget_period_names_overview_and_limits() {
+    let today = 20_808; // 2026-12-21
+    for (period, resets, spent, per, stop, start) in [
+        (
+            json!("day"),
+            json!("2026-12-22T00:00:00Z"),
+            "Spent today",
+            "a day",
+            "day's spend",
+            "2026-12-21",
+        ),
+        (
+            json!("week"),
+            json!("2026-12-28T00:00:00Z"),
+            "Spent this week",
+            "a week",
+            "week's spend",
+            "2026-12-21",
+        ),
+        (
+            json!("month"),
+            json!("2027-01-01T00:00:00Z"),
+            "Spent this month",
+            "a month",
+            "month's spend",
+            "2026-12-01",
+        ),
+        // An older Gateway sends no period: the month, as before.
+        (
+            Value::Null,
+            Value::Null,
+            "Spent this month",
+            "a month",
+            "month's spend",
+            "2026-12-01",
+        ),
+    ] {
+        let spend = Spend::parse(&json!({
+            "budgetUsd": 100, "periodSpentUsd": 15, "reservedUsd": 0, "remainingUsd": 85,
+            "budgetPeriod": period, "resetsAt": resets
+        }))
+        .unwrap();
+        let words = spend.budget_period();
+        assert_eq!((words.spent_label(), words.per()), (spent, per), "{period}");
+        assert!(words.stop_line().contains(stop), "{period}");
+        assert_eq!(iso_day(spend.period_start(today)), start, "{period}");
+    }
+}

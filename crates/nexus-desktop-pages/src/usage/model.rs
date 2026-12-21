@@ -304,6 +304,26 @@ impl Spend {
             resets_at: text_of(value, "resetsAt"),
         })
     }
+
+    /// The period the budget and `spent` cover: a day, a week or a month.
+    pub(super) fn budget_period(&self) -> BudgetPeriod {
+        BudgetPeriod::of(self.period.as_deref())
+    }
+
+    /// The first day of the budget's current period, as days since the epoch: a day or a week before `resetsAt`,
+    /// else the first of `today`'s month.
+    pub(super) fn period_start(&self, today: i64) -> i64 {
+        let reset_day = self
+            .resets_at
+            .as_deref()
+            .and_then(chrono_lite::parse)
+            .map(|at| at.div_euclid(86_400));
+        match (self.budget_period(), reset_day) {
+            (BudgetPeriod::Day, Some(reset)) => reset - 1,
+            (BudgetPeriod::Week, Some(reset)) => reset - 7,
+            _ => first_of_month(today),
+        }
+    }
 }
 
 /// One person's limit this month (`PersonBudget`).
