@@ -294,7 +294,11 @@ impl AcpRunner {
                 }
                 if sidebar_epoch.is_some() {
                     let approved = profiles.as_ref().ok().map(|(owner, profiles)| {
-                        (*owner, profiles, profiles.approved_profiles(*owner).collect::<BTreeMap<_, _>>())
+                        (
+                            *owner,
+                            profiles,
+                            profiles.approved_profiles(*owner).collect::<BTreeMap<_, _>>(),
+                        )
                     });
                     let mut icons = BTreeMap::new();
                     for session in &mut rows {
