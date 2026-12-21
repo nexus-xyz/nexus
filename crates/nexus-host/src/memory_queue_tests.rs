@@ -138,6 +138,25 @@ fn an_edit_naming_a_waiting_note_in_another_uuid_form_stays_here() {
         .expect("it waits behind the first change");
     assert!(!result(&answer).1, "{answer}");
     assert_eq!(shown(&kept), ["Final"]);
+    // An edit that names no note is refused here, as the app would refuse it.
+    let unnamed = kept
+        .answer("t1", &message("edit", json!({"text": "Final"})), true)
+        .expect("answered here");
+    assert!(result(&unnamed).1, "{unnamed}");
+}
+
+/// A queue that does not read refuses a change for sure: nothing was written, so its outcome is not unknown.
+#[test]
+fn a_queue_that_does_not_read_is_a_refusal_not_an_unknown_outcome() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    std::fs::write(tmp.path().join("memory-queue.json"), b"not json").expect("damage");
+    let answer = kept
+        .answer("t1", &message("remember", json!({"text": "Draft"})), false)
+        .expect("answered here");
+    let (value, failed) = result(&answer);
+    assert!(failed, "{answer}");
+    assert_ne!(value["message"], UNKNOWN_RETRY, "{answer}");
 }
 
 /// A push whose folder sync failed after the rename still queued the change: it is kept, and shows (#2119).

@@ -211,13 +211,14 @@ impl MemoryQueue {
 
     /// Whether the note that tool `name`'s `arguments` name has a change waiting. The id is read as the app reads it
     /// (`tools::note_id`), so any form of the same UUID matches. An id that does not parse waits here too: the queue
-    /// then refuses it, as the app would. A `remember` names no note.
+    /// then refuses it, as the app would; so does a missing one. A `remember` names no note.
     fn has_waiting(&self, name: &str, arguments: &Value) -> bool {
-        let id = match arguments.get("id") {
-            _ if name == "remember" => return false,
-            None | Some(Value::Null) => return false,
-            Some(id) => id.as_str().and_then(|id| nexus_agent_memory::Uuid::parse_str(id).ok()),
-        };
+        if name == "remember" {
+            return false;
+        }
+        let id = arguments["id"]
+            .as_str()
+            .and_then(|id| nexus_agent_memory::Uuid::parse_str(id).ok());
         let Some(id) = id else {
             return true;
         };
@@ -235,6 +236,8 @@ impl MemoryQueue {
         operation: Option<&str>,
     ) -> Result<Value, String> {
         let failed = |error: std::io::Error| format!("The note was not saved: {error}");
+        // The push reads the queue first too: one that does not read now is a sure refusal, before anything is kept.
+        self.queue.changes().map_err(failed)?;
         let shown = self.copy.copied_notes().map_err(failed)?;
         let change = QueuedChange::from_call(name, arguments, &shown.notes, repository, session)?;
         let answer = json!({ "id": change.note(), "kept": tools::QUEUED });
@@ -251,27 +254,29 @@ impl MemoryQueue {
             self.record(operation, record).map_err(failed)?;
         }
         let id = change.id;
-        if let Err(error) = self.queue.push(change) {
+        let changes = match self.queue.push(change) {
+            Ok(()) => self.queue.changes(),
+            // The queue's bounds refuse before anything is written.
+            Err(error) if error == tools::TOO_LARGE || error == tools::QUEUE_FULL => {
+                return Err(self.refused(error));
+            }
             // A push can fail after its rename, at the folder sync: then the change waits all the same.
-            match self.queue.changes() {
+            Err(error) => match self.queue.changes() {
                 Ok(changes) if changes.iter().any(|change| change.id == id) => {
                     eprintln!("nexus-host: a kept change may not outlive a machine crash: {error}");
+                    Ok(changes)
                 }
-                Ok(_) => {
-                    if let Err(error) = self.prune() {
-                        eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
-                    }
-                    return Err(error);
-                }
-                // Neither kept nor refused for sure. Its record stays, so a retry is told the same.
+                Ok(_) => return Err(self.refused(error)),
+                // The queue read just before, so the write failed: it may have renamed the queue first. Its record
+                // stays, so a retry is told the same.
                 Err(read) => {
                     eprintln!("nexus-host: a change's push failed ({error}) and the queue did not read: {read}");
                     return Err(UNKNOWN_RETRY.to_string());
                 }
-            }
-        }
+            },
+        };
         // On disk from here: the change is kept, whatever the copy can show now.
-        match self.queue.changes() {
+        match changes {
             Ok(changes) => {
                 if let Err(error) = self.show(shown, &changes) {
                     eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
@@ -280,6 +285,14 @@ impl MemoryQueue {
             Err(error) => eprintln!("nexus-host: the kept changes did not read back: {error}"),
         }
         Ok(answer)
+    }
+
+    /// `error`, for a change the queue refused: its record goes.
+    fn refused(&self, error: String) -> String {
+        if let Err(error) = self.prune() {
+            eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
+        }
+        error
     }
 
     /// Makes the copy `notes` with `changes` on top.
