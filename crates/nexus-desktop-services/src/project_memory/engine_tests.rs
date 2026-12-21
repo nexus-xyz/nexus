@@ -93,28 +93,65 @@ fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
     };
     assert_eq!(restored(&target), None, "never restored");
     assert!(target.open().is_none(), "never synced");
-    assert!(
-        !leftover.exists(),
-        "each open tries the cleanup again: the leftover went, unread"
-    );
+    // Each open asks for the sweep again: the leftover goes, unread.
+    wait_until(|| !leftover.exists());
     assert!(
         target.open().is_none(),
         "still nothing opens while the stuck entry stays"
     );
 
-    // The stuck entry goes: the next open finishes the cleanup first, and finds no cache.
+    // The stuck entry goes: the sweep ends the cleanup, and the next open finds no cache.
     std::fs::remove_dir(&stuck).expect("unstick");
-    assert!(matches!(target.open_existing(), Some(Ok(None))));
+    wait_until(|| matches!(target.open_existing(), Some(Ok(None))));
     assert!(
         target.open().is_some_and(|opened| opened.is_ok()),
         "a fresh cache opens"
     );
 }
 
+/// Polls `done` for up to 10 s; the sweep runs on a thread of its own.
+fn wait_until(done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(done(), "not within 10 s");
+}
+
+/// #2083 (D171/D172): the sweep removes outside the cache gate. A session that holds a cache's write lock keeps its
+/// removal waiting on SQLite; meanwhile the gate stays free, so a sign-in's start (`gate::advance`, on the app's
+/// thread) and the app's own sign-out handler never wait behind it. The cache goes once the session lets go.
+#[test]
+fn a_busy_cache_never_keeps_the_gate_while_the_sweep_waits() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path();
+    let leftover = ProjectCache::path(root, "gw|person|org", PROJECT);
+    drop(ProjectCache::open(&leftover).expect("open"));
+    let session = rusqlite::Connection::open(&leftover).expect("a session's connection");
+    session.execute_batch("begin immediate").expect("the write lock");
+    super::super::cleanup::mark_sign_out(root.to_path_buf());
+    // The sweep is waiting on the busy cache now.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(super::super::sweep::sweeping(root));
+    let started = std::time::Instant::now();
+    gate::advance(root, |epoch| epoch);
+    super::super::cleanup::sign_out(root.to_path_buf());
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the gate waited {:?}",
+        started.elapsed()
+    );
+    assert!(leftover.exists(), "still busy");
+    drop(session);
+    wait_until(|| !leftover.exists() && !super::super::cleanup::sign_out_pending(root));
+}
+
 /// #2083 item 2: a sign-out marks its cleanup before the credential goes. A sign-in that comes before the app handles
-/// the sign-out finds it pending: the old account's synced cache is never restored, and the first open removes it.
+/// the sign-out finds it pending: the old account's synced cache is never restored or opened while it is still there,
+/// and once the sweep removed it a fresh cache opens.
 #[test]
 fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
+    use super::super::cleanup::REFUSED;
     let tmp = tempfile::tempdir().expect("temp dir");
     let root = tmp.path();
     let leftover = ProjectCache::path(root, "gw|person|org", PROJECT);
@@ -126,6 +163,8 @@ fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
             Status::Synced
         );
     }
+    // The removal can't go yet, so the old cache is still there when the new sign-in looks.
+    REFUSED.lock().expect("seam").insert(leftover.clone());
     super::super::cleanup::mark_sign_out(root.to_path_buf());
     // The new sign-in's sync, before the app ran the cleanup.
     let target = Target {
@@ -136,11 +175,15 @@ fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
         epoch: gate::advance(root, |epoch| epoch),
     };
     assert_eq!(restored(&target), None, "never restored");
+    assert!(target.open().is_none(), "never opened");
+    assert!(leftover.exists(), "the old cache is still there, unread");
+    REFUSED.lock().expect("seam").remove(&leftover);
+    wait_until(|| matches!(target.open_existing(), Some(Ok(None))));
     assert!(
         target.open().is_some_and(|opened| opened.is_ok()),
         "a fresh cache opens"
     );
-    assert_eq!(restored(&target), None, "the old cache went, unread");
+    assert_eq!(restored(&target), None, "the fresh cache never synced");
     assert!(!super::super::cleanup::sign_out_pending(root));
 }
 
