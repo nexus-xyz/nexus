@@ -2255,7 +2255,8 @@ fn spend_lines(style: &Style, spend: &Value, manifests: &[Value], person: Option
     let limit = person.and_then(|person| n_opt(person, "limitUsd"));
     let mine = person.map(|person| n(person, "spentUsd")).unwrap_or(0.0);
     let your_limit = limit.map(|limit| {
-        let share = if limit != 0.0 { mine / limit } else { 1.0 };
+        // Spent and held, as `nexus budgets` and the web draw it.
+        let share = person.and_then(crate::budgets::limit_share).unwrap_or(1.0);
         kv(
             "Your limit",
             format!(

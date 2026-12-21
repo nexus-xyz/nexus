@@ -125,17 +125,20 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
+/// How much of their limit a person used this month, spent and held, as Usage · Limits draws it (`limitUsed`):
+/// `None` without a limit, and a full share for a $0 one.
+pub fn limit_share(person: &Value) -> Option<f64> {
+    let limit = n_opt(person, "limitUsd")?;
+    let used = n(person, "spentUsd") + n(person, "reservedUsd");
+    Some(if limit != 0.0 { used / limit } else { 1.0 })
+}
+
 /// How much of their limit a person used this month, as a meter; `–` without a limit.
 fn used_meter(style: &Style, person: &Value) -> String {
-    let Some(limit) = n_opt(person, "limitUsd") else {
-        return style.dim("–");
-    };
-    let share = if limit != 0.0 {
-        n(person, "spentUsd") / limit
-    } else {
-        1.0
-    };
-    meter(style, share, 10, Some(level_tone(share)))
+    match limit_share(person) {
+        Some(share) => meter(style, share, 10, Some(level_tone(share))),
+        None => style.dim("–"),
+    }
 }
 
 pub fn month_name(period: &str) -> String {
@@ -493,5 +496,17 @@ mod tests {
         assert_eq!(amount(Some(&"none".into()), "none", usage_text).ok(), Some(None));
         assert!(amount(Some(&"1.234".into()), "none", usage_text).is_err());
         assert_eq!(month_name("2026-10"), "October 2026");
+    }
+
+    /// A $10 limit with $4 spent and $5 held is 90% used, as on the web, not 40%.
+    #[test]
+    fn the_used_share_counts_holds() {
+        let person = json!({ "limitUsd": 10.0, "spentUsd": 4.0, "reservedUsd": 5.0 });
+        assert!((limit_share(&person).unwrap() - 0.9).abs() < 1e-9);
+        assert_eq!(limit_share(&json!({ "spentUsd": 4.0, "reservedUsd": 5.0 })), None);
+        assert_eq!(limit_share(&json!({ "limitUsd": 0.0, "spentUsd": 0.0 })), Some(1.0));
+        let plain = Style::new(false);
+        let on = plain.g.meter_on;
+        assert_eq!(used_meter(&plain, &person).matches(on).count(), 9);
     }
 }
