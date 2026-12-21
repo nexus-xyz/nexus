@@ -1,4 +1,5 @@
-//! `protocol.json`: a JSON Schema 2020-12 for every message, the operation table, the pushes and the error codes.
+//! `protocol.json`: a JSON Schema 2020-12 for every message, the operation table, the operations with no types yet
+//! (`planned`), the pushes and the error codes.
 //! A third party can generate a client in any language from it. `tests/protocol_json.rs` keeps the file current.
 
 use schemars::generate::SchemaSettings;
@@ -7,7 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::envelope::{ClientFrame, ServerFrame};
 use crate::error::CODES;
 use crate::hello::PROTOCOL_VERSION;
-use crate::ops::{PUSHES, TABLE};
+use crate::ops::{BECOMES, PLANNED, PUSHES, TABLE};
 
 /// The whole document, as `protocol.json` holds it.
 pub fn protocol_json() -> Value {
@@ -18,8 +19,9 @@ pub fn protocol_json() -> Value {
         .iter()
         .map(|entry| {
             let info = entry.info;
-            json!({
+            let mut op = json!({
                 "name": info.name,
+                "summary": info.summary,
                 "level": info.level.as_str(),
                 "scope": info.scope,
                 "servers": info.servers.names(),
@@ -28,6 +30,28 @@ pub fn protocol_json() -> Value {
                 "pushes": info.pushes,
                 "args": (entry.args)(&mut generator),
                 "answer": (entry.answer)(&mut generator),
+            });
+            // Only while the two differ.
+            let becomes = BECOMES
+                .iter()
+                .find(|(name, level)| *name == info.name && *level != info.level);
+            if let Some((_, level)) = becomes {
+                op["becomes"] = level.as_str().into();
+            }
+            op
+        })
+        .collect();
+    let planned: Vec<Value> = PLANNED
+        .iter()
+        .map(|op| {
+            json!({
+                "name": op.name,
+                "after": op.after,
+                "summary": op.summary,
+                "level": op.level.as_str(),
+                "scope": op.scope,
+                "servers": op.servers.names(),
+                "feature": op.feature,
             })
         })
         .collect();
@@ -47,6 +71,7 @@ pub fn protocol_json() -> Value {
         "protocol": PROTOCOL_VERSION,
         "anyOf": [client, server],
         "operations": operations,
+        "planned": planned,
         "pushes": pushes,
         "errorCodes": codes,
         "$defs": definitions,
