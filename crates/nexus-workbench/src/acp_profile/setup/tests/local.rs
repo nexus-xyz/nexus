@@ -174,7 +174,12 @@ fn resolved_command_conflicts_after_registry_reopen_and_again_at_save() {
     drop(profiles);
 
     let mut reopened = f.open();
-    let name = reopened.get(id, f.owner.scope).unwrap().profile().name().to_owned();
+    let name = reopened
+        .get(id, f.owner.scope)
+        .expect("reopened saved profile")
+        .profile()
+        .name()
+        .to_owned();
     let conflict = ProfileConflict::Command(name);
     assert_eq!(candidate().conflict(f.owner, &reopened), Some(conflict.clone()));
     assert_eq!(

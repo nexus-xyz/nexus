@@ -4,17 +4,17 @@ use std::{
 };
 
 use nexus_task::SpawnBoxed;
-use nexus_workbench::acp_profile::{Declaration, ProfileId, Profiles, ToolGroup, setup::SaveReview};
+use nexus_workbench::acp_profile::{Declaration, ProfileConflict, ProfileId, Profiles, ToolGroup, setup::SaveReview};
 
 use super::{AcpProposalReview, AcpProposalSurface, Adapter, Authority, STALE, UNAVAILABLE, Uuid, local_acp};
 use super::{Outcome, SaveError, message, owner_epoch};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AcpProposalSaveError {
     Retryable,
     PreviewChanged,
     Stale,
-    Conflict,
+    Conflict(ProfileConflict),
 }
 
 impl From<SaveError> for AcpProposalSaveError {
@@ -23,7 +23,7 @@ impl From<SaveError> for AcpProposalSaveError {
             SaveError::Stale => Self::Stale,
             SaveError::PreviewChanged => Self::PreviewChanged,
             SaveError::Retryable(_) => Self::Retryable,
-            SaveError::Conflict(_) => Self::Conflict,
+            SaveError::Conflict(conflict) => Self::Conflict(conflict),
         }
     }
 }
@@ -210,9 +210,9 @@ impl Adapter {
             }
             Err(SaveError::Conflict(conflict)) => {
                 if let Some(run) = accepted {
-                    run.record(Outcome::ProfileConflict(conflict));
+                    run.record(Outcome::ProfileConflict(conflict.clone()));
                 }
-                return Err(AcpProposalSaveError::Conflict);
+                return Err(AcpProposalSaveError::Conflict(conflict));
             }
             Err(error) => error,
         };

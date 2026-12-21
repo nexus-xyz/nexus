@@ -187,6 +187,10 @@ pub(crate) fn input(workspace: &Workspace) -> CardInput {
     workspace.code_state.card_input.clone()
 }
 
+pub(crate) fn show_save_conflict(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+    workspace.show_notice(message, None, nexus_desktop_core::notice::NOTICE, cx);
+}
+
 #[cfg(test)]
 #[path = "acp_review_tests.rs"]
 mod tests;

@@ -1,5 +1,7 @@
 //! Decisions available at each stage of a local ACP proposal review.
 
+use nexus_workbench::acp_profile::ProfileConflict;
+
 use crate::code_run::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSurface,
 };
@@ -77,12 +79,13 @@ impl<R, S: Clone, D> Pending<R, S, D> {
         self,
         surface: &impl Surface<Review = R, Save = S, Dismiss = D>,
         decision: Decision,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, ProfileConflict> {
         let Self { origin, state } = self;
-        match (state, decision) {
+        let pending = match (state, decision) {
             (State::Ready(save) | State::SaveFailed(save), Decision::Approve) => {
                 match surface.save(save.clone()).await {
-                    Ok(()) | Err(AcpProposalSaveError::Conflict) => None,
+                    Ok(()) => None,
+                    Err(AcpProposalSaveError::Conflict(conflict)) => return Err(conflict),
                     Err(AcpProposalSaveError::Retryable) => Some(Self {
                         origin,
                         state: State::SaveFailed(save),
@@ -117,7 +120,8 @@ impl<R, S: Clone, D> Pending<R, S, D> {
             (state @ (State::Ready(_) | State::SaveFailed(_) | State::Blocked(_)), Decision::Retry)
             | (state @ (State::Blocked(_) | State::PreparationFailed(_) | State::LoadFailed(_)), Decision::Approve)
             | (state @ State::LoadFailed(None), Decision::Decline) => Some(Self { origin, state }),
-        }
+        };
+        Ok(pending)
     }
 }
 
