@@ -294,32 +294,46 @@ static UNDO_TOKENS: std::sync::Mutex<Vec<UndoToken>> = std::sync::Mutex::new(Vec
 fn issue_undo(local: &str, gateway: Option<&str>, rev: Option<u64>) -> String {
     let token = uuid::Uuid::new_v4().to_string();
     if let Ok(mut tokens) = UNDO_TOKENS.lock() {
-        tokens.retain(|old| old.at.elapsed() < super::undo::KEEP);
-        while tokens.len() >= super::undo::MAX_KEPT {
-            tokens.remove(0);
-        }
-        tokens.push(UndoToken {
-            token: token.clone(),
-            local: local.to_string(),
-            gateway: gateway.map(str::to_string),
-            rev,
-            at: std::time::Instant::now(),
-        });
+        keep_token(
+            &mut tokens,
+            UndoToken {
+                token: token.clone(),
+                local: local.to_string(),
+                gateway: gateway.map(str::to_string),
+                rev,
+                at: std::time::Instant::now(),
+            },
+        );
     }
     token
+}
+
+/// Keeps `token` last, oldest first: past [`super::undo::MAX_KEPT`] the oldest goes, as the undo step that carries it
+/// does.
+fn keep_token(tokens: &mut Vec<UndoToken>, token: UndoToken) {
+    tokens.retain(|old| old.at.elapsed() < super::undo::KEEP);
+    while tokens.len() >= super::undo::MAX_KEPT {
+        tokens.remove(0);
+    }
+    tokens.push(token);
 }
 
 /// The revision `token` was given at, when it was given for putting `local` back in `gateway` and is still kept. It
 /// is used up.
 fn redeem_undo(token: &str, local: &str, gateway: Option<&str>) -> Option<Option<u64>> {
     let mut tokens = UNDO_TOKENS.lock().ok()?;
+    take_token(&mut tokens, token, local, gateway)
+}
+
+/// Takes `token` out of `tokens`, keeping the others in the order they were given, so the cap still drops the oldest.
+fn take_token(tokens: &mut Vec<UndoToken>, token: &str, local: &str, gateway: Option<&str>) -> Option<Option<u64>> {
     let at = tokens.iter().position(|kept| {
         kept.token == token
             && kept.local == local
             && kept.gateway.as_deref() == gateway
             && kept.at.elapsed() < super::undo::KEEP
     })?;
-    Some(tokens.swap_remove(at).rev)
+    Some(tokens.remove(at).rev)
 }
 
 const UNKNOWN_TOKEN: &str = "That undo_token is not one an earlier step gave for this folder, or was used or expired.";
@@ -467,23 +481,33 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
             }]
         }
         // A link goes back to the project the folder was in before, even one no longer listed, or out of every project,
-        // unless the folder changed since (`rev`, the revision this change left it at).
-        WindowCommand::LinkFolder { project_id, .. } | WindowCommand::UnlinkFolder { project_id, .. }
-            if result["changed"] == true =>
-        {
-            let rev = result["rev"].as_u64();
-            match result["was"].as_str() {
-                Some(was) => vec![Step {
-                    id: "project.link_folder",
-                    args: json!({"project": project_id, "gateway_project": was, "undo_token": issue_undo(project_id, Some(was), rev)}),
-                }],
-                None => vec![Step {
-                    id: "project.unlink_folder",
-                    args: json!({"project": project_id, "undo_token": issue_undo(project_id, None, rev)}),
-                }],
-            }
+        // unless the folder changed since (`rev`, the revision this change left it at). An undo itself has none: the
+        // undo executor keeps no steps for an undo, so a token for one would only take the place of a kept one.
+        WindowCommand::LinkFolder {
+            project_id,
+            restore,
+            if_rev,
+            ..
+        } if result["changed"] == true && !restore && if_rev.is_none() => link_undo(project_id, result),
+        WindowCommand::UnlinkFolder { project_id, if_rev } if result["changed"] == true && if_rev.is_none() => {
+            link_undo(project_id, result)
         }
         _ => Vec::new(),
+    }
+}
+
+/// The step that undoes a link or unlink of `project_id`, from its answer.
+fn link_undo(project_id: &str, result: &Value) -> Vec<Step> {
+    let rev = result["rev"].as_u64();
+    match result["was"].as_str() {
+        Some(was) => vec![Step {
+            id: "project.link_folder",
+            args: json!({"project": project_id, "gateway_project": was, "undo_token": issue_undo(project_id, Some(was), rev)}),
+        }],
+        None => vec![Step {
+            id: "project.unlink_folder",
+            args: json!({"project": project_id, "undo_token": issue_undo(project_id, None, rev)}),
+        }],
     }
 }
 
@@ -797,6 +821,48 @@ mod tests {
             "an app from before if_rev reads the command as it did"
         );
         assert_eq!(serde_json::from_value::<WindowCommand>(sent).ok(), Some(linked));
+        // An undo's own answer gives no step: the undo executor keeps none for it, so a token would go unused.
+        for undo in [
+            WindowCommand::LinkFolder {
+                project_id: "web".into(),
+                gateway_project_id: "prj_2".into(),
+                restore: true,
+                if_rev: Some(9),
+            },
+            WindowCommand::UnlinkFolder {
+                project_id: "web".into(),
+                if_rev: Some(9),
+            },
+        ] {
+            assert!(undo_of(&undo, &json!({"changed": true, "was": "prj_1", "rev": 10})).is_empty());
+        }
+    }
+
+    /// D167 (#2093 major 3): an undo used up keeps the other tokens in the order given, so a full list still drops its
+    /// oldest, not the newest.
+    #[test]
+    fn a_used_undo_token_keeps_the_others_in_order() {
+        let token = |n: usize| UndoToken {
+            token: format!("t{n}"),
+            local: format!("l{n}"),
+            gateway: None,
+            rev: Some(n as u64),
+            at: std::time::Instant::now(),
+        };
+        let mut tokens = Vec::new();
+        for n in 0..super::super::undo::MAX_KEPT {
+            keep_token(&mut tokens, token(n));
+        }
+        assert_eq!(take_token(&mut tokens, "t0", "l0", None), Some(Some(0)));
+        let newest = super::super::undo::MAX_KEPT - 1;
+        keep_token(&mut tokens, token(newest + 1));
+        keep_token(&mut tokens, token(newest + 2));
+        let newest_name = format!("t{newest}");
+        assert!(
+            tokens.iter().any(|kept| kept.token == newest_name),
+            "the newest token before the undo is still kept"
+        );
+        assert!(!tokens.iter().any(|kept| kept.token == "t1"), "the oldest went");
     }
 
     #[test]
