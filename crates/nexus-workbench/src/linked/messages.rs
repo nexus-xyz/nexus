@@ -509,14 +509,10 @@ impl Workbench {
     }
 
     fn peer_owned(&self, id: &str) -> crate::Result<bool> {
-        let bound = self.store().sync_target(id)?;
-        if let Some(owner) = bound {
-            return Ok(self.session_sync_identity(&owner.identity.scope).as_ref() == Some(&owner.identity));
-        }
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };
-        // A current run speaks for itself. An unbound session that is not running has the account of its last
+        // A current run speaks for itself. A session that is not running has the account of its last
         // signed-in run (`store::reach`); one that never ran signed in since Nexus kept it stays unreachable.
         if let Some(live) = self.live(id) {
             return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
