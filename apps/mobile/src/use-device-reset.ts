@@ -1,17 +1,17 @@
-import type { CoreClient, DeviceNotice, DeviceReset } from "@nexus/kit";
-import { revokeWith, thisDevice, webCryptoSigner } from "@nexus/kit/pairing";
+import type { CoreClient, DeviceReset } from "@nexus/kit";
+import { thisDevice } from "@nexus/kit/pairing";
 import { router } from "expo-router";
 import { useEffect } from "react";
 import { Alert, AppState } from "react-native";
 import { useAuth } from "./auth";
 import { loadDeviceKey } from "./device-key";
-import { ACT_ELSEWHERE, answersNotice, CANCEL_ELSEWHERE, cancelResetBody, dismissBody, noticeText, phoneSigner, resetText, shownNotices, shownReset, type PhoneSigner } from "./device-notices";
-import { forgetDevices, readDevices } from "./remote-cache";
+import { CANCEL_ELSEWHERE, cancelResetBody, phoneSigner, resetText, shownReset, type PhoneSigner } from "./device-reset";
+import { readDevices } from "./remote-cache";
 import { shownError } from "./shown-error";
 
-/** A push about a device (`devices.new`, `devices.reset`) asks for a check now. */
+/** A push about a reset (`devices.reset`) asks for a check now. */
 const asks = new Set<() => void>();
-export function checkDeviceNotices(): void {
+export function checkDeviceReset(): void {
   for (const ask of asks) ask();
 }
 
@@ -19,11 +19,11 @@ export function checkDeviceNotices(): void {
 const shown = new Set<string>();
 
 /**
- * The person's new devices and an admin's reset of their devices, read when the app opens, comes to the front, or a
- * push about a device lands. Each shows once as a system alert. This phone answers with its own trusted device's key;
- * a phone with no such key says to act from a trusted computer.
+ * An admin's reset of the person's devices, read when the app opens, comes to the front, or a push about it lands. It
+ * shows once as a system alert. This phone cancels it with its own trusted device's key; a phone with no such key says
+ * to act from a trusted computer.
  */
-export function useDeviceNotices(): void {
+export function useDeviceReset(): void {
   const { core } = useAuth();
   useEffect(() => {
     if (!core) return;
@@ -51,40 +51,15 @@ export function useDeviceNotices(): void {
 }
 
 async function read(core: CoreClient, again: boolean, current: () => boolean): Promise<void> {
-  // An older Gateway has neither route: nothing to show.
-  const [notices, reset] = await Promise.all([
-    core.e2eNotices().then((answer) => answer.notices, () => []),
-    core.e2eDeviceReset().then((answer) => shownReset(answer.reset), () => undefined),
-  ]);
-  if (!notices.length && !reset) return;
+  // An older Gateway has no reset route: nothing to show.
+  const reset = await core.e2eDeviceReset().then((answer) => shownReset(answer.reset), () => undefined);
+  if (!reset) return;
+  if (!again && shown.has(reset.id)) return;
   const [holder, list] = await Promise.all([loadDeviceKey(), readDevices(core)]);
   const self = holder ? thisDevice(list.devices, holder) : undefined;
-  const signer = phoneSigner(self, holder);
   if (!current()) return;
-  const fresh = (key: string) => {
-    if (!again && shown.has(key)) return false;
-    shown.add(key);
-    return true;
-  };
-  if (reset && fresh(`reset:${reset.id}`)) return showReset(core, reset, signer);
-  const notice = shownNotices(notices, self?.id).find((entry) => fresh(`notice:${entry.deviceId}`));
-  if (notice) showNotice(core, notice, signer);
-}
-
-function showNotice(core: CoreClient, notice: DeviceNotice, signer: PhoneSigner | undefined) {
-  const text = noticeText(notice);
-  if (!answersNotice(signer, notice)) return Alert.alert("New device", `${text}\n\n${ACT_ELSEWHERE}`);
-  Alert.alert("New device", text, [
-    { text: "Later", style: "cancel" },
-    {
-      text: "Not me, remove it",
-      style: "destructive",
-      onPress: () => void act("Couldn't remove it", async () => {
-        try { await revokeWith(core, signer.device.id, webCryptoSigner(signer.holder), notice.deviceId); } finally { forgetDevices(core); }
-      }),
-    },
-    { text: "It was me", onPress: () => void act("Couldn't keep it", async () => core.dismissE2eNotice(notice.deviceId, await dismissBody(signer, notice.deviceId))) },
-  ]);
+  shown.add(reset.id);
+  showReset(core, reset, phoneSigner(self, holder));
 }
 
 function showReset(core: CoreClient, reset: DeviceReset, signer: PhoneSigner | undefined) {

@@ -35,7 +35,7 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("react-native", () => ({ AppState: { addEventListener: () => ({ remove: () => undefined }) }, Platform: { OS: "ios" } }));
 vi.mock("./auth", () => ({ useAuth: () => ({ artifacts: fixture.artifacts }), useStored: () => ({ load: () => true, save: () => undefined }) }));
-vi.mock("./use-device-notices", () => ({ checkDeviceNotices: (...args: unknown[]) => fixture.check(...args) }));
+vi.mock("./use-device-reset", () => ({ checkDeviceReset: (...args: unknown[]) => fixture.check(...args) }));
 
 const { usePush } = await import("./use-push");
 
@@ -99,10 +99,9 @@ it("opens a tapped push once, and nothing for the session already in front", asy
   expect(fixture.push).toHaveBeenLastCalledWith(session("t_2"));
 });
 
-it("opens the device notice for a push about a new device or a reset, and no screen", async () => {
+it("checks the device reset for a push about one, and opens no screen", async () => {
   await render();
-  await act(async () => fixture.tap?.(push("n_5", { kind: "devices.new", deviceId: "dev_new" })));
   await act(async () => fixture.tap?.(push("n_6", { kind: "devices.reset", resetId: "drs_1" })));
-  expect(fixture.check).toHaveBeenCalledTimes(2);
+  expect(fixture.check).toHaveBeenCalledTimes(1);
   expect(fixture.push).not.toHaveBeenCalled();
 });

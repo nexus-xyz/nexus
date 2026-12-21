@@ -1,12 +1,11 @@
-//! `nexus devices notices` and `nexus devices reset`: the new-device notices Gateway keeps open for 7 days, and the
-//! device reset an owner or an admin starts for a person who lost every device and has no recovery key.
+//! `nexus devices reset`: the device reset an owner or an admin starts for a person who lost every device and has no
+//! recovery key.
 //!
-//! - `notices` lists the open notices, without this computer's own.
 //! - `reset status` shows the open reset. `reset cancel` cancels it with this trusted computer's signature.
 //! - `reset claim --code <code>` registers this computer as the person's new first device with the admin's one-time
 //!   code. Its key is kept as `pair` keeps it (`device_key.rs`); a key Gateway lists already is replaced first.
 
-use nexus_client::devices::{self as routes, Notice, Reset};
+use nexus_client::devices::{self as routes, Reset};
 use nexus_client::e2e;
 use serde_json::{Value, json};
 
@@ -14,46 +13,6 @@ use crate::cli::Cmd;
 use crate::devices::{device_name, is_mine, status};
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::{a, js_string, s};
-
-/// `nexus devices notices`.
-pub fn notices_command(cmd: &Cmd) -> Result<i32> {
-    let style = cmd.style;
-    let answer = cmd.core.get(routes::NOTICES)?;
-    let listed = routes::notices(&answer, None);
-    let own = if listed.is_empty() {
-        None
-    } else {
-        this_device(cmd)?.map(|device| js_string(device.get("id")))
-    };
-    let shown: Vec<Notice> = listed
-        .into_iter()
-        .filter(|notice| Some(&notice.device_id) != own.as_ref())
-        .collect();
-    if cmd.json {
-        let rows: Vec<Value> = shown
-            .iter()
-            .map(|notice| {
-                json!({
-                    "deviceId": notice.device_id, "name": notice.name, "country": notice.country,
-                    "createdAt": notice.created_at, "state": notice.state,
-                })
-            })
-            .collect();
-        return Ok(cmd.print(&json!({ "notices": rows })));
-    }
-    if shown.is_empty() {
-        cmd.out(format!("{} No new devices in the last 7 days.", style.info));
-        return Ok(0);
-    }
-    let now = nexus_workbench::now_ms();
-    for notice in &shown {
-        cmd.out(format!("{} {} ({})", style.warn, notice.line(now), notice.device_id));
-    }
-    cmd.out(style.dim(
-        "Not you? Run `nexus devices revoke <device-id>`. Close a notice from a trusted device's Settings › Devices.",
-    ));
-    Ok(0)
-}
 
 /// `nexus devices reset [status|claim|cancel]`.
 pub fn reset_command(args: &[String], cmd: &Cmd) -> Result<i32> {

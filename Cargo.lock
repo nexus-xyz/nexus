@@ -5618,6 +5618,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-board-client"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "nexus-task",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "nexus-browser"
 version = "0.1.0"
 dependencies = [
@@ -5902,6 +5915,7 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-board-client",
  "nexus-browser",
  "nexus-client",
  "nexus-cloud",
@@ -6699,6 +6713,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
+ "unicase",
  "url",
  "uuid",
 ]

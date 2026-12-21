@@ -54,7 +54,10 @@ fn event_text(event: &Opened) -> Option<(&'static str, String)> {
             WbEvent::Error { text, .. } => Some(("Error", text.clone())),
             WbEvent::Task { description, .. } => Some(("Task", description.clone())),
             WbEvent::QueueEdit { text, .. } => Some(("Message edited", text.clone())),
-            WbEvent::Tool { name, input, .. } => Some(("Tool", format!("{name}\n{input}"))),
+            WbEvent::Tool { name, input, .. } => {
+                let title = nexus_workbench::tool_rows::display_name(name);
+                Some(("Tool", format!("{title}\n{input}")))
+            }
             WbEvent::ToolResult { output, is_error, .. } => {
                 Some((if *is_error { "Tool error" } else { "Tool result" }, output.clone()))
             }

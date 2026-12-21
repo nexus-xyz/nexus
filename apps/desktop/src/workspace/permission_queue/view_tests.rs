@@ -3,6 +3,7 @@ use super::*;
 use crate::workspace::{Auth, machine_source::MachineSource};
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
+use serde_json::json;
 use std::sync::Arc;
 
 struct QueueView {

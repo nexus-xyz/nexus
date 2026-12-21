@@ -270,7 +270,9 @@ struct Followed {
     events: BTreeMap<i64, (i64, WbEvent)>,
     /// What Gateway's history held for it (a cloud machine's session, `history.rs`); None until asked, and on a server.
     history: Option<HistoryRead>,
-    /// Try again invalidates failures from the previous Gateway read's machine fallback.
+    /// The latest sleep the machine reported when the last Gateway tail read started.
+    history_sleep: Option<i64>,
+    /// A retry invalidates failures from the previous Gateway read's machine fallback.
     history_attempt: u64,
     /// The first page arrived.
     loaded: bool,
@@ -824,6 +826,7 @@ impl Machines {
     pub fn transcript(&self, machine: &str, thread: &str, older: bool) -> Option<Result<Transcript, String>> {
         let (start, before, answer) = self.with_server(machine, |server| {
             let followed = server.followed.entry(thread.to_string()).or_default();
+            followed.refresh_empty_history(server.setting.cloud.as_ref());
             if let Some(error) = &followed.error {
                 return (false, None, Some(Err(error.clone())));
             }
