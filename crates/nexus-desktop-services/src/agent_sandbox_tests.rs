@@ -114,8 +114,8 @@ fn nexus_s_own_agent_and_a_switch_left_off_start_as_before() {
         cwd: std::env::temp_dir(),
     };
     // The switch is off in tests, and Nexus's own agent is never wrapped.
-    assert!(wrap(&spawn, SessionAgent::Claude, "session").expect("wrap").is_none());
-    assert!(wrap(&spawn, SessionAgent::Nexus, "session").expect("wrap").is_none());
+    assert!(wrap(&spawn, SessionAgent::Claude, Some("session")).expect("wrap").is_none());
+    assert!(wrap(&spawn, SessionAgent::Nexus, Some("session")).expect("wrap").is_none());
 }
 
 #[cfg(unix)]
@@ -419,7 +419,7 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
     let wrapped = wrap_with(
         &agent,
         SessionAgent::Antigravity,
-        "own",
+        Some("own"),
         &tree.root,
         Sandbox::Desktop(tool().expect("sandbox available")),
     )
@@ -601,6 +601,59 @@ fn sandbox_folder_error_names_the_path_it_could_not_protect() {
     };
     let error = close_folders(&plan).expect_err("a file cannot serve as a protected folder");
     assert!(error.to_string().contains(&file.path().display().to_string()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_probe_keeps_session_secrets_closed_and_returns_stdout_and_exit_status() {
+    use std::time::Duration;
+
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("probe");
+    let base = store_secrets(&policy::secrets_base(&tree.root));
+    let file = nexus_workbench::secret_files::write(&base, "session", "secret").expect("session secret");
+    let probe = Spawn {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"test ! -r "$1" || exit 1; printf 'checked'; exit 7"#.into(),
+            "sh".into(),
+            file.to_str().expect("test path").into(),
+        ],
+        env: Default::default(),
+        cwd: tree.root.clone(),
+    };
+    let wrapped = wrap_with(&probe, SessionAgent::Claude, None, &tree.root, Sandbox::Desktop(tool().expect("sandbox available")))
+        .expect("prepare sandbox");
+    let (status, stdout) =
+        nexus_workbench::process::stdout_within(command(&wrapped), Duration::from_secs(5)).expect("probe output");
+    assert_eq!(status.code(), Some(7));
+    assert_eq!(stdout, "checked");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sandboxed_probe_returns_at_its_deadline() {
+    use std::time::{Duration, Instant};
+
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("probe-timeout");
+    let probe = Spawn {
+        program: "/bin/sleep".into(),
+        args: vec!["10".into()],
+        env: Default::default(),
+        cwd: tree.root.clone(),
+    };
+    let wrapped = wrap_with(&probe, SessionAgent::Claude, None, &tree.root, Sandbox::Desktop(tool().expect("sandbox available")))
+        .expect("prepare sandbox");
+    let limit = Duration::from_millis(200);
+    let started = Instant::now();
+    assert!(nexus_workbench::process::stdout_within(command(&wrapped), limit).is_none());
+    assert!((limit..Duration::from_secs(5)).contains(&started.elapsed()));
 }
 
 #[cfg(unix)]

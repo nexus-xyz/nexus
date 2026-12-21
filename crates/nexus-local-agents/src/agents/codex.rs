@@ -307,10 +307,10 @@ async fn catalog_with_timeout(
     dir: &Path,
     deadline: Duration,
 ) -> Option<PathBuf> {
-    let mut child = crate::output::async_agent_command(program)
-        .args(["debug", "models", "--bundled"])
-        .env_clear()
-        .envs(env)
+    let mut command = crate::command(program);
+    command.args(["debug", "models", "--bundled"]).env_clear().envs(env);
+    let mut command = crate::output::async_probe(Agent::Codex, command, false).ok()?;
+    let mut child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

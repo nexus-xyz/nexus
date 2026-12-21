@@ -670,7 +670,7 @@ pub(crate) async fn check_local_subscription(
         nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
-    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))?;
+    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))??;
     let login = match checked {
         Some(LoginCheck::NoAnswer) => return Ok(()),
         Some(LoginCheck::Read(login)) => Some(login),

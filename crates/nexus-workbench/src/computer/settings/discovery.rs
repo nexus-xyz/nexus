@@ -443,7 +443,7 @@ pub(crate) async fn check_spawn_payer(
     let checked =
         nexus_task::spawn_blocking(move || nexus_client::local_agents::check_login(agent, &program, &env, &cwd))
             .await
-            .map_err(|_| "Could not verify this computer's provider sign-in.")?;
+            .map_err(|_| "Could not verify this computer's provider sign-in.")??;
     // A check that gave no answer in time does not stop the start: the agent's own sign-in error says what is wrong.
     let login = match checked {
         Some(nexus_client::local_agents::LoginCheck::NoAnswer) => return Ok(()),

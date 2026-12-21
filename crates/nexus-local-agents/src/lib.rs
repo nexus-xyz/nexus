@@ -36,6 +36,7 @@ pub mod models;
 pub mod native_memory;
 pub mod opencode_models;
 mod output;
+pub mod probe;
 mod status_group;
 pub use output::stdout_within;
 mod shell;
@@ -583,6 +584,7 @@ pub fn older_than(version: &str, oldest: (u64, u64, u64)) -> bool {
 }
 
 enum StatusSkip {
+    Sandbox(String),
     NoCheck,
     UnknownVersion,
     OlderBuild,
@@ -704,7 +706,9 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
     let path = std::env::join_paths(path_dirs)
         .map(|joined| joined.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let version = run_with_deadline(agent_command(&bin, &["--version"], &path, env, agent), STATUS_TIMEOUT)
+    let version = probe::command(agent, agent_command(&bin, &["--version"], &path, env, agent), true)
+        .ok()
+        .and_then(|command| run_with_deadline(command, STATUS_TIMEOUT))
         .filter(|(status, _, _)| *status == Some(0))
         .and_then(|(_, stdout, _)| read_version(&stdout));
     // A check that is not run leaves `login` unset, which `LocalAgentStatus` reads as not checked.
@@ -722,7 +726,9 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
         ) {
             Err(_) => (None, None),
             Ok(command) => {
-                let output = run_status(agent, command);
+                let output = probe::command(agent, command, true)
+                    .ok()
+                    .and_then(|command| run_status(agent, command));
                 let (login, plan) = read_check(agent, output.as_ref());
                 (Some(login), plan)
             }
@@ -781,15 +787,20 @@ pub enum LoginCheck {
 
 /// [`login_with`]'s sign-in alone, with a check that gave no answer told apart from an answer that says nothing
 /// known. `None` when the check is not run ([`status_command`]).
-pub fn check_login(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<LoginCheck> {
+pub fn check_login(
+    agent: Agent,
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> Result<Option<LoginCheck>, String> {
     let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
     if let Some(login) = settled_login_in(agent, home.map(String::as_str), &|name| env.get(name).cloned()) {
-        return Some(LoginCheck::Read(login));
+        return Ok(Some(LoginCheck::Read(login)));
     }
-    Some(match status_output(agent, bin, env, cwd)? {
+    Ok(status_output_checked(agent, bin, env, cwd)?.map(|output| match output {
         Some(output) => LoginCheck::Read(read_check(agent, Some(&output)).0),
         None => LoginCheck::NoAnswer,
-    })
+    }))
 }
 
 fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<String>, Option<String>) {
@@ -803,7 +814,20 @@ fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<
 type StatusOutput = (Option<i32>, String, String);
 
 fn status_output(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<Option<StatusOutput>> {
-    status_output_with_skip(agent, bin, env, cwd, BrowserPolicy::CachedLaunchers).ok()
+    status_output_checked(agent, bin, env, cwd).ok().flatten()
+}
+
+fn status_output_checked(
+    agent: Agent,
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> Result<Option<Option<StatusOutput>>, String> {
+    match status_output_with_skip(agent, bin, env, cwd, BrowserPolicy::CachedLaunchers) {
+        Ok(output) => Ok(Some(output)),
+        Err(StatusSkip::Sandbox(error)) => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 /// What `entry`'s sign-in check at `bin` printed, run without what would bill elsewhere; the inner `None` when it did
@@ -824,13 +848,17 @@ fn status_output_with_skip(
     if browser == BrowserPolicy::NoLookup {
         block_browser_lookup(bin, &mut clean)?;
     }
+    let protect =
+        |command| probe::command(agent, command, false).map_err(|error| StatusSkip::Sandbox(error.to_string()));
     // Asked only when the check needs a version.
-    let version = entry
-        .sign_in
-        .status_min_version
-        .and_then(|_| run_with_deadline(command_with(bin, &["--version"], &clean, cwd), STATUS_TIMEOUT))
-        .filter(|(status, _, _)| *status == Some(0))
-        .and_then(|(_, stdout, _)| read_version(&stdout));
+    let version = if entry.sign_in.status_min_version.is_some() {
+        let command = protect(command_with(bin, &["--version"], &clean, cwd))?;
+        run_with_deadline(command, STATUS_TIMEOUT)
+    } else {
+        None
+    }
+    .filter(|(status, _, _)| *status == Some(0))
+    .and_then(|(_, stdout, _)| read_version(&stdout));
     let path = clean
         .get("PATH")
         .or_else(|| clean.get("Path"))
@@ -840,7 +868,7 @@ fn status_output_with_skip(
     let command = status_command(entry, version.as_deref(), &path, &lookup, browser, |args| {
         command_with(bin, args, &clean, cwd)
     })?;
-    Ok(run_status(agent, command))
+    Ok(run_status(agent, protect(command)?))
 }
 
 /// Antigravity's sign-in and, on the plan, what is left of it, from its model-free `/usage` at `bin`, run as its
@@ -850,8 +878,9 @@ pub fn antigravity_usage(bin: &Path, env: &HashMap<String, String>, cwd: &Path) 
     antigravity_usage_with_skip(bin, env, cwd).ok()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AntigravityUsageSkip {
+    Sandbox(String),
     OlderBuild,
     Failed,
 }
@@ -886,6 +915,7 @@ fn antigravity_usage_with_policy(
     }
     let output = status_output_with_skip(Agent::Antigravity, bin, env, cwd, browser).map_err(|skip| match skip {
         StatusSkip::OlderBuild => AntigravityUsageSkip::OlderBuild,
+        StatusSkip::Sandbox(error) => AntigravityUsageSkip::Sandbox(error),
         StatusSkip::NoCheck | StatusSkip::UnknownVersion | StatusSkip::BrowserSetup => AntigravityUsageSkip::Failed,
     })?;
     let (login, _) = read_check(Agent::Antigravity, output.as_ref());
@@ -939,7 +969,7 @@ pub fn antigravity_models(
     let mut command = command_with(bin, &["models"], &clean, cwd);
     without_browser(&mut command, &path, &lookup)?;
     let (status, stdout, _) = run_until(
-        command,
+        probe::command(Agent::Antigravity, command, false).ok()?,
         ANTIGRAVITY_MODELS_TIMEOUT,
         entry.sign_in.status_sign_in_prompt,
         DeadlineAction::Retire,
@@ -981,7 +1011,9 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
             plan: None,
         };
     };
-    let version = run_with_deadline(command_with(bin, &["--version"], env, cwd), STATUS_TIMEOUT)
+    let version = probe::command(agent, command_with(bin, &["--version"], env, cwd), false)
+        .ok()
+        .and_then(|command| run_with_deadline(command, STATUS_TIMEOUT))
         .filter(|(status, _, _)| *status == Some(0))
         .and_then(|(_, stdout, _)| read_version(&stdout));
     let (login, plan) = match login_with(agent, bin, env, cwd) {

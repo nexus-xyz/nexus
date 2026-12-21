@@ -25,13 +25,13 @@ pub(crate) async fn discover_with_env(
         (vec!["debug", "models"], Duration::from_secs(3)),
         (vec!["debug", "models", "--bundled"], Duration::from_secs(2)),
     ] {
-        let mut command = output::async_command(program);
+        let mut command = std::process::Command::new(program);
         if let Some(env) = env {
             command.env_clear().envs(env);
         }
+        command.args(args).env("PATH", path);
+        let mut command = output::async_probe(crate::Agent::Codex, command, env.is_none()).ok()?;
         let output = command
-            .args(args)
-            .env("PATH", path)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)

@@ -312,7 +312,11 @@ pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
     } else {
         None
     };
-    let failed = matches!(&result, Some(ProbeReply::Failed));
+    let failed = matches!(&result, Some(ProbeReply::Failed | ProbeReply::Refused(_)));
+    let refusal = match &result {
+        Some(ProbeReply::Refused(error)) => Some(error.clone()),
+        _ => None,
+    };
     let missing = matches!(&result, Some(ProbeReply::Billing(BillingReply::Missing(_))));
     let unsupported = match result {
         Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
@@ -332,7 +336,7 @@ pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
         }
         Some(ProbeReply::KnownUnsupported) => true,
         None if !attempt && !recent && !unsupported && last.is_some() => return prefer(last, None),
-        Some(ProbeReply::Failed) | None => unsupported,
+        Some(ProbeReply::Failed | ProbeReply::Refused(_)) | None => unsupported,
     };
     let log = match (path.as_deref(), tier) {
         (Some(path), TierUpdate::Remember) => cached_log(path, end, read_verified_log).await,
@@ -366,6 +370,9 @@ pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
     } else if failed {
         explain_empty_reading(&mut plan, NoReading::Failed);
     }
+    if let Some(error) = refusal {
+        plan.error = Some(error);
+    }
     if tier == TierUpdate::Remember {
         crate::plan_tier::after_read(path.as_deref(), &plan);
     }
@@ -376,6 +383,7 @@ enum ProbeReply {
     Billing(BillingReply),
     KnownUnsupported,
     Failed,
+    Refused(String),
 }
 
 async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
@@ -397,13 +405,21 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
             if limit.is_zero() {
                 return None;
             }
-            nexus_local_agents::grok::check_subscription_within(&program, &cwd, &env, limit).ok()
+            Some(nexus_local_agents::grok::check_subscription_within(
+                &program, &cwd, &env, limit,
+            ))
         }),
     )
     .await;
-    if !matches!(checked, Ok(Ok(Some(())))) {
-        return Some(ProbeReply::Failed);
+    match checked {
+        Ok(Ok(Some(Ok(())))) => {}
+        Ok(Ok(Some(Err(error)))) => return Some(ProbeReply::Refused(error)),
+        _ => return Some(ProbeReply::Failed),
     }
+    let spawn = match crate::agent_sandbox::wrapped(&spawn, SessionAgent::Grok, None) {
+        Ok(spawn) => spawn,
+        Err(error) => return Some(ProbeReply::Refused(error.to_string())),
+    };
     let child = {
         let cache = cache();
         if cache.open != 0 || cache.known_unsupported(binary) {

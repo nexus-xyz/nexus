@@ -193,6 +193,7 @@ pub fn check_subscription_within(
     }
     let mut cmd = crate::command(program);
     cmd.args(["inspect", "--json"]).current_dir(cwd).env_clear().envs(env);
+    let cmd = crate::probe::command(crate::Agent::Grok, cmd, false).map_err(|error| error.to_string())?;
     let (status, stdout) = crate::output::stdout_within(cmd, limit).ok_or(UNVERIFIED)?;
     let inspect: Inspection = serde_json::from_str(&stdout).map_err(|_| UNVERIFIED)?;
     if !status.success() || !inspect.login_policy.api_key_auth_disabled {

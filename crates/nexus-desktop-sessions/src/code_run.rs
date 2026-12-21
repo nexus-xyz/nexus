@@ -3625,14 +3625,19 @@ fn agent_info(agent: SessionAgent) -> AgentInfo {
     if agent == SessionAgent::Nexus {
         return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
     }
-    let path = agent.coding().and_then(|_| find(agent));
-    let version = path.as_deref().and_then(version);
+    let coding = agent.coding();
+    let path = coding.and_then(|_| find(agent));
+    let (version, problem) = match coding.zip(path.as_deref()).map(|(agent, path)| version(agent, path)) {
+        Some(Ok(version)) => (version, None),
+        Some(Err(error)) => (None, Some(error.to_string())),
+        None => (None, None),
+    };
     AgentInfo {
         agent,
         path: path.map(|p| p.to_string_lossy().to_string()),
         version,
         models: None,
-        problem: None,
+        problem,
     }
 }
 
@@ -3886,28 +3891,39 @@ pub fn find(agent: SessionAgent) -> Option<PathBuf> {
 }
 
 /// `<path> --version`, once per path, giving up after five seconds.
-fn version(path: &Path) -> Option<String> {
-    static VERSIONS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+fn version(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io::Result<Option<String>> {
+    type Versions = HashMap<(nexus_client::agent_entries::Agent, PathBuf), Option<String>>;
+    static VERSIONS: OnceLock<std::sync::Mutex<Versions>> = OnceLock::new();
     let versions = VERSIONS.get_or_init(Default::default);
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(path).cloned()) {
-        return known;
+    let key = (agent, path.to_path_buf());
+    if let Some(known) = versions.lock().ok().and_then(|v| v.get(&key).cloned()) {
+        return Ok(known);
     }
-    let found = version_of(path);
+    let found = version_of(agent, path)?;
     if let Ok(mut versions) = versions.lock() {
-        versions.insert(path.to_path_buf(), found.clone());
+        versions.insert(key, found.clone());
     }
-    found
+    Ok(found)
 }
 
-fn version_of(path: &Path) -> Option<String> {
+fn version_of(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io::Result<Option<String>> {
     let mut version = process::command(path);
     version
         .arg("--version")
         .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let (status, stdout) = process::stdout_within(version, Duration::from_secs(5))?;
+    let version = nexus_client::local_agents::probe::command(agent, version, true)?;
+    let Some((status, stdout)) = process::stdout_within(version, Duration::from_secs(5)) else {
+        return Ok(None);
+    };
+    if !status.success() {
+        return Ok(None);
+    }
     // Only the first line: a leftover process may print into the output after the command exited.
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    status.success().then(|| line.to_string())
+    Ok(stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned))
 }
 
 /// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.

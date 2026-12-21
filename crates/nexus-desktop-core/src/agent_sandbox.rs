@@ -65,7 +65,8 @@
 //! With the sandbox on, Nexus's agent uses the protected installation directory and skips CLI candidates on `PATH`.
 //! Nexus refuses CLI installations outside a direct child of the home folder while the sandbox is on.
 //! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
-//! Version, login, and plan probes run the agent program outside the sandbox.
+//! Agent probes use the same folder policy and fail if Nexus cannot start that sandbox.
+//! On Linux and macOS, every session's secrets folder stays closed during probes.
 //!
 //! The app's shared terminal tools and Nexus's own agent run outside this sandbox.
 //! On Linux, the display server remains accessible.

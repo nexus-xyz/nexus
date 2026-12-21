@@ -62,13 +62,13 @@ pub(crate) async fn discover(program: &Path, path: &str, env: Option<&HashMap<St
 }
 
 async fn api(program: &Path, path: &str, env: Option<&HashMap<String, String>>, route: &str) -> Option<String> {
-    let mut command = output::async_command(program);
+    let mut command = std::process::Command::new(program);
     if let Some(env) = env {
         command.env_clear().envs(env);
     }
+    command.args(["api", "GET", route]).env("PATH", path);
+    let mut command = output::async_probe(crate::Agent::Opencode, command, env.is_none()).ok()?;
     let output = command
-        .args(["api", "GET", route])
-        .env("PATH", path)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)

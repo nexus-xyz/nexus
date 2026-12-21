@@ -20,7 +20,7 @@ pub(crate) async fn discover_with_env(
     path: &str,
     env: Option<&std::collections::HashMap<String, String>>,
 ) -> Option<Vec<Model>> {
-    let mut command = output::async_command(program);
+    let mut command = std::process::Command::new(program);
     if let Some(env) = env {
         command.env_clear().envs(env);
     }
@@ -43,7 +43,9 @@ pub(crate) async fn discover_with_env(
         ])
         .env("PATH", path)
         .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
-        .current_dir(std::env::temp_dir())
+        .current_dir(std::env::temp_dir());
+    let mut command = output::async_probe(crate::Agent::Claude, command, env.is_none()).ok()?;
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -23,8 +23,7 @@
 //! and `docker-credential-secretservice`. Use `GH_TOKEN` for `gh` or a file credential store for your tool.
 //! Rootless Docker and Podman, display input, and localhost SSH sit outside this protection.
 //!
-//! Desktop stops the launch if it cannot start the required sandbox. The version, login, and plan probes
-//! still run on the plain command before the launch.
+//! Agent probes use the same sandbox policy. On Linux and macOS, every session's secrets folder stays closed.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -265,7 +264,7 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
 }
 
 /// The workbench's hook: the sandboxed command for a local agent's `spawn`, or `None` to start it as it is.
-pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
+pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>) -> std::io::Result<Option<Spawn>> {
     let home = home();
     let Some((home, sandbox)) = launch_decision(
         policy::enabled(),
@@ -328,7 +327,7 @@ type SandboxTool = std::convert::Infallible;
 fn wrap_with(
     spawn: &Spawn,
     agent: SessionAgent,
-    thread: &str,
+    thread: Option<&str>,
     home: &Path,
     sandbox: Sandbox<SandboxTool>,
 ) -> io::Result<Spawn> {
@@ -338,11 +337,10 @@ fn wrap_with(
         use nexus_workbench::secret_files;
 
         let base = store_secrets(&policy::secrets_base(home));
-        let session = match agent.kind() {
-            SessionKind::Coding(_) => secret_files::prepare_session_dir(&base, thread).map(Some),
-            // Custom ACP has no requested-secrets tool. Make the base so the sandbox can cover it.
-            SessionKind::Acp => secret_files::prepare_base_dir(&base).map(|()| None),
-            SessionKind::Nexus => Ok(None),
+        let session = match (agent.kind(), thread) {
+            (SessionKind::Coding(_), Some(thread)) => secret_files::prepare_session_dir(&base, thread).map(Some),
+            // The base must exist for the sandbox to cover it.
+            _ => secret_files::prepare_base_dir(&base).map(|()| None),
         };
         session.map_err(|cause| {
             std::io::Error::other(format!(
@@ -359,8 +357,8 @@ fn wrap_with(
         ));
     }
     let mut spawn = spawn.clone();
-    if agent == SessionAgent::Claude {
-        let own_sandbox = matches!(sandbox, Sandbox::Claude);
+    let own_sandbox = matches!(sandbox, Sandbox::Claude);
+    if agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
         #[cfg(target_os = "macos")]
         let (plan, shell_only) = if own_sandbox {
             (
