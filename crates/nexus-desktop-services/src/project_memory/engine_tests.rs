@@ -136,14 +136,10 @@ fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
         epoch: gate::advance(root, |epoch| epoch),
     };
     assert_eq!(restored(&target), None, "never restored");
-    // The sweep the mark started may still run: nothing opens until it ends.
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    let mut opened = target.open();
-    while opened.is_none() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-        opened = target.open();
-    }
-    assert!(opened.is_some_and(|opened| opened.is_ok()), "a fresh cache opens");
+    assert!(
+        target.open().is_some_and(|opened| opened.is_ok()),
+        "a fresh cache opens"
+    );
     assert_eq!(restored(&target), None, "the old cache went, unread");
     assert!(!super::super::cleanup::sign_out_pending(root));
 }
@@ -177,77 +173,6 @@ fn a_sign_out_removes_the_caches_when_no_project_syncs_after_it() {
     assert!(
         !super::super::cleanup::sign_out_pending(root),
         "the mark went with them"
-    );
-}
-
-/// #2113 judge items 1 and 2: a session holds a cache's write lock while a sign-out sweeps. The sweep waits on SQLite
-/// off the cache gate: a second sign-out's mark and a sync's open under the gate return at once. Once the session lets
-/// go, the sweep removes the cache.
-#[test]
-fn a_sweep_waiting_on_a_busy_cache_holds_up_no_sign_out_or_open() {
-    let tmp = tempfile::tempdir().expect("temp dir");
-    let root = tmp.path();
-    let leftover = ProjectCache::path(root, "gw|person|org", PROJECT);
-    {
-        let mut cache = ProjectCache::open(&leftover).expect("open");
-        let gateway = Fake::new();
-        assert_eq!(
-            block_on(sync_once(&mut cache, &gateway, PROJECT, now)).expect("pass"),
-            Status::Synced
-        );
-    }
-    // A session's tools hold the write lock.
-    let session = rusqlite::Connection::open(&leftover).expect("session");
-    session.execute_batch("begin immediate").expect("write lock");
-    super::super::cleanup::mark_sign_out(root.to_path_buf());
-    std::thread::sleep(Duration::from_millis(200));
-
-    let started = std::time::Instant::now();
-    super::super::cleanup::mark_sign_out(root.to_path_buf());
-    let target = Target {
-        project_id: PROJECT.into(),
-        cache: leftover.clone(),
-        root: root.to_path_buf(),
-        sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
-        epoch: gate::advance(root, |epoch| epoch),
-    };
-    assert!(target.open().is_none(), "nothing opens while the cleanup is pending");
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "nothing waited for the busy cache"
-    );
-    assert!(leftover.exists());
-
-    session.execute_batch("rollback").expect("let go");
-    drop(session);
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while (leftover.exists() || super::super::cleanup::sign_out_pending(root)) && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(!leftover.exists(), "the sweep removed it");
-    assert!(!super::super::cleanup::sign_out_pending(root));
-}
-
-/// D171: while a sweep removes caches without the gate, no open under the gate takes the mark away, even with
-/// nothing left: a cache it then made could go with that sweep. Once the sweep ends, the next open clears it.
-#[test]
-fn no_open_takes_the_mark_away_while_a_sweep_removes() {
-    let tmp = tempfile::tempdir().expect("temp dir");
-    let root = tmp.path();
-    let sweeping = super::super::cleanup::sweeping_for_test(root);
-    super::super::cleanup::mark_sign_out(root.to_path_buf());
-    assert!(!super::super::cleanup::cleared_for_test(root), "the mark stays");
-    // Nor does the sign-out handler's own cleanup, which finds nothing left.
-    super::super::cleanup::sign_out(root.to_path_buf());
-    assert!(super::super::cleanup::sign_out_pending(root));
-    drop(sweeping);
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !super::super::cleanup::cleared_for_test(root) && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(
-        !super::super::cleanup::sign_out_pending(root),
-        "cleared once the sweep ended"
     );
 }
 

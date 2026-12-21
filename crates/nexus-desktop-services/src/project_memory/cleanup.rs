@@ -7,7 +7,7 @@
 //! notes and unsent changes, not even on a sign-in to the same account. Each open tries the cleanup again, and so does
 //! a background retry, past the next sign-in; the mark goes once nothing is left.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -26,14 +26,6 @@ static UNMARKED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 fn unmarked() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
     UNMARKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// How many sweeps remove caches under each memory root without the cache gate ([`sweep`]). While one does, the mark
-/// stays: a cache a new sign-in opened after an unmark could otherwise go with the old ones.
-static SWEEPING: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
-
-fn sweeping() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, usize>> {
-    SWEEPING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Remove every cache under `root` now, under the cache gate with a new epoch, so no sync of the account that left
@@ -60,76 +52,19 @@ pub fn mark_sign_out(root: PathBuf) {
     sweep(root);
 }
 
-/// Remove every cache under `root` on a short-lived thread of its own, then try again what failed, up to [`RETRIES`]
-/// times. Gateway calls [`mark_sign_out`] under its credential lock, and a cache a session still writes to can keep a
-/// removal waiting on SQLite: neither Gateway, the UI nor the Code runtime waits for it.
+/// Remove every cache under `root` now, on the runtime the retry runs on, then keep retrying what failed. It never
+/// runs on the caller's thread: Gateway calls [`mark_sign_out`] under its credential lock, and a cache a session still
+/// writes to can keep a removal waiting on SQLite.
 fn sweep(root: PathBuf) {
-    let swept = root.clone();
-    let started = std::thread::Builder::new()
-        .name("project-memory-sign-out".into())
-        .spawn(move || {
-            for attempt in 0..=RETRIES {
-                if attempt > 0 {
-                    std::thread::sleep(retry_wait(attempt));
-                }
-                if sweep_once(&swept) {
-                    return;
-                }
-            }
+    crate::runtime::runtime().spawn_boxed(async move {
+        if gate::locked(|| cleared(&root)) {
+            return;
+        }
+        log::warn!("project memory: some caches were not removed at sign-out; no cache opens until they are");
+        if !retry_until_cleared(root, retry_wait).await {
             log::warn!("project memory: some caches could not be removed at sign-out; each sync start tries again");
-        });
-    if let Err(error) = started {
-        log::warn!("project memory: the sign-out sweep didn't start: {}", error.kind());
-        retry(root);
-    }
-}
-
-/// One pass of [`sweep`]: whether the cleanup finished. It removes the caches without the cache gate, which is safe
-/// while the mark stays: no sync opens or makes a cache then (each open checks under the gate), and every removal
-/// takes a file already gone as removed. It registers under the gate, only while the cleanup is pending, and no unmark
-/// happens while it is registered ([`unmark`]), so it never removes a cache made after an unmark. The gate is held
-/// only for that registration and for the final check and unmark ([`cleared`]).
-fn sweep_once(root: &Path) -> bool {
-    let registered = gate::locked(|| {
-        let pending = pending(root);
-        if pending {
-            *sweeping().entry(root.to_path_buf()).or_default() += 1;
         }
-        pending
     });
-    if !registered {
-        return true;
-    }
-    let failed = remove_all(root);
-    {
-        let mut sweeping = sweeping();
-        if let Some(count) = sweeping.get_mut(root) {
-            *count -= 1;
-            if *count == 0 {
-                sweeping.remove(root);
-            }
-        }
-    }
-    failed == 0 && gate::locked(|| cleared(root))
-}
-
-/// Register a sweep under `root` until the guard drops, as [`sweep_once`] does, for a test.
-#[cfg(test)]
-pub(super) fn sweeping_for_test(root: &Path) -> impl Drop {
-    struct Registered(PathBuf);
-    impl Drop for Registered {
-        fn drop(&mut self) {
-            sweeping().remove(&self.0);
-        }
-    }
-    *sweeping().entry(root.to_path_buf()).or_default() += 1;
-    Registered(root.to_path_buf())
-}
-
-/// Whether the cleanup under `root` finished, under the gate, as each open asks, for a test.
-#[cfg(test)]
-pub(super) fn cleared_for_test(root: &Path) -> bool {
-    gate::locked(|| cleared(root))
 }
 
 /// Whether a sign-out's cleanup is unfinished under `root`, for a test.
@@ -215,12 +150,7 @@ fn refused(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Take the mark away. Run under the gate. Not while a sweep removes caches without the gate ([`sweep_once`]): the
-/// cleanup stays pending, and that sweep unmarks when it ends.
 fn unmark(root: &Path) {
-    if sweeping().contains_key(root) {
-        return;
-    }
     for mark in [
         ProjectCache::sign_out_mark(root),
         ProjectCache::sign_out_mark_beside(root),
@@ -247,10 +177,6 @@ fn pending(root: &Path) -> bool {
 pub(super) fn cleared(root: &Path) -> bool {
     if !pending(root) {
         return true;
-    }
-    // A sweep removes them now, off the gate: waiting for the same busy cache here would hold the gate.
-    if sweeping().contains_key(root) {
-        return false;
     }
     if remove_all(root) > 0 {
         return false;
@@ -286,11 +212,8 @@ fn remove_account(dir: &Path) -> usize {
     let mut failed = 0;
     // The caches first, so a session still holding one sees it empty; then the copies set aside.
     for set_aside in [false, true] {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(entries) => entries,
-            // Another removal took the folder: nothing is left here.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return failed,
-            Err(_) => return failed + 1,
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return failed + 1;
         };
         failed += remove_entries(entries.map(|entry| entry.map(|entry| entry.path())), set_aside);
     }
@@ -315,7 +238,7 @@ fn remove_entries(entries: impl Iterator<Item = io::Result<PathBuf>>, set_aside:
             (false, Some(name)) if name.ends_with(".db-wal") || name.ends_with(".db-shm") => {
                 orphaned_sidecar(&path, &name)
             }
-            (true, Some(name)) if name.contains(".pre-v1-") => remove_gone(&path),
+            (true, Some(name)) if name.contains(".pre-v1-") => std::fs::remove_file(&path),
             _ => Ok(()),
         };
         failed += usize::from(removed.is_err());
