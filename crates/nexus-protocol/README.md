@@ -21,6 +21,23 @@ CI fails when the file is stale.
 
 3. Update the spec in the same pull request.
 
+## Checks on protocol.json
+
+`tests/checks.rs` runs two checks:
+
+- The wire-rule lint (`src/lint.rs`) finds Rust shapes in the schema: an unbounded whole number, a closed enum, a
+  numeric id, a time that is not RFC 3339, a union without `kind`.
+- The breaking-change check (`src/compat.rs`) compares the file with the base branch's copy.
+  A stable operation must not go away, need a new argument, or drop a field that apps read.
+  CI writes the base's file and names it in `NEXUS_PROTOCOL_BASE`. Without that variable, the check does not run.
+
+Run the breaking-change check against `main`:
+
+```sh
+git show origin/main:crates/nexus-protocol/protocol.json > /tmp/protocol-base.json
+NEXUS_PROTOCOL_BASE=/tmp/protocol-base.json cargo test --locked -p nexus-protocol --test checks
+```
+
 ## Wire rules
 
 - Ids are strings. Whole numbers stay below 2^53, so JavaScript reads them exactly.

@@ -11,11 +11,14 @@
 //! - [`ops`]: the operation table, and [`args`] for each operation's arguments and answer.
 //! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
 //! - [`wire`]: the wire rules every type follows.
+//! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
 
 pub mod args;
+pub mod compat;
 pub mod envelope;
 pub mod error;
 pub mod hello;
+pub mod lint;
 pub mod ops;
 pub mod rows;
 pub mod schema;
