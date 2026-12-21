@@ -10,8 +10,6 @@ pub mod gateway;
 mod notice;
 mod preview;
 pub mod route;
-pub mod sse;
-pub mod theme;
 
 /// The fonts the app draws with. The browser exposes no system fonts to GPUI.
 pub const FONTS: [&[u8]; 4] = [

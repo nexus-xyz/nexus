@@ -3,12 +3,8 @@
 use crate::card_edge::CardEdge;
 use crate::found_mark::Style;
 use gpui_kit::{component::v_flex, prelude::*, *};
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use web_time::Instant;
 
 /// The search anchor of a control drawn only with the signed-in page context.
 #[derive(Debug, Clone, Copy, PartialEq)]
