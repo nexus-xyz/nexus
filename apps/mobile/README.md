@@ -75,8 +75,7 @@ TestFlight ("TestFlight" below).
 - **Guest mode**: a build with `EXPO_PUBLIC_NEXUS_GUEST=on` opens signed out on a guest Home, as
   Nexus UI's guest mode does. A guest chats a few rounds through Gateway's guest routes (ADR 0019), then the composer
   turns into a sign-in card. The app holds the chat, and a guest id stays in secure storage. Each round's Turnstile
-  token comes from Nexus UI's challenge page in a small web view (`src/guest-challenge.tsx`, `src/guest.ts`). A
-  computer's pairing link still opens sign-in.
+  token comes from Nexus UI's challenge page in a small web view (`src/guest-challenge.tsx`, `src/guest.ts`).
 - **Sign-in:** Apple, Google and email open the system sign-in sheet and use an authorization code with PKCE.
   On iOS 17.4 and later, the sheet returns directly to Nexus through its verified HTTPS callback on `nexus.inc`.
   iOS uses a private browser session so people can switch accounts after they sign out.
@@ -145,28 +144,6 @@ TestFlight ("TestFlight" below).
 - **Screens** (`src/app/`, Expo Router; the list is in `src/app/(app)/(main)/_layout.tsx`): sign-in, a new chat and a
   chat with the answer streaming in, Assistant, Sessions and Archived, Search, Artifacts, Pages, Spend, Coding agents,
   Repositories, Billing, Members, Teams, Models, API keys, Audit, Analytics, Docs and Settings.
-- **Code**: your coding sessions, synced from the computers they run on. When phone control is
-  enabled on that computer, send a message, stop a run, allow or deny a tool, and answer the agent's questions.
-  The phone signs each command and encrypts it to the computer's device key. Only your paired devices can act.
-  A queued command says it is waiting until the computer confirms it. A failed or expired send keeps the draft.
-  Stop has its own command, so you can stop a run while a message still waits for the computer.
-  To deny a tool, you can add a note that tells the agent what to do instead.
-  A sleeping computer shows as offline. A computer that is online while the session takes no commands says so, and
-  points to Settings › Devices on that computer, which says why. When the computer rejects a command, the session
-  says why in fixed words. A Gateway without command support asks for an update. Control and delivery
-  are checked only while this screen is open and the app is active. The composer opens when this phone holds the
-  session's current key. While the device that approved this phone is not confirmed here, a locked session names it
-  and offers the same Confirm action as the session list. The unsent message is saved per session, encrypted to this phone's key, and is removed
-  when the computer confirms the send. The live stream reconnects when the app returns to the foreground.
-  - Scan the desktop's connection QR under **Settings → Devices**. Choose **Approve phone** on the computer.
-    This phone keeps its existing key in the Keychain or Android Keystore (`src/device-key.ts`), creating one only when absent. Manual pairing shows a 16-character
-    code to type in Settings › Devices on a trusted computer. The phone shows no QR code: only the desktop does. Signing out removes the key.
-  - The list shows each session's state, agent, model and cost, which Gateway reads. The title and the repository
-    are decrypted on the phone.
-  - A session opens on its last 100 events, then follows Gateway's live stream. The timeline is drawn as the
-    desktop's is (`src/code-timeline.ts`).
-  - Hermes has no WebCrypto, so the kit's end-to-end code runs on the app's own subset, on noble (`src/subtle.ts`).
-    `src/subtle.test.ts` runs the kit's e2e, pairing and synced-session tests against it.
 - **Cloud sessions**: the phone steers a cloud session and does not review its code.
   - Every build has them, for everyone. No build switch turns them off.
   - A person finds them in three places. The sidebar and Recents list each cloud session beside the other
@@ -180,11 +157,7 @@ TestFlight ("TestFlight" below).
     (`GET /v1/cloud/machines`). A Gateway session goes under its repository's name. A desktop session has no project
     that Gateway names, so it sits in Recent.
   - A row reads the latest event of a live session's history. An open request is "Needs you".
-  - When Gateway's session server names a cloud machine among the person's computers (`kind: "cloud"`), it serves
-    every cloud session. The sessions are then in the one session list, and open on the same screen as a computer's.
-    Send, Stop and the answers go to Gateway as `command` messages. The cloud list is not read
-    (`src/use-cloud-list.ts`). The served screen links to the cloud screen for files, changes and the machine.
-  - Otherwise, a working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
+  - A working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
     while it is on screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
@@ -202,9 +175,8 @@ TestFlight ("TestFlight" below).
       sleeping machine wakes first (`src/session-preview.ts`).
     - The pull request row opens GitHub, in its app when installed. Ask to fix and Ask for a pull request only fill
       the composer.
-    - Computer sessions do not show the Summary yet.
   - The composer is always there. While the agent works and the box is empty, the button is Stop. Stop asks nothing.
-  - The agent's requests stack above the composer, with Allow, Deny and a note, as on a computer session.
+  - The agent's requests stack above the composer, with Allow, Deny and a note.
   - A message to a Gateway session goes through Gateway (`POST /v1/sessions/{id}/messages`). A desktop session's
     message, an answer and Stop go to the machine's host over its stream (`GET /v1/cloud/machines/{id}/connect`), as
     the desktop sends them (`src/cloud-steer.ts`, `kit/src/cloud-relay.ts`). A sleeping machine wakes first.
@@ -295,12 +267,7 @@ iOS, `ApplicationExitInfo` on Android): `expo run:ios` and `expo run:android` li
 reports JavaScript errors only.
 Use a development build for sign-in: Expo Go does not register the app's callback scheme.
 
-### Test desktop controls in Expo Go
-
-The sidebar's mixed **Sessions** history opens Chat and paired computer sessions. The computer must run a build with phone
-control and encrypted sync, which is on by default. Settings › Devices › Remote control must be on.
-The Gateway must include the command mailbox routes. Existing local sessions made before sync was enabled do not
-upload automatically.
+### Test a local Gateway in Expo Go
 
 For an isolated local Gateway, set its Wi-Fi address in `.env.local`, then restart Metro:
 
@@ -311,14 +278,9 @@ EXPO_PUBLIC_NEXUS_DEV_GATEWAY=http://<computer-wifi-address>:4640 npx expo start
 Start and approve a device sign-in on that Gateway, then open
 `exp://<computer-wifi-address>:8081/--/dev/connect?code=<device_code>` on the phone. The development route exchanges
 the single-use grant through the kit and opens the new-session composer. API keys are never included in the Metro bundle. This mode
-keeps separate sign-in and device keys in SecureStore, plus a separate SQLite store for caches and drafts;
+keeps a separate sign-in in SecureStore, plus a separate SQLite store for caches and drafts;
 remove the environment setting and restart Metro
 to return to the normal sign-in. The connection route is unavailable in release builds.
-
-Choose **Settings → Connections → Computers → Connect a computer** and scan the development desktop's **Connect a device** invitation.
-Manual device-code pairing remains available as a fallback. A new session with
-sync enabled appears in the list. A development copy of an older session must be explicitly bound to the local
-Gateway's verified person; continuing it as a native fork preserves the original transcript.
 
 ### Test project memory
 
@@ -417,9 +379,8 @@ controls keep their own device-controlled feedback. Typing, streaming tokens and
 
 Test an installed release APK, not Expo Go. Keep the account owner's credentials on the device.
 
-1. Start signed out. The app must show Google and email sign-in. Signing out must return to that screen,
-   not the computer scanner. The index route handles launches, and authentication guards redirect directly to
-   sign-in or chat when the session changes. Pending computer invitations keep their destination.
+1. Start signed out. The app must show Google and email sign-in. Signing out must return to that screen.
+   The index route handles launches, and authentication guards redirect directly to sign-in or chat when the session changes.
 2. Continue with Google from Nexus. Complete Google's authentication and any account verification in the browser.
    Signing in to Chrome alone does not complete Nexus sign-in.
 3. Confirm the account in Nexus UI if asked. The browser must return to the app, which must load the account's data.
@@ -437,7 +398,7 @@ Treat this as a browser-account problem. Keep the system-browser PKCE flow and t
 
 What the App Store build declares, and what it shows in each storefront:
 
-- The app uses OS encryption and standard algorithms from `@noble/*` for synced Code sessions. It omits
+- The app uses OS encryption and bundles standard algorithms from `@noble/*` through the kit. It omits
   `usesNonExemptEncryption`, so App Store Connect asks for the export determination instead of assuming exemption.
   Complete the [encryption questionnaire guide](ENCRYPTION.md) for the selected build.
 - `app.json` drops `expo-secure-store`'s default Face ID usage string (`faceIDPermission: false`). The app never asks
@@ -570,9 +531,8 @@ field when you submit a build. This text is the only copy: change it here first,
       field after the quoted block, or in the review guide while the block is split (see above).
   - Every permission the binary asks for has a step in the notes that reaches it with the demo account: Camera and
     Photos (attach a photo in a chat), Microphone and Speech Recognition (dictation and voice mode, so the
-    `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE` is `on`), Contacts (a text card, see below), Local
-    Network (a paired computer on the same Wi-Fi, shown in the screen recording). Try each step with the demo account
-    on the selected build.
+    `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE` is `on`), Contacts (a text card, see below). Try each step
+    with the demo account on the selected build.
   - Every feature the binary ships has a line in the notes: the Siri and Spotlight actions and the controls
     (`plugins/app-shortcuts/`, `targets/controls/`), the Share extension (`targets/share/`), shared links, Referrals,
     and each place in the sidebar and Settings. Add a line when a change adds a screen or a system entry point, and
@@ -584,9 +544,6 @@ field when you submit a build. This text is the only copy: change it here first,
   - The demo organization has at least one product registered (Settings › Model access › Gateway), so Products shows a
     product and its run form, not "No products are registered."
   - Production's Gateway has speech-to-text set up, so dictation does not answer "Dictation isn't available here."
-  - Attach a short screen recording of Computers (pairing with the desktop app's QR code, the Local Network prompt,
-    and controlling a session) to App Review Information › Attachment. The reviewer has no Nexus desktop app to pair
-    with.
 
 > Nexus is the open-source multi-model coding agent. An organization's people use AI models from several providers
 > under the organization's own model policies and budgets. The iPhone app is a client for a Nexus account.
@@ -630,19 +587,13 @@ field when you submit a build. This text is the only copy: change it here first,
 > settings) and on the organization's own settings, such as which models it allows. The demo account is an owner.
 >
 > Features (the attached guide says where each is and what to try): chats, Nexus, Search, View all, cloud sessions,
-> Computers, Inbox, Artifacts, Trash, sites, shared links, Customize, More, Discover, Settings (Organizations,
+> Inbox, Artifacts, Trash, sites, shared links, Customize, More, Discover, Settings (Organizations,
 > Profile, Preferences, Nexus: Memory, Privacy, Approvals, Sounds; Agents and plans: agent sessions; API keys,
 > Connections, Sign-in methods, Privacy, Referrals, organization settings, Billing, receipts, Products), Share
 > sheet, Siri and Spotlight, Controls, managed devices.
 >
-> Two parts of the app work with Nexus's desktop app on a Mac or PC, which a reviewer's iPhone alone does not have:
->
-> - Computers: the phone controls coding sessions that run on the person's own computer. Settings › Connections ›
->   Computers shows "No computer paired" and how to connect one with the desktop app's QR code.
-> - Passwords and payments (Settings › Nexus): the logins live in the desktop app. With nothing linked, the page
->   says so.
->
-> The attached screen recording shows Computers paired with the desktop app.
+> One part of the app works with Nexus's desktop app on a Mac or PC, which a reviewer's iPhone alone does not have:
+> Passwords and payments (Settings › Nexus). The logins live in the desktop app. With nothing linked, the page says so.
 >
 > Cloud sessions need no desktop app. A cloud session is a coding agent that works on a GitHub repository on a
 > cloud machine that Nexus runs. On the phone you follow its work, answer its questions, approve or deny its
@@ -673,15 +624,11 @@ field when you submit a build. This text is the only copy: change it here first,
 >
 > Where each permission is used:
 >
-> - Camera and Photos: in a chat, tap the Attach images button beside the message field. Camera also scans the
->   desktop app's QR code in Settings › Connections › Computers.
+> - Camera and Photos: in a chat, tap the Attach images button beside the message field.
 > - Microphone and Speech Recognition: tap the microphone in a chat's message field to dictate. For voice mode, open
 >   Nexus (the sidebar's first row) and, while its message field is empty, tap the voice icon at the field's right.
 > - Contacts: in Nexus (the sidebar's first row), ask "Text Alex that I'm running late". Nexus shows a text card,
 >   asks for Contacts to find Alex, and opens Messages with the text. Nothing sends until you tap Send in Messages.
-> - Local Network: the phone talks straight to a paired computer on the same Wi-Fi. iOS asks the first time the
->   phone connects to a paired computer (Settings › Connections › Computers, or one of its sessions). Without a paired
->   computer it never asks. The attached recording shows the prompt.
 >
 > Every feature, and where to find it:
 >
@@ -769,8 +716,6 @@ App Store Connect does not count these as collected:
   policy, "Dictation"). Apple counts data as collected only when it is kept longer than the request needs. Voice
   mode sends Nexus only the words. The platform's recognizer hears the audio only when the phone cannot do it alone.
 - Location, device IDs, contacts and purchases. The app sells nothing.
-- The paired phone's device key. Pairing sends the Gateway the key's public halves and a fixed name ("iPhone"), a credential
-  for synced sessions that the app makes at random, not an identifier of the device.
 - The push token (APNs or FCM). Gateway seals it and uses it only to send this phone its notifications. Check this
   answer with the privacy policy before the first build with push goes to review.
 
@@ -816,84 +761,8 @@ Security answers declare encryption in transit, password and OAuth account creat
 <https://nexus.inc/legal/privacy>. Before sending a release for review, compare the form with the signed build,
 its SDKs, enabled server features and the live policy. Change the form when those change.
 
-## Computer sessions
+## Sessions on a computer
 
-The phone shows no computer sessions now. It lists, opens and steers cloud sessions and chats only.
-One switch turns the rest off: `COMPUTER_SESSIONS_ON_PHONE` in `src/phone-sessions.ts`.
-With it off, the phone does not use Gateway's session server and never asks to enable Remote control.
-Pairing, approval, device recovery and the sealed reader are not reachable.
-Cloud sessions use their own list and screen, as described above.
-The rest of this section describes the code behind the switch until a later change removes it.
-
-The sidebar, Sessions history and new-session suggestions mix Chat with encrypted computer sessions. A session row,
-header and composer retain its origin. Search queries Chat messages through Gateway and matches computer titles
-already opened on this phone. It does not send decrypted computer titles to server search or the ordinary Chat cache.
-
-On the computer, open **Settings → Devices** and choose **Show connection code**.
-On the phone, sign in and open **Settings → Connections → Computers → Connect a computer**, or **Run on** in the
-composer, which lists **Connect a computer** under your computers.
-If a system link opens the signed-out app, the sign-in screen keeps the invitation in memory until sign-in completes.
-Scan the QR code, then choose **Approve phone** on the computer. The preview shows **Approve device**.
-Once the phone verifies the computer is awake with remote control enabled, it opens the computer.
-If this is a new computer on an account with trusted devices, scan with a phone the account already trusts.
-The first device on an account becomes trusted during setup.
-
-A computer that signs in to an account with no trusted or revoked device becomes its first trusted device at sign-in:
-the desktop app and `nexus auth login` both do it, with no visit to **Settings → Devices**.
-Any other computer asks for approval: open **Settings → Devices → This device** on it and choose **Request approval**,
-or run `nexus devices pair`.
-On a trusted phone, open **Computers**: each computer that waits for approval is listed under **Waiting for approval**.
-Tap it, check that its code matches the computer's screen, and tap **Approve computer**.
-Or, on the computer, choose **Show connection code**. On a trusted phone, open **Connect a computer** and scan it.
-A trusted phone that scans it approves the computer too. This device shows no QR code of its own.
-You can also enter the code under **Settings → Devices → Add a device** on a trusted computer.
-On the computer you are setting up, match the approving device’s fingerprint and click **Confirm**.
-Turn on **Remote control** to allow incoming commands from your trusted devices. Turn it off to pause them.
-
-The phone can also open the scanner from **Run on**.
-Opening the newly connected computer from there brings the unsent text draft.
-The phone controls the session. Files and tools stay on the computer, which runs the agent.
-
-A computer with only the `nexus` CLI answers the phone the same way while `nexus devices serve` runs.
-Its Phone control switch is `nexus devices control`. When Gateway trusts every device you sign in on, it needs no scan.
-When your organization approves new devices, run `nexus devices phone` on the computer, scan its QR code with
-**Connect a computer**, and approve the phone in the terminal by its code: only phones connected this way reach it.
-The phone starts sessions only in the folders added there with `nexus devices folders add`.
-On macOS and Linux, a yes to "Enable Remote control on this computer?" starts it and starts it at each login.
-The question comes after `nexus auth login`, or with `nexus devices control on`.
-`nexus devices control off` and `nexus auth logout` stop it and remove it.
-On Windows, run `nexus devices serve` by hand.
-It waits while the desktop app answers the phone on that computer.
-Where the desktop app runs, a yes installs nothing: the desktop app answers the phone.
-
-Use **Copy connection link** if the phone cannot scan the QR code.
-For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.
-On a second desktop, paste that link in **Settings → Devices → Other computers**.
-Choose **Link computers** on the second desktop. Approve the request on the first to connect in both directions.
-Installed apps accept `xyz.nexus.app://connect#invite=…`. Expo Go links use their Metro URL.
-The invitation is accepted only for the same Gateway, person and organization.
-Nexus checks both device keys against the signed invitation and request.
-Phones enrolled outside the invitation can still confirm their earlier approver.
-
-For a new computer session, Run on lists verified named computers with Awake or Offline state. Choose a saved
-project and review the computer's agent, model, permissions, workspace and billing route. The phone starts through
-signed encrypted requests and opens the returned synced session ID. It does not execute coding sessions on the
-phone or offer an unsupported Cloud start target. Existing computer sessions use the same reply, stop and approval
-controls on their original computer.
-
-On computers that advertise model settings support, **Model** and **Who pays** open native sheets populated by that
-computer. A new session can choose an available subscription, API key or Nexus account route for its project's
-configured agent. Choices and drafts stay encrypted on the phone; stale or unavailable choices require a deliberate
-selection before starting. Existing sessions keep their original payment route and allow supported model and effort
-changes. The composer shows the effective model while a saved change awaits the agent's acknowledgement. Older
-runners ask for an update and continue to use their existing start and control capabilities.
-
-Native drafts and exact pending start and settings envelopes are self-encrypted to this phone's key before SQLite storage.
-Requests are retained before sending; reopening resumes receipt checks without a new POST. A queued or claimed
-request remains pending until an authoritative result. An uncertain start must be checked in history before the
-person explicitly stops tracking or starts again. Sign-out removes the local journal with the person's other data.
-A confirmed creation keeps its session ID and draft in that encrypted journal while its first history upload is
-pending. The composer checks for published encrypted history before opening it, including after a phone restart.
-After 30 seconds without history, the composer says why: sync may be off on that computer, or the organization keeps
-session content on the computer. It then offers **Open session** and **Start another**. A computer with remote control
-off says so, apart from an offline one. A saved draft that does not open offers **Discard saved draft**.
+The phone lists, opens and steers chats and cloud sessions. It shows no session that runs on a computer.
+An older build could pair with a computer. It kept a device key and the person's Remote control answers in the
+Keychain or the Android Keystore. Signing out removes them (`src/old-session-keys.ts`).

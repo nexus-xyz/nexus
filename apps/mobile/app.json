@@ -12,10 +12,6 @@
       "entitlements": {
         "com.apple.security.application-groups": ["group.xyz.nexus.ios"]
       },
-      "infoPlist": {
-        "NSLocalNetworkUsageDescription": "Nexus connects straight to your computer on the same network, so controlling your sessions is faster and stays between your devices.",
-        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true }
-      },
       "privacyManifests": {
         "NSPrivacyTracking": false,
         "NSPrivacyTrackingDomains": [],
@@ -139,12 +135,11 @@
       "expo-font",
       "expo-sqlite",
       ["expo-contacts", { "contactsPermission": "Nexus finds the people you ask it to text. Your contacts stay on this iPhone." }],
-      ["expo-camera", { "cameraPermission": "Nexus uses the camera to scan connection codes and take photos you choose to attach.", "recordAudioAndroid": false }],
       [
         "expo-image-picker",
         {
           "photosPermission": "Nexus attaches the photos you pick to your question.",
-          "cameraPermission": "Nexus uses the camera to scan connection codes and take photos you choose to attach.",
+          "cameraPermission": "Nexus uses the camera to take photos you choose to attach.",
           "microphonePermission": "Nexus hears you while you dictate a message or talk to Nexus."
         }
       ],

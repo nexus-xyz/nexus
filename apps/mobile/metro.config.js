@@ -11,8 +11,8 @@ process.env.EXPO_NO_BUNDLE_SPLITTING ??= "1";
 
 const config = getDefaultConfig(__dirname);
 config.watchFolders = [path.resolve(__dirname, "../../packages/kit")];
-// The kit's own imports (noble, for the device link's Noise handshake) resolve from this app's dependencies: a build
-// installs only apps/mobile, so there is no node_modules beside the kit.
+// What the kit's files import resolves from this app's dependencies: a build installs only apps/mobile, so there is no
+// node_modules beside the kit.
 config.resolver.nodeModulesPaths = [...(config.resolver.nodeModulesPaths ?? []), path.resolve(__dirname, "node_modules")];
 // Screens a build turns off are not in its bundle (scripts/route-blocklist.js). Expo CLI sets NODE_ENV before it
 // loads this file: "production" for `expo export` without --dev, for `expo export:embed --dev false` (the Release
