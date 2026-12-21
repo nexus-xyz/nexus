@@ -28,4 +28,4 @@ for _ in {1..50}; do
   sleep 0.1
 done
 
-cargo test --locked --target wasm32-unknown-unknown -p nexus-protocol-client --test browser
+cargo test --locked --target wasm32-unknown-unknown -p nexus-protocol-client -p nexus-desktop-protocol --test browser
