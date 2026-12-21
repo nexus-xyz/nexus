@@ -161,6 +161,10 @@ fn desktop_service_secrets_follow_the_locked_store_and_only_migrate_the_default_
         file.parent(),
         Some(secret_files::session_dir(&expected, "session").as_path())
     );
+    ensure_folders(&home).expect("prepare the service sandbox folders");
+    let cli_dir = data.join(nexus_desktop_core::agent_cli_config::DIR);
+    assert!(cli_dir.is_dir());
+    assert!(plan(&home, None).closed.contains(&cli_dir));
     std::fs::write(home.join("checked"), []).expect("fixture completed");
 }
 
@@ -271,6 +275,82 @@ fn a_sandboxed_command_cannot_read_a_closed_folder() {
     };
     assert!(run(&sandboxed(write, &plan)).0);
     assert_eq!(std::fs::read_to_string(&written).expect("written").trim(), "hi");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sandbox_keeps_the_cli_executable_and_its_state_closed() {
+    use nexus_desktop_core::agent_cli_config::{FILE, SESSIONS};
+    use std::os::unix::fs::PermissionsExt;
+
+    if !can_sandbox() {
+        return;
+    }
+    let home = tempfile::tempdir().expect("fixture home");
+    let home = home.path();
+    ensure_folders(home).expect("prepare the sandbox folders");
+    let nexus = home.join(".nexus");
+    for name in ["bin", "lib"] {
+        std::fs::create_dir(nexus.join(name)).expect("install fixture folder");
+    }
+    let cli = nexus.join("bin/nexus");
+    let lib = nexus.join("lib/nexus");
+    std::fs::write(&cli, "#!/bin/sh\nexec \"$1\"\n").expect("install fixture wrapper");
+    std::fs::write(&lib, "#!/bin/sh\nprintf 'fixture CLI'\n").expect("install fixture program");
+    for program in [&cli, &lib] {
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).expect("set executable");
+    }
+
+    let dirs = [
+        crate::paths::agent_cli_config_dir().expect("app config directory"),
+        crate::paths::data_dir()
+            .expect("service store")
+            .join(nexus_desktop_core::agent_cli_config::DIR),
+    ];
+    let mut state = Vec::new();
+    for dir in dirs {
+        let sessions = dir.join(SESSIONS);
+        std::fs::create_dir_all(&sessions).expect("conversation folder");
+        for path in [dir.join(FILE), sessions.join("session.json")] {
+            std::fs::write(&path, "fixture state").expect("write state outside the sandbox");
+            state.push(path);
+        }
+    }
+
+    let plan = plan(home, None);
+    let spawn = Spawn {
+        program: cli.clone(),
+        args: vec![lib.to_string_lossy().into_owned()],
+        env: Default::default(),
+        cwd: home.to_owned(),
+    };
+    assert_eq!(run(&sandboxed(spawn, &plan)), (true, "fixture CLI".into()));
+    let write = |path: &Path| {
+        let write = Spawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf changed > \"$1\"".into(),
+                "fixture".into(),
+                path.display().to_string(),
+            ],
+            env: Default::default(),
+            cwd: home.to_owned(),
+        };
+        run(&sandboxed(write, &plan)).0
+    };
+    for program in [cli, lib] {
+        assert!(!write(&program), "{} was writable", program.display());
+    }
+    for path in state {
+        assert!(!run(&sandboxed(cat(&path), &plan)).0, "{} was readable", path.display());
+        // Bubblewrap can accept writes in its private tmpfs. Only the original file must stay unchanged.
+        write(&path);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("state file remains"),
+            "fixture state"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -463,9 +543,19 @@ fn a_sandbox_with_its_own_processes_starts_inside_the_sandbox() {
 #[test]
 fn a_restricted_command_cannot_read_a_closed_folder() {
     let tree = Tree::new("restricted");
-    let plan = tree.plan();
-    close_folders(&plan).expect("protect the closed folders");
-    close_folders(&plan).expect("keep the existing entries");
+    let mut plan = tree.plan();
+    let bin = tree.root.join("closed/bin");
+    let cli = bin.join("nexus.cmd");
+    std::fs::create_dir(&bin).expect("installer directory");
+    std::fs::write(&cli, "@exit /b 0\r\n").expect("fixture CLI");
+    let applied = nexus_workbench::process::command("icacls")
+        .args(policy::icacls_args(&bin, policy::WindowsAccess::Open))
+        .status()
+        .expect("apply the previous launch's CLI access");
+    assert!(applied.success());
+    plan.read_only.push(bin);
+    close_folders(&plan).expect("protect the folders");
+    close_folders(&plan).expect("protect the folders");
     let listing = nexus_workbench::process::command("icacls")
         .arg(tree.root.join("closed"))
         .output()
@@ -473,23 +563,33 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
     let listing = String::from_utf8_lossy(&listing.stdout);
     let denies = listing
         .lines()
-        .filter(|line| line.trim_end().ends_with(":(OI)(CI)(DENY)(R)"));
+        .filter(|line| line.trim_end().ends_with(":(OI)(CI)(DENY)(F)"));
     assert_eq!(denies.count(), 1, "a second launch adds no second entry: {listing}");
     let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
-    let restricted = |path: &Path| {
-        let line = policy::windows_command_line(&[
-            comspec.clone(),
-            "/c".into(),
-            "type".into(),
-            path.to_string_lossy().into_owned(),
-        ]);
+    let restricted = |args: &[&str], path: &Path| {
+        let mut command = vec![comspec.clone(), "/d".into(), "/c".into()];
+        command.extend(args.iter().map(ToString::to_string));
+        command.push(path.to_string_lossy().into_owned());
+        let line = policy::windows_command_line(&command);
         nexus_process_tree::restricted::run_restricted(line.as_ref()).expect("started")
     };
-    assert_ne!(restricted(&tree.secret()), 0, "the closed file was read");
-    assert_eq!(restricted(&tree.page()), 0, "the open folder stays readable");
-    assert_eq!(restricted(&tree.plain()), 0, "the rest stays readable");
+    assert_ne!(restricted(&["type"], &tree.secret()), 0, "the closed file was read");
+    assert_eq!(restricted(&["type"], &tree.page()), 0, "the open folder stays readable");
+    assert_eq!(restricted(&["type"], &tree.plain()), 0, "the rest stays readable");
+    assert_eq!(restricted(&["call"], &cli), 0, "the CLI runs");
+    assert_ne!(restricted(&["echo", "changed", ">"], &cli), 0, "the CLI was writable");
+    assert_eq!(
+        restricted(&["echo", "changed", ">"], &tree.page()),
+        0,
+        "pages stay writable"
+    );
     // The person's own processes still read it.
     assert_eq!(std::fs::read_to_string(tree.secret()).expect("read"), "closed words");
+    assert_eq!(std::fs::read_to_string(cli).expect("read CLI"), "@exit /b 0\r\n");
+    assert_eq!(
+        std::fs::read_to_string(tree.page()).expect("read page").trim(),
+        "changed"
+    );
 }
 
 #[cfg(windows)]

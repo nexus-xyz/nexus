@@ -1,4 +1,4 @@
-//! Runs local coding agents and custom ACP agents in the read sandbox from `nexus_desktop_core::agent_sandbox`.
+//! Runs local coding agents and custom ACP agents in the sandbox from `nexus_desktop_core::agent_sandbox`.
 //! The policy (what is closed, the Seatbelt profile, bubblewrap's arguments) lives there; this module applies it on
 //! each system:
 //!
@@ -22,6 +22,7 @@
 //! Closing the bus stops bus notifications and keyring-backed credential helpers such as `git-credential-libsecret`
 //! and `docker-credential-secretservice`. Use `GH_TOKEN` for `gh` or a file credential store for your tool.
 //! Rootless Docker and Podman, display input, and localhost SSH sit outside this protection.
+//! The app and background service's CLI configuration folders stay closed, including their Nexus agent conversations.
 //!
 //! Desktop stops the launch if it cannot start the required sandbox. The version, login, and plan probes
 //! still run on the plain command before the launch.
@@ -132,6 +133,7 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
         session,
         linux_uid,
     );
+    plan.closed.extend(agent_cli_dirs());
     #[cfg(target_os = "linux")]
     if let Some(address) = env("DBUS_SESSION_BUS_ADDRESS")
         && add_session_bus_paths(&mut plan, &address)
@@ -159,11 +161,23 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
         static ESCAPING: OnceLock<()> = OnceLock::new();
         log_once(&ESCAPING, || {
             format!(
-                "agent sandbox: these open folders lead out of their closed folder through a link, so they stay closed: {dropped:?}"
+                "agent sandbox: these folders lead out of their closed folder through a link, so they stay closed: {dropped:?}"
             )
         });
     }
     plan
+}
+
+/// The background service keeps its CLI config and conversations in its store, including a custom `--data` store.
+fn agent_cli_dirs() -> impl Iterator<Item = PathBuf> {
+    use nexus_desktop_core::agent_cli_config::DIR;
+
+    let default_store = crate::paths::data_dir();
+    let alternate_store = SERVICE_DATA.get().filter(|data| Some(*data) != default_store.as_ref());
+    crate::paths::agent_cli_config_dir()
+        .into_iter()
+        .chain(default_store.map(|data| data.join(DIR)))
+        .chain(alternate_store.map(|data| data.join(DIR)))
 }
 
 /// Add the filesystem sockets named by the session bus. Return whether it also has a non-path address.
@@ -202,7 +216,13 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 fn ensure_folders(home: &Path) -> io::Result<()> {
     let nexus = home.join(".nexus");
     ensure_directory(&nexus, true)?;
-    check_reopened_nexus_folders(&nexus, true)
+    check_reopened_nexus_folders(&nexus, true)?;
+    // Bubblewrap and Windows ACLs need the folder to exist before any sandboxed agent starts.
+    for dir in agent_cli_dirs() {
+        ensure_directory(&dir, true)?;
+        ensure_directory(&dir.join(nexus_desktop_core::agent_cli_config::SESSIONS), false)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn check_reopened_nexus_folders(nexus: &Path, create_pages: bool) -> io::Result<()> {
@@ -391,6 +411,7 @@ fn with_resolved_paths(plan: &Plan) -> Plan {
     Plan {
         closed: with_resolved_spellings(plan.closed.clone()),
         open: with_resolved_spellings(plan.open.clone()),
+        read_only: with_resolved_spellings(plan.read_only.clone()),
         files: with_resolved_spellings(plan.files.clone()),
         runtime_dirs: with_resolved_spellings(plan.runtime_dirs.clone()),
     }
@@ -600,6 +621,8 @@ fn sandboxed_with(_spawn: Spawn, _plan: &Plan, never: std::convert::Infallible) 
 /// Closes `plan`'s folders to restricted processes and opens the allowed folders again.
 #[cfg(windows)]
 pub fn close_folders(plan: &Plan) -> io::Result<()> {
+    use policy::WindowsAccess;
+
     let icacls = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
@@ -609,9 +632,14 @@ pub fn close_folders(plan: &Plan) -> io::Result<()> {
     let dirs = plan
         .closed
         .iter()
-        .map(|dir| (dir, false))
-        .chain(plan.open.iter().map(|dir| (dir, true)));
-    for (dir, open) in dirs {
+        .map(|dir| (dir, WindowsAccess::Closed))
+        .chain(plan.open.iter().map(|dir| (dir, WindowsAccess::Open)))
+        .chain(
+            plan.read_only
+                .iter()
+                .flat_map(|dir| [(dir, WindowsAccess::ReadExecute), (dir, WindowsAccess::DenyChanges)]),
+        );
+    for (dir, access) in dirs {
         let folder_error = || {
             sandbox_start_error(&format!(
                 "Nexus could not set access to {}. Check its permissions.",
@@ -629,12 +657,12 @@ pub fn close_folders(plan: &Plan) -> io::Result<()> {
             .stderr(std::process::Stdio::null())
             .output();
         if listing.is_ok_and(|listing| {
-            listing.status.success() && policy::icacls_has_entry(&String::from_utf8_lossy(&listing.stdout), open)
+            listing.status.success() && policy::icacls_has_entry(&String::from_utf8_lossy(&listing.stdout), access)
         }) {
             continue;
         }
         let done = nexus_workbench::process::command(&icacls)
-            .args(policy::icacls_args(dir, open))
+            .args(policy::icacls_args(dir, access))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

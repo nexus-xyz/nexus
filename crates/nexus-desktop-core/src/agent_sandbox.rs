@@ -1,9 +1,9 @@
 //! Keep the desktop sign-in out of local coding agents and custom ACP agents. With [`FLAG`] on, an agent and its
-//! subprocesses run in a read sandbox that closes the folders holding a Nexus sign-in:
+//! subprocesses run in a sandbox that protects the Nexus sign-in, CLI, and agent CLI state.
 //!
 //! - `~/.nexus`, where `nexus auth login` saves its key and a Nexus host keeps its machine key. `~/.nexus/pages`
-//!   stays open, since the built-in `nexus` MCP server keeps the pages an agent edits there, and so do `bin` and
-//!   `lib`, where the installer puts the `nexus` CLI.
+//!   stays writable for page edits. `~/.nexus/bin` and `~/.nexus/lib` stay readable so agents can run the CLI.
+//! - The app and service's `agent-cli` folders stay closed, including the `agent-sessions` conversations inside them.
 //! - Linux: the app's config folder (`~/.config/xyz.nexus.desktop`), where `vault.json` keeps the sign-in. The
 //!   sandbox closes the bus socket and systemd folder in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` if present at launch.
 //!   It also masks known session bus paths and `~/.dbus/session-bus`. `NEXUS_DESKTOP_LINUX_KEYRING` also closes the
@@ -14,25 +14,24 @@
 //! - Windows: the folder of the sealed vault, where the app keeps the sign-in in place of Credential Manager while the
 //!   switch is on. Any process of the person's can read Credential Manager, a restricted one too.
 //!
-//! On macOS and Windows the app's data folder is also its config folder. It stays open: agents work in its
-//! worktrees, read their plan accounts and model catalogs there, and it holds no sign-in. On macOS the sign-in stays
+//! On macOS and Windows the app's data folder is also its config folder. Its worktrees, plan accounts, and model
+//! catalogs stay open. This folder holds no sign-in. On macOS the sign-in stays
 //! in the Keychain, where its item's access list makes macOS ask the person before another program reads it; closing
 //! the Keychain would also close Claude Code's own login there.
 //!
 //! How each system enforces it:
 //!
 //! - macOS: `sandbox-exec` with a Seatbelt profile ([`seatbelt_profile`]): everything allowed, then the closed folders
-//!   denied, then the open ones allowed again.
-//! - Linux: bubblewrap ([`bwrap_args`]): the whole file system bound as it is, an empty tmpfs over each closed folder,
-//!   `/dev/null` over each closed file, and the open folders bound back. Bubblewrap isolates SysV IPC and POSIX
-//!   message queues. It leaves `/dev/shm` and memfd shared for Chromium, PipeWire, and Wayland. X11 MIT-SHM can
+//!   denied, then the readable and writable folders allowed again with their respective access.
+//! - Linux: bubblewrap ([`bwrap_args`]) binds the filesystem, then masks closed folders with tmpfs and files with
+//!   `/dev/null`. It binds the open and read-only folders back. Bubblewrap isolates SysV IPC and POSIX message queues.
+//!   It leaves `/dev/shm` and memfd shared for Chromium, PipeWire, and Wayland. X11 MIT-SHM can
 //!   fall back to the X11 socket. Rootless Docker and Podman, display input, and localhost SSH sit outside this protection.
 //!   The agent gets its own process namespace and `/proc`. Desktop stops the launch if bubblewrap cannot create them.
 //!   Landlock allows access under selected folders. To close `~/.nexus`, Desktop would need to list every other
 //!   entry in the home folder. New entries would remain closed until the next launch.
-//! - Windows: a restricted token (`nexus_process_tree::restricted`), and a deny entry for `NT AUTHORITY\RESTRICTED`
-//!   on each closed folder ([`icacls_args`]). The person's own processes never carry that SID, so the entry changes
-//!   nothing for them.
+//! - Windows: a restricted token (`nexus_process_tree::restricted`) and access rules for `NT AUTHORITY\RESTRICTED`
+//!   ([`icacls_args`]). The person's own processes never carry that SID.
 //!
 //! On Linux and macOS, the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`) is closed too, and only
 //! the launching session's folder in it is open. It is a folder of its own in the home folder: a closed folder is a
@@ -45,9 +44,10 @@
 //! On macOS, the Seatbelt deny rule covers the entry itself.
 //! Moving a data folder gives it a new installation ID, so its approvals need review again.
 //!
-//! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]): permission rules for its
-//! file tools, and the same folders in its own sandbox's `sandbox.filesystem.denyRead`, with the open ones in
-//! `allowRead`. The secrets folder gets only the sandbox rule: a `Read` deny rule also covers the file commands
+//! Claude Code gets file-tool permission rules and shell sandbox settings ([`with_claude_denies`]).
+//! `sandbox.filesystem.denyRead` closes the protected paths, and `allowRead` reopens the readable and writable folders.
+//! `denyWrite` and file-tool rules protect read-only folders and closed folders with no reopened children.
+//! The secrets folder gets only the sandbox rule: a `Read` deny rule also covers the file commands
 //! Claude Code recognises in Bash, and no allow rule beats a deny, so it would block the agent's own secret.
 //! Claude Code's own sandbox holds only its shell commands. On macOS that sandbox is Seatbelt too, so a Claude Code
 //! with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these folders
@@ -55,11 +55,11 @@
 //!
 //! ## What the sandbox does not cover
 //!
-//! The sandbox limits reads of the Nexus sign-in.
+//! The sandbox limits access to the Nexus sign-in and agent CLI state.
 //! On Linux and macOS, it also limits access to selected background service files and sockets.
 //! On those systems, it limits reads of secrets requested by other sessions.
 //! Files outside protected paths remain writable under the user's normal permissions.
-//! Session history, transcripts, and the memory store remain readable and writable.
+//! Desktop session history, transcripts, and the memory store outside protected paths remain readable and writable.
 //!
 //! Desktop leaves the sandbox off by default.
 //! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
@@ -69,12 +69,11 @@
 //! On Linux, the display server remains accessible.
 //! On Linux, some local sockets remain reachable.
 //! Bubblewrap masks paths that exist at launch.
-//! On Windows, the sandbox adds read denies to protected folders.
 //! Requested-secret folders remain readable on Windows.
 //! Sandboxed Windows agents can still read the user's Credential Manager.
 //! On macOS, Codex keeps its own sandbox ([`left_out`]).
 //! On macOS, Claude Code keeps its own sandbox when enabled ([`claude_sandbox_on`]).
-//! In that case, Desktop adds read denies for protected paths to Claude Code's settings.
+//! In that case, Claude Code's settings enforce the path restrictions for its file tools and shell commands.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -115,13 +114,15 @@ impl Os {
     }
 }
 
-/// What a sandboxed agent may not read.
+/// Filesystem access for a sandboxed agent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Plan {
     /// Folders closed, with everything in them.
     pub closed: Vec<PathBuf>,
     /// Folders inside a closed one that stay open, for reading and writing.
     pub open: Vec<PathBuf>,
+    /// Folders inside a closed one that stay readable and executable.
+    pub read_only: Vec<PathBuf>,
     /// Single files and sockets closed.
     pub files: Vec<PathBuf>,
     /// Linux runtime folders closed after the open binds.
@@ -161,7 +162,8 @@ pub fn plan(
     };
     let nexus = home.join(".nexus");
     let mut plan = Plan {
-        open: ["pages", "bin", "lib"].map(|name| nexus.join(name)).to_vec(),
+        open: vec![nexus.join("pages")],
+        read_only: ["bin", "lib"].map(|name| nexus.join(name)).to_vec(),
         closed: vec![nexus],
         ..Plan::default()
     };
@@ -190,14 +192,21 @@ pub fn plan(
     plan
 }
 
-/// Drop an open folder when it resolves to a different location under its closed owner.
-/// An open folder keeps its relative path under the resolved owner. It cannot overlap another closed folder.
-/// An open folder can contain a runtime mask because bubblewrap applies the mask after the open bind.
+/// Keep each reopened folder at its relative path under the resolved closed owner.
+/// Reopened folders cannot overlap another closed folder. Bubblewrap applies runtime masks after the binds.
 pub fn without_escaping_open(plan: &Plan, resolve: &dyn Fn(&Path) -> Option<PathBuf>) -> (Plan, Vec<PathBuf>) {
     let real = |path: &Path| resolve(path).unwrap_or_else(|| path.to_path_buf());
     let closed: Vec<(&PathBuf, PathBuf)> = plan.closed.iter().map(|dir| (dir, real(dir))).collect();
     let runtime: Vec<PathBuf> = plan.runtime_dirs.iter().map(|dir| real(dir)).collect();
-    let open: Vec<(&PathBuf, PathBuf)> = plan.open.iter().map(|dir| (dir, real(dir))).collect();
+    let resolved = |dirs: &[PathBuf]| dirs.iter().map(|dir| real(dir)).collect::<Vec<_>>();
+    let open = resolved(&plan.open);
+    let read_only = resolved(&plan.read_only);
+    let reopened = || {
+        plan.open
+            .iter()
+            .chain(&plan.read_only)
+            .zip(open.iter().chain(&read_only))
+    };
     let stays = |dir: &PathBuf, at: &PathBuf| {
         let Some((original, owner)) = closed.iter().find(|(closed, _)| dir.starts_with(closed)) else {
             return false;
@@ -208,21 +217,21 @@ pub fn without_escaping_open(plan: &Plan, resolve: &dyn Fn(&Path) -> Option<Path
             && closed.iter().all(|(other, other_at)| {
                 !other_at.starts_with(at) && (!at.starts_with(other_at) || dir.starts_with(other))
             })
-            && open
-                .iter()
-                .all(|(other, other_at)| other == &dir || !other_at.starts_with(at))
+            && reopened().all(|(other, other_at)| other == dir || !other_at.starts_with(at))
     };
-    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
-    for (dir, at) in &open {
+    let mut dropped = Vec::new();
+    let mut keep = |(dir, at): (&PathBuf, &PathBuf)| {
         if stays(dir, at) {
-            kept.push((*dir).clone());
+            Some(dir.clone())
         } else {
-            dropped.push((*dir).clone());
+            dropped.push(dir.clone());
+            None
         }
-    }
+    };
     (
         Plan {
-            open: kept,
+            open: plan.open.iter().zip(&open).filter_map(&mut keep).collect(),
+            read_only: plan.read_only.iter().zip(&read_only).filter_map(keep).collect(),
             ..plan.clone()
         },
         dropped,
@@ -262,19 +271,21 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
             .join("\n  ");
         profile.push_str(&format!("(deny network-outbound\n  {sockets})\n"));
     }
-    if !plan.open.is_empty() {
-        let open: Vec<String> = plan
-            .open
+    for (dirs, operations) in [(&plan.open, "file-read* file-write*"), (&plan.read_only, "file-read*")] {
+        if dirs.is_empty() {
+            continue;
+        }
+        let paths: Vec<String> = dirs
             .iter()
             .map(|dir| format!("(subpath {})", seatbelt_string(dir)))
             .collect();
-        profile.push_str(&format!("(allow file-read* file-write*\n  {})\n", open.join("\n  ")));
+        profile.push_str(&format!("(allow {operations}\n  {})\n", paths.join("\n  ")));
     }
     profile
 }
 
 /// Bubblewrap's sandbox gets its own IPC and process namespaces. It binds the file system as it is, covers each
-/// closed folder with an empty tmpfs and binds each open folder back. Mask runtime paths after the open binds.
+/// closed folder with an empty tmpfs and binds readable and writable folders back before masking runtime paths.
 /// List only paths that exist so bubblewrap does not create them on the host.
 pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -297,6 +308,9 @@ pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     for dir in plan.open.iter().filter(|dir| exists(dir)) {
         args.extend(["--bind".into(), text(dir), text(dir)]);
     }
+    for dir in plan.read_only.iter().filter(|dir| exists(dir)) {
+        args.extend(["--ro-bind".into(), text(dir), text(dir)]);
+    }
     for dir in plan.runtime_dirs.iter().filter(|dir| exists(dir)) {
         args.extend(["--tmpfs".into(), text(dir)]);
     }
@@ -306,23 +320,56 @@ pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     args
 }
 
-/// `icacls`'s arguments that close `dir` (and what is and will be in it) to restricted processes, or, with `open`,
-/// open it again inside a closed folder. An explicit entry comes before inherited ones, so the open one wins.
-pub fn icacls_args(dir: &Path, open: bool) -> Vec<String> {
-    let sid = "*S-1-5-12";
-    let (verb, rights) = if open {
-        ("/grant", format!("{sid}:(OI)(CI)(M)"))
-    } else {
-        ("/deny", format!("{sid}:(OI)(CI)(R)"))
-    };
-    vec![dir.to_string_lossy().into_owned(), verb.into(), rights]
+/// Explicit Windows access entries. An explicit entry takes precedence over inherited entries.
+#[derive(Clone, Copy)]
+pub enum WindowsAccess {
+    Closed,
+    Open,
+    ReadExecute,
+    DenyChanges,
 }
 
-/// Whether `listing` (what `icacls <dir>` prints) already has the entry [`icacls_args`] adds: `icacls` adds a
-/// copy on every call. The account's name is translated, the rights are not.
-pub fn icacls_has_entry(listing: &str, open: bool) -> bool {
-    let rights = if open { ":(OI)(CI)(M)" } else { ":(OI)(CI)(DENY)(R)" };
-    listing.lines().any(|line| line.trim_end().ends_with(rights))
+impl WindowsAccess {
+    fn entry(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Closed => ("/deny", "F"),
+            Self::Open => ("/grant", "M"),
+            Self::ReadExecute => ("/grant:r", "RX"),
+            // The restricted token also carries the user's SIDs. A reduced grant alone cannot take
+            // away their write access. Deny changes without denying rights shared by read and write.
+            Self::DenyChanges => ("/deny", "DE,DC,WDAC,WO,WD,AD,WEA,WA"),
+        }
+    }
+}
+
+/// Apply an inheritable access entry for RESTRICTED.
+pub fn icacls_args(dir: &Path, access: WindowsAccess) -> Vec<String> {
+    let (verb, rights) = access.entry();
+    vec![
+        dir.to_string_lossy().into_owned(),
+        verb.into(),
+        format!("*S-1-5-12:(OI)(CI)({rights})"),
+    ]
+}
+
+/// Whether `icacls` lists the explicit entry. The account name is localized, and advanced rights can be reordered.
+pub fn icacls_has_entry(listing: &str, access: WindowsAccess) -> bool {
+    let (verb, rights) = access.entry();
+    let prefix = if verb == "/deny" {
+        ":(OI)(CI)(DENY)("
+    } else {
+        ":(OI)(CI)("
+    };
+    listing.lines().any(|line| {
+        line.trim_end().split_once(prefix).is_some_and(|(_, actual)| {
+            actual.strip_suffix(')').is_some_and(|actual| {
+                actual.split(',').count() == rights.split(',').count()
+                    && rights
+                        .split(',')
+                        .all(|right| actual.split(',').any(|value| value == right))
+            })
+        })
+    })
 }
 
 /// Whether Claude Code's own sandbox is on, from its settings `layers` from lowest to highest precedence (user,
@@ -375,33 +422,46 @@ fn add_to(settings: &mut serde_json::Value, keys: &[&str], items: Vec<serde_json
     }
 }
 
-/// Claude Code's read rule for `dir`: `~/`-relative under `home`, `//`-absolute elsewhere, with `/` separators.
-fn claude_rule(dir: &Path, home: &Path) -> String {
+/// Claude Code's file-tool rule: `~/`-relative under `home`, `//`-absolute elsewhere.
+fn claude_rule(tool: &str, dir: &Path, home: &Path) -> String {
     let path = claude_sandbox_path(dir, home);
     if path.starts_with("~/") {
-        format!("Read({path}/**)")
+        format!("{tool}({path}/**)")
     } else {
-        format!("Read(/{path}/**)")
+        format!("{tool}(/{path}/**)")
     }
 }
 
-/// Adds read deny rules for `plan`'s closed folders to Claude Code's arguments: into the JSON of an existing
-/// `--settings`, or as a `--settings` of their own. Permission rules for its file tools, and its own sandbox's
-/// `denyRead` (the closed folders and files) and `allowRead` (the open folders). With `own_sandbox`, Claude Code's
-/// sandbox is the one that holds them, so no command may leave it (`allowUnsandboxedCommands: false`).
+/// Adds path restrictions to Claude Code's inline `--settings` for its file tools and shell sandbox.
+/// With `own_sandbox`, set `allowUnsandboxedCommands: false` to keep shell commands under these restrictions.
 /// [`secrets_base`], and each other spelling of it in `shell_only`, gets only the sandbox deny: a permission rule would
 /// also refuse the agent's own secret, in its open session folder, to its shell.
 pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool, shell_only: &[PathBuf]) {
-    if plan.closed.is_empty() && plan.runtime_dirs.is_empty() && plan.files.is_empty() {
+    if plan.closed.is_empty() && plan.runtime_dirs.is_empty() && plan.files.is_empty() && plan.read_only.is_empty() {
         return;
     }
     let secrets = secrets_base(home);
+    let reopened = || plan.open.iter().chain(&plan.read_only);
+    let write_denied = || {
+        plan.read_only.iter().chain(
+            plan.closed
+                .iter()
+                .filter(|dir| !reopened().any(|open| open.starts_with(dir))),
+        )
+    };
     let rules: Vec<serde_json::Value> = plan
         .closed
         .iter()
         .chain(&plan.runtime_dirs)
         .filter(|dir| **dir != secrets && !shell_only.contains(dir))
-        .map(|dir| serde_json::Value::String(claude_rule(dir, home)))
+        .map(|dir| claude_rule("Read", dir, home))
+        .chain(
+            write_denied()
+                .filter(|dir| **dir != secrets && !shell_only.contains(dir))
+                // Edit rules cover both Claude Code's Edit and Write tools.
+                .map(|dir| claude_rule("Edit", dir, home)),
+        )
+        .map(serde_json::Value::String)
         .collect();
     let existing = args.iter().position(|arg| arg == "--settings").filter(|at| {
         args.get(at + 1)
@@ -428,8 +488,12 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_
     add_to(
         &mut settings,
         &["sandbox", "filesystem", "allowRead"],
-        plan.open.iter().map(sandbox_path).collect(),
+        reopened().map(sandbox_path).collect(),
     );
+    let deny_write: Vec<_> = write_denied().map(sandbox_path).collect();
+    if !deny_write.is_empty() {
+        add_to(&mut settings, &["sandbox", "filesystem", "denyWrite"], deny_write);
+    }
     if own_sandbox && let Some(sandbox) = settings["sandbox"].as_object_mut() {
         sandbox.insert("allowUnsandboxedCommands".into(), serde_json::Value::Bool(false));
     }
