@@ -465,7 +465,8 @@ pub fn stop_ring(
 /// The note over the composer's box (a failed send, a budget, a bad attachment), with the link that may end it
 /// (dictation's). It sits outside the box's ring, at the transcript's foot, as a chat app shows a send error: the box
 /// holds only what the person writes. It is as wide as the box, and its text starts where the box's text starts.
-/// A person can select and copy the note, to paste into a report or a search.
+/// A person can select and copy the note, to paste into a report or a search. It is semibold, so it reads apart from the
+/// transcript above it.
 pub fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, palette: Palette) -> Div {
     h_flex()
         .w_full()
@@ -475,6 +476,7 @@ pub fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, pa
         .pb(px(8.))
         .px(px(16.))
         .text_size(px(13.5))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(palette.muted)
         // It wraps at the composer's edge: text alone in a row keeps its whole length.
         .child(
