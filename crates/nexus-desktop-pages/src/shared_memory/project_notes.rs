@@ -57,6 +57,9 @@ pub(super) struct ReviewRow {
     pub save_as_new: bool,
 }
 
+/// The edit a review button settles, as (cache, cache instance, operation ID, revision shown).
+type Settling = (PathBuf, String, String, Option<i64>);
+
 /// What the person chose for an edit in review.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Settle {
@@ -215,17 +218,27 @@ pub(super) fn settle(
 /// Delete note `note_id` of `cache` as the page showed it (`seen`). The note hides at once and goes to Gateway with the
 /// next sync; that is the whole answer, so a delete that works says nothing. If Gateway refuses it, or the note changed
 /// elsewhere, it shows again and waits in review with the reason. A deleted note is never brought back, so the page
-/// asks first. Answers a line only when nothing could happen.
-pub(super) fn delete(cache: &std::path::Path, note_id: &str, seen: &Seen) -> io::Result<Option<String>> {
+/// asks first. Answers a line only when nothing could happen. Like [`settle`], it acts only on the file the page read
+/// (`instance`): the same note at the same version in a cache made since, after a sign-out and a new sign-in, is
+/// another note.
+pub(super) fn delete(
+    cache: &std::path::Path,
+    instance: &str,
+    note_id: &str,
+    seen: &Seen,
+) -> io::Result<Option<String>> {
     let Some(mut opened) = ProjectCache::open_fenced(cache)? else {
         return Ok(Some(GONE.into()));
     };
+    if opened.instance()?.as_deref() != Some(instance) {
+        return Ok(Some(GONE.into()));
+    }
     opened.delete_confirmed(note_id, seen)?;
     Ok(None)
 }
 
-/// The note Delete opened on, as (cache, note ID, version shown).
-pub(super) type Target = (std::path::PathBuf, String, Seen);
+/// The note Delete opened on, as (cache, cache instance, note ID, version shown).
+pub(super) type Target = (std::path::PathBuf, String, String, Seen);
 
 /// Takes the confirm when `clicked`, the target of the confirm button that was drawn, is still the one being confirmed.
 /// A click on a confirm drawn before another row's Delete took over finds another target, and does nothing.
@@ -240,10 +253,10 @@ pub(super) fn take_confirmed(confirming: &mut Option<Target>, clicked: &Target) 
 /// Keeps the confirm only while a row still shows its note at that version, with Delete: a note that left the page,
 /// changed, or lost Delete takes its confirm with it, and the confirm doesn't come back when the row does.
 pub(super) fn confirm_still_shown(confirming: Option<Target>, projects: &[ProjectNotes]) -> Option<Target> {
-    confirming.filter(|(cache, note_id, seen)| {
+    confirming.filter(|(cache, instance, note_id, seen)| {
         projects
             .iter()
-            .filter(|project| &project.cache == cache)
+            .filter(|project| &project.cache == cache && &project.instance == instance)
             .any(|project| {
                 project
                     .notes
@@ -266,17 +279,17 @@ impl SharedMemory {
         if self.busy {
             return;
         }
-        let Some((cache, note_id, seen)) = take_confirmed(&mut self.confirming_note, clicked) else {
+        let Some((cache, instance, note_id, seen)) = take_confirmed(&mut self.confirming_note, clicked) else {
             log::info!("memory page: a confirm drawn for another note was clicked; nothing deleted");
             return;
         };
-        self.operate(move |_, _| delete(&cache, &note_id, &seen), cx);
+        self.operate(move |_, _| delete(&cache, &instance, &note_id, &seen), cx);
     }
 
     /// A note row's Delete, and its confirm in place.
     fn note_actions(
         &self,
-        cache: &std::path::Path,
+        project: &ProjectNotes,
         note: &NoteRow,
         key: &str,
         palette: Palette,
@@ -287,7 +300,12 @@ impl SharedMemory {
             return actions;
         }
         // The version Delete opened on: the confirm shows while the row still shows it, and deletes that one.
-        let target: Target = (cache.to_path_buf(), note.note_id.clone(), note.seen.clone());
+        let target: Target = (
+            project.cache.clone(),
+            project.instance.clone(),
+            note.note_id.clone(),
+            note.seen.clone(),
+        );
         let button = |label: &'static str, name: &str, primary: bool| {
             let selector = format!("{key}-{name}");
             let id = SharedString::from(selector.clone());
@@ -366,9 +384,7 @@ impl SharedMemory {
         }
     }
 
-    fn settle_review(&mut self, project: &ProjectNotes, row: &ReviewRow, choice: Settle, cx: &mut Context<Self>) {
-        let (cache, instance) = (project.cache.clone(), project.instance.clone());
-        let (op_id, shown) = (row.op_id.clone(), row.shown);
+    fn settle_review(&mut self, (cache, instance, op_id, shown): Settling, choice: Settle, cx: &mut Context<Self>) {
         self.operate(
             move |_, _| settle(&cache, &instance, &op_id, shown, choice).map(Some),
             cx,
@@ -390,11 +406,16 @@ impl SharedMemory {
         for (index, project) in self.snapshot.project_memory.iter().enumerate() {
             let review = project.review.iter().enumerate().map(|(row_index, row)| {
                 let choice = |label: &'static str, key: &str, choice: Settle, cx: &mut Context<Self>| {
-                    let (project, row) = (project.clone(), row.clone());
+                    let settling: Settling = (
+                        project.cache.clone(),
+                        project.instance.clone(),
+                        row.op_id.clone(),
+                        row.shown,
+                    );
                     let selector = format!("project-memory-{index}-{row_index}-{key}");
                     ui::ghost_button(SharedString::from(selector.clone()), label, palette)
                         .debug_selector(move || selector.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| this.settle_review(&project, &row, choice, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.settle_review(settling.clone(), choice, cx)))
                 };
                 let actions = h_flex()
                     .gap_2()
@@ -425,7 +446,7 @@ impl SharedMemory {
                     None => note.preview.clone(),
                 };
                 let key = format!("project-memory-{index}-note-{note_index}");
-                let actions = self.note_actions(&project.cache, note, &key, palette, cx);
+                let actions = self.note_actions(project, note, &key, palette, cx);
                 Some(ui::setting_row(note.title.clone(), detail, actions, palette).into_any_element())
             });
             let notes = notes.collect::<Vec<_>>();

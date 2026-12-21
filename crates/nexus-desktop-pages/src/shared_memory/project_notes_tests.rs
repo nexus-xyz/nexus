@@ -189,7 +189,7 @@ fn a_deleted_note_hides_and_shows_again_with_the_reason_when_the_project_refuses
     let path = synced(dir.path(), Access::Write);
     let a = shown(&path, "a").expect("note a");
     assert!(a.delete);
-    let said = super::project_notes::delete(&path, "a", &a.seen).expect("delete");
+    let said = super::project_notes::delete(&path, &instance(&path), "a", &a.seen).expect("delete");
     assert_eq!(said, None, "a delete that works says nothing");
     assert_eq!(shown(&path, "a"), None, "hidden while the delete syncs");
     assert!(shown(&path, "b").is_some());
@@ -226,7 +226,7 @@ fn a_reader_gets_no_delete_and_a_note_never_sent_is_simply_dropped() {
     drop(cache);
     let fresh = shown(&path, &made.note_id).expect("the new note");
     assert_eq!(fresh.state, Some("Not sent yet"));
-    super::project_notes::delete(&path, &made.note_id, &fresh.seen).expect("delete");
+    super::project_notes::delete(&path, &instance(&path), &made.note_id, &fresh.seen).expect("delete");
     assert_eq!(shown(&path, &made.note_id), None);
     assert_eq!(ProjectCache::open(&path).expect("open").pending().expect("pending"), 0);
 }
@@ -255,7 +255,7 @@ fn a_confirm_deletes_the_version_it_showed_not_a_newer_one() {
         confirmed,
         "the confirm hides on a new version"
     );
-    super::project_notes::delete(&path, "a", &confirmed).expect("delete");
+    super::project_notes::delete(&path, &instance(&path), "a", &confirmed).expect("delete");
     let sent = ProjectCache::open(&path).expect("open").claim_next().expect("claim");
     assert!(
         sent.iter().all(|op| op.base_revision != Some(2)),
@@ -269,7 +269,14 @@ fn a_confirm_drawn_for_another_note_deletes_nothing() {
     use super::project_notes::{Target, take_confirmed};
     let dir = tempfile::tempdir().expect("temp dir");
     let path = synced(dir.path(), Access::Write);
-    let target = |id: &str| -> Target { (path.clone(), id.into(), shown(&path, id).expect("shown").seen) };
+    let target = |id: &str| -> Target {
+        (
+            path.clone(),
+            instance(&path),
+            id.into(),
+            shown(&path, id).expect("shown").seen,
+        )
+    };
     let (a, b) = (target("a"), target("b"));
     let mut confirming = Some(b.clone());
     assert_eq!(take_confirmed(&mut confirming, &a), None, "a's stale click");
@@ -291,7 +298,12 @@ fn a_confirm_lasts_only_while_its_row_still_shows_that_note_with_delete() {
             .expect("read")
             .expect("a cache")
     };
-    let a: Target = (path.clone(), "a".into(), shown(&path, "a").expect("note a").seen);
+    let a: Target = (
+        path.clone(),
+        instance(&path),
+        "a".into(),
+        shown(&path, "a").expect("note a").seen,
+    );
     let keeps = |projects: &[ProjectNotes]| confirm_still_shown(Some(a.clone()), projects);
 
     // A refresh, notes reordered, another project first: the same note at the same version keeps its confirm.
@@ -322,6 +334,36 @@ fn a_confirm_lasts_only_while_its_row_still_shows_that_note_with_delete() {
     assert_eq!(keeps(&[page(&path)]), None);
 }
 
+/// The instance of the cache file at `path`, as the page reads it.
+fn instance(path: &Path) -> String {
+    let cache = ProjectCache::open_existing(path).expect("open").expect("a cache");
+    cache.instance().expect("instance").expect("set")
+}
+
+/// #2112 judge item 1: a delete confirmed before a sign-out, pressed after the same account signed in again and synced
+/// the same note at the same version, finds another cache file and deletes nothing there.
+#[test]
+fn a_delete_confirmed_before_a_sign_out_never_reaches_the_cache_made_since() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = synced(dir.path(), Access::Write);
+    let before = instance(&path);
+    let confirmed = shown(&path, "a").expect("note a").seen;
+    ProjectCache::remove(&path).expect("the sign-out removes it");
+    let path = synced(dir.path(), Access::Write);
+    assert_eq!(
+        shown(&path, "a").expect("note a").seen,
+        confirmed,
+        "the version alone can't tell them apart"
+    );
+    let answer = super::project_notes::delete(&path, &before, "a", &confirmed).expect("delete");
+    assert_eq!(
+        answer.as_deref(),
+        Some("This project's memory is gone from this computer.")
+    );
+    assert!(queued_delete(&path).is_empty(), "nothing goes to Gateway");
+    assert!(shown(&path, "a").is_some(), "the note stays");
+}
+
 /// The only delete queued in `path`, as (note ID, base revision).
 fn queued_delete(path: &Path) -> Vec<(String, Option<i64>)> {
     let sent = ProjectCache::open(path).expect("open").claim_next().expect("claim");
@@ -337,7 +379,12 @@ fn queued_delete(path: &Path) -> Vec<(String, Option<i64>)> {
 fn a_confirm_pressed_while_the_page_is_busy_stays_open(cx: &mut super::TestAppContext) {
     let temp = tempfile::tempdir().expect("temp dir");
     let path = synced(temp.path(), Access::Write);
-    let target: super::project_notes::Target = (path.clone(), "a".into(), shown(&path, "a").expect("note a").seen);
+    let target: super::project_notes::Target = (
+        path.clone(),
+        instance(&path),
+        "a".into(),
+        shown(&path, "a").expect("note a").seen,
+    );
     let store = super::Store::new(temp.path().join("memory"));
     let page = cx.update(|cx| super::build_view(Ok(store), None, cx));
     cx.run_until_parked();
@@ -371,7 +418,12 @@ fn the_page_drops_a_stale_confirm_and_deletes_the_shown_version_after_a_reorder(
             .expect("read")
             .expect("a cache")
     };
-    let a: Target = (path.clone(), "a".into(), shown(&path, "a").expect("note a").seen);
+    let a: Target = (
+        path.clone(),
+        instance(&path),
+        "a".into(),
+        shown(&path, "a").expect("note a").seen,
+    );
     let store = super::Store::new(temp.path().join("memory"));
     let page = cx.update(|cx| super::build_view(Ok(store), None, cx));
     cx.run_until_parked();
@@ -411,7 +463,7 @@ fn a_delete_waits_while_an_edit_of_the_note_is_in_review() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = cache_with_review(dir.path());
     let a = shown(&path, "a").expect("note a");
-    let refused = super::project_notes::delete(&path, "a", &a.seen).expect_err("refused");
+    let refused = super::project_notes::delete(&path, &instance(&path), "a", &a.seen).expect_err("refused");
     assert_eq!(refused.to_string(), nexus_agent_memory::project::IN_REVIEW);
     assert!(shown(&path, "a").is_some(), "the note stays");
     let cache = ProjectCache::open(&path).expect("reopen");
@@ -491,7 +543,7 @@ fn a_review_action_never_reaches_a_cache_a_sign_out_left_or_a_new_one() {
     let gone = "This project's memory is gone from this computer.";
     let answer = settle(&path, &project.instance, &changed.op_id, changed.shown, Settle::Discard);
     assert_eq!(answer.expect("discard"), gone);
-    let answer = super::project_notes::delete(&path, &note.note_id, &note.seen).expect("delete");
+    let answer = super::project_notes::delete(&path, &instance(&path), &note.note_id, &note.seen).expect("delete");
     assert_eq!(answer.as_deref(), Some(gone));
     assert_eq!(load("Atlas".into(), path.clone()).expect("read"), None);
     assert_eq!(

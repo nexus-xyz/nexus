@@ -190,9 +190,9 @@ struct SharedMemory {
     checkout_menu_focus: FocusHandle,
     confirming_off: bool,
     confirming_forget: Option<ForgetConfirmation>,
-    /// The synced project note whose Delete asks, by its project's cache and its id, with the version Delete opened on
-    /// (`project_notes.rs`).
-    confirming_note: Option<(PathBuf, String, nexus_agent_memory::project::Seen)>,
+    /// The synced project note whose Delete asks, by its project's cache, that cache's instance and the note's id, with
+    /// the version Delete opened on (`project_notes.rs`).
+    confirming_note: Option<project_notes::Target>,
     entries_scroll: UniformListScrollHandle,
     editor: Option<(Option<Uuid>, Entity<TextareaState>)>,
     notice: Option<String>,
