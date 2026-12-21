@@ -145,8 +145,9 @@ pub struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>);
 #[cfg(any(test, feature = "test-support"))]
 impl IsolatedAppSettings {
     pub fn new() -> Self {
-        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`).
-        crate::ui_saved::install();
+        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`), through the platform `main`
+        // installs.
+        crate::ui_platform::install();
         TEST_APP_SETTINGS.with_borrow_mut(|dir| {
             assert!(dir.is_none());
             *dir = Some(tempfile::tempdir().expect("test app settings directory"));
@@ -323,6 +324,37 @@ pub fn signed_in_at(url: &str) -> Option<i64> {
 pub fn set_signed_in_at(url: &str, at: i64) {
     update_app_settings(|stored| {
         stored.insert("lastSignIn".into(), serde_json::json!({"url": url, "at": at}));
+    });
+}
+
+/// Whether `url`'s saved sign-in is a token Gateway gave this app (a browser sign-in or an organization switch), which
+/// sign-out revokes. A pasted API key is not: revoking it would break it everywhere else it is used.
+pub fn sign_in_minted(url: &str) -> bool {
+    stored_setting("mintedSignIns")
+        .and_then(|value| {
+            value
+                .as_array()
+                .map(|urls| urls.iter().any(|saved| saved.as_str() == Some(url)))
+        })
+        .unwrap_or(false)
+}
+
+pub fn set_sign_in_minted(url: &str, minted: bool) {
+    update_app_settings(|settings| {
+        let mut urls: Vec<Value> = settings
+            .get("mintedSignIns")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        urls.retain(|saved| saved.as_str() != Some(url));
+        if minted {
+            urls.push(Value::String(url.into()));
+        }
+        if urls.is_empty() {
+            settings.remove("mintedSignIns");
+        } else {
+            settings.insert("mintedSignIns".into(), Value::Array(urls));
+        }
     });
 }
 

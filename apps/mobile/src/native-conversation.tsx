@@ -39,6 +39,7 @@ import { HiddenNotice } from "@/hidden-notice";
 import { sessionReportTarget, threadHideTarget, threadKeys, type SessionAuthor } from "@/team-sessions";
 import { useHiddenAuthors } from "@/use-hidden-authors";
 import { EdgeFade } from "@/top-bar";
+import { useKeysMove } from "@/end-to-end-org";
 
 /** How close to the end still counts as at the end: new events then scroll into view. */
 const FOLLOW_SLACK = 80;
@@ -73,14 +74,16 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   // A cloud session: Gateway runs it and takes its send, stop and approve. No computer request reaches its machine, so
   // the computer's settings and workbench stay off; its files, changes and machine are on the cloud screen.
   const cloud = useCloudMachine(served);
-  const sealedView = useSyncedThread(core, serverView ? undefined : ready, threadId);
+  // An organization that is not end-to-end gives a personal session no key: nothing here waits for one.
+  const keys = useKeysMove();
+  const sealedView = useSyncedThread(core, serverView ? undefined : ready, threadId, keys);
   const view = serverView ?? sealedView;
   const identity = serverView ? served?.server.identity() : undefined;
   const steerReader = ready?.reader ?? identity;
   // The session's key, or a live link its computer accepted: either lets this phone steer it.
   const steerable = view.keyHeld === true || view.linked;
   // Trusted on Gateway, approver not confirmed here: the composer names it while the session is locked.
-  const approver = useUnconfirmedApprover(ready);
+  const approver = useUnconfirmedApprover(ready, keys);
   const unconfirmed = approver && !steerable ? approver.name : undefined;
   const running = view.thread?.status === "running";
   const last = useStored<SessionPlace>("place", LAST_SESSION_PLACE);

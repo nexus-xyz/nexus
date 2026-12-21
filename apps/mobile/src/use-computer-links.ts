@@ -17,7 +17,7 @@ import { ComputerLinks, type LinkPeerInfo, type LinkState, type LinkStatus, read
 import { computerAccount, verifiedPresence } from "./computers";
 import { openLinkSocket, openPinnedLinkSocket } from "./link-socket";
 import { DEVICES_TTL_MS, gatewayNow, onTrustChange } from "./remote-cache";
-import { load, save } from "./store";
+import { load, remove, save } from "./store";
 import { closeSessionServer, sessionServer } from "./use-session-server";
 
 
@@ -100,6 +100,7 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
     remembered: {
       get: (computerId) => readRemembered(load<unknown>(directKey(computerId))),
       set: (computerId, target) => save(directKey(computerId), target),
+      forget: (computerId) => remove(directKey(computerId)),
     },
     gatewayNow: () => gatewayNow(core),
     verify: verifyBytes,

@@ -1936,6 +1936,7 @@ mod tests {
             Effort::Xhigh,
             Effort::Max,
             Effort::Ultra,
+            Effort::Persistent,
         ] {
             assert_eq!(Effort::parse(effort.as_str()), Some(effort));
         }

@@ -1642,7 +1642,7 @@ impl CodeRunner {
                     message_id: Some(message_id),
                     text,
                     attachments,
-                    error,
+                    error: local_sessions::attachment_error_for_display(error),
                 },
             };
             let _ = events.unbounded_send(event);
@@ -3799,8 +3799,8 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
         let _ = answer.send(agents);
     }
     #[cfg(not(any(test, feature = "test-support")))]
-    runtime().spawn(async move {
-        let mut agents = match tokio::task::spawn_blocking(|| SessionAgent::ALL.map(agent_info)).await {
+    runtime().spawn_boxed(async move {
+        let mut agents = match nexus_task::spawn_blocking(|| SessionAgent::ALL.map(agent_info)).await {
             Ok(agents) => agents,
             Err(_) => return,
         };

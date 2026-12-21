@@ -77,7 +77,7 @@ impl SessionFixture {
         .await
     }
 
-    async fn change_profiles<T: Send + 'static>(
+    pub(in crate::code_run) async fn change_profiles<T: Send + 'static>(
         &self,
         change: impl FnOnce(LocalScope, &mut Profiles) -> Result<T, String> + Send + 'static,
     ) -> T {

@@ -48,6 +48,7 @@ pub mod palette;
 pub mod panel_motion;
 pub mod panel_state;
 pub mod permission_cards;
+pub mod platform;
 pub mod prose;
 pub mod queue_drag;
 pub mod queued_edit;

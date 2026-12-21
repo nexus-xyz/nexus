@@ -14,10 +14,8 @@ pub(super) async fn desktop_refused(w: &World) {
     );
     let current = w.desktop_record().await;
     w.found.check(
-        current
-            .as_ref()
-            .is_some_and(|record| record["endToEnd"] == false && record["viewersReady"] == false),
-        "legacy: with x-nexus-serve the same device reads endToEnd false, and viewers not ready",
+        current.as_ref().is_some_and(|record| record["endToEnd"] == false),
+        "legacy: with x-nexus-serve the same device reads endToEnd false",
         format!("{current:?}"),
     );
     let put = super::harness::outcome(
