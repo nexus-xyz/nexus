@@ -1,5 +1,5 @@
 //! The live event feed, `GET /events` over SSE. The board pings every 15 s and closes the stream after about 280 s;
-//! the feed reconnects at once after a close, after a wait after a failure, and resumes with `Last-Event-ID` from
+//! the feed waits after a failure or a stream without a complete frame. It resumes with `Last-Event-ID` from
 //! the last cursor it read, so nothing is skipped or repeated.
 
 use std::collections::VecDeque;
@@ -23,7 +23,7 @@ pub(crate) struct Feed {
     /// The last `id` the board sent: where the next connection resumes.
     cursor: Option<String>,
     response: Option<Response>,
-    received_bytes: bool,
+    received_frame: bool,
     parser: Parser,
     ready: VecDeque<Result<Event>>,
     /// Failures in a row: the next connection waits for them.
@@ -38,7 +38,7 @@ impl Feed {
             url,
             cursor,
             response: None,
-            received_bytes: false,
+            received_frame: false,
             parser: Parser::default(),
             ready: VecDeque::new(),
             failures: 0,
@@ -67,12 +67,12 @@ impl Feed {
                 }
                 match self.connect().await {
                     Ok(response) => {
-                        self.received_bytes = false;
+                        self.received_frame = false;
                         self.parser = Parser::default();
                         self.response = Some(response);
                     }
                     Err(error) => {
-                        self.failures += 1;
+                        self.failures = self.failures.saturating_add(1);
                         self.done = error.is_final();
                         return Some(Err(error));
                     }
@@ -81,23 +81,23 @@ impl Feed {
             };
             match response.chunk().await {
                 Ok(Some(bytes)) => {
-                    self.received_bytes = true;
-                    self.failures = 0;
                     for frame in self.parser.push(&bytes) {
+                        self.received_frame = true;
+                        self.failures = 0;
                         self.read(frame);
                     }
                 }
-                // A normal close after data or pings reconnects immediately. An empty 200 must not spin.
+                // Only a complete frame proves this connection delivered events or a cursor.
                 Ok(None) => {
                     self.response = None;
-                    if !self.received_bytes {
-                        self.failures += 1;
+                    if !self.received_frame {
+                        self.failures = self.failures.saturating_add(1);
                     }
                 }
                 // A drop, or 45 s without even a ping (the client's read timeout).
                 Err(error) => {
                     self.response = None;
-                    self.failures += 1;
+                    self.failures = self.failures.saturating_add(1);
                     return Some(Err(transport(error)));
                 }
             }
@@ -112,7 +112,20 @@ impl Feed {
         if let Some(cursor) = &self.cursor {
             request = request.header("last-event-id", cursor);
         }
-        self.board.answer(request).await
+        let response = self.board.answer(request).await?;
+        let mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        if response.status() == reqwest::StatusCode::NO_CONTENT || !mime.eq_ignore_ascii_case("text/event-stream") {
+            return Err(transport("Board did not return an event stream"));
+        }
+        Ok(response)
     }
 
     fn read(&mut self, frame: Frame) {

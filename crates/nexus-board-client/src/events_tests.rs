@@ -102,3 +102,49 @@ async fn an_empty_successful_response_waits_before_reconnecting() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].header("last-event-id"), Some("700"));
 }
+
+#[tokio::test]
+async fn a_fallback_page_and_a_partial_event_do_not_reset_reconnect_delays() {
+    let fallback = Answer::Full {
+        status: 200,
+        content_type: "text/html",
+        body: b"<html>Sign in</html>".to_vec(),
+    };
+    let truncated = Answer::Stream {
+        chunks: vec!["id: unconfirmed\ndata: incomplete".into()],
+        end: true,
+    };
+    let server = Server::start(vec![fallback, truncated, unauthorized()]).await;
+    let client = Board::new(&server.url, "t0k").expect("board");
+    let mut events = Box::pin(client.events(None, Some("700".into())));
+    assert!(matches!(events.next().await, Some(Err(Error::Transport(_)))));
+    let start = tokio::time::Instant::now();
+    assert!(matches!(events.next().await, Some(Err(Error::Unauthorized(_)))));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(1500));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.header("last-event-id") == Some("700"))
+    );
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test]
+async fn live_updates_can_resume_after_a_timeout_or_rate_limit() {
+    for code in [408, 429] {
+        let success = Answer::Full {
+            status: 200,
+            content_type: "text/event-stream; charset=utf-8",
+            body: posted("702").into_bytes(),
+        };
+        let server = Server::start(vec![Answer::json(code, json!({})), success]).await;
+        let client = Board::new(&server.url, "t0k").expect("board");
+        let mut events = Box::pin(client.events(None, Some("701".into())));
+        assert!(matches!(events.next().await, Some(Err(Error::Api(error))) if error.status == code));
+        let next = events.next().await.expect("the feed resumes").expect("valid response");
+        assert_eq!(next.cursor, "702");
+        assert_eq!(server.requests()[1].header("last-event-id"), Some("701"));
+    }
+}

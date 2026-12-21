@@ -203,8 +203,8 @@ impl Board {
     }
 
     /// Board events as they happen, in `channel` (`www/` for it and the channels under it) or everywhere, from
-    /// `cursor` (an event's) or from now. It never ends on its own: an error the board would repeat (a 4xx, or 501)
-    /// is its last item, and any other error is an item after which it reconnects.
+    /// `cursor` (an event's) or from now. A permanent error ends the stream. After a timeout, rate limit or
+    /// transport error, the next poll reconnects from the last cursor with backoff.
     pub fn events(
         &self,
         channel: Option<&str>,
