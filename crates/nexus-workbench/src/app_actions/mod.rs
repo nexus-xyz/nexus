@@ -182,14 +182,6 @@ pub const CATALOG: &[Action] = &[
         ui: None,
     },
     Action {
-        id: acp_setup::REVOKE_PROFILE,
-        summary: "Revoke a custom ACP agent profile. The person confirms in Desktop.",
-        args: acp_setup::Revocation::args,
-        tier: Tier::Confirm,
-        runs: Runs::AcpSetup(acp_setup::Action::Revoke),
-        ui: None,
-    },
-    Action {
         id: acp_setup::HELP,
         summary: "Help set up a custom ACP agent in Desktop. Show configuration examples and review steps.",
         args: store::no_args,
@@ -211,6 +203,14 @@ pub const CATALOG: &[Action] = &[
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::AcpSetup(acp_setup::Action::Status),
+        ui: None,
+    },
+    Action {
+        id: acp_setup::REVOKE_PROFILE,
+        summary: "Revoke a custom ACP agent profile. The person confirms in Desktop.",
+        args: acp_setup::Revocation::args,
+        tier: Tier::Confirm,
+        runs: Runs::AcpSetup(acp_setup::Action::Revoke),
         ui: None,
     },
     Action {
