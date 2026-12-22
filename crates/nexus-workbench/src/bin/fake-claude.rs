@@ -1079,9 +1079,12 @@ fn main() {
                         );
                     }
                 }
-                out(
-                    json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0}}}),
-                );
+                // A relay can wait for an explicit USAGE command before it reports a call.
+                if !text.contains("relay-usage-only") {
+                    out(
+                        json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0}}}),
+                    );
+                }
                 let mut interrupted = false;
                 if text.contains("queue-probe") {
                     interrupted = queue_probe(&rx, &session, replays);
