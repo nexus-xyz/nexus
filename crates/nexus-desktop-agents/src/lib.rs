@@ -67,8 +67,6 @@ pub trait AgentUi: Sync {
     fn short_name(&self) -> &'static str;
     /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
     fn interrupt_title(&self) -> &'static str;
-    /// The brand mark beside the agent.
-    fn brand_slug(&self) -> &'static str;
     /// The anchor for this agent's section in Settings.
     fn settings_anchor(&self) -> &'static str;
     /// A heading for agents with a dedicated usage section.
@@ -120,7 +118,7 @@ pub trait AgentUi: Sync {
 
 /// Which brand mark stands for an agent (its `assets/brands/` slug).
 pub fn agent_maker(agent: SessionAgent) -> &'static str {
-    ui(agent).brand_slug()
+    agent.maker()
 }
 
 /// The agent's name on the cards.
@@ -231,6 +229,8 @@ mod tests {
     #[test]
     fn short_names_and_stop_hints() {
         let names: Vec<&str> = SessionAgent::ALL.map(|agent| ui(agent).short_name()).to_vec();
+        // The browser app names an agent without its `AgentUi`.
+        assert_eq!(names, SessionAgent::ALL.map(SessionAgent::short_label));
         assert_eq!(
             names,
             [

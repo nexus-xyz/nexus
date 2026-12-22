@@ -295,14 +295,7 @@ pub(crate) enum ByNexus {
 /// features: the app hides those actions on an older host.
 pub const PROJECT_PIN_ARCHIVE: &str = "project-pin-archive";
 
-/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
-/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
-pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
-
-/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
-pub fn request_gone(error: &str) -> bool {
-    error.contains(REQUEST_GONE)
-}
+pub use nexus_session_types::event::{REQUEST_GONE, request_gone};
 
 /// How long a request about one task (`Workbench::task_stop` and the others) waits for the agent's answer.
 const TASK_ASK_WAIT: Duration = Duration::from_secs(5);

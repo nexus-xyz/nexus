@@ -451,7 +451,13 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   `options` holds only the decisions that the agent takes. `allowSession` needs a rule of the agent's for the session.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
-- `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
+- `answerSessionPrompt` takes `session`, `requestId`, `decision`, an optional `message` and optional `answers`.
+- An agent that asks questions opens a prompt whose `approval` event has the `questions` in its `input`.
+  Answer it with `allow` and `answers`: each question's `id`, or its text when it has none, and a list of the choices.
+  The person's own words are one more entry in that list.
+  The server gives `answers` to the agent in the form the agent reads: a question with an `id` takes the list, and one
+  without takes the entries joined by a comma. `message` is what the log keeps for people.
+- `answers` with any other decision than `allow` gets `invalid_request`.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
 
 ## Remote control
@@ -627,7 +633,8 @@ An error is the object that Gateway's REST API returns under `error`:
 | --- | --- | --- |
 | 1000 | Normal close. | Nothing. |
 | 1001 | The server is shutting down. | Reconnect. |
-| 1008 | The hello was refused: token, origin, consent or too many connections. | Fix the cause first. |
+| 1008, before the server's hello | The hello was refused: token, origin, consent or too many connections. | Fix the cause first. |
+| 1008, after it | The token no longer signs the person in. | Get a new token, then reconnect. |
 | 1009 | A frame was too large. | Send smaller frames. |
 | 1011 | Server error. | Reconnect. |
 | 1012 | The server restarts. | Reconnect. |

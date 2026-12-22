@@ -65,6 +65,14 @@ impl SessionAgent {
         }
     }
 
+    /// The agent's name on the cards that ask for it: "Claude has 2 questions".
+    pub fn short_label(self) -> &'static str {
+        match self {
+            SessionAgent::Claude => "Claude",
+            agent => agent.label(),
+        }
+    }
+
     /// The maker's key in the brand marks, such as `anthropic`.
     pub fn maker(self) -> &'static str {
         match self {
@@ -190,6 +198,15 @@ pub use SessionAgent as Agent;
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
 /// The tool an agent presents its plan with: the person approves the plan, never a permission.
 pub const PLAN_TOOL: &str = "ExitPlanMode";
+
+/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
+/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
+pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
+
+/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
+pub fn request_gone(error: &str) -> bool {
+    error.contains(REQUEST_GONE)
+}
 
 /// Claude Code's `--permission-mode`. On screen: Ask first, Auto, Auto-accept edits, Plan only, Full access. Each agent
 /// maps the mode to its own setting. That setting decides what the agent runs without asking. Who answers an ask that

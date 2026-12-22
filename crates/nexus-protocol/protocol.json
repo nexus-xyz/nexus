@@ -1342,6 +1342,19 @@
           ],
           "description": "Words for the agent, such as why the person said no."
         },
+        "answers": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": "What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it\nhas none. Each value lists the choices, or the person's own words."
+        },
         "idempotencyKey": {
           "type": "string"
         }
