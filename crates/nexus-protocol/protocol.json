@@ -14,6 +14,7 @@
   "operations": [
     {
       "name": "ping",
+      "summary": "Answers `{now}`.",
       "level": "stable",
       "scope": null,
       "servers": [
@@ -32,6 +33,7 @@
     },
     {
       "name": "refreshAuth",
+      "summary": "Puts a new token on a live connection.",
       "level": "stable",
       "scope": null,
       "servers": [
@@ -49,6 +51,7 @@
     },
     {
       "name": "unwatch",
+      "summary": "Ends a subscription.",
       "level": "stable",
       "scope": null,
       "servers": [
@@ -67,6 +70,7 @@
     },
     {
       "name": "whoami",
+      "summary": "The person and their current organization.",
       "level": "stable",
       "scope": null,
       "servers": [
@@ -84,6 +88,7 @@
     },
     {
       "name": "listOrgs",
+      "summary": "The person's organizations.",
       "level": "stable",
       "scope": "org.read",
       "servers": [
@@ -101,6 +106,7 @@
     },
     {
       "name": "listProjects",
+      "summary": "The projects the person can see.",
       "level": "stable",
       "scope": "projects.use",
       "servers": [
@@ -119,6 +125,7 @@
     },
     {
       "name": "watchAccount",
+      "summary": "Organizations and projects, then each change.",
       "level": "beta",
       "scope": "org.read",
       "servers": [
@@ -140,6 +147,7 @@
     },
     {
       "name": "listSessions",
+      "summary": "A page of session rows.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -158,6 +166,7 @@
     },
     {
       "name": "watchSessions",
+      "summary": "The same rows, then each change.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -180,6 +189,7 @@
     },
     {
       "name": "getSession",
+      "summary": "One row, its open prompts and its current turn.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -198,6 +208,7 @@
     },
     {
       "name": "listSessionEvents",
+      "summary": "A page of stored events after a `seq`.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -216,6 +227,7 @@
     },
     {
       "name": "watchSession",
+      "summary": "Events after a `seq`, then live events and deltas.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -240,6 +252,7 @@
     },
     {
       "name": "getTurn",
+      "summary": "A turn's state and result. It can wait for the turn's end.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -258,6 +271,7 @@
     },
     {
       "name": "listModels",
+      "summary": "The agents and models the person can pick.",
       "level": "stable",
       "scope": "models.use",
       "servers": [
@@ -276,6 +290,7 @@
     },
     {
       "name": "sendSessionMessage",
+      "summary": "Sends a message. It starts a turn, or waits in the queue.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -294,6 +309,7 @@
     },
     {
       "name": "changeQueuedMessage",
+      "summary": "Edits, moves, holds, sends now or cancels a queued message.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -312,6 +328,7 @@
     },
     {
       "name": "answerSessionPrompt",
+      "summary": "Answers an open prompt.",
       "level": "stable",
       "scope": "sessions.decide",
       "servers": [
@@ -330,6 +347,7 @@
     },
     {
       "name": "interruptSession",
+      "summary": "Stops the running turn. The session stays open.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -348,6 +366,7 @@
     },
     {
       "name": "configureSession",
+      "summary": "Changes the agent, the model, the effort or the mode.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -366,6 +385,7 @@
     },
     {
       "name": "rewindSession",
+      "summary": "Goes back to an earlier message.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -384,6 +404,7 @@
     },
     {
       "name": "uploadAttachment",
+      "summary": "Uploads a file in chunks, for a later message.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -402,6 +423,7 @@
     },
     {
       "name": "createSession",
+      "summary": "Starts a session from an intent.",
       "level": "beta",
       "scope": "sessions.start",
       "servers": [
@@ -416,10 +438,12 @@
       },
       "answer": {
         "$ref": "#/$defs/CreateSessionAnswer"
-      }
+      },
+      "becomes": "stable"
     },
     {
       "name": "stopSession",
+      "summary": "Ends a session. It stays readable.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -438,6 +462,7 @@
     },
     {
       "name": "updateSession",
+      "summary": "Renames, archives or unarchives a session.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -456,6 +481,7 @@
     },
     {
       "name": "deleteSession",
+      "summary": "Deletes a session and its events.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -474,6 +500,7 @@
     },
     {
       "name": "listAppActions",
+      "summary": "The action catalog this server offers.",
       "level": "beta",
       "scope": "actions.use",
       "servers": [
@@ -492,6 +519,7 @@
     },
     {
       "name": "runAppAction",
+      "summary": "Runs one action.",
       "level": "beta",
       "scope": "actions.use",
       "servers": [
@@ -510,6 +538,7 @@
     },
     {
       "name": "undoAppAction",
+      "summary": "Undoes a reversible action.",
       "level": "beta",
       "scope": "actions.use",
       "servers": [
@@ -528,6 +557,7 @@
     },
     {
       "name": "answerUiRequest",
+      "summary": "Answers a request that the server sent to this app.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -543,6 +573,234 @@
       "answer": {
         "$ref": "#/$defs/Empty"
       }
+    }
+  ],
+  "planned": [
+    {
+      "name": "listSessionTools",
+      "after": "getTurn",
+      "summary": "The agent's tools, and what each needs from an app.",
+      "level": "beta",
+      "scope": "sessions.read",
+      "servers": [
+        "engine"
+      ],
+      "feature": "sessions"
+    },
+    {
+      "name": "resolveSessionStart",
+      "after": "uploadAttachment",
+      "summary": "The start for an intent, and the values this caller may pick. Changes nothing.",
+      "level": "stable",
+      "scope": "sessions.start",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions"
+    },
+    {
+      "name": "signInEngine",
+      "after": "answerUiRequest",
+      "summary": "Signs the local engine in to an account.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": null
+    },
+    {
+      "name": "listSessionFiles",
+      "after": "signInEngine",
+      "summary": "A page of the entries in a folder.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "searchSessionFiles",
+      "after": "listSessionFiles",
+      "summary": "Finds files by name, or lines by text.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "readSessionFile",
+      "after": "searchSessionFiles",
+      "summary": "Reads a file or a range, with its `sha256`.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "writeSessionFile",
+      "after": "readSessionFile",
+      "summary": "Writes a file, if it still has the `sha256` the app read.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "getSessionChanges",
+      "after": "writeSessionFile",
+      "summary": "The changed files against a turn, the base or `HEAD`.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "getSessionDiff",
+      "after": "getSessionChanges",
+      "summary": "One file's changes, as hunks.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "watchSessionChanges",
+      "after": "getSessionDiff",
+      "summary": "The changed files, then the list again on each change.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "getSessionGit",
+      "after": "watchSessionChanges",
+      "summary": "Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "runSessionGit",
+      "after": "getSessionGit",
+      "summary": "Commits, fetches, pulls, creates a branch or switches branch.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace"
+    },
+    {
+      "name": "listTerminals",
+      "after": "runSessionGit",
+      "summary": "The session's terminals: the person's shells and the shared commands.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals"
+    },
+    {
+      "name": "openTerminal",
+      "after": "listTerminals",
+      "summary": "Opens a shell in the session's folder, at a size.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals"
+    },
+    {
+      "name": "watchTerminal",
+      "after": "openTerminal",
+      "summary": "Output after a byte cursor, then live output.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals"
+    },
+    {
+      "name": "writeTerminal",
+      "after": "watchTerminal",
+      "summary": "Sends input.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals"
+    },
+    {
+      "name": "resizeTerminal",
+      "after": "writeTerminal",
+      "summary": "Changes the size.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals"
+    },
+    {
+      "name": "closeTerminal",
+      "after": "resizeTerminal",
+      "summary": "Hangs up a shell and ends its processes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals"
+    },
+    {
+      "name": "changeTerminal",
+      "after": "closeTerminal",
+      "summary": "Runs, stops, takes, returns, shares, hides, declines or renames a shared command.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals"
     }
   ],
   "pushes": [
