@@ -551,6 +551,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "28-interrupt",
     "29-queue-words",
     "30-stop-holds-queue",
+    "31-chat-settings",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",
