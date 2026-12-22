@@ -90,8 +90,12 @@ fn setting(out: &[Out], method: &str, key: &str, value: &str) -> Value {
 
 pub(crate) fn ready(mode: PermissionMode) -> Driver {
     let (mut driver, open) = peer(mode);
-    let out = result(&mut driver, &open, opened(native(mode).unwrap(), Some("off")));
-    let wanted = value(mode).unwrap();
+    let out = result(
+        &mut driver,
+        &open,
+        opened(native(mode).expect("supported test mode"), Some("off")),
+    );
+    let wanted = value(mode).expect("supported test option");
     let option = setting(&out, "session/set_config_option", "value", wanted);
     assert!(sent(&result(&mut driver, &option, config(wanted))).is_empty());
     driver
@@ -334,9 +338,12 @@ fn an_unavailable_opening_effort_cannot_release_the_first_prompt() {
     let open = sent(&result(&mut driver, &init, json!({"protocolVersion":1}))).remove(0);
     user(&mut driver, "waiting");
     let mut reply = opened("agent", Some("on"));
-    reply["configOptions"].as_array_mut().unwrap().push(json!({
-        "id":"thought_level","currentValue":"low","options":[{"value":"low"}]
-    }));
+    reply["configOptions"]
+        .as_array_mut()
+        .expect("opening configuration")
+        .push(json!({
+            "id":"thought_level","currentValue":"low","options":[{"value":"low"}]
+        }));
     let out = result(&mut driver, &open, reply);
     let option = setting(&out, "session/set_config_option", "value", "off");
     let out = result(&mut driver, &option, config("off"));

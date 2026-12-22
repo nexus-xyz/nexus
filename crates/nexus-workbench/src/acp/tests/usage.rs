@@ -115,7 +115,7 @@ fn missing_or_invalid_input_and_output_leave_the_baseline_intact() {
         if let Some(invalid) = invalid {
             incomplete[field] = invalid;
         } else {
-            incomplete.as_object_mut().unwrap().remove(field);
+            incomplete.as_object_mut().expect("usage payload").remove(field);
         }
         assert_eq!(turn(&mut driver, "end_turn", incomplete), None);
         assert_eq!(
@@ -155,7 +155,7 @@ fn exclusive_input_can_account_for_cache_reads_reported_after_an_omission() {
         (json!({"inputTokens":200,"outputTokens":20}), 0),
         (json!({"inputTokens":300,"outputTokens":30,"cachedReadTokens":60}), 30),
     ] {
-        let usage = totals.read(&report, settings).unwrap();
+        let usage = totals.read(&report, settings).expect("reported usage");
         assert_eq!((usage.input_tokens, usage.cache_read_tokens), (100, expected_cache));
     }
 }
