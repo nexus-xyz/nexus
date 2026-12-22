@@ -1,5 +1,5 @@
 //! The operations that change a session. The commands of one session run in the order the app sent them. So do the
-//! changes in its folder, and the chunks of one upload. None of these waits for another. A command the host took goes on
+//! changes in its folder, the calls to one terminal, and the chunks of one upload. None of these waits for another. A command the host took goes on
 //! when its app leaves.
 
 use std::collections::HashMap;
@@ -32,7 +32,24 @@ const OFFERED: &[&str] = &[
     ops::DeleteSession::INFO.name,
     ops::WriteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
+    ops::OpenTerminal::INFO.name,
+    ops::WriteTerminal::INFO.name,
+    ops::ResizeTerminal::INFO.name,
+    ops::ChangeTerminal::INFO.name,
+    ops::CloseTerminal::INFO.name,
 ];
+
+/// These hold back only the output of their terminal, and wait only for each other.
+const ON_TERMINAL: &[&str] = &[
+    ops::OpenTerminal::INFO.name,
+    ops::WriteTerminal::INFO.name,
+    ops::ResizeTerminal::INFO.name,
+    ops::ChangeTerminal::INFO.name,
+    ops::CloseTerminal::INFO.name,
+];
+
+/// The app makes these by itself while a terminal is on screen, so they are not the person at work.
+const QUIET: &[&str] = &[ops::ResizeTerminal::INFO.name, ops::CloseTerminal::INFO.name];
 
 /// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
 const ON_FOLDER: &[&str] = &[ops::WriteSessionFile::INFO.name, ops::RunSessionGit::INFO.name];
@@ -56,6 +73,8 @@ fn lane(call: &Call) -> String {
     } else if ON_FOLDER.contains(&call.call.as_str()) {
         // So an interrupt never waits behind a slow `pull`.
         format!("folder\n{}", field("session"))
+    } else if ON_TERMINAL.contains(&call.call.as_str()) {
+        format!("terminal\n{}\n{}", field("session"), field("terminal"))
     } else {
         field("session").to_owned()
     }
@@ -110,6 +129,8 @@ enum Held {
     Log(String),
     /// Of the changes in its folder.
     Folder(String),
+    /// Of one terminal.
+    Terminal(String),
 }
 
 pub(super) struct Runs {
@@ -130,6 +151,9 @@ impl Running {
         let session = call.args.get("session").and_then(Value::as_str).map(str::to_owned);
         let held = if ON_FOLDER.contains(&name) {
             session.map(Held::Folder)
+        } else if ON_TERMINAL.contains(&name) {
+            let terminal = call.args.get("terminal").and_then(Value::as_str);
+            terminal.map(|terminal| Held::Terminal(terminal.to_owned()))
         } else if is_command(name) && !SLOW.contains(&name) {
             session.map(Held::Log)
         } else {
@@ -153,6 +177,11 @@ impl Running {
     /// Until every command on the folder of `session` has its answer.
     pub(super) async fn answered_on_folder(&self, session: &str) {
         self.none(Held::Folder(session.to_owned())).await;
+    }
+
+    /// Until every call to `terminal` has its answer.
+    pub(super) async fn answered_in_terminal(&self, terminal: &str) {
+        self.none(Held::Terminal(terminal.to_owned())).await;
     }
 
     async fn none(&self, held: Held) {
@@ -234,8 +263,10 @@ impl Client {
     pub(super) async fn command(&self, call: Call) -> Answer {
         self.reachable()?;
         let key = key(&call)?;
-        // The person is at work here: an idle machine stays up.
-        self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
+        if !QUIET.contains(&call.call.as_str()) {
+            // The person is at work here: an idle machine stays up.
+            self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
+        }
         let (name, mut args) = (call.call.clone(), call.args.clone());
         args.remove("idempotencyKey");
         let run = async {
@@ -335,6 +366,7 @@ impl Client {
                 let SessionCommandArgs { session, .. } = args::<ops::DeleteSession>(call.args)?;
                 self.held(&session).await?;
                 api.delete_session(&session).await.map_err(refused)?;
+                self.close_terminals(session).await;
                 ok::<ops::DeleteSession>(&done)
             }
             name if name == ops::UploadAttachment::INFO.name => {
@@ -347,6 +379,7 @@ impl Client {
             }
             name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
+            name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

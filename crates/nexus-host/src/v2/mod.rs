@@ -19,6 +19,9 @@ mod commands_tests;
 mod conformance_tests;
 #[cfg(test)]
 mod played_folder;
+mod terminals;
+#[cfg(test)]
+mod terminals_tests;
 mod tools;
 pub(crate) mod ui;
 #[cfg(test)]
@@ -62,15 +65,24 @@ const OUTBOX: usize = 16;
 const CALLS_PER_MINUTE: u32 = 3_000;
 
 /// What this host applies to a connection.
-pub(crate) fn limits() -> Limits {
-    Limits {
+pub(crate) fn limits(server: &Server) -> Limits {
+    let limits = Limits {
         calls_per_minute: Some(CALLS_PER_MINUTE),
-        // Of operations it does not offer yet.
-        terminals: None,
-        terminal_output_bytes: None,
-        terminal_write_bytes: None,
-        terminal_kept_bytes: None,
         ..Limits::default()
+    };
+    match &server.shells {
+        Some(shells) => Limits {
+            terminal_kept_bytes: u32::try_from(shells.limits().buffer).ok(),
+            ..limits
+        },
+        // The app's own service: the app runs its own.
+        None => Limits {
+            terminals: None,
+            terminal_output_bytes: None,
+            terminal_write_bytes: None,
+            terminal_kept_bytes: None,
+            ..limits
+        },
     }
 }
 
@@ -118,6 +130,10 @@ fn now() -> Time {
 fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
     let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
+    let mut features = vec![Feature::Sessions, Feature::Workspace];
+    if server.shells.is_some() {
+        features.push(Feature::Terminals);
+    }
     ServerHello {
         protocol: PROTOCOL_VERSION,
         server: ServerInfo {
@@ -126,7 +142,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
             connection: format!("co_{}_{number}", std::process::id()),
             machine: Some(server.info.machine.clone()),
         },
-        features: vec![Feature::Sessions, Feature::Workspace],
+        features,
         limits,
         auth: None,
         now: now(),

@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{FutureExt, SinkExt, StreamExt};
 use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Vars, bundled, play};
@@ -13,6 +15,7 @@ use nexus_workbench::core_test::{Facts, PlayedSession};
 use nexus_workbench::event::WbEvent;
 use nexus_workbench::process::Shell;
 use nexus_workbench::provider::LocalProvidersOptIn;
+use nexus_workbench::shell_pty::{self, Shells};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Workbench};
 use serde_json::{Map, Value};
@@ -45,6 +48,14 @@ const SKIPPED: &[(&str, &str)] = &[
     ("fast-mode", NOT_SAID),
     ("session-name", NOT_SAID),
     ("ui-who-answers", GUEST),
+    (
+        "terminal-lagged",
+        "a slow app's output waits with the terminal, so no subscription ends",
+    ),
+    (
+        "terminal-shared-command",
+        "this host does not offer the commands that the agent and the person share yet",
+    ),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
@@ -52,7 +63,7 @@ const GUEST: &str = "a client with the host's token is the owner, and Gateway ke
 const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
 
 /// The folders of scenarios for operations this host does not offer.
-const NOT_OFFERED: &[&str] = &["computer", "start", "terminals"];
+const NOT_OFFERED: &[&str] = &["computer", "start"];
 
 const SCOPE: &str = "gw|org_1";
 
@@ -64,8 +75,8 @@ fn ms(row: &Value, field: &str) -> i64 {
 }
 
 /// This host's own limits, with a scenario's over them.
-fn limits(changed: &Map<String, Value>) -> Limits {
-    let mut limits = serde_json::to_value(super::limits()).expect("limits");
+fn limits(server: &Server, changed: &Map<String, Value>) -> Limits {
+    let mut limits = serde_json::to_value(super::limits(server)).expect("limits");
     for (name, value) in changed {
         limits[name] = value.clone();
     }
@@ -99,6 +110,10 @@ impl Host {
     /// Where every session's agent works.
     pub(super) fn folder(&self) -> &std::path::Path {
         &self.folder
+    }
+
+    fn shells(&self) -> &Shells {
+        self.server.shells.as_ref().expect("shells")
     }
 
     pub(super) fn new(token: &str) -> Host {
@@ -140,15 +155,15 @@ impl Host {
             },
             local: None,
             provision: Some(Places::new(home.clone(), home)),
-            shells: None,
+            shells: Some(Shells::played(shell_pty::Limits::default())),
             runners: None,
             tools_host: Some(host),
         };
         Host {
+            limits: super::limits(&server),
             server: Arc::new(server),
             sessions: BTreeMap::new(),
             texts: BTreeMap::new(),
-            limits: super::limits(),
             app: None,
             paused: false,
             stop: watch::channel(false).0,
@@ -199,7 +214,14 @@ impl AsyncTarget for Host {
     }
 
     async fn setup(&mut self, setup: &Setup) {
-        self.limits = limits(&setup.limits);
+        self.limits = limits(&self.server, &setup.limits);
+        if let Some(kept) = setup.limits.get("terminalKeptBytes") {
+            let server = Arc::get_mut(&mut self.server).expect("no client yet");
+            server.shells = Some(Shells::played(shell_pty::Limits {
+                buffer: kept.as_u64().expect("a number") as usize,
+                ..shell_pty::Limits::default()
+            }));
+        }
         for session in &setup.sessions {
             let row = &session.row;
             let text = |field: &str| row[field].as_str().map(str::to_owned);
@@ -226,6 +248,9 @@ impl AsyncTarget for Host {
                 });
                 self.server.hub.v2.play_tools(&facts.id, tools.collect());
             }
+            for terminal in &session.terminals {
+                self.shells().play(&facts.id, &terminal.id, &terminal.output);
+            }
             let events: Vec<WbEvent> = session.events.iter().map(event).collect();
             let workbench = self.server.api.workbench();
             let played = workbench.play_session(&facts, &events).expect("a session");
@@ -238,7 +263,7 @@ impl AsyncTarget for Host {
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
         let (server, stop) = (self.server.clone(), self.stop.subscribe());
-        if self.limits == super::limits() {
+        if self.limits == super::limits(&self.server) {
             nexus_task::spawn(serve_socket(theirs, server, stop, Peer::Local));
         } else {
             let (sink, source) = theirs.split();
@@ -255,6 +280,10 @@ impl AsyncTarget for Host {
         let app = self.app.as_mut().expect("a connection");
         // A refused client can still write: what it reads next is the close.
         let _ = app.sink.send(Message::text(frame.to_string())).await;
+        if frame["call"] == "writeTerminal" {
+            // The output of two writes can come in one push. A scenario expects one for each.
+            self.settle().await;
+        }
         if frame["call"] == "deleteSession" {
             // The host looks again whether the agent ended after a moment.
             self.settle().await;
@@ -284,6 +313,21 @@ impl AsyncTarget for Host {
             }
             // A watch finds it when it looks.
             tokio::time::advance(super::workspace::LOOK_EVERY).await;
+            return;
+        }
+        if let Some(print) = emit.get("print") {
+            let bytes = match print["base64"].as_str() {
+                Some(data) => STANDARD.decode(data).expect("base64"),
+                None => print["text"].as_str().expect("a text").as_bytes().to_vec(),
+            };
+            self.shells()
+                .prints(print["terminal"].as_str().expect("a terminal"), &bytes);
+            return;
+        }
+        if let Some(exit) = emit.get("exit") {
+            let code = exit["exitCode"].as_u64().expect("a code") as u32;
+            self.shells()
+                .exits(exit["terminal"].as_str().expect("a terminal"), code);
             return;
         }
         if let Some(ui) = emit.get("ui") {

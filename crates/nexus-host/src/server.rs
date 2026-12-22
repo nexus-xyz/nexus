@@ -1351,7 +1351,10 @@ pub async fn serve_socket<S>(
     let (mut sink, source) = ws.split();
     let mut source = source.peekable();
     let hello = match crate::v2::speaks(&mut source).await {
-        Ok(true) => return crate::v2::serve(sink, source, server, stop, peer, crate::v2::limits()).await,
+        Ok(true) => {
+            let limits = crate::v2::limits(&server);
+            return crate::v2::serve(sink, source, server, stop, peer, limits).await;
+        }
         Ok(false) => hello(&mut source, &server, peer).await,
         Err(_) => Err("No hello in time.".into()),
     };
