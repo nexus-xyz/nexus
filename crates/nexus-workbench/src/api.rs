@@ -2213,6 +2213,24 @@ impl Api {
         blocking(move || wb.set_project_links(&gateway, &links)).await
     }
 
+    /// [`Api::project_links_set`] for a caller whose authority can end: `still` is asked again on the database worker,
+    /// just before the write, so a window that left the account while the write waited for a worker writes nothing.
+    pub async fn project_links_set_while(
+        &self,
+        gateway: String,
+        links: Vec<crate::project_links::ProjectLink>,
+        still: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<()> {
+        let wb = self.wb.clone();
+        blocking(move || {
+            if !still() {
+                return Err("This command's original source authority expired.".into());
+            }
+            wb.set_project_links(&gateway, &links)
+        })
+        .await
+    }
+
     /// The command run in each new worktree of the project before its first turn ([`crate::setup`]), if any.
     pub async fn project_setup(&self, project_id: String) -> Result<Option<String>> {
         let wb = self.wb.clone();

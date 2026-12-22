@@ -2052,9 +2052,10 @@ impl CodeRunner {
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         let (done, answer) = futures::channel::oneshot::channel();
+        let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
             let written = api
-                .project_links_set(gateway, links, &*still)
+                .project_links_set(gateway, links, still)
                 .await
                 .map_err(|error| error.to_string());
             let _ = done.send(written.clone());
