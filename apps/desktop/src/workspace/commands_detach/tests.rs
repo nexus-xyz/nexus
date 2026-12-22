@@ -351,21 +351,22 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     let project = source.project.clone();
     cx.cx.update(|cx| {
         cx.global_mut::<Registry>().app_window_factory = Some(Rc::new(move |cx| {
-            let (window, workspace) = gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &accepted);
-                    workspace.fixture_terminal_views();
-                    workspace.fixture_commands_auxiliary_runs(THREAD, OTHER, &project, auxiliary.clone());
-                    workspace.journal.place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
-                    workspace.org_scope.put_account(None, cx);
-                    workspace.terminal_identity = None;
-                    workspace.gateway_account_authority = None;
-                    workspace.code = None;
-                    workspace.runner = None;
-                    workspace
+            let (window, workspace) =
+                nexus_desktop_ui::open_window::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| {
+                        let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &accepted);
+                        workspace.fixture_terminal_views();
+                        workspace.fixture_commands_auxiliary_runs(THREAD, OTHER, &project, auxiliary.clone());
+                        workspace.journal.place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
+                        workspace.org_scope.put_account(None, cx);
+                        workspace.terminal_identity = None;
+                        workspace.gateway_account_authority = None;
+                        workspace.code = None;
+                        workspace.runner = None;
+                        workspace
+                    })
                 })
-            })
-            .ok()?;
+                .ok()?;
             crate::windows::retention_fixtures::register(
                 Arc::new(accepted.clone()),
                 window,
@@ -387,7 +388,7 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     assert_eq!(created.borrow().len(), 1);
     let (destination, workspace) = created.borrow()[0].clone();
     let mut visual = VisualTestContext::from_window(destination, &cx.cx);
-    workspace.read_with(&mut visual, |workspace, cx| {
+    workspace.read_with(&visual, |workspace, cx| {
         assert!(workspace.returns.commands.is_some());
         assert!(workspace.fixture_commands_empty());
         assert!(workspace.commands_key(THREAD, cx).is_none());
@@ -427,10 +428,8 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     });
     visual.run_until_parked();
     let returned = attached(&workspace, &mut visual).expect("exact original reader accepts plain Commands owner");
-    returned.read_with(&mut visual, |commands, _| assert!(commands.is_current()));
-    workspace.read_with(&mut visual, |workspace, _| {
-        assert!(workspace.returns.commands.is_none())
-    });
+    returned.read_with(&visual, |commands, _| assert!(commands.is_current()));
+    workspace.read_with(&visual, |workspace, _| assert!(workspace.returns.commands.is_none()));
     assert_eq!(created.borrow().len(), 1);
 }
 

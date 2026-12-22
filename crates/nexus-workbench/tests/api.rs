@@ -95,10 +95,10 @@ impl Machine for TestMachine {
         &self,
         agent: &AgentInfo,
         _: &str,
-    ) -> BoxFuture<'static, Option<Vec<nexus_workbench::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<nexus_workbench::agent_models::Model>>, String>> {
         self.discoveries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let models = self.list_models.then(|| one_model(agent.agent.as_str()));
-        Box::pin(async move { models })
+        Box::pin(async move { Ok(models) })
     }
 }
 
@@ -220,10 +220,10 @@ impl Machine for SlowDiscovery {
         &self,
         agent: &AgentInfo,
         _path: &str,
-    ) -> BoxFuture<'static, Option<Vec<nexus_workbench::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<nexus_workbench::agent_models::Model>>, String>> {
         let (agent, gate) = (agent.agent, self.gate.clone());
         Box::pin(async move {
-            match agent {
+            Ok(match agent {
                 SessionAgent::Codex => Some(one_model("gpt-9")),
                 SessionAgent::Antigravity => {
                     gate.notified().await;
@@ -235,7 +235,7 @@ impl Machine for SlowDiscovery {
                 SessionAgent::Grok => Some(one_model("grok-model")),
                 SessionAgent::Claude => Some(one_model("claude-model")),
                 SessionAgent::Nexus | SessionAgent::Acp => None,
-            }
+            })
         })
     }
 }

@@ -213,7 +213,11 @@ async fn a_cli_message_in_the_same_inbox_batch_removes_setup_rights() {
         t.cli_send(&parent_id, &child_id).await.status,
         crate::linked::messages::MessageStatus::Queued
     );
-    finish_turn(&t.wb, &child_id).await;
+    complete_turn(&t.wb, &child_id);
+    // The inbox turn can start only after the prior turn's Git checkpoint.
+    if let Some(mut checkpoint) = t.wb.pending_checkpoint(&child_id) {
+        checkpoint.wait_for(|written| *written).await.expect("child checkpoint");
+    }
     t.next_turn(&child_id, Some(&previous)).await;
     assert!(
         t.wb.reader()

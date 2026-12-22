@@ -113,6 +113,7 @@ mod project_editor;
 pub use nexus_desktop_sessions::project_host;
 /// Settings › Providers, whose rows a setup line opens (`anchor`, `key_added`).
 pub mod providers;
+mod referral_program;
 mod referrals;
 mod repositories;
 mod row;

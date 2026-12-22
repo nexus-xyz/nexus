@@ -106,7 +106,7 @@ addEventListener("error", (event) => {
 addEventListener("unhandledrejection", (event) => {
   if (event.reason instanceof WebAssembly.RuntimeError) globalThis.__nexusFatal(String(event.reason));
 });
-// GPUI's web platform found neither WebGPU nor WebGL2 (vendor/gpui-pre-web, platform.rs).
+// GPUI's web platform found neither WebGPU nor WebGL2 (vendor/gpui_platform_web, platform.rs).
 addEventListener("gpui-graphics-unavailable", (event) => {
   event.preventDefault();
   console.error(event.detail);

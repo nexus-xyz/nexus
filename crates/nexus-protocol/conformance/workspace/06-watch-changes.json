@@ -1,0 +1,34 @@
+{
+  "name": "workspace-watch-changes",
+  "about": "watchSessionChanges sends the whole list, then the whole list again on each change, in pages: reset on the first, more on each but the last. A change to an ignored file sends nothing.",
+  "covers": ["workspace", "paging"],
+  "needs": ["workspace", "engine", "limits"],
+  "setup": {"limits": {"changedFiles": 2}, "sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "workspace": {"files": {
+      "a.txt": {"text": "a\n"},
+      ".env": {"text": "KEY=1\n", "git": "ignored"}
+    }}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchSessionChanges", "args": {"session": "cs_a", "against": {"kind": "head"}}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "sessionChanges", "sub": "$var:sub", "payload": {"session": "cs_a", "reset": true, "more": false, "files": [], "total": {"files": 0, "added": 0, "removed": 0}}}},
+    {"emit": {"session": "cs_a", "file": {"path": "b.txt", "text": "b\n"}}},
+    {"expect": {"event": "sessionChanges", "sub": "$var:sub", "payload": {"session": "cs_a", "reset": true, "more": false, "files": [{"path": "b.txt", "status": "added", "added": 1, "removed": 0}], "total": {"files": 1, "added": 1, "removed": 0}}}},
+    {"emit": {"session": "cs_a", "file": {"path": ".env", "text": "KEY=2\n"}}},
+    {"expectQuiet": null},
+    {"emit": {"session": "cs_a", "file": {"path": "a.txt", "text": "changed\n"}}},
+    {"expect": {"event": "sessionChanges", "sub": "$var:sub", "payload": {"session": "cs_a", "reset": true, "more": false, "files": [{"path": "a.txt", "status": "modified", "added": 1, "removed": 1}, {"path": "b.txt", "status": "added", "added": 1, "removed": 0}], "total": {"files": 2, "added": 2, "removed": 1}}}},
+    {"emit": {"session": "cs_a", "file": {"path": "c.txt", "text": "c\n"}}},
+    {"expect": {"event": "sessionChanges", "sub": "$var:sub", "payload": {"session": "cs_a", "reset": true, "more": true, "files": [{"path": "a.txt", "status": "modified", "added": 1, "removed": 1}, {"path": "b.txt", "status": "added", "added": 1, "removed": 0}], "total": {"files": 3, "added": 3, "removed": 1}}}},
+    {"expect": {"event": "sessionChanges", "sub": "$var:sub", "payload": {"session": "cs_a", "reset": false, "more": false, "files": [{"path": "c.txt", "status": "added", "added": 1, "removed": 0}], "total": {"files": 3, "added": 3, "removed": 1}}}},
+    {"send": {"id": 2, "call": "runSessionGit", "args": {"session": "cs_a", "action": {"kind": "commit", "message": "Add b and c"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"uncommitted": {"files": 0}}}},
+    {"expect": {"event": "sessionChanges", "sub": "$var:sub", "payload": {"session": "cs_a", "reset": true, "more": false, "files": [], "total": {"files": 0, "added": 0, "removed": 0}}}},
+    {"send": {"id": 3, "call": "unwatch", "args": {"sub": "$var:sub"}}},
+    {"expect": {"id": 3, "ok": {}}},
+    {"emit": {"session": "cs_a", "file": {"path": "d.txt", "text": "d\n"}}},
+    {"expectQuiet": null}
+  ]
+}
