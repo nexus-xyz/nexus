@@ -9,9 +9,11 @@
          origin. Here, on the bundle's own host, the app's addresses start at the root and both go to nexus.inc
          (src/route.rs). -->
     <title>Nexus</title>
-    <!-- build.sh fills in the hashed names, so both downloads start while this page parses. -->
+    <!-- build.sh fills in the hashed names, so both downloads start while this page parses. The WebAssembly has no
+         rel="preload": Safari doesn't give a preload to fetch(), and downloads the file a second time (WebKit bug
+         236009). -->
     <link rel="modulepreload" href="/__NEXUS_JS__" />
-    <link rel="preload" href="/__NEXUS_WASM__" as="fetch" type="application/wasm" crossorigin />
+    <script>globalThis.__nexusWasm = fetch("/__NEXUS_WASM__", { credentials: "same-origin" });</script>
     <style>
       /* The app's empty frame (shell.rs, empty_frame): the ground, and the sidebar's card 8 px in from its edges. */
       html, body { margin: 0; height: 100%; overflow: hidden; background: #1c1c1e; }
