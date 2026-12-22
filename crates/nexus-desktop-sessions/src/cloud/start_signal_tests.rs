@@ -108,27 +108,24 @@ fn a_failed_step_ends_the_step_and_goes_back() {
     assert!(clock.line().starts_with("cloud start: create "), "{}", clock.line());
 }
 
-#[test]
-fn a_failed_step_with_gateways_code_ends_the_step() {
-    #[derive(Debug, PartialEq)]
-    struct Refusal(&'static str);
-
-    let mut clock = StartClock::new();
-    let result = clock.step_gateway("create", Err::<(), Refusal>(Refusal("project_archived")), |refusal| {
-        Some(refusal.0)
-    });
-    assert_eq!(result, Err(Refusal("project_archived")));
-    assert!(clock.line().starts_with("cloud start: create "), "{}", clock.line());
+fn api(status: u16, code: &str) -> nexus_cloud::Error {
+    nexus_cloud::Error::Api {
+        status,
+        code: code.into(),
+        message: String::new(),
+    }
 }
 
-/// A refused create logs as a refusal with Gateway's code; a create Gateway may still make logs as unconfirmed; a later
-/// step that failed logs as failed. None reads as a start that worked (#2260).
+/// A refused create logs as a refusal with Gateway's code; a create Gateway may still make, or that got no answer (a
+/// 504, the network), logs as unconfirmed; a later step that failed logs as failed. None reads as a start that worked
+/// (#2260).
 #[test]
 fn a_refusal_and_a_failed_step_log_as_what_they_are() {
     let logged = |clock: &StartClock| clock.written().last().cloned().unwrap_or_default();
 
     let mut clock = StartClock::new();
-    let _ = clock.step_gateway("create", Err::<(), _>("repo_setup_unavailable"), |code| Some(*code));
+    let result = clock.step_create::<()>(Err(api(409, "repo_setup_unavailable")));
+    assert!(result.is_err(), "the create's error goes back");
     let refused = logged(&clock);
     assert!(
         refused.starts_with("cloud start refused at create (repo_setup_unavailable): create "),
@@ -136,13 +133,20 @@ fn a_refusal_and_a_failed_step_log_as_what_they_are() {
     );
     assert!(!refused.contains("first message"), "{refused}");
 
-    let mut clock = StartClock::new();
-    let _ = clock.step_gateway("create", Err::<(), _>("idempotency_in_progress"), |code| Some(*code));
-    let pending = logged(&clock);
-    assert!(
-        pending.starts_with("cloud start unconfirmed at create (idempotency_in_progress): "),
-        "{pending}"
-    );
+    for (error, code) in [
+        (api(409, "idempotency_in_progress"), " (idempotency_in_progress)"),
+        (api(504, "gateway_timeout"), " (gateway_timeout)"),
+        (api(504, ""), ""),
+        (nexus_cloud::Error::Network("reset".into()), ""),
+    ] {
+        let mut clock = StartClock::new();
+        let _ = clock.step_create::<()>(Err(error));
+        let pending = logged(&clock);
+        assert!(
+            pending.starts_with(&format!("cloud start unconfirmed at create{code}: ")),
+            "{pending}"
+        );
+    }
 
     let mut clock = StartClock::new();
     clock.lap("create");

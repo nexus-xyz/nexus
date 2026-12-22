@@ -858,6 +858,30 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     assert!(machines.cloud().is_empty());
 }
 
+/// A create with no sure answer (a 504, a create Gateway is still making) is no refusal: the start stays a cloud start,
+/// and Try again asks with the same key, so the session Gateway may have made is the one it answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_with_no_sure_answer_is_no_refusal() {
+    let dir = Scratch::new("unsure");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    let plan = start(SESSION_4);
+    let key = project_start::ask(&plan, &plan.run).key;
+    for (status, code) in [(504, "gateway_timeout"), (409, "idempotency_in_progress")] {
+        gateway.refuse(Some((status, code)));
+        let unsure = project_start::start(&machines, &cloud, &settings, &plan).await;
+        assert!(unsure.is_err(), "{code}: {unsure:?}");
+        assert_eq!(plan.run.take_refused(), None, "{code} read as a refusal");
+        assert_eq!(project_start::ask(&plan, &plan.run).key, key, "{code} changed the key");
+    }
+
+    gateway.refuse(None);
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    assert!(made.is_ok(), "{made:?}");
+}
+
 /// Message `text`, typed while the session started.
 fn typed(text: &str) -> Message {
     Message {

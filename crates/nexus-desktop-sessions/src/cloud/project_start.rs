@@ -3,8 +3,10 @@
 //! a project) with the project's setup. The app then follows that machine as any of its cloud machines: it waits until
 //! the relay reaches it, waits for the session Gateway made there, and sends the messages that waited meanwhile.
 //!
-//! A refused start (any answer but a session, offline too) is said in the person's words and goes back to New session
-//! on this computer with the message kept: there is no queue for later.
+//! A refused start (an answer that says no session was made) is said in the person's words and goes back to New session
+//! on this computer with the message kept: there is no queue for later. A create with no sure answer (offline, a 408 or
+//! 504, a create Gateway is still making) is not a refusal: it stays a failed cloud start, and Try again asks with the
+//! same key (`start_signal::unconfirmed`).
 //!
 //! A start saved before Nexus closed goes on from the session it already has (`reconnect`): it never asks Gateway for
 //! another one, so a restart alone never makes a machine.
@@ -368,15 +370,16 @@ async fn start_run(
         machines.sync(&settings());
         (session, machine, None)
     } else {
-        let started = match clock.step_gateway("create", cloud.start_session(&ask(start, run)).await, |error| {
-            error.code()
-        }) {
+        let started = match clock.step_create(cloud.start_session(&ask(start, run)).await) {
             Ok(started) => started,
             Err(Error::LocalHost(cause)) => {
                 log::warn!("Cloud start: {}", cause.message());
                 run.with(|state| state.local_host_error = Some(cause));
                 return Err(cause.message().into());
             }
+            // Gateway may still have made it: no refusal, so the start stays a cloud start and Try again sends the same
+            // key, which answers the session if it was made.
+            Err(error) if super::start_signal::unconfirmed(&error) => return Err(refusal(&error)),
             Err(error) => return Err(refuse(run, refusal(&error))),
         };
         run.with(|state| state.session = Some(started.session.id.clone()));

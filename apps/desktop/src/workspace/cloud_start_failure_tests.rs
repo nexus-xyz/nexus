@@ -278,6 +278,43 @@ fn another_failure_beside_a_refusal_keeps_the_refusals_note(cx: &mut TestAppCont
     });
 }
 
+/// The person left for another page before Gateway refused: the note that says where the messages went stays when
+/// another command fails in the same batch, and that failure is a notice.
+#[gpui_kit::test]
+fn another_failure_beside_a_refusal_seen_elsewhere_keeps_where_the_messages_went(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    let line = crate::cloud::words::refusal(0, "repo_setup_unavailable").unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let start = workspace.starting_cloud().unwrap().clone();
+        let _ = start.run.refused_with(line);
+        workspace.view = View::Page(crate::pages::PageId::Usage);
+        workspace.on_code_events(
+            vec![
+                CodeEvent::StartFailed {
+                    draft,
+                    error: RAW.into(),
+                },
+                CodeEvent::Failed("Could not rename the session.".into()),
+            ],
+            window,
+            cx,
+        );
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let notice = workspace.notices.read(cx).current().map(|notice| notice.text.clone());
+        assert_eq!(notice.as_deref(), Some("Could not rename the session."));
+    });
+    cx.executor()
+        .advance_clock(nexus_desktop_composer::PASSING_NOTE_FOR * 2);
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let note = workspace.composer.state(cx).note.clone().map(|note| note.to_string());
+        let note = note.expect("the note says where the messages went");
+        assert!(note.contains("Your messages are in New session."), "{note}");
+    });
+}
+
 #[gpui_kit::test]
 fn a_hidden_start_keeps_its_reply_and_queued_messages(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);

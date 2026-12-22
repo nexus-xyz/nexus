@@ -1240,8 +1240,13 @@ impl Workspace {
             self.edit_pending(window, cx);
         } else if let Some(start) = &start {
             if !matches!(self.view, View::NewCode) {
-                self.composer
-                    .set_note(Some(format!("{line} Your messages are in New session.").into()), cx);
+                let note: SharedString = format!("{line} Your messages are in New session.").into();
+                // Marked as the refusal, so another failure in the same moment gives a notice and keeps this note.
+                self.cloud_ui.refusal_note = Some(RefusalNote {
+                    text: note.clone(),
+                    github: false,
+                });
+                self.composer.set_note(Some(note), cx);
             }
             self.keep_failed_start(start, Some(line), window, cx);
             return;

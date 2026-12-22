@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use nexus_cloud::Error;
 use nexus_desktop_core::signals::{self, Kind};
 
 /// The longest start that reports nothing: 60 s from the click to the session's first message.
@@ -16,12 +17,24 @@ pub const FAILED: &str = "cloud_start";
 pub const SLOW_START: &str = "cloud_start_slow";
 
 /// Gateway's codes for a create it may still be making, or may have made: no answer says it refused.
-const UNCONFIRMED: [&str; 4] = [
+const UNCONFIRMED: [&str; 5] = [
     "idempotency_in_progress",
     "idempotency_interrupted",
     "idempotency_response_not_stored",
     "timeout",
+    "gateway_timeout",
 ];
+
+/// Whether a create that failed with `error` may still have made the session: no answer came back (the network, a
+/// 408 or a 504), or Gateway says it is still making it ([`UNCONFIRMED`]). Such a start is not refused: it stays a
+/// cloud start, and Try again sends the same key.
+pub fn unconfirmed(error: &Error) -> bool {
+    match error {
+        Error::Network(_) => true,
+        Error::Api { status, code, .. } => matches!(status, 408 | 504) || UNCONFIRMED.contains(&code.as_str()),
+        _ => false,
+    }
+}
 
 /// The signal a start reports, as `signals::record` takes it, or none when it worked and was fast. `laps` are the steps
 /// that ended and how long each took; `failed` is the step that stopped the start, with Gateway's own code when it gave
@@ -107,17 +120,19 @@ impl StartClock {
         result
     }
 
-    /// Ends step `name` with `result`, which goes back: a failed step is recorded, with Gateway's `code` when it gave
-    /// one.
-    pub fn step_gateway<T, E>(
-        &mut self,
-        name: &'static str,
-        result: Result<T, E>,
-        code: impl FnOnce(&E) -> Option<&str>,
-    ) -> Result<T, E> {
-        match &result {
-            Ok(_) => self.lap(name),
-            Err(error) => self.failed(name, code(error)),
+    /// Ends the create step with Gateway's `result`, which goes back: a failed create is recorded with Gateway's code,
+    /// as refused, or as [`unconfirmed`] when the session may still have been made.
+    pub fn step_create<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        self.lap("create");
+        if let Err(error) = &result {
+            let how = if unconfirmed(error) {
+                "unconfirmed"
+            } else if error.code().is_some() {
+                "refused"
+            } else {
+                "failed"
+            };
+            self.write(Some(("create", error.code(), how)));
         }
         result
     }
@@ -125,7 +140,7 @@ impl StartClock {
     /// Ends step `name` that failed with no result to give back.
     pub fn failed(&mut self, name: &'static str, gateway: Option<&str>) {
         self.lap(name);
-        self.write(Some((name, gateway)));
+        self.write(Some((name, gateway, "failed")));
     }
 
     /// How long the start has taken, to its last step's end.
@@ -138,11 +153,12 @@ impl StartClock {
         self.write(None);
     }
 
-    fn write(&self, failed: Option<(&str, Option<&str>)>) {
+    fn write(&self, failed: Option<(&str, Option<&str>, &str)>) {
         let line = self.line_for(failed);
         eprintln!("nexus-desktop-gpui: {line}");
         #[cfg(test)]
         self.written.borrow_mut().push(line);
+        let failed = failed.map(|(step, gateway, _)| (step, gateway));
         if let Some((component, code)) = signal(&self.laps, failed) {
             signals::record(Kind::Other, component, &code, false);
             self.recorded.set(self.recorded.get() + 1);
@@ -161,10 +177,10 @@ impl StartClock {
         self.written.borrow().clone()
     }
 
-    /// The step line: each step and its time, then the total. A start that `failed` says so first, with the step and
-    /// Gateway's code: a refusal of the create is a refusal, never a create that took its time. A create Gateway may
-    /// still be making ([`UNCONFIRMED`]) is unconfirmed, not refused.
-    fn line_for(&self, failed: Option<(&str, Option<&str>)>) -> String {
+    /// The step line: each step and its time, then the total. A start that `failed` says so first, with how it failed
+    /// (refused, unconfirmed or failed), the step and Gateway's code: a refusal of the create is a refusal, never a
+    /// create that took its time.
+    fn line_for(&self, failed: Option<(&str, Option<&str>, &str)>) -> String {
         let laps = self
             .laps
             .iter()
@@ -172,13 +188,8 @@ impl StartClock {
             .collect::<Vec<_>>()
             .join(", ");
         let total = self.total().as_secs_f64();
-        let Some((step, gateway)) = failed else {
+        let Some((step, gateway, how)) = failed else {
             return format!("cloud start: {laps}; first message in {total:.1}s");
-        };
-        let how = match gateway {
-            Some(code) if step == "create" && UNCONFIRMED.contains(&code) => "unconfirmed",
-            Some(_) if step == "create" => "refused",
-            _ => "failed",
         };
         let code = gateway
             .map(|code| format!(" ({})", signals::name(code)))
