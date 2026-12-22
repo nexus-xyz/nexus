@@ -6512,7 +6512,6 @@ dependencies = [
  "nexus-protocol",
  "nexus-protocol-client",
  "nexus-session-store",
- "nexus-session-types",
  "nexus-task",
  "serde_json",
  "tokio",
