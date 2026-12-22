@@ -66,8 +66,12 @@ impl CloneHere {
                     format!("{now}\nClick to open.").into()
                 }
             }
-            Shown::Ready if here.from_new_session => "Set up on this computer.\nClick to start your session.".into(),
-            Shown::Ready => "Set up on this computer.".into(),
+            Shown::Ready if here.from_new_session => format!(
+                "Set up on {}.\nClick to start your session.",
+                here.dialog.read(cx).place_name()
+            )
+            .into(),
+            Shown::Ready => format!("Set up on {}.", here.dialog.read(cx).place_name()).into(),
             Shown::Failed => "The set-up stopped.\nClick to see why.".into(),
         };
         let mark_id = format!("clone-here-chip-mark-{row}");

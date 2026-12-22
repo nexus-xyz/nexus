@@ -19,7 +19,7 @@ use nexus_desktop_sidebar::rows::{ROW_TEXT, place_row};
 use nexus_desktop_sidebar::session_drop::Place;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
-use nexus_desktop_ui::buttons::focusable_inside;
+use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::frost::{self, Frost, Look};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
@@ -28,7 +28,7 @@ use nexus_desktop_ui::tokens;
 use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
 
 use crate::app::{NexusWeb, chat_title, narrow};
-use crate::gateway::ChatSummary;
+use crate::gateway::{ChatSummary, Session};
 
 /// The default section's name, as Desktop's sidebar shows the section that holds the chats in no project.
 const GENERAL: &str = "General";
@@ -214,13 +214,13 @@ impl NexusWeb {
         let name = if open { "Hide sidebar" } else { "Show sidebar" };
         let head = window_head::head(open, true, sidebar_width(window))
             .child(
-                focusable_inside(bar_button("toggle-sidebar", Lucide::PanelLeft, palette), palette)
+                focusable(bar_button("toggle-sidebar", Lucide::PanelLeft, palette), palette)
                     .aria_label(name)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
             )
             .when(!open, |head| {
                 head.child(
-                    focusable_inside(bar_button("title-new-chat", Lucide::SquarePen, palette), palette)
+                    focusable(bar_button("title-new-chat", Lucide::SquarePen, palette), palette)
                         .aria_label("New session")
                         .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
                 )
@@ -280,12 +280,16 @@ impl NexusWeb {
         );
         // Tab reaches each row, and Enter or Space presses it: the browser has none of Desktop's shortcuts yet.
         let places = vec![
-            focusable_inside(new_session, palette)
+            focusable(new_session, palette)
                 .on_click(sb.ask(SidebarEvent::NewSession))
                 .into_any_element(),
         ];
-        let (name, org) = self.org_name();
-        let label = panel::org_label(org.clone().into(), false, palette);
+        let Names {
+            person,
+            organization,
+            personal,
+        } = names(self.session());
+        let label = panel::org_label(organization.clone(), false, palette);
         let mark = div()
             .size(px(16.))
             .flex_none()
@@ -296,8 +300,14 @@ impl NexusWeb {
             .bg(palette.selected)
             .text_size(px(8.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(panel::initials(&org))
+            .child(panel::initials(&organization))
             .into_any_element();
+        // Desktop's mark for the person's own account.
+        let mark = if personal {
+            glyph(Lucide::User, palette.icon).size(px(16.)).into_any_element()
+        } else {
+            mark
+        };
         Panel {
             width: sidebar_width(window),
             // The switcher's text: the browser has one organization per address, so nothing to switch here.
@@ -310,17 +320,9 @@ impl NexusWeb {
             selecting: false,
             above_list: Vec::new(),
             below_list: Vec::new(),
-            person: self.render_person(name, palette, window, cx).into_any_element(),
+            person: self.render_person(person, palette, window, cx).into_any_element(),
         }
         .render(sb, palette, || vec![self.render_general(sb, palette, cx)])
-    }
-
-    /// Who is signed in, and the organization's name: the preview's sample names without a sign-in.
-    fn org_name(&self) -> (SharedString, String) {
-        match self.session() {
-            Some(session) => ("You".into(), session.tenant.name.clone()),
-            None => ("Preview".into(), "Personal".into()),
-        }
     }
 
     /// The default section: its head, which folds it, and the chats in it, newest first, five and the open one until
@@ -332,7 +334,7 @@ impl NexusWeb {
         let open = self.open().id.clone();
         let keep: Vec<bool> = chats.iter().map(|chat| Some(&chat.id) == open.as_ref()).collect();
         let (shown, hidden) = sessions_list::limited(&keep, sb.section_show_all.contains(SECTION));
-        let head = focusable_inside(chat_rows::section_head(SECTION, palette), palette)
+        let head = focusable(chat_rows::section_head(SECTION, palette), palette)
             .cursor_pointer()
             .on_click(sb.on(|sb, _, _, cx| {
                 let folded = sb.folded_sections.contains(SECTION);
@@ -347,7 +349,7 @@ impl NexusWeb {
                 let selected = Some(&chat.id) == open.as_ref();
                 let answering = selected && self.open().streaming.is_some();
                 let row = chat_rows::chat_row(sb, chat, selected, answering, false, None, true, palette);
-                focusable_inside(row, palette)
+                focusable(row, palette)
                     .on_click(cx.listener({
                         let id = chat.id.clone();
                         move |this, event: &ClickEvent, _, cx| {
@@ -370,7 +372,7 @@ impl NexusWeb {
                     .into_any_element()
             });
         let more = (hidden > 0 && !folded).then(|| {
-            focusable_inside(
+            focusable(
                 chat_rows::show_more_link("section-show-more-general".into(), palette),
                 palette,
             )
@@ -407,7 +409,7 @@ impl NexusWeb {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let row = focusable_inside(panel::person_row(name, self.shell.person_menu, palette), palette).on_click(
+        let row = focusable(panel::person_row(name, self.shell.person_menu, palette), palette).on_click(
             cx.listener(|this, _, _, cx| {
                 this.shell.person_menu = !this.shell.person_menu;
                 cx.notify();
@@ -421,7 +423,7 @@ impl NexusWeb {
         panel::person_foot(row, div()).when(self.shell.person_menu, |foot| {
             let sign_out = nexus_desktop_sidebar::rows::menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
             let menu = panel::person_menu(sidebar_width(window), palette).child(
-                focusable_inside(sign_out, palette).on_click(cx.listener(|this, _, _, cx| {
+                focusable(sign_out, palette).on_click(cx.listener(|this, _, _, cx| {
                     this.shell.person_menu = false;
                     this.sign_out(cx);
                 })),
@@ -442,6 +444,44 @@ impl NexusWeb {
     }
 }
 
+/// The names the sidebar shows.
+#[derive(Debug, PartialEq)]
+struct Names {
+    person: SharedString,
+    organization: SharedString,
+    /// The person's own account, which wears a person's mark for a company's initials.
+    personal: bool,
+}
+
+/// Who is signed in, and where. Until Gateway has said who this is, and when that read failed, the person is "You" and
+/// the organization has its name from the sign-in. Without a sign-in, the preview's sample names.
+fn names(session: Option<&Session>) -> Names {
+    let Some(session) = session else {
+        return Names {
+            person: "Preview".into(),
+            organization: tr("Personal"),
+            personal: true,
+        };
+    };
+    let account = session.account.as_ref();
+    let personal = account.is_some_and(|account| account.personal());
+    Names {
+        person: account
+            .and_then(|account| account.person())
+            .map_or_else(|| tr("You"), SharedString::from),
+        organization: if personal {
+            tr("Personal")
+        } else {
+            account
+                .and_then(|account| account.organization())
+                .unwrap_or(&session.tenant.name)
+                .to_string()
+                .into()
+        },
+        personal,
+    }
+}
+
 /// Back or Forward in the head: `by` steps through the tab's history.
 #[cfg_attr(not(target_family = "wasm"), allow(unused_variables))]
 fn travel_button(
@@ -455,7 +495,7 @@ fn travel_button(
     nav_button(id, icon, enabled, palette)
         .aria_label(name)
         .when(enabled, |button| {
-            focusable_inside(button, palette).on_click(move |_, _, _| {
+            focusable(button, palette).on_click(move |_, _, _| {
                 #[cfg(target_family = "wasm")]
                 crate::browser::travel(by);
             })
@@ -471,4 +511,33 @@ pub fn empty_frame(palette: Palette, sidebar: Option<f32>) -> impl IntoElement {
         .inset_0()
         .child(frost::ground(look, |window, paint| paint(window)))
         .children(sidebar.map(|width| panel::card().w(px(width)).child(frost::panel(look))))
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn the_sidebar_names_the_person_once_gateway_says_who_they_are() {
+        let mut session: Session =
+            serde_json::from_str(r#"{"token":"t","tenant":{"name":"Acme","slug":"acme"}}"#).expect("a session");
+        let shown = |session: &Session| {
+            let names = names(Some(session));
+            (names.person.to_string(), names.organization.to_string(), names.personal)
+        };
+        // Still loading, or the read failed.
+        assert_eq!(shown(&session), ("You".into(), "Acme".into(), false));
+
+        let account = |json: &str| Some(serde_json::from_str(json).expect("an account"));
+        session.account = account(
+            r#"{"user":{"name":"Ada Lovelace","email":"ada@example.com"},"tenant":{"name":"Acme Labs","kind":"company"}}"#,
+        );
+        assert_eq!(shown(&session), ("Ada Lovelace".into(), "Acme Labs".into(), false));
+
+        session.account =
+            account(r#"{"user":{"email":"ada@example.com"},"tenant":{"name":"Ada's account","kind":"personal"}}"#);
+        assert_eq!(shown(&session), ("ada".into(), "Personal".into(), true));
+    }
 }

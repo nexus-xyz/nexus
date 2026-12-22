@@ -13,14 +13,14 @@ use crate::output;
 
 /// Read the same model metadata as Agent SDK's `supportedModels()`, without starting a model turn.
 pub async fn discover(program: &Path, path: &str) -> Option<Vec<Model>> {
-    discover_with_env(program, path, None).await
+    discover_with_env(program, path, None).await.ok().flatten()
 }
 pub(crate) async fn discover_with_env(
     program: &Path,
     path: &str,
     env: Option<&std::collections::HashMap<String, String>>,
-) -> Option<Vec<Model>> {
-    let mut command = output::async_command(program);
+) -> std::io::Result<Option<Vec<Model>>> {
+    let mut command = std::process::Command::new(program);
     if let Some(env) = env {
         command.env_clear().envs(env);
     }
@@ -43,15 +43,27 @@ pub(crate) async fn discover_with_env(
         ])
         .env("PATH", path)
         .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
-        .current_dir(std::env::temp_dir())
+        .current_dir(std::env::temp_dir());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let protected = crate::probe::command_async(
+        crate::Agent::Claude,
+        command,
+        env.is_none(),
+        deadline,
+        crate::probe::End::RenewLogin,
+    )
+    .await?;
+    let mut command = output::hide_console(protected.into());
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn().ok()?;
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
-        let mut stdin = child.stdin.take()?;
-        let stdout = child.stdout.take()?;
+        .stderr(Stdio::null());
+    let Ok(mut child) = crate::probe::spawn(&mut command, deadline, crate::probe::End::RenewLogin) else {
+        return Ok(None);
+    };
+    let result = tokio::time::timeout_at(deadline.into(), async {
+        let mut stdin = child.take_stdin()?;
+        let stdout = child.take_stdout()?;
         let initialize = json!({"type":"control_request", "request_id":"models", "request":{"subtype":"initialize"}});
         stdin.write_all(format!("{initialize}\n").as_bytes()).await.ok()?;
         stdin.flush().await.ok()?;
@@ -71,9 +83,8 @@ pub(crate) async fn discover_with_env(
     .await
     .ok()
     .flatten();
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-    result
+    child.retire();
+    Ok(result)
 }
 
 fn parse(message: &Value) -> Option<Vec<Model>> {
