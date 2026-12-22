@@ -6113,6 +6113,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-protocol"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-protocol",
+ "nexus-protocol-client",
+ "nexus-session-store",
+ "nexus-task",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen-test",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
 name = "nexus-desktop-record"
 version = "0.1.0"
 dependencies = [
@@ -6358,6 +6379,7 @@ name = "nexus-desktop-sidebar"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures",
  "gpui-kit",
  "gpui-pre",
  "log",
@@ -6365,9 +6387,12 @@ dependencies = [
  "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-models",
+ "nexus-desktop-protocol",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
  "nexus-desktop-ui",
+ "nexus-protocol",
+ "nexus-protocol-client",
  "nexus-workbench",
  "serde",
  "serde_json",

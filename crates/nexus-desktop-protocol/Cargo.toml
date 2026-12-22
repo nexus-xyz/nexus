@@ -1,0 +1,42 @@
+# The core protocol in GPUI, for Desktop and the web app: it runs the client on the platform's executor, and keeps
+# each subscription in an entity that views observe. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-protocol"
+description = "The Nexus core protocol in GPUI: the client's executor, and entities for its subscriptions."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+futures.workspace = true
+gpui-kit = "=0.9.0"
+nexus-protocol.workspace = true
+nexus-protocol-client.workspace = true
+nexus-session-store.workspace = true
+# The clock behind GPUI's executors, on every target.
+web-time = "=1.1.0"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nexus-task = { path = "../nexus-task" }
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# GPUI's test platform and its clock, which the tests move.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+# Randomness in the browser. Each getrandom line the graph holds needs its flag, as in `apps/web`.
+getrandom02 = { package = "getrandom", version = "=0.2.17", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
+getrandom04 = { package = "getrandom", version = "=0.4.3", features = ["wasm_js"] }
+# The version that goes with wasm-bindgen.
+wasm-bindgen-test = "=0.3.80"
+web-sys = { version = "=0.3.107", features = ["Window"] }
+
+[lints]
+workspace = true

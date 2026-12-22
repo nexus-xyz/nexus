@@ -515,7 +515,6 @@ fn a_probe_launcher_receives_the_desktops_folder_policy() {
         plan.clone(),
         &tree.root,
         Some(install.clone()),
-        true,
     )
     .expect("launcher");
     let received: WindowsLauncherContext = serde_json::from_str(&wrapped.args[1]).expect("context");
@@ -525,6 +524,192 @@ fn a_probe_launcher_receives_the_desktops_folder_policy() {
     assert!(received.icacls.is_absolute());
     assert_eq!(received.plan, plan);
     assert_eq!(wrapped.args[2..], ["agent.exe", "--version"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_probe_preserves_stdout_and_exit_status() {
+    nexus_workbench::agent_sandbox::install_windows_probe_jobs();
+    let mut command = nexus_workbench::process::command("cmd.exe");
+    command.args(["/d", "/c", "echo checked& exit /b 7"]);
+    let (status, stdout) =
+        nexus_workbench::process::stdout_within(command, std::time::Duration::from_secs(5)).expect("probe output");
+    assert_eq!(stdout.trim(), "checked");
+    assert_eq!(status.code(), Some(7));
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowsProbeEnd {
+    Success,
+    Grace,
+    Timeout,
+}
+
+#[cfg(windows)]
+#[test]
+fn a_successful_windows_probe_leaves_its_descendant_running() {
+    windows_probe_tree(
+        "a_successful_windows_probe_leaves_its_descendant_running",
+        WindowsProbeEnd::Success,
+        true,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_timed_out_windows_probe_ends_its_descendant_after_the_renewal_grace() {
+    windows_probe_tree(
+        "a_timed_out_windows_probe_ends_its_descendant_after_the_renewal_grace",
+        WindowsProbeEnd::Grace,
+        true,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_probe_without_desktop_ends_its_descendant_on_timeout() {
+    const NO_DESKTOP: &str = "NEXUS_PROBE_FIXTURE_NO_DESKTOP";
+    let name = "a_windows_probe_without_desktop_ends_its_descendant_on_timeout";
+    if std::env::var_os(NO_DESKTOP).is_none() {
+        let (_, module) = module_path!().split_once("::").expect("test module");
+        let status = nexus_workbench::process::command(std::env::current_exe().expect("test executable"))
+            .args(["--exact", &format!("{module}::{name}")])
+            .env(NO_DESKTOP, "1")
+            .status()
+            .expect("run without Desktop hooks");
+        assert!(status.success());
+    } else {
+        windows_probe_tree(name, WindowsProbeEnd::Timeout, false);
+    }
+}
+
+#[cfg(windows)]
+fn windows_probe_tree(name: &str, behavior: WindowsProbeEnd, desktop: bool) {
+    use nexus_workbench::agent_sandbox::{ProbeEnd, spawn_prepared_probe};
+    use std::time::{Duration, Instant};
+
+    const MARKER: &str = "NEXUS_WINDOWS_PROBE_TEST_MARKER";
+    const LEAF: &str = "NEXUS_WINDOWS_PROBE_TEST_LEAF";
+    let executable = std::env::current_exe().expect("fixture executable");
+    let (_, module) = module_path!().split_once("::").expect("test module");
+    let test = format!("{module}::{name}");
+    let limit = Duration::from_secs(5);
+    if let Some(marker) = std::env::var_os(MARKER).map(PathBuf::from) {
+        if std::env::var_os(LEAF).is_some() {
+            std::fs::write(&marker, std::process::id().to_string()).expect("record descendant PID");
+            let done = marker.with_extension("done");
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !done.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        } else {
+            let mut descendant = nexus_workbench::process::command(executable)
+                .args(["--exact", &test])
+                .env(LEAF, "1")
+                .spawn()
+                .expect("start descendant");
+            if behavior == WindowsProbeEnd::Success {
+                // Leave this process alive when the probe exits successfully.
+                std::thread::spawn(move || {
+                    let _ = descendant.wait();
+                });
+                let deadline = Instant::now() + limit;
+                while !marker.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            } else {
+                let _ = descendant.wait();
+            }
+        }
+        return;
+    }
+
+    if desktop {
+        nexus_workbench::agent_sandbox::install_windows_probe_jobs();
+    }
+    let tree = Tree::new("windows-probe-tree");
+    let marker = tree.root.join("descendant");
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.insert(MARKER.into(), marker.to_string_lossy().into_owned());
+    let spawn = Spawn {
+        program: executable,
+        args: vec!["--exact".into(), test],
+        env,
+        cwd: tree.root.clone(),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let end = if behavior == WindowsProbeEnd::Grace {
+            ProbeEnd::RenewLogin
+        } else {
+            ProbeEnd::Immediate
+        };
+        let mut child = spawn_prepared_probe(&spawn, Instant::now() + limit, end).expect("start probe");
+        let pid = tokio::time::timeout(limit, async {
+            loop {
+                if let Ok(pid) = std::fs::read_to_string(&marker)
+                    && pid.parse::<u32>().is_ok()
+                {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("observe the descendant");
+        let running = || windows_pid_running(&pid);
+        assert!(running(), "the descendant has started");
+        if behavior == WindowsProbeEnd::Success {
+            assert!(
+                tokio::time::timeout(limit, child.wait())
+                    .await
+                    .expect("probe ended")
+                    .expect("exit status")
+                    .success()
+            );
+            drop(child);
+            assert!(running(), "a successful probe ended its descendant");
+            std::fs::write(marker.with_extension("done"), "").expect("release the descendant");
+        } else {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), child.wait())
+                    .await
+                    .is_err()
+            );
+            if behavior == WindowsProbeEnd::Grace {
+                child.retire_after(Duration::from_secs(2));
+                assert!(running(), "the renewal grace ended the descendant early");
+            } else {
+                drop(child);
+            }
+            tokio::time::timeout(limit, async {
+                while running() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the descendant still runs after the probe cleanup");
+        }
+    });
+}
+
+#[cfg(windows)]
+fn windows_pid_running(pid: &str) -> bool {
+    let filter = format!("PID eq {pid}");
+    let tasks = nexus_workbench::process::command("tasklist.exe")
+        .args(["/fi", &filter, "/fo", "csv", "/nh"])
+        .output()
+        .expect("list descendant PID");
+    assert!(tasks.status.success(), "tasklist did not answer");
+    String::from_utf8_lossy(&tasks.stdout).lines().any(|line| {
+        line.split(',')
+            .nth(1)
+            .is_some_and(|value| value.trim_matches('"') == pid)
+    })
 }
 
 #[cfg(windows)]
