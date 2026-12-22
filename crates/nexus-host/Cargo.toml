@@ -74,6 +74,11 @@ sha2.workspace = true
 # The root warning (geteuid), the machine's name (gethostname), `stop` (kill), the boot service's user (getuid).
 nix = { version = "=0.31.3", default-features = false, features = ["hostname", "signal", "user"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Ending a host whose folder was replaced (src/one_host.rs): a pidfd, so the signal reaches the process it read. The
+# version already in the lockfile.
+rustix = { version = "=1.1.6", features = ["event", "process"] }
+
 [dev-dependencies]
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.
 tokio = { version = "=1.53.3", features = ["test-util"] }
