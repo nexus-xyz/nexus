@@ -6417,6 +6417,7 @@ dependencies = [
  "nexus-desktop-core",
  "nexus-desktop-services",
  "nexus-desktop-ui",
+ "nexus-session-types",
  "nexus-workbench",
  "serde",
  "serde_json",
@@ -6587,6 +6588,7 @@ dependencies = [
  "nexus-agents",
  "nexus-browser",
  "nexus-client",
+ "nexus-client-core",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
  "nexus-desktop-record",
@@ -6766,8 +6768,8 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "log",
+ "nexus-client-core",
  "nexus-desktop-agents",
- "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-models",
  "nexus-desktop-protocol",
@@ -6776,6 +6778,7 @@ dependencies = [
  "nexus-desktop-ui",
  "nexus-protocol",
  "nexus-protocol-client",
+ "nexus-session-types",
  "nexus-workbench",
  "serde",
  "serde_json",
@@ -6797,6 +6800,7 @@ dependencies = [
  "nexus-desktop-core",
  "nexus-desktop-values",
  "nexus-remote",
+ "nexus-session-types",
  "nexus-theme-rules",
  "nexus-workbench",
  "objc2 0.6.5",
@@ -7089,6 +7093,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
@@ -7117,10 +7122,12 @@ dependencies = [
 name = "nexus-session-types"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "nexus-agents",
  "nexus-providers",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -7154,11 +7161,13 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "getrandom 0.3.4",
+ "gpui",
  "gpui-kit",
  "hex",
  "js-sys",
  "log",
  "nexus-client-core",
+ "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-desktop-values",
  "serde",

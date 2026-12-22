@@ -34,7 +34,7 @@ pub mod app_store;
 pub mod app_tools;
 pub mod attachment_upload;
 pub mod attachments;
-pub mod attention;
+pub use nexus_session_types::attention;
 pub mod attribution;
 pub mod awake;
 pub mod branch_changes;
@@ -69,9 +69,11 @@ pub mod connection_view;
 pub mod context_breakdown;
 pub mod created_pulls;
 pub mod credential_env;
-pub mod crew_chips;
+pub use nexus_session_types::crew_chips;
 pub mod crew_fold;
 pub mod cycle;
+#[cfg(unix)]
+pub mod desktop_service;
 pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
@@ -96,7 +98,7 @@ pub mod inline_media;
 mod input_receipts;
 pub mod interrupt;
 pub mod lease;
-pub mod limit_stop;
+pub use nexus_session_types::limit_stop;
 pub mod lines;
 pub mod link_menu;
 pub mod linked;
@@ -124,7 +126,7 @@ pub mod owner;
 pub mod page;
 pub mod personal_files;
 pub mod phone_push;
-pub mod picker_values;
+pub use nexus_session_types::picker_values;
 pub mod plan_book;
 pub mod plan_steps;
 pub mod plan_tier;
@@ -541,6 +543,12 @@ pub trait Host: Send + Sync + 'static {
     /// Publishes a workbench update. A delta can arrive while the session's live state is locked.
     /// Defer any work that needs that state until this callback returns.
     fn emit(&self, emit: Emit);
+    /// Whether a client asked for streamed text before the "Show replies" filter ([`reply_stream::RAW_FEATURE`]).
+    fn wants_raw_deltas(&self) -> bool {
+        false
+    }
+    /// Publishes streamed text before the filter, for those clients only. The same rules as [`Host::emit`] hold.
+    fn emit_raw_delta(&self, _delta: Delta) {}
 }
 
 /// The app's call to its own background service when Settings saves the worktree and review folders
@@ -1256,6 +1264,8 @@ struct LiveState {
     usage_written: Option<Instant>,
     /// The text of each streamed message the screen has, by message id and parent (`delta_suffix`).
     streamed: HashMap<StreamKey, Sent>,
+    /// The same for the clients that take the text before the filter ([`Host::wants_raw_deltas`]).
+    raw_streamed: HashMap<StreamKey, Sent>,
     /// What of each streamed message the screen may see yet ("Show replies", [`reply_stream`]).
     replies: reply_stream::ReplyFilter,
     /// A task waits to show held text when it is due ([`Workbench::arm_reply_flush`]).
@@ -3272,8 +3282,13 @@ impl Workbench {
     /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay, and
     /// one given (`manual`) is saved. No session moves: the links only say which Gateway project a local project's
     /// sessions show in.
-    pub fn set_project_links(&self, gateway: &str, links: &[project_links::ProjectLink]) -> Result<()> {
-        self.store().set_project_links(gateway, links)
+    pub fn set_project_links(
+        &self,
+        gateway: &str,
+        links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
+    ) -> Result<()> {
+        self.store().set_project_links(gateway, links, drops)
     }
 
     /// [`Workbench::set_project_links`] for a caller whose authority can end: `still` is asked once the store's lock is
@@ -3283,13 +3298,14 @@ impl Workbench {
         &self,
         gateway: &str,
         links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
         still: &dyn Fn() -> bool,
     ) -> Result<()> {
         let store = self.store();
         if !still() {
             return Err("This command's original source authority expired.".into());
         }
-        store.set_project_links(gateway, links)
+        store.set_project_links(gateway, links, drops)
     }
 
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session
@@ -4383,6 +4399,10 @@ impl Workbench {
     /// With confirmation (`discard_uncommitted`), remove the entire session worktree, whatever it holds or however git
     /// refuses ([`git::force_drop_worktree`]). Its local branch stays.
     pub async fn delete_thread_with_options(&self, thread_id: &str, discard_uncommitted: bool) -> Result<Vec<String>> {
+        // A cloud child whose machine is gone is only its row here: deleting it forgets that row.
+        if self.forget_cloud_child(thread_id)? {
+            return Ok(Vec::new());
+        }
         let record = self.record(thread_id)?;
         let project = self.store().project(&record.summary.project_id)?;
         let worktree = record.summary.worktree.clone();
@@ -6744,7 +6764,7 @@ impl Workbench {
         let protocol = if !resumed && record.automatic_title {
             title::wrap(protocol, &short_id())
         } else {
-            protocol
+            title::hide(protocol)
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
@@ -6790,6 +6810,7 @@ impl Workbench {
                 unwritten: None,
                 usage_written: None,
                 streamed: HashMap::new(),
+                raw_streamed: HashMap::new(),
                 replies: reply_stream::ReplyFilter::default(),
                 reply_timer: false,
                 stderr: String::new(),

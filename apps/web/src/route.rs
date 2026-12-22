@@ -254,6 +254,46 @@ fn decode(segment: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Where the page is in the tab's history. The browser does not tell a page whether it can go back or forward, so each
+/// entry the app adds carries its place.
+#[derive(Debug, Clone, Copy)]
+pub struct History {
+    at: u32,
+    last: u32,
+}
+
+impl History {
+    /// The page opened, or loaded again, at `place`. A reload does not know of the entries after it.
+    pub fn new(place: u32) -> Self {
+        History { at: place, last: place }
+    }
+
+    pub fn at(&self) -> u32 {
+        self.at
+    }
+
+    /// A new entry, which drops the entries after the current one. Its place.
+    pub fn push(&mut self) -> u32 {
+        self.at += 1;
+        self.last = self.at;
+        self.at
+    }
+
+    /// The browser went to the entry at `place`.
+    pub fn moved(&mut self, place: u32) {
+        self.at = place;
+        self.last = self.last.max(place);
+    }
+
+    pub fn back(&self) -> bool {
+        self.at > 0
+    }
+
+    pub fn forward(&self) -> bool {
+        self.at < self.last
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +403,24 @@ mod tests {
         assert_eq!(title(Some("Plans")), "Plans · Nexus");
         assert_eq!(title(Some("  ")), "Nexus");
         assert_eq!(title(None), "Nexus");
+    }
+
+    #[test]
+    fn back_and_forward_follow_the_tabs_history() {
+        let mut history = History::new(0);
+        assert!(!history.back() && !history.forward());
+        history.push();
+        history.push();
+        history.moved(1);
+        assert!(history.back() && history.forward());
+        // A chat opened from the middle drops what was ahead.
+        assert_eq!(history.push(), 2);
+        assert!(!history.forward());
+        // After a reload, Forward is known again once the person has been there.
+        let mut reloaded = History::new(1);
+        assert!(reloaded.back() && !reloaded.forward());
+        reloaded.moved(2);
+        reloaded.moved(1);
+        assert!(reloaded.forward());
     }
 }
