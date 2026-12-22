@@ -4232,3 +4232,7 @@ mod project_picker_tests;
 #[cfg(test)]
 #[path = "runs_on_cloud_tests.rs"]
 mod runs_on_cloud_tests;
+
+#[cfg(test)]
+#[path = "session_start_fixture_tests.rs"]
+mod session_start_fixture_tests;
