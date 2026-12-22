@@ -1,4 +1,5 @@
-//! Where each PDF was being read, to open it there again: the spot (`pdf_layout::Spot`), the zoom and the layout. A
+//! Where each PDF was being read, to open it there again: the spot (`pdf_layout::Spot`), the zoom, the layout and the
+//! contents sidebar (open or not, and its width). A
 //! file view carries it as it moves between panes and windows; files on this computer also keep it beside the app's
 //! settings (`pdf-reading.json`, keyed by the file's full path), so a PDF closed and opened again, even after a
 //! restart, opens at the same passage. Only the most recently read files are kept. A damaged value opens at the top,
@@ -17,13 +18,14 @@ use crate::pdf_layout::{Spot, Zoom};
 const KEPT: usize = 500;
 
 /// One PDF's reading state. A field missing from a saved one takes its default: the top of page 1, Fit width,
-/// Continuous.
+/// Continuous, the contents closed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Reading {
     pub spot: Spot,
     pub zoom: Zoom,
     pub mode: ReadMode,
+    pub contents: Sidebar,
 }
 
 impl Default for Reading {
@@ -32,6 +34,41 @@ impl Default for Reading {
             spot: Spot::top(1),
             zoom: Zoom::FitWidth,
             mode: ReadMode::Continuous,
+            contents: Sidebar::default(),
+        }
+    }
+}
+
+/// The contents sidebar: whether it is open, and its width in logical pixels. It opens with the PDF only once the
+/// reader has opened it for that PDF.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sidebar {
+    pub open: bool,
+    pub width: f32,
+}
+
+impl Sidebar {
+    pub const WIDTH: f32 = 260.;
+    pub const NARROWEST: f32 = 180.;
+    pub const WIDEST: f32 = 480.;
+
+    /// A width within its bounds; a damaged one, the default.
+    pub fn valid(self) -> Self {
+        let width = if self.width.is_finite() {
+            self.width.clamp(Self::NARROWEST, Self::WIDEST)
+        } else {
+            Self::WIDTH
+        };
+        Self { width, ..self }
+    }
+}
+
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self {
+            open: false,
+            width: Self::WIDTH,
         }
     }
 }
@@ -55,6 +92,7 @@ impl Reading {
             spot,
             zoom: self.zoom.valid(),
             mode: self.mode,
+            contents: self.contents.valid(),
         }
     }
 }
@@ -129,7 +167,51 @@ mod tests {
             spot: Spot { page, down },
             zoom,
             mode,
+            contents: Sidebar::default(),
         }
+    }
+
+    #[test]
+    fn the_contents_sidebar_is_kept_open_with_its_width_and_closed_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pdf-reading.json");
+        let open = Reading {
+            contents: Sidebar {
+                open: true,
+                width: 320.,
+            },
+            ..Reading::default()
+        };
+        save_to(&file, "/a.pdf", open, 1);
+        assert_eq!(load_from(&file, "/a.pdf"), Some(open));
+        let old: Reading = serde_json::from_str(r#"{ "spot": { "page": 9, "down": 0.5 } }"#).unwrap();
+        assert_eq!(
+            old.contents,
+            Sidebar::default(),
+            "a reading saved before the sidebar opens without it"
+        );
+        assert!(!old.contents.open);
+        let wide = Sidebar {
+            open: true,
+            width: 9000.,
+        };
+        let damaged = Reading { contents: wide, ..open }.within(40);
+        assert_eq!(damaged.contents.width, Sidebar::WIDEST);
+        let broken = Reading {
+            contents: Sidebar {
+                open: true,
+                width: f32::NAN,
+            },
+            ..open
+        }
+        .within(40);
+        assert_eq!(
+            broken.contents,
+            Sidebar {
+                open: true,
+                width: Sidebar::WIDTH
+            }
+        );
     }
 
     #[test]

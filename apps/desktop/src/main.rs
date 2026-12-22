@@ -147,6 +147,17 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!("0"), side::file_view::PdfActualSize, Some("PdfPage")),
         KeyBinding::new(GO_BACK, side::file_view::PdfBack, Some("PdfPage")),
         KeyBinding::new(GO_FORWARD, side::file_view::PdfForward, Some("PdfPage")),
+        // Its contents open and close from the page and from the contents' own filter.
+        KeyBinding::new(
+            side::file_view::CONTENTS_KEYS,
+            side::file_view::TogglePdfContents,
+            Some("PdfPage"),
+        ),
+        KeyBinding::new(
+            side::file_view::CONTENTS_KEYS,
+            side::file_view::TogglePdfContents,
+            Some("PdfContents"),
+        ),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",
@@ -706,6 +717,43 @@ mod tests {
                 .first()
                 .is_some_and(|binding| !binding.action().partial_eq(&side::file_view::CopyPdfCitation)),
             "outside a PDF page {keys} is not the PDF's"
+        );
+    }
+
+    /// ⌥⌘3 (Ctrl+Shift+3 off a Mac) opens and closes a PDF's contents from its page and from the contents' filter, a
+    /// text box inside them; outside a PDF the keys stay whatever they were.
+    #[test]
+    fn the_contents_key_toggles_a_pdfs_contents_from_its_page_and_its_filter() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let stroke = [Keystroke::parse(side::file_view::CONTENTS_KEYS).unwrap()];
+        for stack in [
+            &["Workspace", "FileView", "PdfPage"][..],
+            &["Workspace", "FileView", "PdfContents", "Input"],
+        ] {
+            let stack: Vec<KeyContext> = stack
+                .iter()
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect();
+            let (bindings, pending) = keymap.bindings_for_input(&stroke, &stack);
+            assert!(!pending, "{stack:?}");
+            assert!(
+                bindings
+                    .first()
+                    .is_some_and(|binding| binding.action().partial_eq(&side::file_view::TogglePdfContents)),
+                "{stack:?} runs {:?}",
+                bindings
+                    .iter()
+                    .map(|binding| binding.action().name())
+                    .collect::<Vec<_>>()
+            );
+        }
+        let outside = ["Workspace", "FileView"].map(|context| KeyContext::parse(context).unwrap());
+        let (bindings, _) = keymap.bindings_for_input(&stroke, &outside);
+        assert!(
+            bindings
+                .iter()
+                .all(|binding| !binding.action().partial_eq(&side::file_view::TogglePdfContents))
         );
     }
 

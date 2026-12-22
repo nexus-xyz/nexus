@@ -165,41 +165,28 @@ fn draw_inner(bytes: Arc<Vec<u8>>, first: usize, count: usize, width: f32, ratio
 
 /// The page's links that go somewhere this viewer can follow: to a page of the document (directly, or by a named
 /// destination) or to a web address. `start` places their boxes as `text_of` places glyphs.
-pub(super) fn links_of(pages: &Pages<'_>, sheet: &Page<'_>, start: Affine) -> Vec<PageLink> {
-    let Some(annotations) = sheet.raw().get::<Array<'_>>(ANNOTS) else {
+pub(super) fn links_of<'a>(pages: &'a Pages<'a>, sheet: &Page<'a>, start: Affine) -> Vec<PageLink> {
+    let Some(annotations) = sheet.raw().get::<Array<'a>>(ANNOTS) else {
         return Vec::new();
     };
-    let xref = sheet.xref();
-    let catalog = xref.get::<Dict<'_>>(xref.root_id()).unwrap_or_default();
-    let numbers: HashMap<ObjectIdentifier, usize> = pages
-        .iter()
-        .enumerate()
-        .filter_map(|(n, page)| Some((page.raw().obj_id()?, n + 1)))
-        .collect();
+    let destinations = Destinations::of(pages);
     annotations
-        .iter::<Dict<'_>>()
+        .iter::<Dict<'a>>()
         .filter(|link| link.get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Link".as_slice()))
         .filter_map(|link| {
             let area = link.get::<PdfRect>(RECT)?;
-            let action = link.get::<Dict<'_>>(A);
-            // A destination's top is in its page's own space, y up: as points down that page as drawn.
-            let to_page = |(page, top): (usize, Option<f32>)| {
-                let lands = top.and_then(|top| {
-                    let drawn =
-                        pages.get(page - 1)?.initial_transform(true).to_kurbo() * Point::new(0., f64::from(top));
-                    Some((drawn.y as f32).max(0.))
-                });
-                (LinkTarget::Page(page), lands)
-            };
+            let action = link.get::<Dict<'a>>(A);
             let (target, lands) = match action.as_ref().and_then(|action| action.get::<Name<'_>>(S)).as_deref() {
                 Some(b"URI") => {
                     let address = action?.get::<PdfString<'_>>(URI)?;
                     let address = std::string::String::from_utf8_lossy(address.as_bytes()).into_owned();
                     (LinkTarget::Web(address), None)
                 }
-                Some(b"GoTo") => to_page(page_of(action?.get::<Object<'_>>(D)?, xref, &catalog, &numbers, 0)?),
+                Some(b"GoTo") | None => {
+                    let (page, lands) = destinations.go_to(&link)?;
+                    (LinkTarget::Page(page), lands)
+                }
                 Some(_) => return None,
-                None => to_page(page_of(link.get::<Object<'_>>(DEST)?, xref, &catalog, &numbers, 0)?),
             };
             let placed = start.transform_rect_bbox(Rect::new(area.x0, area.y0, area.x1, area.y1));
             Some(PageLink {
@@ -209,6 +196,53 @@ pub(super) fn links_of(pages: &Pages<'_>, sheet: &Page<'_>, start: Affine) -> Ve
             })
         })
         .collect()
+}
+
+/// Where the destinations of one document lead: its catalog, for named destinations, and each page's object number.
+/// Links and the outline (`pdf_outline.rs`) both go through it.
+pub(crate) struct Destinations<'a> {
+    pages: &'a Pages<'a>,
+    xref: &'a XRef,
+    catalog: Dict<'a>,
+    numbers: HashMap<ObjectIdentifier, usize>,
+}
+
+impl<'a> Destinations<'a> {
+    pub(crate) fn of(pages: &'a Pages<'a>) -> Self {
+        let xref = pages.xref();
+        Self {
+            pages,
+            xref,
+            catalog: xref.get::<Dict<'a>>(xref.root_id()).unwrap_or_default(),
+            numbers: pages
+                .iter()
+                .enumerate()
+                .filter_map(|(n, page)| Some((page.raw().obj_id()?, n + 1)))
+                .collect(),
+        }
+    }
+
+    /// The page (from 1) `destination` goes to, and how far down it lands, in points from its top as drawn, when it
+    /// gives a top. A destination's top is in its page's own space, y up.
+    pub(crate) fn resolve(&self, destination: Object<'a>) -> Option<(usize, Option<f32>)> {
+        let (page, top) = page_of(destination, self.xref, &self.catalog, &self.numbers, 0)?;
+        let lands = top.and_then(|top| {
+            let drawn = self.pages.get(page - 1)?.initial_transform(true).to_kurbo() * Point::new(0., f64::from(top));
+            Some((drawn.y as f32).max(0.))
+        });
+        Some((page, lands))
+    }
+
+    /// Where a link annotation or an outline item goes: its `/A` GoTo action's `/D`, else its `/Dest`.
+    pub(crate) fn go_to(&self, item: &Dict<'a>) -> Option<(usize, Option<f32>)> {
+        let action = item
+            .get::<Dict<'a>>(A)
+            .filter(|action| action.get::<Name<'_>>(S).as_deref() == Some(b"GoTo".as_slice()));
+        match action {
+            Some(action) => self.resolve(action.get::<Object<'a>>(D)?),
+            None => self.resolve(item.get::<Object<'a>>(DEST)?),
+        }
+    }
 }
 
 /// The page, from 1, a destination goes to, and the top it gives on that page (in the page's space, y up), if any:
@@ -432,20 +466,25 @@ pub(crate) mod tests {
     /// As `pdf_of`, with `catalog` added to the catalog and `first` to the first page's dictionary. Page `n` (from 1)
     /// is object `1 + 2n`.
     pub(crate) fn pdf_built(pages: usize, stream: &str, catalog: &str, first: &str) -> Vec<u8> {
-        pdf_assembled(&vec![stream; pages], catalog, first, "")
+        pdf_assembled(&vec![stream; pages], catalog, first, "", &[])
     }
 
     /// A PDF of Letter pages, page `n` (from 0) drawn by `streams[n]`, as `pdf_of`.
     pub(crate) fn pdf_pages(streams: &[&str]) -> Vec<u8> {
-        pdf_assembled(streams, "", "", "")
+        pdf_assembled(streams, "", "", "", &[])
     }
 
     /// As `pdf_pages`, with `catalog` added to the catalog and `trailer` to the trailer (an `/Info` dictionary).
     pub(crate) fn pdf_described(streams: &[&str], catalog: &str, trailer: &str) -> Vec<u8> {
-        pdf_assembled(streams, catalog, "", trailer)
+        pdf_assembled(streams, catalog, "", trailer, &[])
     }
 
-    fn pdf_assembled(streams: &[&str], catalog: &str, first: &str, trailer: &str) -> Vec<u8> {
+    /// As `pdf_described`, with `objects` after the pages: the first is object `3 + 2 * pages` (an outline's items).
+    pub(crate) fn pdf_with_objects(streams: &[&str], catalog: &str, objects: &[String]) -> Vec<u8> {
+        pdf_assembled(streams, catalog, "", "", objects)
+    }
+
+    fn pdf_assembled(streams: &[&str], catalog: &str, first: &str, trailer: &str, extra: &[String]) -> Vec<u8> {
         let pages = streams.len();
         let mut objects = vec![
             format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
@@ -466,6 +505,7 @@ pub(crate) mod tests {
             ));
             objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
         }
+        objects.extend(extra.iter().cloned());
         let mut out = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (n, object) in objects.iter().enumerate() {

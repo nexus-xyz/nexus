@@ -70,11 +70,12 @@ enum Job {
 }
 
 /// The document as opened: each page's size in points (as drawn: crop box, rotation), known before any page draws;
-/// its printed page labels, and its author and title.
+/// its printed page labels, its author and title, and its outline.
 pub struct Opened {
     pub sizes: Vec<(f32, f32)>,
     pub(crate) labels: super::pdf_labels::PageLabels,
     pub(crate) info: super::pdf_citation::Info,
+    pub(crate) outline: super::pdf_outline::Outline,
 }
 
 pub struct Engine {
@@ -112,6 +113,7 @@ impl Engine {
                 sizes,
                 labels: super::pdf_labels::PageLabels::read(&pdf),
                 info: super::pdf_citation::Info::read(&pdf),
+                outline: super::pdf_outline::Outline::read(&pdf),
             })
         }))
         .unwrap_or_else(|_| Err("It could not be read.".into()))?;

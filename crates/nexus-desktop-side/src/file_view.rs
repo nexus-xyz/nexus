@@ -40,11 +40,14 @@ mod git;
 mod language;
 mod merge;
 mod pdf_canvas;
+mod pdf_contents;
 use editor::{Draft, LocalDocument, Resolve};
+pub use pdf_contents::CONTENTS_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
 // Copy the text selected on a PDF page (⌘C / Ctrl+C), or copy it with its citation (⇧⌘C / Ctrl+Shift+C), turn its
 // pages (← and →), zoom it (⌘+, ⌘−, ⌘0) and go back and forward over its jumps (⌘[ and ⌘]), while the page has focus.
+// Open and close its contents (⌥⌘3 / Ctrl+Shift+3) from the page or the contents.
 actions!(
     file_view,
     [
@@ -58,7 +61,8 @@ actions!(
         PdfZoomOut,
         PdfActualSize,
         PdfBack,
-        PdfForward
+        PdfForward,
+        TogglePdfContents
     ]
 );
 
@@ -196,6 +200,8 @@ struct PdfPages {
     goto: Option<(Entity<InputState>, Subscription)>,
     /// The jumps made (links followed, pages gone to), to go back and forward over.
     history: super::pdf_history::History,
+    /// The outline, and the sidebar that shows it (`pdf_contents.rs`).
+    contents: pdf_contents::Contents,
 }
 
 impl PdfPages {
@@ -222,6 +228,7 @@ impl PdfPages {
             focus: None,
             goto: None,
             history: Default::default(),
+            contents: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             canvas: None,
@@ -260,12 +267,13 @@ impl PdfPages {
             .unwrap_or(super::pdf_layout::Spot::top(self.page))
     }
 
-    /// The reading state to open the PDF at again: the spot, the zoom and the layout.
+    /// The reading state to open the PDF at again: the spot, the zoom, the layout and the contents sidebar.
     fn reading(&self, width: f32) -> super::pdf_reading::Reading {
         super::pdf_reading::Reading {
             spot: self.spot(width),
             zoom: self.zoom,
             mode: self.mode,
+            contents: self.contents.sidebar,
         }
     }
 
@@ -1066,6 +1074,7 @@ impl FileView {
                             if let Some(resume) = this.pdf_resume {
                                 pdf.mode = resume.mode;
                                 pdf.zoom = resume.zoom.valid();
+                                pdf.contents.sidebar = resume.contents.valid();
                             }
                         }
                         State::Ready { preview, body }
@@ -1688,8 +1697,10 @@ impl FileView {
             self.prepare_canvas(window, cx);
             return;
         }
-        // The preview's width less its padding, as the Nexus app's box less 24.
-        let width = (self.width - 2. * INSET).floor().max(100.);
+        // The preview's width less its padding, as the Nexus app's box less 24, and less the contents beside it.
+        let width = (self.width - pdf.contents.pushes(self.width) - 2. * INSET)
+            .floor()
+            .max(100.);
         let ratio = window.scale_factor().clamp(1., 2.);
         let (page, count) = super::reader::shown_with(pdf.page, pdf.spread_on(width));
         let asked = (page, count, width as u32, (ratio * 100.) as u32);
@@ -2354,6 +2365,7 @@ impl Render for FileView {
             return message("This file view is no longer active.", palette).into_any_element();
         }
         self.draw_pdf(window, cx);
+        self.keep_contents_current();
         self.keep_pdf_reading(cx);
         let remote = self.remote();
         let shown_path = match &self.state {
@@ -2685,6 +2697,7 @@ impl Render for FileView {
                     .gap(px(2.))
                     .children(pdf_canvas::zoom_tools(pdf, palette, cx))
                     .child(pdf_canvas::mode_tools(pdf.mode, palette, cx));
+                let contents_button = pdf_contents::contents_button(pdf, palette, cx);
                 let turn = |id: &'static str, label: &'static str, off: bool, step: isize| {
                     link_button(id, label, false, palette)
                         .when(off, |button| button.opacity(0.4).cursor_default())
@@ -2696,6 +2709,7 @@ impl Render for FileView {
                 let navigation = h_flex()
                     .min_w(px(0.))
                     .gap_1()
+                    .children(contents_button)
                     .child(turn("pdf-previous", "Previous", first, -1))
                     .child(label)
                     .child(turn("pdf-next", "Next", last, 1));
@@ -2703,9 +2717,11 @@ impl Render for FileView {
                 if let Some(error) = &pdf.error {
                     column = column.child(message(format!("This PDF could not be displayed. {error}"), palette));
                 }
+                let pane = self.width;
                 if pdf.mode != ReadMode::OnePage {
+                    let pages = pdf_canvas::element(pdf, Empty, palette, cx);
                     return column
-                        .child(pdf_canvas::element(pdf, measure, palette, cx))
+                        .child(pdf_contents::beside_pages(pdf, measure, pages, pane, palette, cx))
                         .into_any_element();
                 }
                 // While the next pages draw, the ones left behind stay on screen.
@@ -2720,8 +2736,8 @@ impl Render for FileView {
                     selectable_page(pdf, picture, (width, height), cx)
                 });
                 let text = pdf.text.clone();
-                let area = div().relative().flex_1().min_h(px(0.)).flex().flex_col();
-                let pages = scroller("file-pdf").child(measure).child(
+                let area = div().relative().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
+                let pages = scroller("file-pdf").child(
                     div()
                         .id("file-pdf-page")
                         .role(accesskit::Role::Image)
@@ -2738,7 +2754,8 @@ impl Render for FileView {
                         .children(shown),
                 );
                 let chip = back_chip(pdf, palette, cx);
-                with_travel(area.child(pages).children(chip), cx).into_any_element()
+                let area = with_travel(area.child(pages).children(chip), cx).into_any_element();
+                pdf_contents::beside_pages(pdf, measure, area, pane, palette, cx)
             }
         };
         column
@@ -2979,6 +2996,10 @@ mod tests {
                 spot: super::super::pdf_layout::Spot { page: 134, down: 0.375 },
                 zoom: super::super::pdf_layout::Zoom::Scale(1.5),
                 mode: ReadMode::Book,
+                contents: super::super::pdf_reading::Sidebar {
+                    open: true,
+                    width: 300.,
+                },
             }),
             ..Default::default()
         };

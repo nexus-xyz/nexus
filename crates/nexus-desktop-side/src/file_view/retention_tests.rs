@@ -1027,6 +1027,7 @@ fn a_pdf_opens_at_its_saved_spot_zoom_and_layout_and_a_shortened_one_at_its_last
         spot: Spot { page: 30, down: 0.4 },
         zoom: Zoom::Scale(1.5),
         mode: super::ReadMode::Book,
+        ..Reading::default()
     };
     let state = FileViewState {
         path: "book.pdf".into(),
@@ -1182,6 +1183,196 @@ fn switching_the_layout_and_fitting_the_zoom_keep_the_line_read(cx: &mut TestApp
             assert!((down - before.1).abs() < 1., "after {change}: {down} and {}", before.1);
         }
     }
+}
+
+/// Forty pages with an outline: 1 Introduction (page 1) with 1.1 (page 3) and 1.2 Loss functions (392 points down page
+/// 5); 2 Shallow networks (page 10, folded) with 2.1 Least squares loss (page 14); 3 Deep networks (page 20, by name).
+fn outlined_pdf() -> Vec<u8> {
+    let objects = [
+        "<< /Type /Outlines /First 84 0 R /Count 3 >>",
+        "<< /Title (1 Introduction) /Next 87 0 R /First 85 0 R /Count 2 /Dest [3 0 R /XYZ 0 792 null] >>",
+        "<< /Title (1.1 Supervised learning) /Next 86 0 R /Dest [7 0 R /XYZ 0 792 null] >>",
+        "<< /Title (1.2 Loss functions) /Dest [11 0 R /XYZ 0 400 null] >>",
+        "<< /Title (2 Shallow networks) /Next 89 0 R /First 88 0 R /Count -1 /Dest [21 0 R /XYZ 0 792 null] >>",
+        "<< /Title (2.1 Least squares loss) /Dest [29 0 R /XYZ 0 792 null] >>",
+        "<< /Title (3 Deep networks) /A << /S /GoTo /D (chapter.3) >> >>",
+    ]
+    .map(String::from);
+    let catalog = "/Outlines 83 0 R /Names << /Dests << /Names [(chapter.3) [41 0 R /Fit]] >> >>";
+    super::super::pdf::tests::pdf_with_objects(&[""; 40], catalog, &objects)
+}
+
+/// Open the outlined PDF from `saved` (its path filled in), laid out in a 640 px pane.
+fn open_outlined(
+    host: &gpui_kit::Entity<Host>,
+    dir: &std::path::Path,
+    saved: FileViewState,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> gpui_kit::Entity<FileView> {
+    std::fs::write(dir.join("book.pdf"), outlined_pdf()).unwrap();
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..saved
+    };
+    open_laid_out(host, dir, saved, cx)
+}
+
+fn row_entries(view: &mut FileView) -> Vec<usize> {
+    pdf_of(view).contents.rows.iter().map(|row| row.entry).collect()
+}
+
+#[gpui_kit::test]
+fn a_contents_entry_jumps_to_its_line_records_history_and_the_current_section_follows_the_reading(
+    cx: &mut TestAppContext,
+) {
+    use super::super::pdf_layout::Spot;
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    view.update_in(cx, |view, window, cx| {
+        let contents = &pdf_of(view).contents;
+        assert_eq!(contents.outline.len(), 6);
+        assert!(!contents.shows(), "closed until the reader opens it");
+        view.toggle_contents(window, cx);
+        assert!(pdf_of(view).contents.shows());
+        // Chapter 2 opens folded, as its outline says.
+        assert_eq!(row_entries(view), [0, 1, 2, 3, 5]);
+        view.jump_to_entry(2, window, cx);
+    });
+    draw(cx);
+    view.update(cx, |view, _| {
+        let (page, down) = line_read(view);
+        assert_eq!(page, 5);
+        assert!((down - 392.).abs() < 1., "{down} points down page 5");
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.back_label(), Some("Back to page 1".to_string()));
+        assert_eq!(pdf.contents.current_row(pdf.spot(640.)), Some(2), "1.2 marked");
+        assert!(pdf.contents.shows(), "beside the pages it stays open");
+    });
+    // Back returns to the top of page 1, where the introduction is the current section.
+    view.update(cx, |view, cx| assert!(view.travel(true, cx)));
+    draw(cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.contents.current_row(pdf.spot(640.)), Some(0));
+    });
+    // Scrolled into 2.1, folded away: chapter 2's row stands for it.
+    view.update(cx, |view, _| pdf_of(view).show(Spot { page: 15, down: 0.5 }));
+    draw(cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.page, 15);
+        assert_eq!(pdf.contents.current_row(pdf.spot(640.)), Some(3));
+    });
+    // Opened again there, the contents unfold chapter 2 to show 2.1 itself.
+    view.update_in(cx, |view, window, cx| {
+        view.toggle_contents(window, cx);
+        view.toggle_contents(window, cx);
+        assert_eq!(row_entries(view), [0, 1, 2, 3, 4, 5]);
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.contents.current_row(pdf.spot(640.)), Some(4));
+    });
+}
+
+#[gpui_kit::test]
+fn filtering_the_contents_keeps_parents_and_the_arrow_keys_and_enter_jump(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    view.update_in(cx, |view, window, cx| {
+        view.toggle_contents(window, cx);
+        pdf_of(view).contents.filter_by("LOSS");
+        // Both chapters stay, open, around their matches.
+        assert_eq!(row_entries(view), [0, 2, 3, 4]);
+        assert_eq!(pdf_of(view).contents.chosen, Some(0), "the keys start on the first row");
+        for _ in 0..4 {
+            assert!(view.contents_key("down", window, cx));
+        }
+        assert_eq!(pdf_of(view).contents.chosen, Some(3), "and stop at the last");
+        assert!(view.contents_key("up", window, cx));
+        assert!(view.contents_key("down", window, cx));
+        assert!(view.contents_key("enter", window, cx));
+        assert_eq!(pdf_of(view).page, 14);
+        assert_eq!(pdf_of(view).back_label(), Some("Back to page 1".to_string()));
+        // Escape clears the filter; with none, in a wide pane, the key goes on.
+        assert!(view.contents_key("escape", window, cx));
+        assert_eq!(row_entries(view), [0, 1, 2, 3, 5]);
+        assert!(!view.contents_key("escape", window, cx));
+        assert!(!view.contents_key("a", window, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn in_a_narrow_pane_the_contents_lie_over_the_pages_and_close_after_a_jump(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    view.update_in(cx, |view, window, cx| {
+        view.width = 640.;
+        view.toggle_contents(window, cx);
+        let contents = &pdf_of(view).contents;
+        assert!(!contents.overlays(640.));
+        assert_eq!(
+            contents.pushes(640.),
+            contents.sidebar.width,
+            "beside the pages it takes their room"
+        );
+        view.width = 380.;
+        let contents = &pdf_of(view).contents;
+        assert!(contents.overlays(380.));
+        assert_eq!(contents.pushes(380.), 0., "over the pages it takes none");
+        assert!(contents.width(380.) <= 380. - 48.);
+        view.jump_to_entry(5, window, cx);
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.page, 20, "the named chapter");
+        assert!(!pdf.contents.shows(), "closed after the jump");
+    });
+}
+
+#[gpui_kit::test]
+fn the_contents_open_with_a_pdf_only_once_opened_for_it_and_keep_their_width(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    let saved = view.update_in(cx, |view, window, cx| {
+        assert!(!view.snapshot().pdf.unwrap().contents.open);
+        view.toggle_contents(window, cx);
+        pdf_of(view).contents.sidebar.width = 320.;
+        view.snapshot()
+    });
+    let contents = saved.pdf.unwrap().contents;
+    assert!(contents.open);
+    assert_eq!(contents.width, 320.);
+    let again = open_outlined(&host, dir.path(), saved.clone(), cx);
+    again.update(cx, |view, _| {
+        let contents = &pdf_of(view).contents;
+        assert!(contents.shows(), "opened again, it opens with its contents");
+        assert_eq!(contents.sidebar.width, 320.);
+    });
+    // A PDF without an outline has no contents to open, even with a state that had them open.
+    std::fs::write(dir.path().join("plain.pdf"), super::super::pdf::tests::pdf(4)).unwrap();
+    let plain = open_laid_out(
+        &host,
+        dir.path(),
+        FileViewState {
+            path: "plain.pdf".into(),
+            ..saved
+        },
+        cx,
+    );
+    plain.update_in(cx, |view, window, cx| {
+        assert!(!pdf_of(view).contents.shows());
+        view.toggle_contents(window, cx);
+        assert!(!pdf_of(view).contents.shows(), "the toggle does nothing");
+    });
 }
 
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).

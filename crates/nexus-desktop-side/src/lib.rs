@@ -53,6 +53,7 @@ pub mod pdf_engine;
 mod pdf_history;
 mod pdf_labels;
 pub mod pdf_layout;
+mod pdf_outline;
 mod pdf_preview;
 pub mod pdf_reading;
 pub mod reader;

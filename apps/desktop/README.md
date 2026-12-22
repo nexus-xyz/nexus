@@ -27,6 +27,9 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   line you were reading, at any zoom or layout; ⌘] goes forward again. Scrolling and ← / → are not jumps.
   A PDF on this computer opens again at the line you were reading, with its zoom and layout, even after a restart.
   Changing the layout or fitting the zoom keeps that line in place.
+  A PDF with a table of contents shows a Contents button (⌥⌘3) that opens it beside the pages: type to filter it,
+  ↑ / ↓ and Enter to jump, Escape to clear. The section you are reading is marked, and a jump from it is one Back
+  returns from. It stays open for that PDF the next time; in a narrow pane it lies over the pages.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.
