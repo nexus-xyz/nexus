@@ -2375,6 +2375,17 @@
         },
         "updatedAt": {
           "$ref": "#/$defs/Time"
+        },
+        "actedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a person last acted on it: made it, or sent it a message or a command. What an agent does never changes it.\nAbsent: use `createdAt`."
         }
       },
       "required": [

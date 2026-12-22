@@ -45,6 +45,10 @@ A scenario is a JSON file: a setup, then steps that send frames, expect frames, 
 `src/conformance.rs` describes the format and its wildcards, and runs a scenario against a `Target`.
 A real server skips the scenarios whose `needs` it cannot meet, such as a fake clock.
 
+Two fake servers play every scenario: `crates/nexus-protocol-fake` in Rust, and
+`packages/kit/src/protocol/fake-server.ts` in TypeScript.
+When you add a scenario, make both pass it.
+
 ## Wire rules
 
 - Ids are strings. Whole numbers stay below 2^53, so JavaScript reads them exactly.

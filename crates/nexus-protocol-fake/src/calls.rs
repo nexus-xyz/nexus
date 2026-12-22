@@ -1,0 +1,325 @@
+//! The operations the fake offers. Arguments parse into the crate's types, so a missing field gets
+//! `invalid_request` with its name, as a real server answers.
+
+use nexus_protocol::args::{
+    AnswerSessionPromptArgs, GetTurnArgs, ListSessionEventsArgs, SendSessionMessageArgs, SessionArgs,
+    SessionCommandArgs, UnwatchArgs, WatchSessionArgs,
+};
+use nexus_protocol::error::ErrorObject;
+use nexus_protocol::ops;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::{FakeServer, Remembered, Waiting, Watch};
+
+/// The operations the fake offers. Every other name gets `unknown_call` before any other check.
+const OFFERED: &[&str] = &[
+    "ping",
+    "unwatch",
+    "listSessions",
+    "getSession",
+    "listSessionEvents",
+    "watchSession",
+    "getTurn",
+    "sendSessionMessage",
+    "answerSessionPrompt",
+    "deleteSession",
+];
+
+/// The most events in one `sessionEvents` page, and the default page of `listSessionEvents`.
+const PAGE: usize = 100;
+
+/// The limits the fake applies: the example values.
+fn limits() -> nexus_protocol::hello::Limits {
+    nexus_protocol::hello::Limits::default()
+}
+
+/// What a call makes happen once its answer is queued.
+pub(crate) enum Effect {
+    /// The first pushes of a new watch: the stored events after `after`, then `sessionLive`.
+    CatchUp { sub: u32, session: String, after: u64 },
+    /// The session goes away, and each subscription to it ends.
+    Delete { session: String },
+    /// The engine stores an event.
+    Store {
+        session: String,
+        event: Value,
+        turn: Option<String>,
+    },
+}
+
+type Answer = Result<Value, ErrorObject>;
+
+impl FakeServer {
+    pub(crate) fn call(&mut self, name: &str, args: &Value, after: &mut Vec<Effect>) -> Answer {
+        let Some(entry) = ops::find(name).filter(|_| OFFERED.contains(&name)) else {
+            return Err(unknown(name));
+        };
+        if !entry.info.changes_state {
+            return self.read(name, args, after);
+        }
+        let Some(key) = args.get("idempotencyKey").and_then(Value::as_str).map(str::to_owned) else {
+            let message = format!("{name} changes state: send idempotencyKey.");
+            return Err(ErrorObject::new("idempotency_key_required", message).with_param("idempotencyKey"));
+        };
+        let mut rest = args.clone();
+        if let Some(fields) = rest.as_object_mut() {
+            fields.remove("idempotencyKey");
+        }
+        if let Some(seen) = self.remembered.get(&key) {
+            if seen.call == name && seen.args == rest {
+                return seen.answer.clone();
+            }
+            let error = ErrorObject::new("idempotency_key_reused", "This key went with other arguments.");
+            return Err(error.with_param("idempotencyKey"));
+        }
+        let answer = self.change(name, args, after);
+        // An answer that names a missing argument is not a first answer: the app fixes the call and sends it again.
+        if !matches!(&answer, Err(error) if error.code == "invalid_request") {
+            let remembered = Remembered {
+                call: name.to_owned(),
+                args: rest,
+                answer: answer.clone(),
+            };
+            self.remembered.insert(key, remembered);
+        }
+        answer
+    }
+
+    fn read(&mut self, name: &str, args: &Value, after: &mut Vec<Effect>) -> Answer {
+        match name {
+            "ping" => Ok(json!({"now": self.now()})),
+            "unwatch" => {
+                let args: UnwatchArgs = parse(args)?;
+                self.watches.remove(&args.sub);
+                Ok(json!({}))
+            }
+            "listSessions" => {
+                let rows: Vec<Value> = self.sessions.values().map(|session| session.row()).collect();
+                Ok(json!({"rows": rows, "next": null}))
+            }
+            "getSession" => {
+                let args: SessionArgs = parse(args)?;
+                let session = self.session(&args.session)?;
+                Ok(json!({"row": session.row(), "prompts": session.prompts(), "turn": session.current()}))
+            }
+            "listSessionEvents" => {
+                let args: ListSessionEventsArgs = parse(args)?;
+                let session = self.session(&args.session)?;
+                let from = within(args.after.0, session.head())?;
+                let limit = args.limit.map_or(PAGE, |limit| limit as usize);
+                let events: Vec<&Value> = session.events.iter().skip(from as usize).take(limit).collect();
+                Ok(json!({"events": events, "head": session.head()}))
+            }
+            "watchSession" => {
+                let args: WatchSessionArgs = parse(args)?;
+                let head = self.session(&args.session)?.head();
+                let from = within(args.after.0, head)?;
+                let limit = limits().subscriptions.unwrap_or(u32::MAX) as usize;
+                if self.watches.len() >= limit {
+                    return Err(ErrorObject::new("subscription_limit", "Too many subscriptions."));
+                }
+                let sub = self.next_sub;
+                self.next_sub += 1;
+                after.push(Effect::CatchUp {
+                    sub,
+                    session: args.session,
+                    after: from,
+                });
+                Ok(json!({"sub": sub, "head": head}))
+            }
+            "getTurn" => {
+                let args: GetTurnArgs = parse(args)?;
+                self.turn_page(&args.session, &args.turn, args.offset.unwrap_or(0))
+            }
+            _ => Err(unknown(name)),
+        }
+    }
+
+    fn change(&mut self, name: &str, args: &Value, after: &mut Vec<Effect>) -> Answer {
+        match name {
+            "sendSessionMessage" => {
+                let args: SendSessionMessageArgs = parse(args)?;
+                let id = format!("tu_{}", self.turn_counter);
+                let now = self.now();
+                let session = self.session_mut(&args.session)?;
+                session.row.insert("actedAt".into(), now.into());
+                let busy = session.running.is_some();
+                session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
+                self.turn_counter += 1;
+                if busy {
+                    let session = self.session_mut(&args.session)?;
+                    session.queue.push(id.clone());
+                    return Ok(json!({"turn": id, "queued": true, "position": session.queue.len()}));
+                }
+                after.push(Effect::Store {
+                    session: args.session.clone(),
+                    event: json!({"kind": "user", "text": args.text}),
+                    turn: None,
+                });
+                after.push(Effect::Store {
+                    session: args.session,
+                    event: json!({"kind": "turnStart", "turnId": id}),
+                    turn: Some(id.clone()),
+                });
+                Ok(json!({"turn": id, "queued": false}))
+            }
+            "answerSessionPrompt" => {
+                let args: AnswerSessionPromptArgs = parse(args)?;
+                let session = self.session_mut(&args.session)?;
+                let Some(at) = session.prompts.iter().position(|(id, _)| *id == args.request_id) else {
+                    let message = format!("Prompt {} is not open.", args.request_id);
+                    return Err(ErrorObject::new("prompt_not_open", message).with_param("requestId"));
+                };
+                session.prompts.remove(at);
+                let event = json!({
+                    "kind": "approvalResolved",
+                    "requestId": args.request_id,
+                    "decision": args.decision,
+                    "message": args.message,
+                });
+                after.push(Effect::Store {
+                    session: args.session,
+                    event,
+                    turn: None,
+                });
+                Ok(json!({}))
+            }
+            "deleteSession" => {
+                let args: SessionCommandArgs = parse(args)?;
+                self.session(&args.session)?;
+                after.push(Effect::Delete { session: args.session });
+                Ok(json!({}))
+            }
+            _ => Err(unknown(name)),
+        }
+    }
+
+    /// A turn as `getTurn` answers it, with one page of its result's text from `offset`, in UTF-16 units.
+    pub(crate) fn turn_page(&self, session: &str, turn: &str, offset: u32) -> Answer {
+        let mut turn = self.session(session)?.turns.get(turn).cloned().ok_or_else(|| {
+            ErrorObject::new("turn_not_found", format!("No turn {turn} in this session.")).with_param("turn")
+        })?;
+        if let Some(text) = turn.pointer("/result/text").and_then(Value::as_str) {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let page = limits().turn_text_units.unwrap_or(u32::MAX) as usize;
+            let start = (offset as usize).min(units.len());
+            let end = start.saturating_add(page).min(units.len());
+            let next = (end < units.len()).then_some(end);
+            turn["result"]["text"] = String::from_utf16_lossy(&units[start..end]).into();
+            turn["result"]["textLength"] = units.len().into();
+            turn["result"]["nextOffset"] = next.into();
+        }
+        Ok(turn)
+    }
+
+    /// Holds a `getTurn` with `waitMs` while its turn is queued or running. False: answer it now.
+    pub(crate) fn wait_for_turn(&mut self, id: u64, args: &Value) -> bool {
+        let Ok(args) = parse::<GetTurnArgs>(args) else {
+            return false;
+        };
+        let wait = args.wait_ms.unwrap_or(0).min(limits().turn_wait_ms.unwrap_or(0));
+        let running = self
+            .session(&args.session)
+            .ok()
+            .and_then(|session| session.turns.get(&args.turn))
+            .is_some_and(|turn| turn["state"] == "queued" || turn["state"] == "running");
+        if wait == 0 || !running {
+            return false;
+        }
+        self.waits.push(Waiting {
+            id,
+            session: args.session,
+            turn: args.turn,
+            offset: args.offset.unwrap_or(0),
+            deadline: self.clock + u64::from(wait),
+        });
+        true
+    }
+
+    pub(crate) fn run(&mut self, effect: Effect) {
+        match effect {
+            Effect::CatchUp { sub, session, after } => {
+                self.watches.insert(
+                    sub,
+                    Watch {
+                        session: session.clone(),
+                        read: after,
+                    },
+                );
+                let Ok(state) = self.session(&session) else {
+                    return;
+                };
+                let pages: Vec<Vec<Value>> = state.events[after as usize..]
+                    .chunks(PAGE)
+                    .map(<[Value]>::to_vec)
+                    .collect();
+                let live = json!({
+                    "session": session,
+                    "head": state.head(),
+                    "partials": state.partials(),
+                    "prompts": state.prompts(),
+                    "turn": state.current(),
+                });
+                for page in pages {
+                    let seq = page.last().and_then(|event| event.get("seq")).and_then(Value::as_u64);
+                    let frame =
+                        json!({"event": "sessionEvents", "sub": sub, "payload": {"session": session, "events": page}});
+                    self.push(frame, Some(sub), seq);
+                }
+                self.push(
+                    json!({"event": "sessionLive", "sub": sub, "payload": live}),
+                    Some(sub),
+                    None,
+                );
+            }
+            Effect::Delete { session } => {
+                self.sessions.remove(&session);
+                let subs: Vec<u32> = self
+                    .watches
+                    .iter()
+                    .filter(|(_, watch)| watch.session == session)
+                    .map(|(sub, _)| *sub)
+                    .collect();
+                for sub in subs {
+                    self.watches.remove(&sub);
+                    let error = ErrorObject::new("session_deleted", format!("Session {session} was deleted."));
+                    let frame = json!({"event": "subscriptionEnded", "sub": sub, "payload": {"error": error}});
+                    self.push(frame, None, None);
+                }
+            }
+            Effect::Store { session, event, turn } => {
+                let _ = self.store(&session, event, turn);
+            }
+        }
+    }
+}
+
+fn unknown(name: &str) -> ErrorObject {
+    ErrorObject::new("unknown_call", format!("The fake server does not offer {name}."))
+}
+
+/// `after`, when the session has it. Above the last seq: `seq_ahead`.
+fn within(after: u64, head: u64) -> Result<u64, ErrorObject> {
+    if after > head {
+        let message = format!("after is past the last seq, {head}.");
+        return Err(ErrorObject::new("seq_ahead", message).with_param("after"));
+    }
+    Ok(after)
+}
+
+/// Parses arguments. A missing field gets `invalid_request` naming it.
+fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, ErrorObject> {
+    serde_json::from_value(args.clone()).map_err(|error| {
+        let message = error.to_string();
+        let refusal = ErrorObject::new("invalid_request", message.clone());
+        match message
+            .split('`')
+            .nth(1)
+            .filter(|_| message.starts_with("missing field"))
+        {
+            Some(field) => refusal.with_param(field),
+            None => refusal,
+        }
+    })
+}
