@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use nexus_agents::{Agent, Muse};
 use nexus_providers::{Credential, ProviderError};
+use serde_json::Value;
 
 use super::{CatalogFuture, LocalAgentT, ModelFuture};
 use crate::Login;
@@ -37,8 +38,28 @@ impl LocalAgentT for Muse {
         None
     }
 
-    fn read_status(&self, _stdout: &str, _stderr: &str) -> (Login, Option<String>) {
-        (Login::Unknown, None)
+    fn read_status(&self, stdout: &str, stderr: &str) -> (Login, Option<String>) {
+        // The CLI reports its Meta login. It does not distinguish a keyless cloud endpoint here.
+        if stdout.trim().is_empty() && stderr.trim() == "muse usage: not logged in: run `muse login` first" {
+            return (Login::SignedOut, None);
+        }
+        let Ok(reply) = serde_json::from_str::<Value>(stdout) else {
+            return (Login::Unknown, None);
+        };
+        if reply["schemaVersion"].as_u64() != Some(1) {
+            return (Login::Unknown, None);
+        }
+        match (reply.get("allowance"), reply.get("reason")) {
+            (Some(Value::Null), Some(reason)) if reason == "api_key" => (Login::ApiKey, None),
+            (Some(Value::Null), Some(reason)) if reason.is_null() || reason == "no_allowance" => (Login::Plan, None),
+            (Some(allowance), Some(Value::Null)) if allowance.is_object() => {
+                let tier = allowance["tier"]
+                    .as_str()
+                    .filter(|tier| !tier.trim().is_empty() && !tier.bytes().all(|byte| byte.is_ascii_digit()));
+                (Login::Plan, tier.map(str::to_owned))
+            }
+            _ => (Login::Unknown, None),
+        }
     }
 
     fn read_account(&self, _stdout: &str) -> Option<String> {
@@ -124,5 +145,61 @@ impl LocalAgentT for Muse {
 
     fn transcript(&self, _home: &Path, _cwd: &Path, _id: &str) -> Option<PathBuf> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_key_and_plan_without_requiring_usage() {
+        let saved_key = r#"{"schemaVersion":1,"allowance":null,"reason":"api_key","hint":null}"#;
+        let plan = r#"{"schemaVersion":1,"allowance":{"tier":"Muse Code Everyday Usage"},"reason":null,"hint":null}"#;
+        let unused = r#"{"schemaVersion":1,"allowance":null,"reason":"no_allowance","hint":"server_sent_no_usage"}"#;
+        assert_eq!(Muse.read_status(saved_key, ""), (Login::ApiKey, None));
+        assert_eq!(
+            Muse.read_status(plan, ""),
+            (Login::Plan, Some("Muse Code Everyday Usage".into()))
+        );
+        assert_eq!(Muse.read_status(unused, ""), (Login::Plan, None));
+    }
+
+    #[test]
+    fn reports_signed_out_only_for_the_exact_cli_answer() {
+        let signed_out = "muse usage: not logged in: run `muse login` first\n";
+        assert_eq!(Muse.read_status("", signed_out), (Login::SignedOut, None));
+        for error in ["request timed out", &format!("could not reach service\n{signed_out}")] {
+            assert_eq!(Muse.read_status("", error), (Login::Unknown, None));
+        }
+    }
+
+    #[test]
+    fn leaves_an_unrecognized_answer_unknown_and_omits_numeric_tier_ids() {
+        let unknown = r#"{"schemaVersion":1,"allowance":null,"reason":"network_error"}"#;
+        let tier_id = r#"{"schemaVersion":1,"allowance":{"tier":"12345"},"reason":null}"#;
+        assert_eq!(Muse.read_status(unknown, ""), (Login::Unknown, None));
+        assert_eq!(Muse.read_status(tier_id, ""), (Login::Plan, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_checks_sign_in_with_a_supported_muse_binary() {
+        let dir = tempfile::tempdir().expect("Muse status fixture");
+        let bin = dir.path().join("muse");
+        crate::output::write_fake_script(
+            &bin,
+            r#"#!/bin/sh
+case "$*" in
+  --version) printf 'Muse Code %s\n' "$VERSION" ;;
+  'usage --json') printf '%s\n' '{"schemaVersion":1,"allowance":null,"reason":"api_key","hint":null}' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        for (version, expected) in [("1.5.0", None), ("1.5.1", Some((Login::ApiKey, None, None)))] {
+            let env = HashMap::from([("VERSION".into(), version.into())]);
+            assert_eq!(crate::login_with(Agent::Muse, &bin, &env, dir.path()), expected);
+        }
     }
 }

@@ -117,6 +117,8 @@ pub mod memory;
 pub mod memory_sharing;
 pub mod mentions;
 pub mod moving;
+#[cfg(feature = "muse")]
+pub mod muse;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;

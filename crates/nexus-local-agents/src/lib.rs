@@ -1354,7 +1354,7 @@ mod tests {
         let ran = dir.join("ran");
         let bin = dir.join("agy");
         crate::output::write_fake_script(&bin, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
-        for agent in [Agent::Grok, Agent::Copilot, Agent::Vibe, Agent::Muse] {
+        for agent in [Agent::Grok, Agent::Copilot, Agent::Vibe] {
             assert_eq!(status_output(agent, &bin, &HashMap::new(), &dir), None, "{agent}");
             assert!(!ran.exists(), "{agent} ran for a sign-in check");
         }
