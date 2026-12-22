@@ -11,6 +11,7 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::OnceCell;
 
 use crate::acp::AppHttpProbe;
+use crate::event::SessionAgent;
 use crate::process::Spawn;
 
 pub(super) fn probe_spawn(spawn: &Spawn) -> Spawn {
@@ -57,7 +58,12 @@ type Entry = Arc<OnceCell<AppHttpProbe>>;
 pub(super) struct HttpCache(Mutex<HashMap<Binary, Entry>>);
 
 impl HttpCache {
-    pub(super) async fn check(&self, spawn: &Spawn, deadline: Duration) -> Option<AppHttpProbe> {
+    pub(super) async fn check(
+        &self,
+        agent: SessionAgent,
+        spawn: &Spawn,
+        deadline: Duration,
+    ) -> Result<Option<AppHttpProbe>, String> {
         let path = spawn.cwd.join(&spawn.program);
         let binary = nexus_task::spawn_blocking(move || Binary::read(path))
             .await
@@ -72,26 +78,32 @@ impl HttpCache {
                 }
                 entry.clone()
             };
-            entry
-                .get_or_try_init(|| async { probe_http(spawn, deadline).await.ok_or(()) })
+            match entry
+                .get_or_try_init(|| async { probe_http(agent, spawn, deadline).await.map_err(Some)?.ok_or(None) })
                 .await
-                .ok()
-                .cloned()
+            {
+                Ok(probe) => Ok(Some(probe.clone())),
+                Err(None) => Ok(None),
+                Err(Some(error)) => Err(error),
+            }
         } else {
-            probe_http(spawn, deadline).await
+            probe_http(agent, spawn, deadline).await
         }
     }
 }
 
 /// A confirmed reply is shared by runs of this build. Failures leave the entry open for the next start.
-pub(crate) async fn check_http(spawn: &Spawn) -> Option<AppHttpProbe> {
+pub(crate) async fn check_http(agent: SessionAgent, spawn: &Spawn) -> Result<Option<AppHttpProbe>, String> {
     static CACHE: LazyLock<HttpCache> = LazyLock::new(HttpCache::default);
-    CACHE.check(spawn, Duration::from_secs(10)).await
+    CACHE.check(agent, spawn, Duration::from_secs(10)).await
 }
 
 /// This process never opens an ACP session. Only successful initialize replies are conclusive.
-async fn probe_http(spawn: &Spawn, deadline: Duration) -> Option<AppHttpProbe> {
-    let mut child = crate::process::spawn(spawn).ok()?;
+async fn probe_http(agent: SessionAgent, spawn: &Spawn, deadline: Duration) -> Result<Option<AppHttpProbe>, String> {
+    let spawn = crate::agent_sandbox::wrapped(spawn, agent, None).map_err(|error| error.to_string())?;
+    let Ok(mut child) = crate::process::spawn(&spawn) else {
+        return Ok(None);
+    };
     let pid = child.id();
     let probe = async {
         let (Some(mut input), Some(output), Some(mut errors)) =
@@ -129,5 +141,5 @@ async fn probe_http(spawn: &Spawn, deadline: Duration) -> Option<AppHttpProbe> {
     let supported = tokio::time::timeout(deadline, probe).await.ok().flatten();
     crate::process::kill(pid);
     let _ = child.wait().await;
-    supported
+    Ok(supported)
 }

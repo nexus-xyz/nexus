@@ -13,8 +13,8 @@ use gpui_kit::*;
 use crate::palette::Palette;
 /// The buttons and their parts live in the ui crate; these paths keep them where they were.
 pub use nexus_desktop_ui::buttons::{
-    CONTROL_HEIGHT, PRESSED, button, button_base, focusable, ghost_button, lift, permission_button, permission_footer,
-    primary_button, thumb,
+    CONTROL_HEIGHT, PRESSED, button, button_base, focusable, focusable_filled, ghost_button, lift, permission_button,
+    permission_footer, primary_button, thumb,
 };
 
 /// The content width for reading and simple settings forms, excluding gutters.
@@ -290,21 +290,6 @@ pub fn stat(label_text: impl Into<SharedString>, value: impl Into<SharedString>,
         )
 }
 
-/// Keyboard focus for a full-width row of a `card_frame`: `focusable`'s ring, drawn inside the row. Outside, the card
-/// would clip it to a rectangle, so it would cover the card's hairline and show square past its rounded corners. Give
-/// the row its corners with `card_edge`.
-pub fn card_focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
-    control.tab_index(0).focus_visible(move |style| {
-        style.shadow(vec![BoxShadow {
-            color: palette.muted,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: true,
-        }])
-    })
-}
-
 /// A button that removes something: red text. Ask twice before acting (`confirm` names the second press).
 pub fn danger_button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
     button(id, text, palette).text_color(palette.destructive)
@@ -401,7 +386,15 @@ pub fn switch(id: impl Into<ElementId>, on: bool, locked: bool, palette: Palette
         .bg(track)
         .when(on, |track| track.justify_end())
         .when(locked, |track| track.opacity(0.5))
-        .when(!locked, |track| focusable(track, palette).cursor_pointer())
+        .when(!locked, |track| {
+            // Off, the track is see-through.
+            let track = if on {
+                focusable_filled(track, palette)
+            } else {
+                focusable(track, palette)
+            };
+            track.cursor_pointer()
+        })
         .child(
             div()
                 .flex_none()
@@ -611,7 +604,7 @@ pub fn nav_row(
     } else {
         h_flex().flex_none().child(icon(Lucide::ChevronRight, palette.faint))
     };
-    card_focusable(card_edge(card_row(), edge).id(id), palette)
+    focusable(card_edge(card_row(), edge).id(id), palette)
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(PRESSED))

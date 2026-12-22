@@ -57,6 +57,7 @@ pub mod cloud_start;
 pub mod codex;
 mod codex_computer_use;
 pub mod default_setup;
+mod deleted_copies;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 pub mod code_skills;
@@ -103,6 +104,7 @@ pub mod machine_awake;
 pub mod markdown_indent;
 pub mod markdown_newline;
 pub mod mcp_bridge;
+mod mcp_calls;
 pub mod mcp_launch;
 pub mod mcp_servers;
 #[cfg(feature = "memory-mcp")]
@@ -113,6 +115,7 @@ pub mod moving;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
+pub mod open_prompts;
 pub mod opencode_catalog;
 pub mod orchestra;
 pub mod output_files;
@@ -162,7 +165,7 @@ mod rewind;
 pub mod rotate;
 pub mod run_job;
 pub mod run_mark;
-mod running_work;
+pub mod running_work;
 pub mod runs_as;
 pub mod schedules;
 pub mod scope_rename;
@@ -173,14 +176,14 @@ mod send_now_hold;
 pub mod send_once;
 pub mod send_step;
 pub mod session_choice;
-pub mod session_name;
+pub use nexus_session_types::session_name;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
-pub mod session_tree;
+pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
 pub mod setup_timeline;
@@ -204,6 +207,7 @@ mod title;
 mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
+pub mod turn_results;
 mod turn_stop;
 pub mod update_restart;
 pub mod usage;
@@ -230,8 +234,8 @@ pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
 use crate::driver::{Background, Out, Protocol, QueuedTurn, Say};
 use crate::event::{
     AgentCapabilities, Decision, Delta, Effort, Image, LimitStop, NoticeKind, Pending, PermissionMode, Project, Sender,
-    SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
-    Via, WbEvent, Worktree,
+    SessionAgent, SessionAgentExt, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary,
+    TurnStatus, Usage, Via, WbEvent, Worktree,
 };
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
@@ -265,6 +269,9 @@ pub(crate) struct SendContext<'a> {
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
+    /// The subscription note this message carries (`linked::messages`): it becomes delivered in the transaction that
+    /// logs the `User` row.
+    note_id: Option<i64>,
     setup_authority: Option<app_actions::setup_rights::Authority>,
     /// The sender's id for the person's message ([`send_once`]): its `User` row is logged once per id.
     message_id: Option<&'a str>,
@@ -285,6 +292,15 @@ pub(crate) enum ByNexus {
 /// What a core that pins and archives projects (`wb_project_update`, [`Workbench::update_project`]) says in its
 /// features: the app hides those actions on an older host.
 pub const PROJECT_PIN_ARCHIVE: &str = "project-pin-archive";
+
+/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
+/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
+pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
+
+/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
+pub fn request_gone(error: &str) -> bool {
+    error.contains(REQUEST_GONE)
+}
 
 /// How long a request about one task (`Workbench::task_stop` and the others) waits for the agent's answer.
 const TASK_ASK_WAIT: Duration = Duration::from_secs(5);
@@ -501,8 +517,10 @@ pub trait Host: Send + Sync + 'static {
         Err(app_actions::window::unavailable())
     }
     /// The local Desktop review adapter for custom ACP setup.
-    fn acp_setup(&self) -> Option<Arc<dyn app_actions::acp_setup::Review>> {
-        None
+    fn acp_setup(
+        &self,
+    ) -> std::result::Result<Arc<dyn app_actions::acp_setup::Review>, app_actions::acp_setup::Unavailable> {
+        Err(app_actions::acp_setup::no_desktop_review())
     }
     fn local_acp_profiles(&self) -> Result<serde_json::Value> {
         Err(local_acp::LOCAL_ONLY.into())
@@ -1185,6 +1203,7 @@ struct Asked {
 }
 
 struct LiveState {
+    sandbox: Option<agent_sandbox::Policy>,
     pid: Option<u32>,
     /// Open approvals, by request id.
     pending: HashMap<String, Asked>,
@@ -1320,6 +1339,8 @@ struct LiveState {
     transcript: Option<claude_transcripts::Place>,
     /// The wake-up this run's agent set for itself ([`wake`]): it lives in this process, and ends with it.
     wake: Option<wake::Pending>,
+    /// The MCP tool calls this run has in flight ([`mcp_calls`]).
+    mcp_calls: mcp_calls::Calls,
 }
 
 impl LiveState {
@@ -1545,6 +1566,9 @@ struct Inner {
     session_sync_stop: watch::Sender<bool>,
     /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
     session_sync_wake: tokio::sync::Notify,
+    /// Wakes the pass that learns whose the sign-in is and deletes Gateway's copies of deleted sessions
+    /// (`deleted_copies`).
+    deleted_copies: tokio::sync::Notify,
     /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
     session_sync_urgent: std::sync::atomic::AtomicBool,
     /// Forwarding's queue, apart from the upload pass's lock (`session_sync::forwarding`).
@@ -1576,12 +1600,14 @@ struct Inner {
     live: Mutex<HashMap<String, Arc<Live>>>,
     shutdown: std::sync::atomic::AtomicU8,
     inbox_admissions: watch::Sender<HashMap<(String, i64), usize>>,
+    /// Counts the events that can end a turn: what [`Workbench::turn`] waits on (turn_results.rs).
+    turns_moved: watch::Sender<u64>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
     /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
     reserved: Mutex<Option<lease::Reserved>>,
     /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
-    lease_sources: Mutex<Vec<lease::Source>>,
+    lease_sources: Mutex<Vec<lease::Claims>>,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
     reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
@@ -2454,6 +2480,7 @@ impl Workbench {
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
+                deleted_copies: tokio::sync::Notify::new(),
                 session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
                 session_forwarding: tokio::sync::Mutex::new(session_sync::Forwarding::default()),
                 control_policy: Mutex::new(None),
@@ -2473,6 +2500,7 @@ impl Workbench {
                 live: Mutex::new(HashMap::new()),
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
                 inbox_admissions: watch::channel(HashMap::new()).0,
+                turns_moved: watch::channel(0).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
                 reserved: Mutex::new(None),
                 lease_sources: Mutex::new(Vec::new()),
@@ -2626,6 +2654,8 @@ impl Workbench {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .scope = scope.to_string();
         }
+        // A new sign-in: whose it is, and whose deletions may go now.
+        self.inner.deleted_copies.notify_one();
         if !SessionScope::decode(scope).is_local() {
             for (_, live) in self.all_live().into_iter().filter(|(_, live)| live.saved_provider) {
                 self.stop_live(&live, StopReason::Stop, None);
@@ -2782,6 +2812,7 @@ impl Workbench {
         }
         drop(lives);
         self.note_action(thread_id, producer.is_some(), &event);
+        self.note_turn_moved(&event);
         let shown = self.shown(thread_id);
         if shown {
             self.inner.host.emit(Emit::Event(stored.clone()));
@@ -2825,6 +2856,7 @@ impl Workbench {
         drop(lives);
         for event in &stored {
             self.note_action(&event.thread_id, false, &event.event);
+            self.note_turn_moved(&event.event);
             if self.shown(&event.thread_id) {
                 self.inner.host.emit(Emit::Event(event.clone()));
             }
@@ -4408,6 +4440,7 @@ impl Workbench {
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
+        self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
         // The sessions it started become the person's own, unhalted, with their worktrees.
@@ -5350,6 +5383,7 @@ impl Workbench {
             typed_by_person,
             admitted_execution,
             inbox_ids,
+            note_id,
             setup_authority,
             message_id,
             by_nexus,
@@ -5507,7 +5541,10 @@ impl Workbench {
                     // A send with this id, made at the same time, logged it first.
                     None => return Ok(None),
                 },
-                None => self.append(thread_id, user)?.seq,
+                None => match note_id {
+                    Some(note) => self.log_note_delivery(thread_id, user, note)?.seq,
+                    None => self.append(thread_id, user)?.seq,
+                },
             },
         };
         if let Some(batch) = &batch {
@@ -5827,7 +5864,11 @@ impl Workbench {
         cause: steered_notices::TurnCause<'_>,
     ) -> Result<bool> {
         use steered_notices::TurnCause;
-        let turn_id = format!("turn_{}", short_id());
+        // The person's message has its turn's id from when it was logged (turn_results.rs).
+        let turn_id = seq
+            .filter(|_| person)
+            .and_then(|seq| self.unused_turn_id(thread_id, seq))
+            .unwrap_or_else(|| format!("turn_{}", short_id()));
         let setup_authority = match cause {
             TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) | TurnCause::Message(authority) => {
                 authority.cloned()
@@ -6580,7 +6621,16 @@ impl Workbench {
             .collect();
         let after = (!after.is_empty()).then(|| after.join("\n\n"));
         let inline_memory = memory.as_ref().and_then(startup_memory::LaunchMemory::before_launch);
-        let prompt = startup_memory::inline_prompt(instruction_channel, inline_memory.as_deref(), after.as_deref());
+        // Windows uses an agent-only policy so the prompt and grant can agree before the host builds the spawn.
+        let windows_policy = cfg!(windows).then(|| agent_sandbox::policy(record.summary.agent, None));
+        let terminal_guidance =
+            windows_policy.is_none_or(|policy| agent_sandbox::shared_terminal_available(std::env::consts::OS, policy));
+        let prompt = startup_memory::inline_prompt(
+            instruction_channel,
+            inline_memory.as_deref(),
+            after.as_deref(),
+            terminal_guidance,
+        );
         let instructions = if matches!(instruction_channel, harness::Instructions::All { file: true }) {
             let dir = config
                 .instructions
@@ -6593,6 +6643,7 @@ impl Workbench {
                     .as_ref()
                     .expect("shared memory came from a memory store")
                     .prompt_file(text),
+                (Some(text), None) if !terminal_guidance => driver::instructions_file_with_text(&dir, text),
                 _ => driver::instructions_file_with(&dir, after.as_deref()),
             }
             .inspect_err(|error| {
@@ -6668,6 +6719,7 @@ impl Workbench {
             tx,
             exited,
             state: Mutex::new(LiveState {
+                sandbox: None,
                 pid: None,
                 pending: HashMap::new(),
                 terminal_review_due: HashMap::new(),
@@ -6742,6 +6794,7 @@ impl Workbench {
                 transcript: None,
                 paused: false,
                 wake: None,
+                mcp_calls: mcp_calls::Calls::default(),
             }),
         });
         let required_payer = self.store().computer_required_payer(&thread_id, &record.scope)?;
@@ -7051,6 +7104,7 @@ impl Workbench {
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
+        live.state().sandbox = windows_policy;
         if record.summary.provider.is_none() && !launch.session_mcp.cloud_without_tools {
             self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
                 .await;
@@ -7214,9 +7268,11 @@ impl Workbench {
         launch.spawn.env.insert(run_mark::RUN_VAR.into(), run.to_string());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
-        // The app's sandbox, when it has one ([`agent_sandbox`]); the probes above ran on the plain spawn.
+        // The app's sandbox opens this session's secrets folder ([`agent_sandbox`]).
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
-        let spawned = agent_sandbox::wrapped(&launch.spawn, agent, &thread_id).and_then(|start| {
+        let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent, Some(&launch.spawn)));
+        live.state().sandbox = Some(sandbox);
+        let spawned = agent_sandbox::wrap_launch(&launch.spawn, agent, Some(&thread_id), sandbox).and_then(|start| {
             if live.saved_provider {
                 local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
             } else {
@@ -7542,6 +7598,7 @@ impl Workbench {
                 self.observe_native_terminal(thread_id, live, &event)?;
                 self.observe_browser_routing(thread_id, live, &event)?;
                 self.observe_wake(thread_id, live, &event);
+                live.state().mcp_calls.observe(&event, now_ms());
                 if let WbEvent::Commands { commands } = &event {
                     if let Some(native) = harness::harness(live.agent).session_features().native_commands
                         && let Some(capabilities) = &mut live.state().capabilities
@@ -8806,7 +8863,7 @@ impl Workbench {
         let Some(live) = self.live(thread_id) else {
             return Ok(());
         };
-        let no_request = "That request was already answered, or the agent withdrew it.";
+        let no_request = REQUEST_GONE;
         let (input, terminal) = {
             let state = live.state();
             if !state.can_send_input() {

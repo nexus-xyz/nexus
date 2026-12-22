@@ -68,6 +68,8 @@
       "expect": { "ok": false, "code": "bad_name" }
     },
     { "name": "markup in the description", "input": { "version": 1, "name": "Desc", "description": "<script>", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a delete character in the description", "input": { "version": 1, "name": "Desc", "description": "a\u007f", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a C1 control character in the description", "input": { "version": 1, "name": "Desc", "description": "a\u0085b", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
     { "name": "a key a theme may not hold", "input": { "version": 1, "name": "Css", "css": "a{}", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "unknown_field" } },
     { "name": "no mode", "input": { "version": 1, "name": "No colours" }, "expect": { "ok": false, "code": "no_mode" } },
     {

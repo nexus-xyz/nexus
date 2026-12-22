@@ -60,6 +60,10 @@ pub fn host_source() -> Source {
     Source::app(HOST_VERSION, crate::updates::verification_key())
 }
 
+/// A cloud machine host's keep-awake read and change ([`Machines::keep_awake`]).
+const KEEP_AWAKE_READ: &str = "host_keep_awake";
+const KEEP_AWAKE_SET: &str = "host_keep_awake_set";
+
 /// A server's connection or what it holds changed: read [`Machines`] again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
@@ -93,6 +97,25 @@ pub struct CloudView {
 }
 
 impl CloudView {
+    fn from_saved(setting: MachineSetting, read: bool, cloud: Option<&Cloud>) -> Self {
+        let id = setting.id.clone();
+        let (info, status, progress) = match cloud {
+            Some(cloud) => {
+                let progress = cloud.progress(&id);
+                let view = cloud.view(setting);
+                (view.cloud, view.status, progress)
+            }
+            None => (setting.cloud.as_ref().map(CloudInfo::from), Status::Closed, None),
+        };
+        Self {
+            id,
+            info: info.unwrap_or_else(|| CloudInfo::from(&Default::default())),
+            status,
+            progress,
+            read,
+        }
+    }
+
     /// What the app calls this machine: never its session's title ([`machine_label`](nexus_desktop_core::machine_label)).
     pub fn label(&self, room: Room) -> String {
         self.info.label(room)
@@ -747,25 +770,21 @@ impl Machines {
         let cloud = self.cloud_machines();
         saved
             .into_iter()
-            .map(|(setting, read)| {
-                let id = setting.id.clone();
-                let (info, status, progress) = match &cloud {
-                    Some(cloud) => {
-                        let progress = cloud.progress(&id);
-                        let view = cloud.view(setting);
-                        (view.cloud, view.status, progress)
-                    }
-                    None => (setting.cloud.as_ref().map(CloudInfo::from), Status::Closed, None),
-                };
-                CloudView {
-                    id,
-                    info: info.unwrap_or_else(|| CloudInfo::from(&Default::default())),
-                    status,
-                    progress,
-                    read,
-                }
-            })
+            .map(|(setting, read)| CloudView::from_saved(setting, read, cloud.as_ref()))
             .collect()
+    }
+
+    /// The same view as [`Self::cloud`] for one machine. Release the registry lock before asking Cloud.
+    pub(crate) fn cloud_view(&self, id: &str) -> Option<CloudView> {
+        let (setting, read) = {
+            let state = self.state.lock().ok()?;
+            let server = state
+                .servers
+                .iter()
+                .find(|server| server.setting.id == id && matches!(server.reach, Reach::Cloud))?;
+            (server.setting.clone(), server.read)
+        };
+        Some(CloudView::from_saved(setting, read, self.cloud_machines().as_ref()))
     }
 
     /// What holds the computer awake on connected servers, including linked sessions hidden from the sidebar.
@@ -1235,6 +1254,33 @@ impl Machines {
         self.runtime.spawn_boxed(async move {
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
+        });
+        answered
+    }
+
+    /// Cloud machine `machine`'s own keep-awake calls: with no `change`, `host_keep_awake` reads what holds it awake
+    /// now, and does not wake a sleeping machine (`nexus_remote::activity::NO_WAKE`); with one,
+    /// `host_keep_awake_set` applies it (`{"holdMinutes": n}`, `{"release": true}`, a session hold) and answers as the
+    /// read does.
+    pub fn keep_awake(&self, machine: &str, change: Option<Value>) -> oneshot::Receiver<Result<Value, String>> {
+        let (answer, answered) = oneshot::channel();
+        let remote = match self.caller(machine) {
+            Ok(remote @ Caller::Cloud(..)) => remote,
+            Ok(_) => {
+                let _ = answer.send(Err("Only a cloud machine keeps itself awake on request.".into()));
+                return answered;
+            }
+            Err(error) => {
+                let _ = answer.send(Err(error));
+                return answered;
+            }
+        };
+        let (call, args) = match change {
+            Some(change) => (KEEP_AWAKE_SET, change),
+            None => (KEEP_AWAKE_READ, json!({})),
+        };
+        self.runtime.spawn_boxed(async move {
+            let _ = answer.send(remote.call(call, args).await.map_err(String::from));
         });
         answered
     }

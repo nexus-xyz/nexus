@@ -37,6 +37,7 @@ pub mod feedback;
 pub mod frame_prefetch;
 pub mod gateway_call;
 pub mod gateway_identity;
+pub mod groups_file;
 #[cfg(any(test, feature = "test-support"))]
 pub mod guest;
 pub mod http;
@@ -83,6 +84,7 @@ pub mod stream;
 pub mod text_paste;
 pub mod theme_prefs;
 pub mod touch_id;
+pub mod ui_platform;
 pub mod ui_saved;
 pub mod ui_thread;
 pub mod update_recovery;

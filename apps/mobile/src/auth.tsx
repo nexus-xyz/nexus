@@ -175,7 +175,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     SecureStore.getItemAsync(KEY, STORE)
       .then((raw) => {
         const stored = raw ? (JSON.parse(raw) as Saved) : null;
-        const moved = stored && movedSignIn(stored, BUILD_HOSTS);
+        const moved = stored && movedSignIn(stored, BUILD_HOSTS, DEVELOPMENT_GATEWAY);
         if (moved) keep(moved).catch(() => setSaved(moved));
         else setSaved(stored);
       })

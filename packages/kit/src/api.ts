@@ -4582,32 +4582,6 @@ export interface RevokeDeviceRequest {
   signature: string;
 }
 
-/** A device a person added, which their older devices see until one dismisses it or revokes the device. */
-export interface DeviceNotice {
-  deviceId: string;
-  name: string;
-  /** ISO 3166 alpha-2 country of the request that added it, or null when Gateway does not know it. */
-  country: string | null;
-  /** Milliseconds since the epoch. */
-  createdAt: number;
-  state: "trusted" | "pending";
-}
-
-/** `GET /v1/devices/notices`: newest first. A client hides the notice for its own device. */
-export interface DeviceNoticesResponse {
-  notices: DeviceNotice[];
-}
-
-/**
- * `POST /v1/devices/{id}/notice/dismiss`: "It was me". Only a device older than the new one dismisses
- * (403 `dismisser_not_older`). "Not me" is `RevokeDeviceRequest`.
- */
-export interface DismissNoticeRequest {
-  dismisserDeviceId: string;
-  /** Ed25519 over `nexus-device-notice-dismiss:v1:{deviceId}`, base64url. */
-  signature: string;
-}
-
 /** Where a device reset is. A later Gateway may add states: read an unknown one as closed. */
 export type DeviceResetState = "waiting" | "canceled" | "claimed" | "expired" | (string & {});
 

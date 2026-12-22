@@ -15,7 +15,7 @@ fn a_session_on_this_computer_or_a_server_keeps_every_row() {
         for in_title in [false, true] {
             let rows = offer(place, in_title);
             assert!(rows.open_editor && rows.keep_awake && rows.change && rows.read);
-            assert!(!rows.open && !rows.copy_id);
+            assert!(!rows.open && !rows.copy_id && !rows.cloud_awake);
         }
     }
 }
@@ -44,6 +44,7 @@ fn a_cloud_session_never_offers_this_computers_editor_or_its_sleep() {
                 "{place:?}: no editor can reach a cloud machine's changing address"
             );
             assert!(!rows.keep_awake, "{place:?}: Keep awake holds this computer");
+            assert!(rows.cloud_awake, "{place:?}: its own machine's hold and sleep");
             assert!(rows.copy_id, "{place:?}: its Gateway id can be copied");
         }
     }

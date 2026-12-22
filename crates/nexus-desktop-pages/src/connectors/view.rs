@@ -163,7 +163,7 @@ impl ConnectorsPage {
                 None => div().into_any_element(),
             }
         };
-        let head = ui::card_focusable(
+        let head = ui::focusable(
             ui::card_edge(ui::card_row(), edge.above(open)).id(SharedString::from(format!("connector-{name}"))),
             palette,
         )

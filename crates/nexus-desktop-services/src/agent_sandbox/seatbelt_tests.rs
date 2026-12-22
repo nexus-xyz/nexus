@@ -2,7 +2,7 @@ use std::{fs, path::Path};
 
 use nexus_workbench::process::{self, Spawn};
 
-use super::{SANDBOX_EXEC, SessionAgent, wrap};
+use super::{SANDBOX_EXEC, SessionAgent, Use, classify, wrap};
 
 const FIXTURE_HOME: &str = "NEXUS_TEST_SEATBELT_HOME";
 const TEST_NAME: &str = "agent_sandbox::seatbelt_tests::seatbelt_closes_the_acp_registry";
@@ -63,7 +63,8 @@ fn assert_registry_is_closed(home: &Path) {
         cwd: work.clone(),
     };
     for agent in [SessionAgent::Antigravity, SessionAgent::Acp] {
-        let wrapped = wrap(&spawn, agent, "registry-test")
+        let policy = classify(agent, Some(&spawn));
+        let wrapped = wrap(&spawn, agent, Some("registry-test"), Use::Agent(policy))
             .expect("prepare the shared sandbox")
             .expect("sandbox must be available");
         assert_eq!(wrapped.program, Path::new(SANDBOX_EXEC));

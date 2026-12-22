@@ -43,8 +43,11 @@ impl ProjectPage {
             // Nothing here yet: only the way to set it up.
             return column.into_any_element();
         }
-        if let Some(runs) = here.runs {
-            column = column.child(arrive(self.render_runs(runs, palette, cx), "here-arrive-runs"));
+        if let Some(runs) = here.runs.clone() {
+            column = column.child(arrive(
+                self.render_runs(runs, "project-here-runs", palette, cx),
+                "here-arrive-runs",
+            ));
         }
         if let (true, Some(local)) = (gateway, here.locals.first()) {
             column = column.child(arrive(self.render_here_setup(local, palette, cx), "here-arrive-setup"));
@@ -61,7 +64,8 @@ impl ProjectPage {
                 return div();
             };
             if let Some(setting_up) = &here.setting_up {
-                return self.render_setting_up(setting_up, palette, cx);
+                let head = super::computer_choices::choice_words(super::computer_choices::Place::Here, 0).setting_up;
+                return self.render_setting_up(setting_up, head, palette, cx);
             }
             return self.render_folder_choices(here, id, palette, cx);
         };
@@ -165,96 +169,6 @@ impl ProjectPage {
             ),
             None,
             body,
-            palette,
-        )
-    }
-
-    fn render_runs(
-        &self,
-        runs: super::super::project_settings_here::RunsHere,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let id = self.gateway_id().unwrap_or_default().to_string();
-        let option = |key: &'static str, icon: Lucide, label: &'static str, on: bool, enabled: bool| {
-            h_flex()
-                .id(key)
-                .debug_selector(move || if on { format!("{key}-on") } else { key.to_string() })
-                .h(px(30.))
-                .px(px(12.))
-                .gap(px(6.))
-                .rounded_full()
-                .text_size(px(12.5))
-                .when(on, |option| {
-                    option
-                        .bg(palette.raised)
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_color(palette.strong)
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .when(!on, |option| option.text_color(palette.muted))
-                .when(!enabled, |option| option.opacity(0.4))
-                .when(enabled && !on, |option| {
-                    option
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(palette.foreground))
-                })
-                .child(glyph(icon, if on { palette.foreground } else { palette.icon }).size(px(14.)))
-                .child(label)
-        };
-        let (here_id, cloud_id) = (id.clone(), id);
-        let on_here = option(
-            "project-here-runs-here",
-            Lucide::Laptop,
-            "On this computer",
-            !runs.cloud,
-            true,
-        )
-        .on_click(cx.listener(move |this, _, window, cx| {
-            let id = here_id.clone();
-            this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                Here::set_runs(workspace, &id, false, cx)
-            });
-        }));
-        let segmented = h_flex()
-            .debug_selector(|| "project-here-runs".into())
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded_full()
-            .bg(palette.hover)
-            .child({
-                let enabled = runs.blocked.is_none();
-                option(
-                    "project-here-runs-cloud",
-                    Lucide::Cloud,
-                    "In the cloud",
-                    runs.cloud,
-                    enabled,
-                )
-                .when(enabled, |option| {
-                    option.on_click(cx.listener(move |this, _, window, cx| {
-                        let id = cloud_id.clone();
-                        this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                            Here::set_runs(workspace, &id, true, cx)
-                        });
-                    }))
-                })
-            })
-            .child(on_here);
-        section(
-            section_head("New sessions run", None, None, palette),
-            None,
-            v_flex()
-                .items_start()
-                .child(segmented)
-                .children(runs.blocked.map(|why| {
-                    div()
-                        .mt(px(8.))
-                        .text_size(px(12.5))
-                        .text_color(palette.muted)
-                        .child(why)
-                })),
             palette,
         )
     }

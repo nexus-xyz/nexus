@@ -252,11 +252,36 @@ fn filters_and_find_narrow_the_list() {
 fn the_figures_count_agents_and_memory() {
     let (rows, usage, worktrees) = sample();
     let all = all_lines(&rows, &usage, &worktrees, Measuring::Live);
-    let figures = figures(&rows, &all, 32_000, Some(38.), 16);
+    let figures = figures(&rows, &all, 32_000, 12_000, Some(38.), 16);
     assert_eq!((figures.working, figures.loaded), (1, 2));
     assert_eq!(figures.memory_mb, 2400);
     assert_eq!(percent(figures.memory_share()), "8%");
     assert_eq!(percent(-1.), "0%");
+}
+
+#[test]
+fn the_memory_figure_names_the_computers_share() {
+    let (rows, usage, worktrees) = sample();
+    let all = all_lines(&rows, &usage, &worktrees, Measuring::Live);
+    // 20 000 of 32 000 MB in use on the computer, 2400 of them by sessions.
+    let shown = figures(&rows, &all, 32_000, 12_000, Some(38.), 16);
+    assert_eq!(shown.memory_computer_mb, 20_000);
+    assert!(
+        shown.memory_caption().ends_with(" · computer 63%"),
+        "{}",
+        shown.memory_caption()
+    );
+    assert!(
+        shown.memory_caption().starts_with("8% of "),
+        "{}",
+        shown.memory_caption()
+    );
+    let close = |[a, b]: [f32; 2], [x, y]: [f32; 2]| (a - x).abs() < 1e-4 && (b - y).abs() < 1e-4;
+    assert!(close(shown.memory_meter(), [0.075, 0.55]), "{:?}", shown.memory_meter());
+    // Available above the total (a stale read) never makes the rest negative.
+    let stale = figures(&rows, &all, 32_000, 40_000, None, 16).memory_meter();
+    assert!(close(stale, [0.075, 0.]), "{stale:?}");
+    assert_eq!(figures(&rows, &all, 0, 0, None, 0).memory_caption(), String::new());
 }
 
 #[test]
@@ -266,12 +291,15 @@ fn the_cpu_figure_is_the_sum_of_the_rows() {
     used.insert("small".into(), usage(400, 80.));
     let all = all_lines(&rows, &used, &worktrees, Measuring::Live);
     // 400% of one core is 25% of 16.
-    let shown = figures(&rows, &all, 32_000, Some(50.), 16);
+    let shown = figures(&rows, &all, 32_000, 12_000, Some(50.), 16);
     assert_eq!(shown.cpu, Some(25.));
     assert_eq!(shown.cpu_caption(), "of 16 cores · computer 50%");
     assert_eq!(shown.cpu_meter(), [0.25, 0.25]);
     // The two are read a moment apart: the rest never goes below zero.
-    assert_eq!(figures(&rows, &all, 32_000, Some(24.), 16).cpu_meter(), [0.25, 0.]);
-    let before = figures(&rows, &all, 0, None, 0);
+    assert_eq!(
+        figures(&rows, &all, 32_000, 12_000, Some(24.), 16).cpu_meter(),
+        [0.25, 0.]
+    );
+    let before = figures(&rows, &all, 0, 0, None, 0);
     assert_eq!((before.cpu, before.cpu_caption()), (None, String::new()));
 }

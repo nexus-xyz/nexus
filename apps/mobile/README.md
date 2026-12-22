@@ -325,13 +325,10 @@ Gateway's verified person; continuing it as a native fork preserves the original
 Project memory is off in every build by default. Turn it on with a build switch, in a debug build only.
 
 1. Get a debug build: the `android-debug-apk` artifact of the mobile CI run, or a local `npx expo run:android`.
-2. Start Metro with the switch and your development Gateway. Give the Gateway's host in
-   `NEXUS_MOBILE_DEV_GATEWAY_HOST` too. Without it, the next launch moves a `*.nexus.xyz` sign-in to production.
-   The sign-in then ends. Replace the example host with your Gateway's:
+2. Start Metro with the switch and your development Gateway. Replace the example address with your Gateway's:
 
    ```sh
-   NEXUS_MOBILE_DEV_GATEWAY_HOST=gateway.dev.example.com EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on \
-     EXPO_PUBLIC_NEXUS_DEV_GATEWAY=https://gateway.dev.example.com npx expo start
+   EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on EXPO_PUBLIC_NEXUS_DEV_GATEWAY=https://gateway.dev.example.com npx expo start
    ```
 
 3. Sign in with a device grant: open `nexus://dev/connect?code=<device_code>` on the phone.
@@ -817,6 +814,13 @@ Security answers declare encryption in transit, password and OAuth account creat
 its SDKs, enabled server features and the live policy. Change the form when those change.
 
 ## Computer sessions
+
+The phone shows no computer sessions now. It lists, opens and steers cloud sessions and chats only.
+One switch turns the rest off: `COMPUTER_SESSIONS_ON_PHONE` in `src/phone-sessions.ts`.
+With it off, the phone does not use Gateway's session server and never asks to enable Remote control.
+Pairing, approval, device recovery and the sealed reader are not reachable.
+Cloud sessions use their own list and screen, as described above.
+The rest of this section describes the code behind the switch until a later change removes it.
 
 The sidebar, Sessions history and new-session suggestions mix Chat with encrypted computer sessions. A session row,
 header and composer retain its origin. Search queries Chat messages through Gateway and matches computer titles

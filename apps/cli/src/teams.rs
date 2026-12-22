@@ -1040,7 +1040,7 @@ const GROUPS: &[(&str, &str)] = &[
 
 /// `--from`, or the first of the last `--days` days up to `--to` (default today). With `file`, an unreadable `--to`
 /// gives no `from`: the file's request sends `--to` as typed, and Gateway's 400 names it.
-fn from_days(cmd: &Cmd, file: bool) -> Result<Option<String>> {
+pub(crate) fn from_days(cmd: &Cmd, file: bool) -> Result<Option<String>> {
     let from = cmd.args.flag_set("from").map(String::from);
     if from.is_none()
         && let Some(days_text) = cmd.args.flag_set("days")
@@ -1067,6 +1067,46 @@ fn from_days(cmd: &Cmd, file: bool) -> Result<Option<String>> {
     Ok(from)
 }
 
+/// The report's span, as Usage asks for it: `--from`, `--to` and `--days` when given, else the current month in UTC
+/// from its 1st to today (Usage's default view, the budget's month).
+pub(crate) fn report_span(cmd: &Cmd) -> Result<(Option<String>, Option<String>)> {
+    if ["from", "to", "days"]
+        .iter()
+        .all(|name| cmd.args.flag_set(name).is_none())
+    {
+        let (from, to) = month_to_date(now_ms());
+        return Ok((Some(from), Some(to)));
+    }
+    Ok((from_days(cmd, false)?, cmd.flag("to").map(String::from)))
+}
+
+/// The UTC month of `now_ms` from its 1st to that day, as `YYYY-MM-DD` dates.
+fn month_to_date(now_ms: f64) -> (String, String) {
+    let today: String = iso(now_ms).chars().take(10).collect();
+    (format!("{}01", today.get(..8).unwrap_or_default()), today)
+}
+
+/// Usage's spend: the ledger's records summed by the day each was recorded (UTC), as `/v1/analytics/usage` reports it.
+pub const LEDGER_SPENT: &str = "Spent (by record date)";
+/// A budget's counter for its current period, which admission checks against the cap. It is not Usage's spend by
+/// record date, so the label says which it is.
+pub const BUDGET_SPENT: &str = "Spent (budget counter)";
+
+/// `person=me`: only the caller's own calls, Breakdown's personal view. The report takes no other person.
+const PERSON_ME: &str = "me";
+
+/// The teams' roll-up the report asks for, as Usage's Overview and Breakdown ask for it: the top teams (`depth=1`,
+/// each with every team under it) unless `--depth` or `--under` says otherwise. `--depth all` asks for none: each
+/// team's own spend, every team a row.
+fn team_depth<'a>(by: &str, depth: Option<&'a str>, under: Option<&str>) -> Option<&'a str> {
+    match depth {
+        Some("all") => None,
+        Some(depth) => Some(depth),
+        None if by == "team" && under.is_none() => Some("1"),
+        None => None,
+    }
+}
+
 /// `nexus analytics` and `nexus spend --by`: usage over a date range, grouped, with totals and a daily line.
 pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
     // The usage file, one row per day, team, person, model, provider and product: no grouping applies.
@@ -1079,7 +1119,7 @@ pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
             );
         }
         let from = from_days(cmd, true)?;
-        let query = exports::filters(cmd, exports::USAGE_FILTERS, from);
+        let query = exports::filters(cmd, exports::USAGE_FILTERS, from, None);
         return exports::write_file(cmd, "/v1/analytics/usage/export", format, &query);
     }
     let by = group_by.or_else(|| cmd.args.flag_set("by")).unwrap_or("team");
@@ -1092,17 +1132,28 @@ pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
             None,
         );
     }
-    let from = from_days(cmd, false)?;
+    let (from, to) = report_span(cmd)?;
     if (cmd.args.flag_set("depth").is_some() || cmd.args.flag_set("under").is_some()) && by != "team" {
         return usage("--depth and --under roll teams up: use them with --by team.", None);
+    }
+    let person = cmd.flag("person").map(String::from);
+    if person.as_deref().is_some_and(|person| person != PERSON_ME) {
+        return usage(
+            "--person on the table takes only `me`: your own usage.",
+            Some("For another person's usage, write the file: nexus analytics --csv --person <userId>."),
+        );
     }
     let query = search(&[
         ("groupBy", Some(by.to_string())),
         ("from", from),
-        ("to", cmd.flag("to").map(String::from)),
+        ("to", to),
         ("team", cmd.flag("team").map(String::from)),
-        ("depth", cmd.flag("depth").map(String::from)),
+        (
+            "depth",
+            team_depth(by, cmd.flag("depth"), cmd.flag("under")).map(String::from),
+        ),
         ("under", cmd.flag("under").map(String::from)),
+        ("person", person),
     ]);
     let report = cmd.core.get(&format!("/v1/analytics/usage{query}"))?;
     if cmd.json {
@@ -1114,10 +1165,11 @@ pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
 
 pub fn usage_lines(style: &Style, report: &Value) -> Vec<String> {
     let totals = report.get("totals").cloned().unwrap_or(Value::Null);
-    let scope = if s(report, "scope") == Some("org") {
-        "the whole organization"
-    } else {
-        "your usage and your teams'"
+    let scope = match s(report, "scope") {
+        Some("org") => "the whole organization",
+        // `person=me`: only your own calls, as Breakdown's "Person: You".
+        Some("own") => "your own usage",
+        _ => "your usage and your teams'",
     };
     let group_by = js_string(report.get("groupBy"));
     let under = report.get("under").filter(|u| crate::json::truthy(u));
@@ -1154,7 +1206,7 @@ pub fn usage_lines(style: &Style, report: &Value) -> Vec<String> {
     lines.extend(pairs(
         style,
         &[
-            kv("Spent", style.bold(&usd(n(&totals, "spentUsd")))),
+            kv(LEDGER_SPENT, style.bold(&usd(n(&totals, "spentUsd")))),
             kv("Calls", locale(n(&totals, "calls"))),
             kv(
                 "Tokens",
@@ -1368,7 +1420,7 @@ fn show_lines(style: &Style, setting: &Value, id: &str) -> Vec<String> {
     lines.extend(pairs(
         style,
         &[
-            kv("Spent", usd(n(budget, "spentUsd"))),
+            kv(BUDGET_SPENT, usd(n(budget, "spentUsd"))),
             kv("Reserved", usd(n(budget, "reservedUsd"))),
             kv("Left", usd(n(budget, "remainingUsd"))),
             resets,
@@ -1459,7 +1511,7 @@ fn org_show_lines(style: &Style, spend: &Value) -> Vec<String> {
         org_cap_text(spend, "budgetPeriod")
     )];
     let mut rows = vec![
-        kv("Spent", usd(spent)),
+        kv(BUDGET_SPENT, usd(spent)),
         kv("Reserved", usd(n(spend, "reservedUsd"))),
         kv("Left", usd(n(spend, "remainingUsd"))),
     ];
@@ -1606,6 +1658,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_default_span_is_the_utc_month_to_date() {
+        let ms = parse_ms("2026-12-17T23:59:00Z").unwrap_or_default();
+        assert_eq!(month_to_date(ms), ("2026-12-01".to_string(), "2026-12-17".to_string()));
+        let first = parse_ms("2026-01-01T00:00:00Z").unwrap_or_default();
+        assert_eq!(
+            month_to_date(first),
+            ("2026-01-01".to_string(), "2026-01-01".to_string())
+        );
+    }
+
+    #[test]
     fn sparklines_and_numbers() {
         assert_eq!(sparkline(&[0.0, 0.0]), "··");
         assert_eq!(sparkline(&[0.0, 1.0, 0.5]), "·█▄");
@@ -1660,10 +1723,10 @@ mod tests {
             org_show_lines(&style, &owner),
             vec![
                 "Organization · $50.00 a week, hard stop",
-                "  Spent     $12.00",
-                "  Reserved  $1.50",
-                "  Left      $36.50",
-                "  Resets    2026-11-02 (UTC)",
+                "  Spent (budget counter)  $12.00",
+                "  Reserved                $1.50",
+                "  Left                    $36.50",
+                "  Resets                  2026-11-02 (UTC)",
             ]
         );
         let member = json!({ "remainingUsd": 4.0, "period": "2026-W44", "resetsAt": "2026-11-02T00:00:00.000Z" });

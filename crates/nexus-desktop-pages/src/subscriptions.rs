@@ -696,12 +696,13 @@ fn sign_out_original(agent: SessionAgent) -> Result<(), String> {
         env: plan_env(agent),
         cwd: home(),
     };
-    finish_sign_out(&logout)
+    finish_sign_out(agent, &logout)
 }
 
-fn finish_sign_out(logout: &Spawn) -> Result<(), String> {
+fn finish_sign_out(agent: SessionAgent, logout: &Spawn) -> Result<(), String> {
     runtime()?.block_on(async {
-        let mut child = process::spawn(logout).map_err(|error| format!("Could not start sign-out: {error}"))?;
+        let mut child = nexus_workbench::agent_sandbox::spawn_probe(logout, agent)
+            .map_err(|error| format!("Could not start sign-out: {error}"))?;
         let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
             .await
             .map_err(|_| "Sign-out timed out. Try again.".to_string())?
@@ -732,7 +733,9 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
                 env,
                 cwd: dir.to_path_buf(),
             };
-            // A sign-out that fails or hangs does not keep the folder.
+            let logout = nexus_workbench::agent_sandbox::prepare_probe(&logout, agent)
+                .map_err(|error| format!("Could not start sign-out: {error}"))?;
+            // A sign-out process that fails or hangs does not keep the folder.
             runtime()?.block_on(async {
                 match process::spawn(&logout) {
                     Ok(mut child) => {
@@ -1542,7 +1545,7 @@ mod tests {
                 env: std::collections::HashMap::new(),
                 cwd: directory.clone(),
             };
-            assert_eq!(super::finish_sign_out(&request).is_ok(), succeeds);
+            assert_eq!(super::finish_sign_out(SessionAgent::Claude, &request).is_ok(), succeeds);
             assert_eq!(std::fs::read_to_string(&config).unwrap(), "keep this configuration");
         }
         std::fs::remove_dir_all(directory).unwrap();

@@ -1,0 +1,548 @@
+# The Nexus core protocol
+
+This page specifies the wire contract between the Nexus engine and every app that shows or drives its sessions.
+Read it to build a Nexus app, a third-party client, or a server that speaks the protocol.
+It holds only what every client and every server must agree on.
+
+Status: accepted as a draft, amended slice by slice.
+Version 2 ships only when the checks in [Testing](#testing) pass on both servers.
+
+## How this page changes
+
+- This page merges as a draft. Nobody reviews it whole again.
+- A review comment becomes one of two things.
+  It is a change in the pull request of the slice that touches that section.
+  Or it is a short amendment pull request that changes one rule and says why.
+- Each slice's pull request updates the sections of this page that it changes.
+- How a server or a client is built belongs to the people who build it.
+  That covers internals, storage, buffer sizes, retry and timing values, and per-app behavior.
+  They may change it without an amendment, as long as this contract holds.
+- A server states its own limits and timings in its hello. This page names them, but does not fix their values.
+
+## Overview
+
+- Two servers speak the protocol. Gateway serves your account, your projects and your cloud sessions.
+  The local engine (`nexus-host`) serves the sessions on its own computer.
+- Local sessions never leave their computer through this protocol. Gateway never serves them.
+- For a cloud session, Gateway is a client of the cloud machine's engine. An app never connects to a cloud machine.
+- A call has an `id` and gets one answer. A subscription streams pushes, tagged with its `sub`.
+- A session's events are numbered by `seq`, from 1, with no gaps. An app resumes from its last `seq`.
+- Streamed text arrives as deltas. Deltas are not stored. The final event replaces them.
+- Errors are the objects that Gateway's REST API returns, with a stable `code`.
+
+| Word | Meaning |
+| --- | --- |
+| Engine | The program that runs agent sessions and stores their events: `nexus-host`. |
+| Session | One conversation with an agent, and its work. One engine owns it and is its only writer. |
+| Event | A stored record in a session, such as a message, a tool call or the end of a turn. |
+| Delta | Text that streams before its final event. It is never stored. |
+| Turn | The agent's work on one message, from start to end. Each turn has an id. |
+| Prompt | A question that waits on a person, such as an approval. It has a stable `requestId`. |
+| Workspace | A session's folder on its engine: files, changes, git state and terminals. |
+
+## Transport
+
+- WebSocket (RFC 6455). One JSON object per text frame, in UTF-8.
+- Gateway: `wss://<gateway host>/v1/core`.
+- Local engine: the WebSocket on its private socket, `~/.nexus/host/run/host.sock` by default.
+- The engine refuses an upgrade that carries an `Origin` header, so a web page cannot reach it.
+- An app keeps one connection per server, and sends many calls on it at once.
+
+## Messages
+
+There are four shapes. The first frame each way is `hello`.
+
+```json
+{"id": 7, "call": "sendSessionMessage", "args": {"session": "cs_…", "text": "Run the tests"}}
+{"id": 7, "ok": {"turn": "tu_…", "queued": false}}
+{"id": 7, "error": {"type": "not_found", "code": "session_not_found", "message": "No session cs_…."}}
+{"event": "sessionEvents", "sub": 3, "payload": {"session": "cs_…", "events": []}}
+```
+
+- The app picks `id`, a whole number unique on its connection. Answers can come back in any order.
+- `args` and `ok` are objects. Missing `args` means `{}`.
+- A push has no `id`. A push that belongs to a subscription carries its `sub`.
+- A frame over `hello.limits.frameBytes` closes the connection with code 1009.
+- Wire rules: ids are strings, and numbers stay below 2^53.
+  Times are RFC 3339 strings in UTC. Enums are strings. Unions carry a `kind` tag.
+
+Order is per resource. Calls from one connection about one resource run in the order sent.
+Calls about different resources do not wait for each other.
+
+| Resource | Calls that share one order |
+| --- | --- |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession` and `deleteSession` |
+| A session's workspace changes | `writeSessionFile` and `runSessionGit` |
+| One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
+| One upload | The chunks of one `uploadAttachment` |
+
+- So `sendSessionMessage` followed by `interruptSession` does what it says.
+  An interrupt never waits behind a slow `pull`.
+- Reads have no order. A read sees every change that answered before the read was sent.
+
+## Hello and versions
+
+The app sends its hello first:
+
+```json
+{"hello": {"protocol": 2, "token": "…", "client": {"name": "nexus-web", "version": "0.42.0"}, "features": ["window", "secret"]}}
+```
+
+The server answers:
+
+```json
+{"hello": {
+  "protocol": 2,
+  "server": {"kind": "gateway", "version": "2026.12.21", "connection": "co_8f2a…"},
+  "features": ["sessions", "account", "actions"],
+  "limits": {"frameBytes": 1048576, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1000, "reconnectMaxMs": 30000},
+  "auth": {"person": "…", "org": "…", "expiresAt": "2026-12-21T08:00:00Z"},
+  "now": "2026-12-21T07:00:00Z"
+}}
+```
+
+- `protocol` is the version of this message format. This page specifies version 2.
+  Version 1 is the engine's older format, which today's desktop app speaks.
+- A server that does not speak the app's version answers an error with code `protocol_unsupported`.
+  The error carries the server's own hello, then the server closes.
+- `features` names optional parts. A server sends a feature's messages only to an app that listed it.
+  An app uses a server feature only when the server listed it.
+- A server lists `workspace` and `terminals` when it offers those operations.
+- `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
+- `connection` names this connection in the server's logs.
+- `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
+- An engine speaks versions 1 and 2 on the same socket. Gateway serves only version 2.
+- A hello never signs the engine in to an account, and never changes a server's identity or settings.
+
+## Sign-in and access
+
+Gateway:
+
+- The hello carries a Gateway token: the person's token, or a third-party OAuth access token
+  ([guides/forks.md](../guides/forks.md)).
+- A token never goes in a URL. The socket uses no cookies.
+- Gateway accepts a browser's `Origin` only when the token's OAuth client allows that origin.
+- `refreshAuth` puts a new token for the same person on a live connection.
+  At `auth.expiresAt`, Gateway closes with code 4001.
+- A connection's person never changes.
+- In version 2, a third-party token gets `client_scope` for cloud sessions, as on the REST API today.
+
+Local engine:
+
+- The engine trusts the computer's own user. Only that user can read its socket and its token file.
+- A Nexus app reads the token from that file and gets full access. The engine has no scopes in this version.
+- A third-party app also reads the token, and names itself in its hello.
+  The engine asks the person once, through an app that offers `consent`. The answer to the hello waits for the person.
+  This guards against mistakes, not attacks.
+- Signing the engine in is the internal operation `signInEngine`.
+  An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- A change of organization applies to new sessions only.
+
+## Operations
+
+Each operation has a level.
+Stable follows the [deprecation policy](../openapi/DEPRECATION.md).
+Beta can change with notice.
+Internal is for Nexus apps only, and a third-party token gets `client_scope`.
+
+A call that changes state takes `idempotencyKey` in `args`, a string the app makes.
+The same key with the same arguments gets the first answer again.
+The same key with other arguments gets `idempotency_key_reused`.
+
+The Scope column names the OAuth scope that a third-party token needs.
+A Nexus app's token carries the person's own permissions.
+New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
+
+<!-- protocol.json: operations -->
+
+| Operation | What it does | Servers | Scope | Level |
+| --- | --- | --- | --- | --- |
+| `ping` | Answers `{now}`. | both | none | stable |
+| `refreshAuth` | Puts a new token on a live connection. | Gateway | none | stable |
+| `unwatch` | Ends a subscription. | both | none | stable |
+| `whoami` | The person and their current organization. | Gateway | none | stable |
+| `listOrgs` | The person's organizations. | Gateway | `org.read` | stable |
+| `listProjects` | The projects the person can see. | both | `projects.use` | stable |
+| `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
+| `listSessions` | A page of session rows. | both | `sessions.read` | stable |
+| `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
+| `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
+| `listSessionEvents` | A page of stored events after a `seq`. | both | `sessions.read` | stable |
+| `watchSession` | Events after a `seq`, then live events and deltas. | both | `sessions.read` | stable |
+| `getTurn` | A turn's state and result. It can wait for the turn's end. | both | `sessions.read` | stable |
+| `listSessionTools` | The agent's tools, and what each needs from an app. | engine | `sessions.read` | beta |
+| `listModels` | The agents and models the person can pick. | both | `models.use` | stable |
+| `sendSessionMessage` | Sends a message. It starts a turn, or waits in the queue. | both | `sessions.steer` | stable |
+| `changeQueuedMessage` | Edits, moves, holds, sends now or cancels a queued message. | both | `sessions.steer` | beta |
+| `answerSessionPrompt` | Answers an open prompt. | both | `sessions.decide` | stable |
+| `interruptSession` | Stops the running turn. The session stays open. | both | `sessions.steer` | stable |
+| `configureSession` | Changes the agent, the model, the effort or the mode. | both | `sessions.steer` | beta |
+| `rewindSession` | Goes back to an earlier message. | both | `sessions.steer` | beta |
+| `uploadAttachment` | Uploads a file in chunks, for a later message. | both | `sessions.steer` | beta |
+| `resolveSessionStart` | The start for an intent, and the values this caller may pick. Changes nothing. | both | `sessions.start` | stable |
+| `createSession` | Starts a session from an intent. | both | `sessions.start` | stable |
+| `stopSession` | Ends a session. It stays readable. | both | `sessions.steer` | stable |
+| `updateSession` | Renames, archives or unarchives a session. | both | `sessions.steer` | stable |
+| `deleteSession` | Deletes a session and its events. | both | none | internal |
+| `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
+| `runAppAction` | Runs one action. | both | `actions.use` | beta |
+| `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
+| `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
+| `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
+
+<!-- /protocol.json -->
+
+Workspace operations, under the `workspace` feature:
+
+<!-- protocol.json: workspace -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `listSessionFiles` | A page of the entries in a folder. | `workspace.read` | beta |
+| `searchSessionFiles` | Finds files by name, or lines by text. | `workspace.read` | beta |
+| `readSessionFile` | Reads a file or a range, with its `sha256`. | `workspace.read` | beta |
+| `writeSessionFile` | Writes a file, if it still has the `sha256` the app read. | none | internal |
+| `getSessionChanges` | The changed files against a turn, the base or `HEAD`. | `workspace.read` | beta |
+| `getSessionDiff` | One file's changes, as hunks. | `workspace.read` | beta |
+| `watchSessionChanges` | The changed files, then the list again on each change. | `workspace.read` | beta |
+| `getSessionGit` | Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests. | `workspace.read` | beta |
+| `runSessionGit` | Commits, fetches, pulls, creates a branch or switches branch. | none | internal |
+
+<!-- /protocol.json -->
+
+<!-- protocol.json: terminals -->
+
+Terminal operations, under the `terminals` feature, are all internal:
+`listTerminals`, `openTerminal`, `watchTerminal`, `writeTerminal`, `resizeTerminal`, `closeTerminal` and `changeTerminal`.
+
+<!-- /protocol.json -->
+
+- A server that does not offer an operation answers `unknown_call`.
+- A server asked about a session it does not hold answers `session_not_found`.
+- Gateway answers `session_local` for a session that lives on a person's computer.
+- The argument and answer schemas of every operation are in `protocol.json`.
+
+## Session rows
+
+A row holds facts. Words such as "Needs you" come from the apps, not from the server.
+
+```json
+{"id": "cs_…", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": true,
+ "openPrompts": 1, "queued": 0, "where": {"kind": "cloud", "machine": "cm_…"}, "org": "…", "project": "…",
+ "agent": "claude", "model": null, "parent": null, "archived": false,
+ "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z"}
+```
+
+- `id` is opaque. Do not parse it.
+- `kind` is `code` for an agent session on an engine, or `chat` for a Nexus chat that Gateway runs.
+- `state` is `starting`, `running`, `stopped` or `failed`. `stopped` and `failed` are final.
+- `where.kind` is `cloud`, `local` or `server`. Read an unknown kind as "other".
+- `parent` is the session that started this one, when an agent delegated it.
+
+## Subscriptions
+
+### One session
+
+```json
+{"id": 9, "call": "watchSession", "args": {"session": "cs_…", "after": 120}}
+{"id": 9, "ok": {"sub": 3, "head": 142}}
+{"event": "sessionEvents", "sub": 3, "payload": {"session": "cs_…", "events": [{"seq": 121, "at": "…", "turn": "tu_…", "event": {"kind": "text", "id": "m_…", "text": "Done."}}]}}
+{"event": "sessionLive", "sub": 3, "payload": {"session": "cs_…", "head": 142, "partials": [], "prompts": [], "turn": null}}
+{"event": "sessionDelta", "sub": 3, "payload": {"session": "cs_…", "delta": {"id": "m_…", "text": " tests", "offset": 11}}}
+```
+
+1. `after` is the last `seq` the app has, or 0 for none.
+2. The server sends the stored events after it, in pages.
+3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts` and the current turn.
+4. Then the server sends each new event and each delta, in the order the engine made them.
+
+Rules:
+
+- Events in one subscription come in `seq` order, with no gaps.
+  Skip an event whose `seq` you already applied: the last page and the first live events can overlap.
+- A server stores each event before it sends it. An event an app saw is there when it watches again.
+- `after` above the server's last `seq` gets `seq_ahead`. Drop your copy of the session and watch from 0.
+- There is no cap on how far back you read. A page larger than its limit holds one event only.
+- An event that cannot be sent arrives with `kind` `omitted`, with its `seq`, its size and its `reason`.
+  Nothing is cut without this mark.
+- An event `kind` your app does not know is still a numbered event.
+
+### Lists
+
+`watchSessions` sends `sessionsChanged` pushes, and `watchAccount` sends `accountChanged` pushes.
+The first pushes carry `reset: true` and the whole list in pages, with `more: true` until the last page.
+Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
+After a reconnect, watch again and replace your list.
+
+### When an app falls behind
+
+Each server bounds what waits for each connection.
+When too much waits, it may merge each item's waiting deltas into one.
+If that is not enough, it ends the subscription with the most waiting data:
+
+```json
+{"event": "lagged", "sub": 3, "payload": {"session": "cs_…", "after": 150}}
+```
+
+Watch again from `after`. The stored events fill the gap.
+
+### When a subscription ends
+
+A server can end one subscription and keep the connection open for the others:
+
+```json
+{"event": "subscriptionEnded", "sub": 3, "payload": {"error": {"type": "permission_error", "code": "access_revoked", "message": "You no longer have access to this session."}}}
+```
+
+- `access_revoked`: the person lost access to the session.
+- `session_deleted`: someone deleted the session.
+- Drop the subscription's state. Do not watch it again unless the person asks.
+- A code your app does not know ends the subscription in the same way.
+- `terminalExit` and `lagged` also end a subscription, with their own payloads.
+
+## Streamed text
+
+A delta updates the text of one item, an answer or a thinking block, before the item's final event.
+Servers send deltas as the engine writes them, with no reveal filter. They may merge an item's waiting deltas.
+
+| Delta | Meaning |
+| --- | --- |
+| No `offset`, some `text` | The whole text so far. |
+| `offset` n, some `text` | The new text, after the first n UTF-16 units of the text so far. Drop anything after them. |
+| `offset` n, empty `text` | No change. The item still streams. |
+| No `offset`, empty `text` | Remove the partial text. No final event follows. |
+
+- `offset` counts UTF-16 code units: the length of a JavaScript string.
+- An item's first delta, and its first after `sessionLive`, is always the whole text.
+- `parent` names the sub-agent tool call that the text belongs to. Without it, the text is the main answer.
+- The final event with the same `id` replaces the partial text. Ignore later deltas for that item.
+- A delta whose `offset` is past the text so far, or splits a surrogate pair, is bad.
+  Drop that item's partial text. Show nothing for it until its next whole delta or its final event.
+- How fast text appears is the app's choice. Nexus apps share one rule set, with public fixtures.
+
+## Starting a session
+
+- Send an intent. Only `project` and `text` are required.
+  Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
+- `resolveSessionStart` answers `start` and `choices`, and changes nothing.
+  `text` may be empty there, while the person still types.
+- In `start`, each field is `{value, from}`. `from` says where the value came from:
+  `asked`, `project`, `person`, `policy` or `default`.
+  `start` leaves out `project`, `text` and `attachments`: they are always the caller's own.
+- `choices` lists the values that this caller may pick for each field, for the start beside it.
+  An empty list means: leave the field out. `branch` and `review` take any text, so they have no list.
+  `moreBases` says that the repository has more branches than `base` lists. The caller may name those too.
+- `base` and `branch` need a worktree. `review` is the URL of a pull request.
+- `createSession` takes the same intent and the same rules.
+  It answers the row, the `start` it used and the first message's `turn`.
+- Upload attachments first with `uploadAttachment`, with no `session`. Name them by id in `attachments`.
+- A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
+  The server never puts another value in the place of one that was asked for.
+- When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.
+
+## Turns and prompts
+
+- `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
+- Every event inside a turn carries `turn`. `turnStart` and `turnEnd` events open and close it.
+- `getTurn` takes `session` and `turn`. It answers `state`: `queued`, `running`, `done`, `failed` or `interrupted`.
+  A finished turn also answers `result`: the agent's last answer in that turn, its usage and its cost.
+- `getTurn` works on any turn the token may read. It needs no parent session.
+- Long `result.text` comes in pages. The answer carries `textLength` and `nextOffset`.
+  Call again with `offset` until `nextOffset` is `null`.
+  `offset` counts UTF-16 units. A page never cuts a character in two.
+  Any other `offset` inside a character, or past the end, gets `invalid_request`.
+- `waitMs` makes `getTurn` answer when the turn ends or the wait passes. It waits `limits.turnWaitMs` at most.
+- A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
+- `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
+- A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
+  Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
+- `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
+- Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
+
+## Workspace
+
+For a cloud session, Gateway checks access, then forwards each call to the machine's engine.
+A sleeping machine cannot answer, so Gateway answers `host_offline`. The session's events stay readable.
+
+- A path is relative to the session's folder. The engine resolves links first.
+  A path outside the folder gets `path_outside_session`. A write under `.git` gets `path_protected`.
+- Folders, searches and changed files come in pages, like the session rows: call again with `cursor` set to `next`.
+- `readSessionFile` answers a range: `content`, `encoding`, the file's `size` and `sha256`, and `nextOffset`.
+  Call again with `offset` until `nextOffset` is `null`. If the `sha256` differs between two ranges, start again.
+- `writeSessionFile` takes `baseSha256`: the hash the app read, or `null` for a new file.
+  If the file changed since, the answer is `file_changed`.
+- `against` picks what changes are compared with: `turn` with a turn id, `base` or `head`.
+- `watchSessionChanges` sends `sessionChanges` pushes: the whole list in pages, `reset: true` on the first and
+  `more: true` until the last. After a change, the whole list comes again.
+- `runSessionGit` takes an `action` with a `kind`: `commit`, `fetch`, `pull`, `createBranch` or `switchBranch`.
+  Git's own failures answer `git_failed`.
+- A terminal's `kind` is `shell` or `command`.
+- `watchTerminal` takes `after`, a byte cursor, and sends `terminalOutput` pushes: `{terminal, at, data, truncated}`.
+  `data` is base64. `at` is the cursor of its first byte. After a drop, watch again from your cursor.
+  `truncated` is true when the server no longer keeps some bytes after your cursor.
+  A cursor past the last byte gets `invalid_request`.
+- `terminalExit` carries the exit code, then the subscription ends.
+
+Access:
+
+- A file write, a git action or a terminal can run code.
+  A write can change a build script, an `.envrc`, a hooks file or `.gitmodules`, which the next command runs.
+- So `writeSessionFile`, `runSessionGit` and every terminal operation are internal, and owner-only, in this version.
+  Anyone else gets `owner_only`, before any other check.
+  Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
+- A person the owner shares the session with may read files, changes and git state.
+- For that person, the workspace operations skip git-ignored files.
+  In a folder without a git repository, they skip every file.
+  Lists and searches leave them out. A read gets `path_private`. The owner sees every file.
+- Untracked files that git does not ignore stay readable for that person.
+  They are usually the agent's new files, and they show in the session's changes.
+
+## App actions
+
+- `listAppActions` answers each action's `id`, `title`, `args` (a JSON Schema) and `tier`.
+- `tier` is `read`, `reversible` or `confirm`.
+- A `confirm` action first answers `confirmation_required`, with `nexus.summary` and `nexus.confirmToken`.
+  If the person agrees, call again with `confirm` set to the token.
+- A third-party token runs only `read` and `reversible` actions.
+
+## Requests to an app
+
+Some tools need a screen and a person. An app offers that work in its hello `features`:
+`browser`, `secret`, `window` and `consent`.
+
+- `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
+  `available` is false while no connected app offers a required feature. A long list comes in pages.
+- The engine sends a `uiRequest` push, `{id, session, feature, command, args}`, to one app that listed the feature.
+  `id` is the prompt's `requestId`.
+- Only the owner's Nexus apps take requests. A third-party app, or a person the session is shared with, gets none.
+- The app answers with `answerUiRequest`. A secret goes only to the engine. No event stores it.
+- To say no, the app answers the prompt with `deny`, in `answerSessionPrompt`. That is its only option.
+- While the request waits, it is an open prompt of kind `ui`. An app with the feature that connects meanwhile gets it.
+- For a cloud session, Gateway sends the request to the person's Nexus apps, and returns the answer.
+- With no app for the feature after the tool's wait, the caller gets `ui_unavailable`.
+  The prompt closes with `deny`, and `ui_unavailable` as its message.
+
+## Errors
+
+An error is the object that Gateway's REST API returns under `error`:
+
+```json
+{"id": 12, "error": {"type": "rate_limit_error", "code": "rate_limited", "message": "Too many calls.", "nexus": {"retryAfterMs": 2000}}}
+```
+
+- `code` is stable. Branch on it, never on `message`.
+- `type` is the class: `invalid_request_error`, `authentication_error`, `permission_error`, `not_found`,
+  `rate_limit_error`, `billing_error` or `server_error`. Handle an unknown `code` by its `type`.
+- `param` names the argument at fault. `nexus` holds details.
+- Both servers and the REST API draw codes from one list.
+- Retry `rate_limit_error` after `nexus.retryAfterMs`.
+  Retry `server_error` and `host_offline` only for a read or a call with an `idempotencyKey`.
+  Do not retry any other error unchanged.
+
+| Code | Meaning |
+| --- | --- |
+| `protocol_unsupported` | The server does not speak this version. Its hello follows. |
+| `seq_ahead` | `after` is past the session's last event. |
+| `subscription_limit` | The connection has too many subscriptions. |
+| `prompt_not_open` | The prompt already has an answer, or it closed. |
+| `turn_not_found` | No such turn in the session. |
+| `ui_unavailable` | No app can take the request. |
+| `feature_required` | Only the owner's Nexus app that offers the prompt's feature may answer it. |
+| `start_refused` | The caller may not use this value for a new session. `param` names the field. |
+| `engine_signed_out` | The local engine has no sign-in. |
+| `access_revoked` | The person lost access to the session. It ends a subscription. |
+| `session_deleted` | The session was deleted. It ends a subscription. |
+| `path_outside_session` | The path leaves the session's folder. |
+| `path_protected` | The path is inside `.git`. |
+| `path_private` | The file is git-ignored, or the folder has no git repository. Only the owner reads such files. |
+| `file_changed` | The file changed after the app read it. |
+| `file_not_found` | No such file or folder in the session. |
+| `file_too_large` | The write is over the limit. |
+| `diff_too_large` | The diff is over the limit. The answer still carries its line counts, in `nexus`. |
+| `git_failed` | Git refused the action. `nexus.output` holds its message. |
+| `terminal_not_found` | No such terminal in the session. |
+| `terminal_limit` | The session has too many open terminals. |
+| `terminal_wrong_state` | The terminal's state does not allow this, such as keys after it ended. |
+| `owner_only` | Only the session's owner may do this. |
+| `unknown_call` | This server has no such operation. |
+| `invalid_request` | The arguments do not match the schema. `param` names the field. |
+| `session_not_found` | This server holds no such session. |
+| `session_local` | The session lives on a person's computer. Gateway does not serve it. |
+| `session_ended` | The session stopped or failed. It takes no more commands. |
+| `host_offline` | Gateway cannot reach the session's machine now. |
+| `idempotency_key_required` | This operation needs `idempotencyKey`. |
+| `idempotency_key_reused` | The key came before with other arguments. |
+| `confirmation_required` | The action needs the person to confirm. |
+| `client_scope` | The token's scopes do not allow this operation. |
+| `rate_limited` | Too many calls. |
+
+## Connections
+
+| Close code | Meaning | What the app does |
+| --- | --- | --- |
+| 1000 | Normal close. | Nothing. |
+| 1001 | The server is shutting down. | Reconnect. |
+| 1008 | The hello was refused: token, origin, consent or too many connections. | Fix the cause first. |
+| 1009 | A frame was too large. | Send smaller frames. |
+| 1011 | Server error. | Reconnect. |
+| 1012 | The server restarts. | Reconnect. |
+| 1013 | Try again later. | Reconnect after a wait. |
+| 4001 | The token expired. | Get a new token, then reconnect. |
+
+- Reconnect with exponential backoff and full jitter.
+  The first wait is a random time up to `limits.reconnectBaseMs`. Each later wait doubles, up to `limits.reconnectMaxMs`.
+  Use the limits from the last hello. Reset the wait after a connection stays up for `limits.reconnectMaxMs`.
+  So clients spread out after a server restart, and do not reconnect at the same time.
+- After a reconnect, watch each subscription again: sessions from their last `seq`, lists from the start.
+- The server sends a WebSocket ping every `limits.pingIntervalMs`.
+- The server closes a connection that reads nothing, or answers no ping, for `limits.quietTimeoutMs`.
+- A browser cannot see pings. An app that receives nothing for longer than the ping interval calls `ping`.
+  With no answer within `limits.pingIntervalMs`, it reconnects.
+
+## Compatibility
+
+- Inside version 2, every change adds: operations, optional fields, event kinds, error codes, enum values and features.
+- Apps ignore unknown fields, show an unknown event kind as unreadable, and read an unknown enum value as "other".
+- Servers accept apps that leave out newer optional fields.
+- A missing operation on an older server answers `unknown_call`. Hide that feature.
+- A change that breaks a stable operation needs version 3, under the [deprecation policy](../openapi/DEPRECATION.md).
+
+## Schemas
+
+- The source is Rust types in a `nexus-protocol` crate.
+- A test writes `protocol.json`: a JSON Schema 2020-12 for every message, and the operation table.
+  The table gives each operation's arguments, answer, scope, level, servers and features.
+- TypeScript types are generated from `protocol.json`. A third party can generate a client in any language.
+- CI fails when either is stale, or on a breaking change to a stable operation.
+
+## Testing
+
+- Conformance scenarios are public JSON scripts of frames.
+  The same scripts run against the local engine, against Gateway with a fake cloud engine, and against each client.
+- The independence test gates version 2. One client starts a session, then disconnects while the agent streams.
+  A second client, in TypeScript with no Nexus Rust code, watches the session from 0.
+  It recovers the text, answers the open prompt, and reads the turn's result. It passes against both servers.
+- The agent control test gates version 2. A client starts a session that delegates two tasks.
+  It reads each child's turn and the parent's result.
+- A fake server plays the scenarios, so apps can test without a real server.
+
+## Security and privacy
+
+- Gateway serves a cloud session only to its owner and to the people the owner shares it with.
+- Local sessions never leave their computer through this protocol.
+- No cookies, and no token in a URL. Gateway checks a browser's origin. The engine refuses any `Origin`.
+- Each server checks the scope and the schema of every call before it acts.
+- Servers never log message content. Each change of state goes to an audit log, without content or keystrokes.
+- The engine keeps workspace paths inside the session's folder, even for calls that Gateway forwards.
+- File writes, git actions and terminals can run code. Only a session's owner may use them in this version.
+- A person a session is shared with reads its events, so they see anything the agent read or printed.
+  They also read its tracked files and its untracked files that git does not ignore, and any secret in them.
+  They never read git-ignored files, or any file in a folder without a git repository.
+  Share a session only with people who may see its repository.
+
+## Not in version 2
+
+- Reaching a local engine from another device.
+- Isolated environments for agents, and batch jobs across machines.
+  Version 2 leaves room: `where.kind` is open, rows carry `parent`, and a new feature can add operations.
+- Worktrees, project settings, pull request links, schedules, voice and presence.

@@ -38,7 +38,7 @@ pub(crate) use confirm::Requests;
 pub use confirm::{ActionRequest, MAX_WAITING, mcp};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
-pub use undo::{Notice, UNDO, done_text};
+pub use undo::{Notice, UNDO, UndoGrant, done_text};
 pub use window::{WindowCall, WindowCommand, WindowRun};
 
 /// The most sessions or projects one call may change.
@@ -80,7 +80,7 @@ pub enum Runs {
     Undo,
     /// A disabled settings proposal or its status, scoped to a direct Desktop run.
     Mcp(mcp::Action),
-    /// Local custom ACP help, proposal or review status.
+    /// Local custom ACP help, proposals, review status and revocation.
     AcpSetup(acp_setup::Action),
 }
 
@@ -169,6 +169,12 @@ pub trait Targets {
     fn sessions(&self) -> Result<Vec<ThreadRecord>, OrchError>;
     fn project(&self, id: &str) -> Result<Project, OrchError>;
     fn projects(&self) -> Result<Vec<Project>, OrchError>;
+    /// The undo executor's grant, when it runs this call for a step it kept ([`undo`]): only such a step may put back
+    /// what an earlier change took away. A caller's own arguments never can, and no code outside the undo executor can
+    /// make a grant ([`UndoGrant`]).
+    fn undo_grant(&self) -> Option<&UndoGrant> {
+        None
+    }
 }
 
 /// Every action, in the order `find_app_action` lists them.
@@ -183,7 +189,7 @@ pub const CATALOG: &[Action] = &[
     },
     Action {
         id: acp_setup::HELP,
-        summary: "Help set up a custom ACP agent in Desktop. Show configuration examples and review steps.",
+        summary: "Help set up a custom ACP agent in Desktop. Show setup steps or explain why setup is unavailable.",
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::AcpSetup(acp_setup::Action::Help),
@@ -203,6 +209,14 @@ pub const CATALOG: &[Action] = &[
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::AcpSetup(acp_setup::Action::Status),
+        ui: None,
+    },
+    Action {
+        id: acp_setup::REVOKE_PROFILE,
+        summary: "Revoke a custom ACP agent profile. The person confirms in Desktop.",
+        args: acp_setup::Revocation::args,
+        tier: Tier::Confirm,
+        runs: Runs::AcpSetup(acp_setup::Action::Revoke),
         ui: None,
     },
     Action {

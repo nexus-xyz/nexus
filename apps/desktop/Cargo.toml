@@ -25,6 +25,7 @@ grok = ["nexus-desktop-sessions/grok", "nexus-desktop-pages/grok", "nexus-workbe
 
 [dependencies]
 nexus-task = { path = "../../crates/nexus-task" }
+nexus-board-client = { path = "../../crates/nexus-board-client" }
 nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions" }
 # The native pages: Settings, Overview, Usage and the pull request page (`src/pages` before step 8).
 nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages" }
@@ -164,6 +165,8 @@ tempfile = "=3.27.0"
 nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", features = ["test-support"] }
 nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", features = ["test-support"] }
 nexus-desktop-side = { path = "../../crates/nexus-desktop-side", features = ["test-support"] }
+# The contrast rule themes must pass, for the text colours the app sets itself.
+nexus-theme-rules = { path = "../../crates/nexus-theme-rules" }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).

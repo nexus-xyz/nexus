@@ -201,3 +201,81 @@ fn an_unpicked_row_names_its_one_visible_project_and_takes_a_click() {
     assert_eq!(super::pick_label(&two, None), ("Pick a project".into(), true));
     assert_eq!(super::pick_label(&two, Some("pay")), ("Payments API".into(), true));
 }
+
+/// #2069 item 2: the Gateway list changes while the sheet is open. The plan is read again, and the person's choices
+/// carry over only where they still apply.
+#[test]
+fn a_newer_list_keeps_the_choices_that_still_apply() {
+    let shared = folder("shared-ui", Some("https://github.com/acme/shared-ui"));
+    let checkout = folder("checkout", Some("https://github.com/acme/checkout"));
+    let ops = folder("ops", Some("https://github.com/acme/ops"));
+    let tools = folder("tools", Some("https://github.com/acme/tools"));
+    let folders = [(&shared, None), (&checkout, None), (&ops, None), (&tools, None)];
+    let planned = |list: serde_json::Value| {
+        plan(
+            &folders,
+            &[],
+            &parse_list(&list).unwrap(),
+            &linked(),
+            &|_| None,
+            &|_| false,
+            "Acme",
+        )
+    };
+    let before = planned(json!({"data": [
+        {"id": "web", "name": "Web App", "repos": [{"fullName": "acme/shared-ui"}]},
+        {"id": "pay", "name": "Payments API", "repos": [{"fullName": "acme/shared-ui"}]},
+        {"id": "ops", "name": "Ops", "repos": [{"fullName": "acme/ops"}]}
+    ]}));
+    // The person picked Payments API for shared-ui and unchecked ops; checkout is a new project.
+    let chosen = Choices {
+        checked: ["shared-ui", "checkout"].map(String::from).into(),
+        picks: [("shared-ui".to_string(), "pay".to_string())].into(),
+        repick: HashSet::new(),
+    };
+    // Payments API leaves; Infra now lists shared-ui, and Ops lists tools.
+    let after = planned(json!({"data": [
+        {"id": "web", "name": "Web App", "repos": [{"fullName": "acme/shared-ui"}]},
+        {"id": "infra", "name": "Infra", "repos": [{"fullName": "acme/shared-ui"}]},
+        {"id": "ops", "name": "Ops", "repos": [{"fullName": "acme/ops"}, {"fullName": "acme/tools"}]}
+    ]}));
+    let carried = carry(&before, &after, &chosen);
+    let mut checked: Vec<&str> = carried.checked.iter().map(String::as_str).collect();
+    checked.sort();
+    // ops stays unchecked; tools moves only now, so it starts checked.
+    assert_eq!(checked, ["checkout", "shared-ui", "tools"]);
+    let shared_row = |plan: &Plan| plan.rows.iter().find(|row| row.local == "shared-ui").unwrap().clone();
+    assert_eq!(
+        row_pick(&shared_row(&after), &carried.picks, &carried.repick),
+        None,
+        "Payments API left: shared-ui waits for a new pick"
+    );
+
+    // Judge round 1, item 1: two projects to one. Infra leaves too, so Web App is the only choice, yet the person
+    // never chose it: shared-ui still waits, through each later refresh, until they pick.
+    let one = planned(json!({"data": [
+        {"id": "web", "name": "Web App", "repos": [{"fullName": "acme/shared-ui"}]},
+        {"id": "ops", "name": "Ops", "repos": [{"fullName": "acme/ops"}, {"fullName": "acme/tools"}]}
+    ]}));
+    let direct = carry(&before, &one, &chosen);
+    assert_eq!(row_pick(&shared_row(&one), &direct.picks, &direct.repick), None);
+    let later = carry(&after, &one, &carried);
+    assert_eq!(row_pick(&shared_row(&one), &later.picks, &later.repick), None);
+    // A row nobody picked for keeps its only choice.
+    assert_eq!(
+        row_pick(&shared_row(&one), &HashMap::new(), &HashSet::new()).as_deref(),
+        Some("web")
+    );
+
+    // A pick whose project is still offered stays.
+    let picks: HashMap<String, String> = [("shared-ui".to_string(), "web".to_string())].into();
+    let kept = carry(
+        &before,
+        &after,
+        &Choices {
+            picks: picks.clone(),
+            ..Choices::default()
+        },
+    );
+    assert_eq!((kept.picks, kept.repick), (picks, HashSet::new()));
+}

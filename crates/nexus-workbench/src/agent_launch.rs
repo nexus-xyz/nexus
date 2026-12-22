@@ -324,6 +324,8 @@ pub async fn plan_reading(
         nexus_local_agents::agents::local(coding)
             .models(program, path_env, None, None)
             .await
+            .ok()
+            .flatten()
             .unwrap_or_default()
     } else {
         auto.installed
@@ -648,7 +650,7 @@ pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
 }
 
 /// Checks the local login using the same environment as the child. A check that gives no answer in time (a slow
-/// network, a busy computer) does not stop the start: the agent starts, and its own sign-in error says what is wrong.
+/// network, a busy computer) lets the agent start. A sandbox preparation error stops the start.
 pub(crate) async fn check_local_subscription(
     agent: SessionAgent,
     payer: Option<crate::computer::BillingPayer>,
@@ -670,7 +672,7 @@ pub(crate) async fn check_local_subscription(
         nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
-    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))?;
+    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))??;
     let login = match checked {
         Some(LoginCheck::NoAnswer) => return Ok(()),
         Some(LoginCheck::Read(login)) => Some(login),
@@ -947,8 +949,13 @@ mod conversation_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "agent_launch/test_gateway.rs"]
+pub(crate) mod test_gateway;
+
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
+    pub(crate) use super::test_gateway::fake_gateway;
     use super::*;
     use nexus_agents::Agent;
     use nexus_client::agents::{LaunchOptions, Route};
@@ -1253,68 +1260,6 @@ pub(crate) mod tests {
         assert!(args.iter().any(|arg| arg.contains("explicit.json")));
         assert!(!dir.join("probed").exists());
         std::fs::remove_dir_all(dir).expect("remove temporary directory");
-    }
-
-    pub(crate) async fn fake_gateway<R: Into<Option<(u16, Value)>>>(
-        handler: impl Fn(&str, &str) -> R + Send + Sync + 'static,
-    ) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let handler = std::sync::Arc::new(handler);
-        let task = nexus_task::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let handler = handler.clone();
-                nexus_task::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    let mut header_end = None;
-                    let mut content_len = 0usize;
-                    while let Ok(n) = stream.read(&mut chunk).await {
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..n]);
-                        if header_end.is_none()
-                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                        {
-                            header_end = Some(pos + 4);
-                            let head = String::from_utf8_lossy(&buf[..pos]);
-                            for line in head.lines() {
-                                if let Some((k, v)) = line.split_once(':')
-                                    && k.eq_ignore_ascii_case("content-length")
-                                {
-                                    content_len = v.trim().parse().unwrap_or(0);
-                                }
-                            }
-                        }
-                        if let Some(end) = header_end
-                            && buf.len() >= end + content_len
-                        {
-                            break;
-                        }
-                    }
-                    let Some(end) = header_end else { return };
-                    let head = String::from_utf8_lossy(&buf[..end]);
-                    let path = head
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("/");
-                    let body = String::from_utf8_lossy(&buf[end..buf.len().min(end + content_len)]);
-                    let Some((status, payload)) = handler(path, &body).into() else {
-                        return;
-                    };
-                    let json = payload.to_string();
-                    let resp = format!(
-                        "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
-                        json.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes()).await;
-                });
-            }
-        });
-        (format!("http://{addr}"), task)
     }
 
     pub(crate) fn auto_request(via: Via) -> crate::LaunchRequest {

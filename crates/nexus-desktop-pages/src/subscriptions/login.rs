@@ -555,7 +555,7 @@ async fn attempt(
         Ok(spawn) => spawn,
         Err(error) => return Attempt::Done(Exit::NotStarted(error)),
     };
-    let mut child = match process::spawn(&spawn) {
+    let mut child = match nexus_workbench::agent_sandbox::spawn_probe(&spawn, options.agent) {
         Ok(child) => child,
         Err(error) => return Attempt::Done(Exit::NotStarted(error.to_string())),
     };

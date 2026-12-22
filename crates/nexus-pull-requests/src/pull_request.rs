@@ -2,7 +2,7 @@
 //! mergeability, which `pr_watch` reads to tell the person or the agent what changed. A GitLab repository's merge
 //! request is read through `glab` into the same [`PullRequestStatus`] ([`gitlab`]), so the watch and the
 //! windows treat both alike.
-use nexus_workbench::source_host::Host;
+use nexus_workbench::source_host::{Host, HostOfRepo};
 use serde::Serialize;
 use serde_json::Value;
 use std::ffi::OsStr;
