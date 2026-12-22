@@ -9,8 +9,6 @@ use std::time::Duration;
 use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, BackgroundExecutor, Context, Entity, EventEmitter, SharedString, Subscription, Task};
-pub use nexus_desktop_protocol::outbox::Waiting;
-use nexus_desktop_protocol::outbox::{Outbox, Sent};
 use nexus_desktop_protocol::{SessionFeed, change};
 use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs};
 use nexus_protocol::ops::{ChangeQueuedMessage, InterruptSession, SendSessionMessage};
@@ -20,6 +18,8 @@ use nexus_session_types::reply_reveal::ReplyStreaming;
 use nexus_view_models::session::{Input, SessionView, Status};
 
 use crate::lines::{Kind, Line, Lines};
+pub use crate::outbox::Waiting;
+use crate::outbox::{Outbox, Sent};
 use crate::{notice, samples};
 
 /// Where the chat's events come from.

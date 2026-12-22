@@ -16,7 +16,6 @@ gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre
 nexus-protocol.workspace = true
 nexus-protocol-client.workspace = true
 nexus-session-store.workspace = true
-nexus-session-types.workspace = true
 serde_json.workspace = true
 # The clock behind GPUI's executors, on every target.
 web-time = "=1.1.0"
