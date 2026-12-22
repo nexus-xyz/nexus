@@ -287,6 +287,83 @@ async fn a_start_gateway_ended_at_its_deadline_says_gateways_reason() {
     );
 }
 
+/// A session Gateway ended at its start deadline, as `reason` says.
+fn timed_out(reason: &str) -> CloudSession {
+    let mut ended = session(State::Failed, None, Some(reason));
+    ended.error_code = Some("start_timed_out".into());
+    ended
+}
+
+const DEADLINE: &str = "The session did not start within 30 minutes: the machine was still queued.";
+
+/// The machine is still queued when Gateway's deadline ends the session: the wait for it ends with Gateway's reason,
+/// not after the app's own wait, and the note Gateway made meanwhile is kept.
+#[tokio::test]
+async fn a_queued_machine_ends_with_gateways_reason_when_gateway_ends_the_start() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let mut noted = session(State::Starting, None, None);
+    noted.start_note = Some(serde_json::json!({"code": "host_not_wanted", "text": "It runs on another host."}));
+    let answers = script(vec![
+        Ok(noted),
+        Err(Error::Network("blip".into())),
+        Ok(timed_out(DEADLINE)),
+    ]);
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
+    };
+    let queued = std::future::pending::<Result<(), String>>();
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        unless_gateway_ends(&start, &run, QUICK.look, queued, read),
+    )
+    .await
+    .expect("Gateway's end ends the wait");
+    assert_eq!(ended, Err(DEADLINE.to_string()));
+    assert_eq!(run.note().as_deref(), Some("It runs on another host."));
+    assert_eq!(words::start_failure(&start, DEADLINE), DEADLINE);
+    assert_eq!(ask(&start, &run).key, "req-1-1", "the next start is a new session");
+
+    // The work ends first: its answer goes back.
+    let quick = || async { Ok(session(State::Starting, None, None)) };
+    let done = unless_gateway_ends(&start, &run, QUICK.look, async { Ok(7) }, quick).await;
+    assert_eq!(done, Ok(7));
+}
+
+/// The app can't reach the machine, and Gateway ends the session at its deadline: the start says Gateway's reason, not
+/// that it could not confirm the start.
+#[tokio::test]
+async fn a_start_gateway_runs_says_gateways_deadline_reason() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let read = || async { Ok(timed_out(DEADLINE)) };
+    let said = gateway_runs_it(&start, &run, "Could not reach the machine.".into(), true, QUICK, read).await;
+    assert_eq!(said, Err(DEADLINE.to_string()));
+}
+
+/// Gateway's deadline ended the session while Nexus was closed: the reopened start says Gateway's reason, not that it
+/// stopped when Nexus closed. A reopened start whose session already runs keeps Gateway's note.
+#[tokio::test]
+async fn a_reopened_start_says_gateways_deadline_reason_and_keeps_its_note() {
+    let start = reopened(None);
+    let read = || async { Ok(timed_out(DEADLINE)) };
+    let ended = reconnect(&start, QUICK, || listed(CloudState::Ready), read).await;
+    assert_eq!(ended.err().as_deref(), Some(DEADLINE));
+    assert_eq!(words::start_failure(&start, DEADLINE), DEADLINE);
+    assert_eq!(ask(&start, &start.run).key, "req-1-1", "Start again is a new session");
+
+    let start = reopened(Some("t_1"));
+    let read = || async {
+        let mut running = session(State::Running, Some("t_1"), None);
+        running.start_note = Some(serde_json::json!({"code": "host_not_wanted", "text": "It runs on another host."}));
+        Ok(running)
+    };
+    let found = reconnect(&start, QUICK, || listed(CloudState::Sleeping), read).await;
+    assert!(found.is_ok(), "{:?}", found.err());
+    assert_eq!(start.run.note().as_deref(), Some("It runs on another host."));
+}
+
 #[tokio::test]
 async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
     let start = start(Via::Nexus);
