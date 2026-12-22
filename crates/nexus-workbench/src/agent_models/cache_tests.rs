@@ -7,13 +7,21 @@ use super::*;
 use crate::agent_models::Model;
 
 struct Lists {
-    answers: Mutex<VecDeque<Option<Vec<Model>>>>,
+    answers: Mutex<VecDeque<Result<Option<Vec<Model>>>>>,
+    installation: Mutex<AgentInfo>,
     delay: Duration,
 }
 
 fn probe_answers<const N: usize>(answers: [Option<Vec<Model>>; N]) -> Lists {
     Lists {
-        answers: Mutex::new(answers.into()),
+        answers: Mutex::new(answers.map(Ok).into()),
+        installation: Mutex::new(AgentInfo {
+            agent: SessionAgent::Antigravity,
+            path: Some("/bin/agy".into()),
+            version: Some("1.5.23".into()),
+            models: None,
+            problem: None,
+        }),
         delay: Duration::ZERO,
     }
 }
@@ -28,12 +36,10 @@ impl Machine for Lists {
     }
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
-        AgentInfo {
-            agent,
-            path: (agent == SessionAgent::Antigravity).then(|| "/bin/agy".into()),
-            version: Some("1.5.23".into()),
-            models: None,
-            problem: None,
+        if agent == SessionAgent::Antigravity {
+            self.installation.lock().expect("installation").clone()
+        } else {
+            unavailable(agent)
         }
     }
 
@@ -56,7 +62,7 @@ impl Machine for Lists {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            Ok(models)
+            models
         })
     }
 }
@@ -102,6 +108,81 @@ async fn a_cold_miss_retries_discovery_immediately() {
         cache.get(agent).await.expect("next probe").info.models,
         Some(list("neon"))
     );
+}
+
+// Stop after the installation check, with the read in discovery or waiting for the probe lock.
+async fn pending_read<'a>(cache: &'a Cache, installed: &'a OnceLock<AgentInfo>) -> BoxFuture<'a, Result<Entry>> {
+    let mut read = Box::pin(cache.read(SessionAgent::Antigravity, TTL, Some(installed)));
+    std::future::poll_fn(|cx| {
+        assert!(read.as_mut().poll(cx).is_pending());
+        match installed.get() {
+            Some(_) => std::task::Poll::Ready(()),
+            None => std::task::Poll::Pending,
+        }
+    })
+    .await;
+    read
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_cold_reads_share_only_the_pending_probe() {
+    for answer in [Ok(None), Ok(Some(vec![])), Err("sandbox denied".to_string())] {
+        let mut machine = probe_answers([Some(list("neon"))]);
+        machine.delay = Duration::from_secs(1);
+        let problem = answer.as_ref().err().cloned();
+        machine.answers.lock().expect("answers").push_front(answer);
+        let machine = Arc::new(machine);
+        let cache = Arc::new(Cache::new(machine.clone()));
+        let (one, two) = (OnceLock::new(), OnceLock::new());
+        let first = pending_read(&cache, &one).await;
+        let check_error = Some("version check failed".to_string());
+        machine.installation.lock().expect("installation").problem = check_error.clone();
+        let waiting = pending_read(&cache, &two).await;
+        let first = first.await.expect("first probe").info;
+        assert_eq!(first.models, None);
+        assert_eq!(first.problem, problem);
+        let shared = waiting.await.expect("shared probe").info;
+        assert_eq!(shared.models, None);
+        assert_eq!(shared.problem, problem.or(check_error));
+        machine.installation.lock().expect("installation").problem = None;
+        let retry = cache.get(SessionAgent::Antigravity).await.expect("retry after sign-in");
+        assert_eq!(retry.info.models, Some(list("neon")));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_probe_leaves_the_waiter_free_to_discover() {
+    let mut machine = probe_answers([None, Some(list("neon"))]);
+    machine.delay = Duration::from_secs(1);
+    let cache = Cache::new(Arc::new(machine));
+    let (one, two) = (OnceLock::new(), OnceLock::new());
+    let first = pending_read(&cache, &one).await;
+    let waiting = pending_read(&cache, &two).await;
+    drop(first);
+    assert_eq!(waiting.await.expect("new probe").info.models, Some(list("neon")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiter_probes_a_different_installation_after_a_cold_miss() {
+    for change_path in [true, false] {
+        let mut machine = probe_answers([None, Some(list("neon"))]);
+        machine.delay = Duration::from_secs(1);
+        let machine = Arc::new(machine);
+        let cache = Cache::new(machine.clone());
+        let (one, two) = (OnceLock::new(), OnceLock::new());
+        let first = pending_read(&cache, &one).await;
+        {
+            let mut info = machine.installation.lock().expect("installation");
+            if change_path {
+                info.path = Some("/new/agy".into());
+            } else {
+                info.version = Some("1.5.24".into());
+            }
+        }
+        let waiting = pending_read(&cache, &two).await;
+        assert!(first.await.expect("first probe").info.models.is_none());
+        assert_eq!(waiting.await.expect("new installation").info.models, Some(list("neon")));
+    }
 }
 
 #[tokio::test]
@@ -150,7 +231,8 @@ async fn failed_discovery_backs_off_without_extending_an_old_catalog() {
 }
 
 async fn expire_probe(cache: &Cache, agent: SessionAgent) {
-    *cache.probes[&agent].lock().await.as_mut().expect("failed probe") -= UNKNOWN_MODEL_TTL;
+    let mut last_failure = cache.probes[&agent].last_failure.lock().await;
+    *last_failure.as_mut().expect("failed probe") -= UNKNOWN_MODEL_TTL;
 }
 
 #[tokio::test]

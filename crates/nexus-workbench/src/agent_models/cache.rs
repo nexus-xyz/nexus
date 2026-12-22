@@ -18,7 +18,13 @@ const PICKER_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) struct Cache {
     machine: Arc<dyn Machine>,
     entries: Mutex<HashMap<SessionAgent, Entry>>,
-    probes: HashMap<SessionAgent, tokio::sync::Mutex<Option<Instant>>>,
+    probes: HashMap<SessionAgent, Probe>,
+}
+
+#[derive(Default)]
+struct Probe {
+    last_failure: tokio::sync::Mutex<Option<Instant>>,
+    cold_miss: tokio::sync::watch::Sender<Option<Entry>>,
 }
 
 #[derive(Clone)]
@@ -28,6 +34,10 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    fn matches(&self, info: &AgentInfo) -> bool {
+        self.info.path == info.path && self.info.version == info.version
+    }
+
     fn with_current_info(self, mut info: AgentInfo) -> Self {
         info.models = self.info.models;
         Self { at: self.at, info }
@@ -55,8 +65,7 @@ impl Cache {
     }
 
     fn compatible(&self, info: &AgentInfo) -> Option<Entry> {
-        self.cached(info.agent)
-            .filter(|entry| entry.info.path == info.path && entry.info.version == info.version)
+        self.cached(info.agent).filter(|entry| entry.matches(info))
     }
 
     fn fresh(&self, agent: SessionAgent, max_age: Duration) -> Option<Entry> {
@@ -102,6 +111,9 @@ impl Cache {
         if !harness(agent).reads_model_catalog() {
             return Err("Model discovery is unavailable for this agent.".into());
         }
+        // Only reads already in progress share a cold miss. The next read can retry immediately after sign-in.
+        let probe = &self.probes[&agent];
+        let misses = probe.cold_miss.subscribe();
         let machine = self.machine.clone();
         let (mut info, path) = nexus_task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
             .await
@@ -118,7 +130,7 @@ impl Cache {
         if let Some(entry) = self.compatible(&info).filter(|entry| entry.at.elapsed() < max_age) {
             return Ok(entry.with_current_info(info));
         }
-        let mut last_failure = self.probes[&agent].lock().await;
+        let mut last_failure = probe.last_failure.lock().await;
         let previous = self.compatible(&info);
         if let Some(entry) = previous.as_ref()
             && (entry.at.elapsed() < max_age || last_failure.is_some_and(|at| at.elapsed() < UNKNOWN_MODEL_TTL))
@@ -126,13 +138,32 @@ impl Cache {
             return Ok(entry.clone().with_current_info(info));
         }
 
-        match self.machine.discover_models(&info, &path).await {
+        {
+            let miss = misses.borrow();
+            if miss.has_changed()
+                && let Some(entry) = miss.as_ref().filter(|entry| entry.matches(&info))
+            {
+                info.problem = entry.info.problem.clone().or(info.problem);
+                return Ok(Entry { at: entry.at, info });
+            }
+        }
+
+        let result = self.machine.discover_models(&info, &path).await;
+        // Share discovery errors, not problems from this caller's installation check.
+        let check_problem = info.problem.take();
+        match result {
             Ok(models) => info.models = models.filter(|models| !models.is_empty()),
             Err(error) => info.problem = Some(error),
         }
         let finished = Instant::now();
+        if info.models.is_none() && previous.is_none() {
+            probe.cold_miss.send_replace(Some(Entry {
+                at: finished,
+                info: info.clone(),
+            }));
+        }
+        info.problem = info.problem.or(check_problem);
         if info.models.is_none() {
-            // Keep retrying cold discovery so a new sign-in can populate the picker immediately.
             *last_failure = previous.as_ref().map(|_| finished);
             return Ok(match previous {
                 Some(entry) => entry.with_current_info(info),
