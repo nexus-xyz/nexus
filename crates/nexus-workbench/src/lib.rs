@@ -57,6 +57,7 @@ pub mod cloud_start;
 pub mod codex;
 mod codex_computer_use;
 pub mod default_setup;
+mod deleted_copies;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 pub mod code_skills;
@@ -1553,6 +1554,9 @@ struct Inner {
     session_sync_stop: watch::Sender<bool>,
     /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
     session_sync_wake: tokio::sync::Notify,
+    /// Wakes the pass that learns whose the sign-in is and deletes Gateway's copies of deleted sessions
+    /// (`deleted_copies`).
+    deleted_copies: tokio::sync::Notify,
     /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
     session_sync_urgent: std::sync::atomic::AtomicBool,
     /// Forwarding's queue, apart from the upload pass's lock (`session_sync::forwarding`).
@@ -2461,6 +2465,7 @@ impl Workbench {
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
+                deleted_copies: tokio::sync::Notify::new(),
                 session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
                 session_forwarding: tokio::sync::Mutex::new(session_sync::Forwarding::default()),
                 control_policy: Mutex::new(None),
@@ -2633,6 +2638,8 @@ impl Workbench {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .scope = scope.to_string();
         }
+        // A new sign-in: whose it is, and whose deletions may go now.
+        self.inner.deleted_copies.notify_one();
         if !SessionScope::decode(scope).is_local() {
             for (_, live) in self.all_live().into_iter().filter(|(_, live)| live.saved_provider) {
                 self.stop_live(&live, StopReason::Stop, None);
@@ -4415,6 +4422,7 @@ impl Workbench {
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
+        self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
         // The sessions it started become the person's own, unhalted, with their worktrees.

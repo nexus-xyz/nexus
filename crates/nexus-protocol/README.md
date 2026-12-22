@@ -7,19 +7,23 @@ The spec is [docs/protocol/README.md](../../docs/protocol/README.md).
 The Rust types in `src/` are the source of the schema.
 A test writes [`protocol.json`](protocol.json) from them: a JSON Schema 2020-12 for every message, the operation
 table, the pushes and the error codes.
-CI fails when the file is stale.
+The same test writes the spec's operation tables from it.
+CI fails when either is stale.
 
 ## Change the protocol
 
 1. Change the types in `src/`. Inside version 2, every change adds: an operation, an optional field, an enum value,
    an event kind or an error code.
-2. Write the file again, and commit it with the change:
+2. An operation's doc comment in `src/ops.rs` is its sentence in the spec's table. `ops::PLANNED` lists the operations
+   the spec names that have no types yet. Give one its types by moving its row to the table.
+   `ops::BECOMES` lists the operations whose level waits for the spec's shape.
+3. Write `protocol.json` and the spec's tables again, and commit them with the change:
 
    ```sh
    NEXUS_WRITE_PROTOCOL=1 cargo test --locked -p nexus-protocol --test protocol_json
    ```
 
-3. Update the spec in the same pull request.
+4. Update the rest of the spec in the same pull request.
 
 ## Checks on protocol.json
 
@@ -42,12 +46,13 @@ NEXUS_PROTOCOL_BASE=/tmp/protocol-base.json cargo test --locked -p nexus-protoco
 
 [`conformance/`](conformance) holds the scenarios that every server and every client library must pass.
 A scenario is a JSON file: a setup, then steps that send frames, expect frames, move the clock or make the engine act.
+The workspace and terminal scenarios are in their own folders.
 `src/conformance.rs` describes the format and its wildcards, and runs a scenario against a `Target`.
 A real server skips the scenarios whose `needs` it cannot meet, such as a fake clock.
 
 Two fake servers play every scenario: `crates/nexus-protocol-fake` in Rust, and
 `packages/kit/src/protocol/fake-server.ts` in TypeScript.
-When you add a scenario, make both pass it.
+When you add a scenario, add its name to `BUNDLED` in `src/conformance.rs`, and make both pass it.
 
 ## Wire rules
 

@@ -6171,6 +6171,7 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-agents",
  "nexus-browser",
  "nexus-client",
  "nexus-desktop-core",
@@ -6178,6 +6179,7 @@ dependencies = [
  "nexus-desktop-record",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-local-agents",
  "nexus-process-tree",
  "nexus-resources",
  "nexus-task",
@@ -6390,6 +6392,7 @@ dependencies = [
  "smallvec",
  "sys-locale",
  "unicode-normalization",
+ "unicode-segmentation",
  "url",
  "web-time",
 ]
@@ -6592,10 +6595,12 @@ dependencies = [
 name = "nexus-protocol-fake"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "nexus-protocol",
  "nexus-session-types",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -6718,6 +6723,7 @@ dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.3",
  "gpui-kit",
+ "hex",
  "js-sys",
  "log",
  "nexus-client-core",
@@ -6725,6 +6731,7 @@ dependencies = [
  "nexus-desktop-values",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6744,6 +6751,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iana-time-zone",
+ "image",
  "nexus-agent-memory",
  "nexus-agents",
  "nexus-client",
@@ -6760,6 +6768,7 @@ dependencies = [
  "portable-pty",
  "regex",
  "reqwest",
+ "resvg 0.46.0",
  "rusqlite",
  "serde",
  "serde_json",

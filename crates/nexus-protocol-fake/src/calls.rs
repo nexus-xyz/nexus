@@ -6,13 +6,13 @@ use nexus_protocol::args::{
     SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs, WatchSessionArgs,
 };
 use nexus_protocol::error::ErrorObject;
-use nexus_protocol::ops;
+use nexus_protocol::ops::{self, Level};
 use nexus_session_types::limit_stop::CONTINUE;
 use nexus_session_types::session_name;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{FakeServer, Remembered, Waiting, Watch, clock};
+use crate::{FakeServer, Follows, Remembered, Waiting, Watch, clock};
 
 /// The operations the fake offers. Every other name gets `unknown_call` before any other check.
 const OFFERED: &[&str] = &[
@@ -28,15 +28,26 @@ const OFFERED: &[&str] = &[
     "configureSession",
     "updateSession",
     "deleteSession",
+    "listSessionFiles",
+    "searchSessionFiles",
+    "readSessionFile",
+    "writeSessionFile",
+    "getSessionChanges",
+    "getSessionDiff",
+    "watchSessionChanges",
+    "getSessionGit",
+    "runSessionGit",
+    "listTerminals",
+    "openTerminal",
+    "watchTerminal",
+    "writeTerminal",
+    "resizeTerminal",
+    "closeTerminal",
+    "changeTerminal",
 ];
 
 /// The most events in one `sessionEvents` page, and the default page of `listSessionEvents`.
 const PAGE: usize = 100;
-
-/// The limits the fake applies: the example values.
-fn limits() -> nexus_protocol::hello::Limits {
-    nexus_protocol::hello::Limits::default()
-}
 
 /// What a call makes happen once its answer is queued.
 pub(crate) enum Effect {
@@ -50,6 +61,25 @@ pub(crate) enum Effect {
         event: Value,
         turn: Option<String>,
     },
+    /// The first pushes of a watch on a session's changes.
+    Changes { sub: u32, session: String },
+    /// A file or the last commit changed: each watch on the changes looks again.
+    Changed { session: String },
+    /// The first pushes of a watch on a terminal: its output after `after`.
+    Terminal {
+        sub: u32,
+        session: String,
+        terminal: String,
+        after: u64,
+    },
+    /// A terminal writes output.
+    Print {
+        session: String,
+        terminal: String,
+        bytes: Vec<u8>,
+    },
+    /// A terminal ended: this is its `terminalExit`.
+    Exit { session: String, exit: Value },
 }
 
 type Answer = Result<Value, ErrorObject>;
@@ -59,6 +89,10 @@ impl FakeServer {
         let Some(entry) = ops::find(name).filter(|_| OFFERED.contains(&name)) else {
             return Err(unknown(name));
         };
+        // Before any other check: a guest learns nothing from which check fails, and never gets the owner's answer.
+        if self.guest && entry.info.level == Level::Internal {
+            return Err(ErrorObject::new("owner_only", "Only the session's owner may do this."));
+        }
         if !entry.info.changes_state {
             return self.read(name, args, after);
         }
@@ -70,6 +104,7 @@ impl FakeServer {
         if let Some(fields) = rest.as_object_mut() {
             fields.remove("idempotencyKey");
         }
+        let key = (self.guest, key);
         if let Some(seen) = self.remembered.get(&key) {
             if seen.call == name && seen.args == rest {
                 return seen.answer.clone();
@@ -119,12 +154,7 @@ impl FakeServer {
                 let args: WatchSessionArgs = parse(args)?;
                 let head = self.session(&args.session)?.head();
                 let from = within(args.after.0, head)?;
-                let limit = limits().subscriptions.unwrap_or(u32::MAX) as usize;
-                if self.watches.len() >= limit {
-                    return Err(ErrorObject::new("subscription_limit", "Too many subscriptions."));
-                }
-                let sub = self.next_sub;
-                self.next_sub += 1;
+                let sub = self.new_sub()?;
                 after.push(Effect::CatchUp {
                     sub,
                     session: args.session,
@@ -136,7 +166,7 @@ impl FakeServer {
                 let args: GetTurnArgs = parse(args)?;
                 self.turn_page(&args.session, &args.turn, args.offset.unwrap_or(0))
             }
-            _ => Err(unknown(name)),
+            _ => self.read_workspace(name, args, after),
         }
     }
 
@@ -281,7 +311,7 @@ impl FakeServer {
                 after.push(Effect::Delete { session: args.session });
                 Ok(json!({}))
             }
-            _ => Err(unknown(name)),
+            _ => self.change_workspace(name, args, after),
         }
     }
 
@@ -322,6 +352,15 @@ impl FakeServer {
         }
     }
 
+    /// The next subscription's number, when the connection may have one more.
+    pub(crate) fn new_sub(&mut self) -> Result<u32, ErrorObject> {
+        if self.watches.len() >= self.limits.subscriptions.unwrap_or(u32::MAX) as usize {
+            return Err(ErrorObject::new("subscription_limit", "Too many subscriptions."));
+        }
+        self.next_sub += 1;
+        Ok(self.next_sub - 1)
+    }
+
     /// A turn as `getTurn` answers it, with one page of its result's text from `offset`, in UTF-16 units.
     pub(crate) fn turn_page(&self, session: &str, turn: &str, offset: u32) -> Answer {
         let mut turn = self.session(session)?.turns.get(turn).cloned().ok_or_else(|| {
@@ -329,7 +368,7 @@ impl FakeServer {
         })?;
         if let Some(text) = turn.pointer("/result/text").and_then(Value::as_str) {
             let units: Vec<u16> = text.encode_utf16().collect();
-            let page = limits().turn_text_units.unwrap_or(u32::MAX) as usize;
+            let page = self.limits.turn_text_units.unwrap_or(u32::MAX) as usize;
             let start = (offset as usize).min(units.len());
             let end = start.saturating_add(page).min(units.len());
             let next = (end < units.len()).then_some(end);
@@ -345,7 +384,7 @@ impl FakeServer {
         let Ok(args) = parse::<GetTurnArgs>(args) else {
             return false;
         };
-        let wait = args.wait_ms.unwrap_or(0).min(limits().turn_wait_ms.unwrap_or(0));
+        let wait = args.wait_ms.unwrap_or(0).min(self.limits.turn_wait_ms.unwrap_or(0));
         let running = self
             .session(&args.session)
             .ok()
@@ -371,6 +410,7 @@ impl FakeServer {
                     sub,
                     Watch {
                         session: session.clone(),
+                        follows: Follows::Events,
                         read: after,
                     },
                 );
@@ -418,11 +458,25 @@ impl FakeServer {
             Effect::Store { session, event, turn } => {
                 let _ = self.store(&session, event, turn);
             }
+            Effect::Changes { sub, session } => self.start_changes(sub, session),
+            Effect::Changed { session } => self.changed(&session),
+            Effect::Terminal {
+                sub,
+                session,
+                terminal,
+                after,
+            } => self.start_terminal(sub, session, &terminal, after),
+            Effect::Print {
+                session,
+                terminal,
+                bytes,
+            } => self.print(&session, &terminal, &bytes),
+            Effect::Exit { session, exit } => self.exited(&session, &exit),
         }
     }
 }
 
-fn unknown(name: &str) -> ErrorObject {
+pub(crate) fn unknown(name: &str) -> ErrorObject {
     ErrorObject::new("unknown_call", format!("The fake server does not offer {name}."))
 }
 
@@ -436,7 +490,7 @@ fn within(after: u64, head: u64) -> Result<u64, ErrorObject> {
 }
 
 /// Parses arguments. A missing field gets `invalid_request` naming it.
-fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, ErrorObject> {
+pub(crate) fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, ErrorObject> {
     serde_json::from_value(args.clone()).map_err(|error| {
         let message = error.to_string();
         let refusal = ErrorObject::new("invalid_request", message.clone());

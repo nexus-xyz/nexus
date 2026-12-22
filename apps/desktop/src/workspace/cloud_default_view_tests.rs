@@ -737,3 +737,88 @@ fn a_project_session_shows_in_its_project_and_is_not_local(cx: &mut TestAppConte
         );
     });
 }
+
+/// A folder set up on a server (design `pag_CAq2QUD3PExg`) is the project's own copy there, though it has no remote:
+/// New session finds it on that server, and only there. Another checkout of the project's repository on the server
+/// shows in the group but is not its copy.
+#[gpui_kit::test]
+fn a_folder_linked_on_a_server_is_the_project_s_own_copy_there(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    let mut own = folder("p_lab", None);
+    own.machine = Some("devbox".into());
+    let mut other = folder("p_pay", Some("https://github.com/acme/payments"));
+    other.machine = Some("devbox".into());
+    workspace.update(cx, |workspace, _| {
+        workspace.projects.extend([own.clone(), other.clone()]);
+        workspace
+            .groups
+            .groups
+            .replace_gateway_server_link("devbox", "p_lab", "pay");
+    });
+    workspace.update(cx, |workspace, cx| {
+        let view = workspace.gateway_view(cx).expect("Gateway mode");
+        assert_eq!(view.owner(&own).as_deref(), Some("pay"));
+        assert!(view.own_copy(&own, "pay"));
+        assert_eq!(view.owner(&other).as_deref(), Some("pay"), "by its repository");
+        assert!(!view.own_copy(&other, "pay"), "another checkout is not the copy");
+        let local = workspace.projects.iter().find(|p| p.id == "f-pay").cloned().unwrap();
+        assert!(view.own_copy(&local, "pay"), "this computer's copy stays its own");
+        workspace.cloud_ui.project = view.in_project(None, Some("pay"));
+        assert_eq!(
+            workspace.own_copy_on(Some("devbox"), None, cx).as_deref(),
+            Some("p_lab")
+        );
+        assert_eq!(workspace.own_copy_on(Some("gpu-box"), None, cx), None);
+        assert_eq!(workspace.own_copy_on(None, None, cx).as_deref(), Some("f-pay"));
+    });
+}
+
+/// Picking a server in Runs on for a Gateway project: its own copy there opens at once; a server where it isn't set
+/// up opens the project's set-up for that server, not for this computer, nor the one-repository dialog.
+#[gpui_kit::test]
+fn a_server_picked_for_a_gateway_project_opens_its_copy_there_or_its_set_up_there(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    let mut own = folder("p_lab", None);
+    own.machine = Some("devbox".into());
+    workspace.update(cx, |workspace, _| {
+        workspace.projects.push(own);
+        workspace
+            .groups
+            .groups
+            .replace_gateway_server_link("devbox", "p_lab", "pay");
+    });
+    let enter = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_new_code(window, cx);
+            workspace.cloud_ui.on = false;
+            workspace.cloud_ui.project = workspace
+                .gateway_view(cx)
+                .and_then(|view| view.in_project(None, Some("pay")));
+        });
+    };
+    enter(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.run_on(Some("devbox"), window, cx));
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.code_form.project.as_deref(), Some("p_lab"));
+        assert!(workspace.groups.clone_here.is_none());
+    });
+    enter(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_on(Some("gpu-box"), window, cx)
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let here = workspace.groups.clone_here.as_ref().expect("the set-up opens");
+        let dialog = here.dialog.read(cx);
+        assert_eq!(dialog.project_id, "pay");
+        assert_eq!(dialog.server.as_ref().map(|server| server.id.as_str()), Some("gpu-box"));
+        assert!(
+            here.from_new_session && dialog.session_waits,
+            "the message waits for it"
+        );
+        assert!(workspace.cloud_ui.missing.is_none(), "not the one-repository dialog");
+    });
+}

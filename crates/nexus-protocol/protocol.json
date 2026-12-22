@@ -14,6 +14,7 @@
   "operations": [
     {
       "name": "ping",
+      "summary": "Answers `{now}`.",
       "level": "stable",
       "scope": null,
       "servers": [
@@ -32,6 +33,7 @@
     },
     {
       "name": "refreshAuth",
+      "summary": "Puts a new token on a live connection.",
       "level": "stable",
       "scope": null,
       "servers": [
@@ -49,6 +51,7 @@
     },
     {
       "name": "unwatch",
+      "summary": "Ends a subscription.",
       "level": "stable",
       "scope": null,
       "servers": [
@@ -67,6 +70,7 @@
     },
     {
       "name": "whoami",
+      "summary": "The person and their current organization.",
       "level": "stable",
       "scope": null,
       "servers": [
@@ -84,6 +88,7 @@
     },
     {
       "name": "listOrgs",
+      "summary": "The person's organizations.",
       "level": "stable",
       "scope": "org.read",
       "servers": [
@@ -101,6 +106,7 @@
     },
     {
       "name": "listProjects",
+      "summary": "The projects the person can see.",
       "level": "stable",
       "scope": "projects.use",
       "servers": [
@@ -119,6 +125,7 @@
     },
     {
       "name": "watchAccount",
+      "summary": "Organizations and projects, then each change.",
       "level": "beta",
       "scope": "org.read",
       "servers": [
@@ -140,6 +147,7 @@
     },
     {
       "name": "listSessions",
+      "summary": "A page of session rows.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -158,6 +166,7 @@
     },
     {
       "name": "watchSessions",
+      "summary": "The same rows, then each change.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -180,6 +189,7 @@
     },
     {
       "name": "getSession",
+      "summary": "One row, its open prompts and its current turn.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -198,6 +208,7 @@
     },
     {
       "name": "listSessionEvents",
+      "summary": "A page of stored events after a `seq`.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -216,6 +227,7 @@
     },
     {
       "name": "watchSession",
+      "summary": "Events after a `seq`, then live events and deltas.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -240,6 +252,7 @@
     },
     {
       "name": "getTurn",
+      "summary": "A turn's state and result. It can wait for the turn's end.",
       "level": "stable",
       "scope": "sessions.read",
       "servers": [
@@ -258,6 +271,7 @@
     },
     {
       "name": "listModels",
+      "summary": "The agents and models the person can pick.",
       "level": "stable",
       "scope": "models.use",
       "servers": [
@@ -276,6 +290,7 @@
     },
     {
       "name": "sendSessionMessage",
+      "summary": "Sends a message. It starts a turn, or waits in the queue.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -294,6 +309,7 @@
     },
     {
       "name": "changeQueuedMessage",
+      "summary": "Edits, moves, holds, sends now or cancels a queued message.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -312,6 +328,7 @@
     },
     {
       "name": "answerSessionPrompt",
+      "summary": "Answers an open prompt.",
       "level": "stable",
       "scope": "sessions.decide",
       "servers": [
@@ -330,6 +347,7 @@
     },
     {
       "name": "interruptSession",
+      "summary": "Stops the running turn. The session stays open.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -348,6 +366,7 @@
     },
     {
       "name": "configureSession",
+      "summary": "Changes the agent, the model, the effort or the mode.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -366,6 +385,7 @@
     },
     {
       "name": "rewindSession",
+      "summary": "Goes back to an earlier message.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -384,6 +404,7 @@
     },
     {
       "name": "uploadAttachment",
+      "summary": "Uploads a file in chunks, for a later message.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -402,6 +423,7 @@
     },
     {
       "name": "createSession",
+      "summary": "Starts a session from an intent.",
       "level": "beta",
       "scope": "sessions.start",
       "servers": [
@@ -416,10 +438,12 @@
       },
       "answer": {
         "$ref": "#/$defs/CreateSessionAnswer"
-      }
+      },
+      "becomes": "stable"
     },
     {
       "name": "stopSession",
+      "summary": "Ends a session. It stays readable.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -438,6 +462,7 @@
     },
     {
       "name": "updateSession",
+      "summary": "Renames, archives or unarchives a session.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -456,6 +481,7 @@
     },
     {
       "name": "deleteSession",
+      "summary": "Deletes a session and its events.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -474,6 +500,7 @@
     },
     {
       "name": "listAppActions",
+      "summary": "The action catalog this server offers.",
       "level": "beta",
       "scope": "actions.use",
       "servers": [
@@ -492,6 +519,7 @@
     },
     {
       "name": "runAppAction",
+      "summary": "Runs one action.",
       "level": "beta",
       "scope": "actions.use",
       "servers": [
@@ -510,6 +538,7 @@
     },
     {
       "name": "undoAppAction",
+      "summary": "Undoes a reversible action.",
       "level": "beta",
       "scope": "actions.use",
       "servers": [
@@ -528,6 +557,7 @@
     },
     {
       "name": "answerUiRequest",
+      "summary": "Answers a request that the server sent to this app.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -542,6 +572,319 @@
       },
       "answer": {
         "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "listSessionFiles",
+      "summary": "A page of the entries in a folder.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListSessionFilesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListSessionFilesAnswer"
+      }
+    },
+    {
+      "name": "searchSessionFiles",
+      "summary": "Finds files by name, or lines by text.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SearchSessionFilesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SearchSessionFilesAnswer"
+      }
+    },
+    {
+      "name": "readSessionFile",
+      "summary": "Reads a file or a range, with its `sha256`.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ReadSessionFileArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ReadSessionFileAnswer"
+      }
+    },
+    {
+      "name": "writeSessionFile",
+      "summary": "Writes a file, if it still has the `sha256` the app read.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/WriteSessionFileArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WriteSessionFileAnswer"
+      }
+    },
+    {
+      "name": "getSessionChanges",
+      "summary": "The changed files against a turn, the base or `HEAD`.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetSessionChangesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/GetSessionChangesAnswer"
+      }
+    },
+    {
+      "name": "getSessionDiff",
+      "summary": "One file's changes, as hunks.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetSessionDiffArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/GetSessionDiffAnswer"
+      }
+    },
+    {
+      "name": "watchSessionChanges",
+      "summary": "The changed files, then the list again on each change.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": false,
+      "pushes": [
+        "sessionChanges",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/WatchSessionChangesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "getSessionGit",
+      "summary": "Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SessionGit"
+      }
+    },
+    {
+      "name": "runSessionGit",
+      "summary": "Commits, fetches, pulls, creates a branch or switches branch.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspace",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RunSessionGitArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SessionGit"
+      }
+    },
+    {
+      "name": "listTerminals",
+      "summary": "The session's terminals: the person's shells and the shared commands.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListTerminalsAnswer"
+      }
+    },
+    {
+      "name": "openTerminal",
+      "summary": "Opens a shell in the session's folder, at a size.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/OpenTerminalArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/TerminalAnswer"
+      }
+    },
+    {
+      "name": "watchTerminal",
+      "summary": "Output after a byte cursor, then live output.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals",
+      "idempotencyKey": false,
+      "pushes": [
+        "terminalOutput",
+        "terminalExit",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/WatchTerminalArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchTerminalAnswer"
+      }
+    },
+    {
+      "name": "writeTerminal",
+      "summary": "Sends input.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/WriteTerminalArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "resizeTerminal",
+      "summary": "Changes the size.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ResizeTerminalArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "closeTerminal",
+      "summary": "Hangs up a shell and ends its processes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CloseTerminalArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "changeTerminal",
+      "summary": "Runs, stops, takes, returns, shares, hides, declines or renames a shared command.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminals",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeTerminalArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/TerminalAnswer"
       }
     }
   ],
@@ -586,6 +929,24 @@
       "name": "accountChanged",
       "payload": {
         "$ref": "#/$defs/AccountChanged"
+      }
+    },
+    {
+      "name": "sessionChanges",
+      "payload": {
+        "$ref": "#/$defs/SessionChanges"
+      }
+    },
+    {
+      "name": "terminalOutput",
+      "payload": {
+        "$ref": "#/$defs/TerminalOutput"
+      }
+    },
+    {
+      "name": "terminalExit",
+      "payload": {
+        "$ref": "#/$defs/TerminalExit"
       }
     },
     {
@@ -710,6 +1071,66 @@
       "code": "rate_limited",
       "type": "rate_limit_error",
       "meaning": "Too many calls. `nexus.retryAfterMs` says when to retry."
+    },
+    {
+      "code": "path_outside_session",
+      "type": "invalid_request_error",
+      "meaning": "The path leaves the session's folder."
+    },
+    {
+      "code": "path_protected",
+      "type": "invalid_request_error",
+      "meaning": "The path is inside `.git`."
+    },
+    {
+      "code": "path_private",
+      "type": "permission_error",
+      "meaning": "The file is git-ignored, or the folder has no git repository. Only the owner reads such files."
+    },
+    {
+      "code": "file_not_found",
+      "type": "not_found",
+      "meaning": "No such file or folder in the session."
+    },
+    {
+      "code": "file_changed",
+      "type": "invalid_request_error",
+      "meaning": "The file changed after the app read it."
+    },
+    {
+      "code": "file_too_large",
+      "type": "invalid_request_error",
+      "meaning": "The write is over the limit."
+    },
+    {
+      "code": "diff_too_large",
+      "type": "invalid_request_error",
+      "meaning": "The diff is over the limit. The answer still carries its line counts, as `nexus.added` and `nexus.removed`."
+    },
+    {
+      "code": "git_failed",
+      "type": "invalid_request_error",
+      "meaning": "Git refused the action. `nexus.output` holds its message."
+    },
+    {
+      "code": "terminal_not_found",
+      "type": "not_found",
+      "meaning": "No such terminal in the session."
+    },
+    {
+      "code": "terminal_limit",
+      "type": "rate_limit_error",
+      "meaning": "The session has too many open terminals. Close one first."
+    },
+    {
+      "code": "terminal_wrong_state",
+      "type": "invalid_request_error",
+      "meaning": "The terminal's state does not allow this, such as keys after it ended."
+    },
+    {
+      "code": "owner_only",
+      "type": "permission_error",
+      "meaning": "Only the session's owner may do this."
     }
   ],
   "$defs": {
@@ -1431,7 +1852,7 @@
             "string",
             "null"
           ],
-          "description": "The session, for a `watchSession` subscription."
+          "description": "The session, for a subscription to one session."
         },
         "after": {
           "anyOf": [
@@ -1443,6 +1864,13 @@
             }
           ],
           "description": "The last `seq` that reached the app on this `watchSession` subscription. A list watches again from the start."
+        },
+        "terminal": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The terminal, for a `watchTerminal` subscription. Watch it again from the app's own cursor."
         }
       },
       "description": "`lagged`: the server ended this subscription because the app fell behind. Watch again from `after`."
@@ -1539,6 +1967,87 @@
           "format": "uint32",
           "minimum": 0,
           "description": "The most UTF-16 units of `result.text` in one `getTurn` answer."
+        },
+        "fileBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most bytes of a file in one `readSessionFile` or `writeSessionFile`."
+        },
+        "diffBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "A larger diff gets `diff_too_large`."
+        },
+        "folderEntries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most entries in one `listSessionFiles` page."
+        },
+        "searchMatches": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most matches in one `searchSessionFiles` page."
+        },
+        "changedFiles": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most files in one page of a session's changes."
+        },
+        "terminals": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "More open terminals in a session get `terminal_limit`."
+        },
+        "terminalOutputBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most bytes in one `terminalOutput`."
+        },
+        "terminalWriteBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most bytes in one `writeTerminal`."
+        },
+        "terminalKeptBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The bytes of output the server keeps for each terminal. A watch cannot start before them."
         }
       },
       "required": [
@@ -3176,6 +3685,1413 @@
       "required": [
         "person"
       ]
+    },
+    "Against": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "turn"
+            },
+            "turn": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "turn"
+          ],
+          "description": "What one turn changed."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "base"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The files now, against where the session's branch left its base."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "head"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The files now, against the last commit."
+        }
+      ],
+      "description": "What the files are compared against."
+    },
+    "BaseHash": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The sha256 the app read, or null for a new file. If the file differs, the answer is file_changed."
+    },
+    "Bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "A number of bytes: a size, or a place in a file or in a terminal's output."
+    },
+    "ChangeStatus": {
+      "type": "string",
+      "enum": [
+        "added",
+        "modified",
+        "deleted",
+        "renamed"
+      ],
+      "x-nexus-open": true
+    },
+    "ChangeTerminalArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/TerminalChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "terminal",
+        "change",
+        "idempotencyKey"
+      ]
+    },
+    "ChangedFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A renamed file's old path."
+        },
+        "status": {
+          "$ref": "#/$defs/ChangeStatus"
+        },
+        "added": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Lines added."
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Lines removed."
+        },
+        "binary": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "status",
+        "added",
+        "removed"
+      ],
+      "description": "One changed file. A binary file counts no lines."
+    },
+    "CloseTerminalArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "terminal",
+        "idempotencyKey"
+      ]
+    },
+    "Commit": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "id",
+        "subject",
+        "author",
+        "at"
+      ]
+    },
+    "DiffTotal": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "added": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "files",
+        "added",
+        "removed"
+      ],
+      "description": "Files changed, with the lines added and removed in them. It counts only what the caller may read."
+    },
+    "Encoding": {
+      "type": "string",
+      "enum": [
+        "utf8",
+        "base64"
+      ],
+      "x-nexus-open": true
+    },
+    "EntryKind": {
+      "type": "string",
+      "enum": [
+        "file",
+        "folder",
+        "link"
+      ],
+      "x-nexus-open": true
+    },
+    "FileEntry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "Relative to the session's folder."
+        },
+        "kind": {
+          "$ref": "#/$defs/EntryKind"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A file's size."
+        },
+        "ignored": {
+          "type": "boolean",
+          "description": "Git ignores it. Only the owner gets such entries."
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "kind"
+      ],
+      "description": "One entry of a folder."
+    },
+    "FileMatch": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The line's number, from 1, in a search by text."
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The line, in a search by text. A server may shorten a long one."
+        },
+        "ignored": {
+          "type": "boolean",
+          "description": "Git ignores the file. Only the owner gets such matches."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "One match: a file, or a line of one."
+    },
+    "GetSessionChangesAnswer": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangedFile"
+          },
+          "description": "By path."
+        },
+        "total": {
+          "$ref": "#/$defs/DiffTotal",
+          "description": "Over every page."
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page. Absent on the last page."
+        }
+      },
+      "required": [
+        "files",
+        "total"
+      ]
+    },
+    "GetSessionChangesArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "against": {
+          "$ref": "#/$defs/Against"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "At most `limits.changedFiles`."
+        }
+      },
+      "required": [
+        "session",
+        "against"
+      ]
+    },
+    "GetSessionDiffAnswer": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangedFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The file's line counts. `null` when nothing changed."
+        },
+        "hunks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hunk"
+          },
+          "description": "Empty for a binary file."
+        }
+      },
+      "required": [
+        "hunks"
+      ],
+      "description": "One file's changes. Over `limits.diffBytes`, the call gets `diff_too_large`, with `added` and `removed` in `nexus`."
+    },
+    "GetSessionDiffArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "against": {
+          "$ref": "#/$defs/Against"
+        }
+      },
+      "required": [
+        "session",
+        "path",
+        "against"
+      ]
+    },
+    "GitAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "commit"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "description": "Commits every change, new files included."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fetch"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pull"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "createBranch"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "description": "Creates a branch here and switches to it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "switchBranch"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ]
+        }
+      ],
+      "description": "What git should do."
+    },
+    "Hunk": {
+      "type": "object",
+      "properties": {
+        "oldStart": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "oldLines": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "newStart": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "newLines": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Each line as git writes it: a space, `+` or `-`, then the text. `\\ No newline at end of file` follows a last\nline with no line break."
+        }
+      },
+      "required": [
+        "oldStart",
+        "oldLines",
+        "newStart",
+        "newLines",
+        "lines"
+      ],
+      "description": "One run of changed lines, with the lines around it. Line numbers start at 1."
+    },
+    "ListSessionFilesAnswer": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileEntry"
+          },
+          "description": "By name. The entries inside a folder need their own call."
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page. Absent on the last page."
+        }
+      },
+      "required": [
+        "entries"
+      ]
+    },
+    "ListSessionFilesArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "The folder. Absent or empty: the session's own folder."
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "At most `limits.folderEntries`."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "ListTerminalsAnswer": {
+      "type": "object",
+      "properties": {
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Terminal"
+          }
+        }
+      },
+      "required": [
+        "terminals"
+      ]
+    },
+    "OpenTerminalArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "cols": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "cols",
+        "rows",
+        "idempotencyKey"
+      ]
+    },
+    "PullRequest": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "url",
+        "state"
+      ],
+      "description": "A pull request, or a merge request, of the session's branch."
+    },
+    "PullRequestState": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "open",
+        "merged",
+        "closed"
+      ],
+      "x-nexus-open": true
+    },
+    "ReadSessionFileAnswer": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "encoding": {
+          "$ref": "#/$defs/Encoding"
+        },
+        "size": {
+          "$ref": "#/$defs/Bytes",
+          "description": "The whole file's size."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "The whole file's hash, in lowercase hex. It changes between two pages when the file does."
+        },
+        "nextOffset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Read again with this `offset` for the next range. `null` at the end of the file. A `utf8` range ends between two\ncharacters, so it can be shorter than `length`.",
+          "default": null
+        }
+      },
+      "required": [
+        "content",
+        "encoding",
+        "size",
+        "sha256"
+      ]
+    },
+    "ReadSessionFileArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the range starts, in bytes. Absent: 0."
+        },
+        "length": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The range's length in bytes, at most `limits.fileBytes`. Absent: that limit."
+        }
+      },
+      "required": [
+        "session",
+        "path"
+      ]
+    },
+    "ResizeTerminalArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "string"
+        },
+        "cols": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "terminal",
+        "cols",
+        "rows",
+        "idempotencyKey"
+      ]
+    },
+    "RunSessionGitArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "action": {
+          "$ref": "#/$defs/GitAction"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "action",
+        "idempotencyKey"
+      ]
+    },
+    "SearchBy": {
+      "type": "string",
+      "enum": [
+        "name",
+        "text"
+      ],
+      "x-nexus-open": true
+    },
+    "SearchSessionFilesAnswer": {
+      "type": "object",
+      "properties": {
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileMatch"
+          }
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page. Absent on the last page."
+        }
+      },
+      "required": [
+        "matches"
+      ]
+    },
+    "SearchSessionFilesArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string",
+          "description": "Plain text, in any letter case."
+        },
+        "by": {
+          "$ref": "#/$defs/SearchBy"
+        },
+        "path": {
+          "type": "string",
+          "description": "Only files in this folder. Absent or empty: the whole session's folder."
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "At most `limits.searchMatches`."
+        }
+      },
+      "required": [
+        "session",
+        "query",
+        "by"
+      ]
+    },
+    "SessionChanges": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "default": false
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangedFile"
+          }
+        },
+        "total": {
+          "$ref": "#/$defs/DiffTotal",
+          "description": "Over every page."
+        }
+      },
+      "required": [
+        "session",
+        "files",
+        "total"
+      ],
+      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`."
+    },
+    "SessionGit": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "boolean",
+          "description": "False: the folder has no git repository, and the other fields are empty."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent on a detached `HEAD`."
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The local branches the session can switch to, most recent first.",
+          "default": []
+        },
+        "upstream": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tracking"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The branch it tracks, as last fetched. Absent before the first push."
+        },
+        "base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tracking"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The branch the session started from."
+        },
+        "uncommitted": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiffTotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a commit would take."
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Commit"
+          },
+          "description": "The branch's newest commits, newest first.",
+          "default": []
+        },
+        "pullRequests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "repository"
+      ],
+      "description": "A session's folder as git sees it."
+    },
+    "Terminal": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TerminalKind"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TerminalState"
+        },
+        "cols": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "driver": {
+          "$ref": "#/$defs/TerminalDriver",
+          "description": "Whose keys it takes now."
+        },
+        "private": {
+          "type": "boolean",
+          "description": "The person hides it from the agent.",
+          "default": false
+        },
+        "head": {
+          "$ref": "#/$defs/Bytes",
+          "description": "The cursor after its last byte."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "description": "Once it ended. Absent when a signal ended it."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "state",
+        "cols",
+        "rows",
+        "driver",
+        "head",
+        "createdAt"
+      ],
+      "description": "One terminal."
+    },
+    "TerminalAnswer": {
+      "type": "object",
+      "properties": {
+        "terminal": {
+          "$ref": "#/$defs/Terminal"
+        }
+      },
+      "required": [
+        "terminal"
+      ],
+      "description": "The answer that gives the terminal after the change."
+    },
+    "TerminalChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "run"
+            },
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Runs a command that waits for the person. `command` replaces its text."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stop"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Hangs up a running command."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "take"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The person takes the keys."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "return"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The agent gets the keys back."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "share"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The agent can read it again."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hide"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Hides it from the agent. The person takes the keys."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decline"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Refuses a command that waits for the person."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rename"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title"
+          ],
+          "description": "Works for a shell too."
+        }
+      ],
+      "description": "What to do to a shared command. A change its state does not allow gets `terminal_wrong_state`."
+    },
+    "TerminalDriver": {
+      "type": "string",
+      "enum": [
+        "person",
+        "agent"
+      ],
+      "x-nexus-open": true
+    },
+    "TerminalExit": {
+      "type": "object",
+      "properties": {
+        "terminal": {
+          "type": "string"
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "description": "`null` when a signal ended it, when it was closed, or when it never ran.",
+          "default": null
+        }
+      },
+      "required": [
+        "terminal"
+      ],
+      "description": "`terminalExit`: the terminal ended, after its last output. The subscription ends too."
+    },
+    "TerminalKind": {
+      "type": "string",
+      "enum": [
+        "shell",
+        "command"
+      ],
+      "x-nexus-open": true
+    },
+    "TerminalOutput": {
+      "type": "object",
+      "properties": {
+        "terminal": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/Bytes",
+          "description": "The cursor of the first byte in `data`."
+        },
+        "data": {
+          "type": "string",
+          "description": "The bytes, in base64. A push can end inside a character."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "The server no longer keeps some bytes between the app's cursor and `at`. Clear the screen first.",
+          "default": false
+        }
+      },
+      "required": [
+        "terminal",
+        "at",
+        "data"
+      ],
+      "description": "`terminalOutput`: the next bytes, at most `limits.terminalOutputBytes`. Each push starts where the one before ended."
+    },
+    "TerminalState": {
+      "type": "string",
+      "enum": [
+        "awaitingUser",
+        "starting",
+        "running",
+        "completed",
+        "failed",
+        "interrupted",
+        "declined",
+        "cancelled",
+        "denied",
+        "lost"
+      ],
+      "x-nexus-open": true
+    },
+    "Tracking": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Such as `origin/main`."
+        },
+        "ahead": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Commits here that it lacks."
+        },
+        "behind": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Commits it has that are not here."
+        }
+      },
+      "required": [
+        "name",
+        "ahead",
+        "behind"
+      ],
+      "description": "Where the branch stands against another branch."
+    },
+    "WatchSessionChangesArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "against": {
+          "$ref": "#/$defs/Against"
+        }
+      },
+      "required": [
+        "session",
+        "against"
+      ]
+    },
+    "WatchTerminalAnswer": {
+      "type": "object",
+      "properties": {
+        "sub": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "head": {
+          "$ref": "#/$defs/Bytes",
+          "description": "The cursor after the terminal's last byte when the watch began."
+        }
+      },
+      "required": [
+        "sub",
+        "head"
+      ]
+    },
+    "WatchTerminalArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "string"
+        },
+        "after": {
+          "$ref": "#/$defs/Bytes",
+          "description": "The cursor after the last byte the app has, or 0 for none. Past the last byte: `invalid_request`.",
+          "default": 0
+        }
+      },
+      "required": [
+        "session",
+        "terminal"
+      ]
+    },
+    "WriteSessionFileAnswer": {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "description": "The new content's hash: the next write's `baseSha256`."
+        },
+        "size": {
+          "$ref": "#/$defs/Bytes"
+        }
+      },
+      "required": [
+        "sha256",
+        "size"
+      ]
+    },
+    "WriteSessionFileArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string",
+          "description": "The whole new content, at most `limits.fileBytes` before encoding."
+        },
+        "encoding": {
+          "$ref": "#/$defs/Encoding"
+        },
+        "baseSha256": {
+          "$ref": "#/$defs/BaseHash"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "path",
+        "content",
+        "encoding",
+        "baseSha256",
+        "idempotencyKey"
+      ]
+    },
+    "WriteTerminalArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "description": "The keys, in base64. At most `limits.terminalWriteBytes` before encoding."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "terminal",
+        "data",
+        "idempotencyKey"
+      ]
     }
-  }
+  },
+  "planned": [
+    {
+      "name": "listSessionTools",
+      "after": "getTurn",
+      "summary": "The agent's tools, and what each needs from an app.",
+      "level": "beta",
+      "scope": "sessions.read",
+      "servers": [
+        "engine"
+      ],
+      "feature": "sessions"
+    },
+    {
+      "name": "resolveSessionStart",
+      "after": "uploadAttachment",
+      "summary": "The start for an intent, and the values this caller may pick. Changes nothing.",
+      "level": "stable",
+      "scope": "sessions.start",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions"
+    },
+    {
+      "name": "signInEngine",
+      "after": "answerUiRequest",
+      "summary": "Signs the local engine in to an account.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": null
+    }
+  ]
 }
