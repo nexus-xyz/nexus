@@ -1199,6 +1199,8 @@ const ENVIRONMENT: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "grok")]
     ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
+    #[cfg(feature = "copilot")]
+    ("NEXUS_COPILOT_AUTH", "subscription: use your GitHub Copilot plan"),
     (
         "NEXUS_RUNNER_TOKEN",
         "nexus runner: the runner token from your organization's settings (starts with nxr_; required)",
@@ -3413,6 +3415,21 @@ mod tests {
                 "{variable} is not in ENVIRONMENT"
             );
         }
+    }
+
+    #[test]
+    fn copilot_catalog_and_help_follow_the_feature() {
+        let enabled = cfg!(feature = "copilot");
+        let catalog = nexus_client::agent_setup::agent_catalog();
+        assert_eq!(catalog.iter().any(|row| row["agent"] == "copilot"), enabled);
+        let help = command_catalog("test");
+        let env = help["environment"].as_array().expect("help environment");
+        assert_eq!(env.iter().any(|row| row["name"] == "NEXUS_COPILOT_AUTH"), enabled);
+        let launches = enabled && Agent::Copilot.entry().session.has_cli_launcher();
+        assert_eq!(
+            find_command(help["commands"].as_array().expect("help commands"), &["copilot".into()]).is_some(),
+            launches
+        );
     }
 
     /// `nexus help` has one row per launcher, from the catalog.

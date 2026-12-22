@@ -45,7 +45,7 @@ struct Topic {
 }
 
 /// The places in a topic's text that the catalog fills, and what fills each. `staff` adds the staff-only text.
-fn places(staff: bool) -> [(&'static str, String); 7] {
+fn places(staff: bool) -> [(&'static str, String); 8] {
     use crate::agent_routes::launchers;
     [
         // Every agent's name: `Claude Code, Codex, Antigravity and OpenCode`.
@@ -89,7 +89,21 @@ fn places(staff: bool) -> [(&'static str, String); 7] {
         ),
         // Where errors.md suggests `nexus triage`: only in a build with the staff-only commands.
         ("{{triage}}", triage_paragraph(staff)),
+        ("{{copilot_plan}}\n", copilot_plan()),
     ]
+}
+
+fn copilot_plan() -> String {
+    if !cfg!(feature = "copilot") {
+        return String::new();
+    }
+    let mut text =
+        "\n## GitHub Copilot\n\nUse GitHub Copilot CLI with your own GitHub Copilot plan on this computer.\n"
+            .to_string();
+    if Agent::Copilot.entry().session.has_cli_launcher() {
+        text.push_str("Sign in with `copilot login`, then run `nexus copilot`.\n");
+    }
+    text
 }
 
 /// The paragraph that suggests `nexus triage` to Nexus's own people; empty in the open-source build (`staff` off).
@@ -301,6 +315,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("agy", "plan-agents"),
     ("opencode", "plan-agents"),
     ("grok", "plan-agents"),
+    #[cfg(feature = "copilot")]
+    ("copilot", "plan-agents"),
     ("agents", "coding-agents"),
     ("mcp", "coding-agents"),
     ("memory", "shared-memory"),
