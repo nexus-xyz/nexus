@@ -17,7 +17,7 @@
 //! a cloud machine is listed as the Nexus app saved it, and its calls say so ([`NOT_HERE`]).
 
 use nexus_task::SpawnBoxed;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};

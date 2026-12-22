@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use futures::StreamExt as _;
 use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, pair};
 use nexus_protocol_client::{Client, Config, TokioRuntime};
 use nexus_workbench::api::PROTOCOL;
