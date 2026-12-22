@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 
 use crate::cli::Cmd;
 use crate::client::search;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, usage};
+use crate::exports;
 use crate::json::{js_string, n_opt, s};
 use crate::style::{Column, Style, kv, list, locale, pairs, rows_of};
 
@@ -42,33 +43,47 @@ pub const TABS: &[(&str, &str)] = &[
 
 pub const DID_NOT_LOAD: &str = "Did not load";
 
-/// The report's filters and file flags, which the tabs' reads do not take: each tab reads the whole organization
-/// over `--from`, `--to` or `--days`, as the web's tab does.
-const REPORT_ONLY: &[&str] = &[
-    "by", "team", "depth", "under", "person", "model", "provider", "product", "cursor", "out", "csv", "jsonl",
-];
+/// The usage report's filters. The tabs read the whole organization.
+const REPORT_ONLY: &[&str] = &["by", "team", "depth", "under", "person", "model", "provider", "product"];
+const FILE_ONLY: &[&str] = &["cursor", "out", "csv", "jsonl"];
 
 /// `nexus analytics <tab>`, or `None` when `tab` names no tab.
 pub fn tab_command(tab: &str, cmd: &Cmd) -> Option<Result<i32>> {
-    if !TABS.iter().any(|(name, _)| *name == tab) {
-        return None;
+    let (command, export_base): (fn(&Cmd) -> Result<i32>, _) = match tab {
+        "coding-agents" => (coding_agents::command, None),
+        "cloud" => (cloud::command, Some(cloud::EXPORT)),
+        "artifacts" => (artifacts::command, Some(artifacts::EXPORT)),
+        "adoption" => (adoption::command, None),
+        _ => return None,
+    };
+    if let Some(base) = export_base {
+        match exports::format(cmd) {
+            Ok(Some(format)) => return Some(export_tab(cmd, tab, base, format)),
+            Ok(None) => {}
+            Err(error) => return Some(Err(error)),
+        }
     }
     if let Some(flag) = REPORT_ONLY
         .iter()
-        .find(|name| cmd.args.flag(name).is_some() || cmd.args.has(name))
+        .chain(FILE_ONLY)
+        .find(|name| exports::given(cmd, name))
     {
-        return Some(crate::error::usage(
+        return Some(usage(
             format!("--{flag} does not apply to nexus analytics {tab}: it reads the whole organization."),
             Some("Give the span with --from, --to or --days."),
         ));
     }
-    Some(match tab {
-        "coding-agents" => coding_agents::command(cmd),
-        "cloud" => cloud::command(cmd),
-        "artifacts" => artifacts::command(cmd),
-        "adoption" => adoption::command(cmd),
-        _ => return None,
-    })
+    Some(command(cmd))
+}
+
+fn export_tab(cmd: &Cmd, tab: &str, base: &str, format: &str) -> Result<i32> {
+    exports::check_out(cmd)?;
+    if let Some(flag) = REPORT_ONLY.iter().find(|name| exports::given(cmd, name)) {
+        return usage(format!("--{flag} does not apply to the {tab} file."), None);
+    }
+    let (from, to) = crate::teams::report_span(cmd)?;
+    let query = exports::filters(cmd, &["from", "to", "cursor"], from, to);
+    exports::write_file(cmd, base, format, &query)
 }
 
 /// What one read gave.

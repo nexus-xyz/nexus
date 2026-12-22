@@ -6,6 +6,9 @@
 //!   ([`Target::Local`]): install the built `nexus-host` (the `NEXUS_HOST_BINARY` path), start it detached, read the
 //!   token, reach it through `nexus-host proxy`, reconnect, and "Update now" (stop, database copied aside, start).
 
+// The relay runs over a Unix socket, and the bootstrap scripts run under `sh`.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;
@@ -700,7 +703,9 @@ async fn the_bootstrap_installs_starts_reaches_and_updates_the_host() {
 }
 
 /// An app whose own version is not published (Nexus GPUI from main): the host already running on the machine serves,
-/// not the newest installed one, and it is never silently replaced, so the connection is made once.
+/// not the newest installed one, and it is never silently replaced, so the connection is made once. Linux only: the
+/// install step refuses any other system ("the Nexus host runs on Linux for now").
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unpublished_version_connects_to_the_running_host_and_keeps_it() {
     use nexus_remote::install::Fetch;

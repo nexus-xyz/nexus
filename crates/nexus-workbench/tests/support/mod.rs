@@ -4,6 +4,8 @@
 #![allow(dead_code)]
 
 pub mod cross;
+#[cfg(feature = "grok")]
+pub mod isolated;
 pub mod review;
 pub mod watch;
 
@@ -78,6 +80,27 @@ pub struct TestHost {
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
     pub grok_reports: Mutex<Vec<nexus_workbench::plan_book::PlanReport>>,
+}
+
+/// Give a simulated ACP install its own canonical path so it owns its capability cache entry.
+pub fn fake_acp_install(root: &Path) -> PathBuf {
+    let binary = Path::new(env!("CARGO_BIN_EXE_fake-agy"));
+    let fake = root.join(binary.file_name().expect("fixture executable name"));
+    if std::fs::hard_link(binary, &fake).is_err() {
+        // A separate copier keeps concurrent forks from inheriting a writable executable.
+        #[cfg(unix)]
+        assert!(
+            process::command("cp")
+                .arg(binary)
+                .arg(&fake)
+                .status()
+                .expect("copy fixture executable")
+                .success()
+        );
+        #[cfg(not(unix))]
+        std::fs::copy(binary, &fake).expect("copy fixture executable");
+    }
+    fake
 }
 
 impl Host for TestHost {

@@ -22,6 +22,7 @@ pub(super) fn render_action_card(
     request: &ActionRequest,
     count: usize,
     palette: Palette,
+    mark: Option<AnyElement>,
 ) -> Stateful<Div> {
     let sending = action.sending();
     let show_action = !matches!(
@@ -32,17 +33,18 @@ pub(super) fn render_action_card(
         "action-request-{}-{}-{sending}",
         target.session, target.request
     ));
+    let title = request.question.clone();
+    let head = match mark {
+        Some(mark) => nexus_desktop_ui::card_buttons::marked_card_head(mark, title).into_any_element(),
+        None => card_head(Lucide::TriangleAlert, title, palette).into_any_element(),
+    };
     card(palette)
         .id(card_id)
         .track_focus(&action.focus)
         .child(
             h_flex()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .flex_1()
-                        .child(card_head(Lucide::TriangleAlert, request.question.clone(), palette)),
-                )
+                .child(div().flex_1().child(head))
                 .when(count > 1, |row| row.child(format!("{count} requests"))),
         )
         .child(div().text_color(palette.muted).child(request.detail.clone()))
@@ -74,7 +76,7 @@ pub(super) fn render_app_action_card(
     let key = target.clone();
     let decline = target.clone();
     let approve = target.clone();
-    render_action_card(action, target, request, count, palette)
+    render_action_card(action, target, request, count, palette, None)
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
             if let Some(choice) = this.code_state.card_input.answer(event, cx)
                 && !sending

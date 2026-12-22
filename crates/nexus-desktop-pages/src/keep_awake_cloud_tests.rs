@@ -64,7 +64,7 @@ fn holds_stop_at_the_longest_run_and_answer_wait_can_be_off() {
 }
 
 /// A fake Gateway: an answer per `METHOD path`, and the bodies it was sent.
-struct Server {
+pub(crate) struct Server {
     runtime: tokio::runtime::Runtime,
     url: String,
     answers: Arc<Mutex<HashMap<String, (u16, Value)>>>,
@@ -72,7 +72,7 @@ struct Server {
 }
 
 impl Server {
-    fn new(answers: &[(&str, u16, Value)]) -> Server {
+    pub(crate) fn new(answers: &[(&str, u16, Value)]) -> Server {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let answers = Arc::new(Mutex::new(
@@ -115,11 +115,11 @@ impl Server {
         }
     }
 
-    fn answer(&self, route: &str, status: u16, body: Value) {
+    pub(crate) fn answer(&self, route: &str, status: u16, body: Value) {
         self.answers.lock().unwrap().insert(route.into(), (status, body));
     }
 
-    fn sent(&self, route: &str) -> Vec<Value> {
+    pub(crate) fn sent(&self, route: &str) -> Vec<Value> {
         let seen = self.seen.lock().unwrap();
         seen.iter()
             .filter(|(r, _)| r == route)
@@ -167,7 +167,10 @@ fn read(stream: &mut std::net::TcpStream) -> (String, Value) {
     (route, body)
 }
 
-fn open<'a>(cx: &'a mut TestAppContext, server: &Server) -> (Entity<CloudKeepAwake>, &'a mut VisualTestContext) {
+pub(crate) fn open<'a>(
+    cx: &'a mut TestAppContext,
+    server: &Server,
+) -> (Entity<CloudKeepAwake>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let gateway = crate::gateway::Gateway::for_view_test(server.runtime.handle().clone())
         .switched(&server.url)
@@ -208,7 +211,7 @@ fn open<'a>(cx: &'a mut TestAppContext, server: &Server) -> (Entity<CloudKeepAwa
     })
 }
 
-fn wait_for(
+pub(crate) fn wait_for(
     server: &Server,
     tab: &Entity<CloudKeepAwake>,
     cx: &mut VisualTestContext,
