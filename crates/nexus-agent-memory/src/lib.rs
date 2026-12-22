@@ -2,6 +2,8 @@
 
 mod catalog;
 mod cloud;
+#[cfg(unix)]
+mod cloud_publish;
 mod exchange;
 pub mod project;
 mod project_tools;
@@ -177,6 +179,11 @@ impl Store {
     }
 
     pub fn enabled(&self) -> io::Result<bool> {
+        // A cloud machine's copy that is being withdrawn reads as off, for every reader (#2340).
+        #[cfg(unix)]
+        if cloud_publish::withdrawing(&self.root) {
+            return Ok(false);
+        }
         if let Some(generation) = self.generation {
             return Ok(self.enable_generation()? == Some(generation));
         }

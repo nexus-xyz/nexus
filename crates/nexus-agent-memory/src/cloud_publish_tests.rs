@@ -1,0 +1,120 @@
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+use crate::{CloudNotes, Entry, Scope, Source, Store};
+
+/// A copy of one shared note and one repository note, with these texts.
+fn copy(root: &Path, shared: &str, repository: &str) -> CloudNotes {
+    let app = Store::new(root.join(format!("app-{shared}")));
+    app.set_enabled(true).expect("memory on");
+    let note = |scope, text| app.remember(scope, Source::Person, text).expect("a note");
+    let notes: Vec<Entry> = vec![
+        note(Scope::Shared, shared),
+        note(Scope::Repository("remote:example.com/acme/app".into()), repository),
+    ];
+    CloudNotes { notes, left_out: 0 }
+}
+
+/// The texts the copy at `store` shows, sorted.
+fn shown(store: &Store) -> Vec<String> {
+    let mut texts: Vec<String> = store
+        .copied_notes()
+        .expect("read")
+        .notes
+        .into_iter()
+        .map(|note| note.text)
+        .collect();
+    texts.sort();
+    texts
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("permissions");
+}
+
+/// Every folder under `root` writable again, so the test's folder can go.
+fn writable(root: &Path) {
+    set_mode(root, 0o700);
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            writable(&entry.path());
+        }
+    }
+}
+
+/// A new copy that cannot replace every file of the old one in place (here, a folder the host may not change) is
+/// published whole, or not at all: no reader ever finds part of a copy.
+#[test]
+fn a_copy_that_cannot_be_rewritten_in_place_is_published_whole() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Old shared", "Old repository"))
+        .expect("installed");
+    set_mode(&machine.root().join("repositories"), 0o500);
+
+    let installed = machine.install_copy(&copy(tmp.path(), "New shared", "New repository"));
+    let texts = shown(&machine);
+    writable(tmp.path());
+    match installed {
+        Ok(()) => assert_eq!(texts, ["New repository", "New shared"]),
+        Err(_) => assert_eq!(texts, ["Old repository", "Old shared"]),
+    }
+}
+
+/// While a removal is not on disk (it began, and the host stopped), every reader finds the store off: no new agent
+/// gets the withdrawn notes in its startup instructions, its prompt or its memory tools.
+#[test]
+fn a_copy_being_withdrawn_reads_as_off_for_every_reader() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Plan Zeta", "Plan Theta"))
+        .expect("installed");
+    // The removal's first step: the mark is on disk, the copy is not gone yet.
+    mark(machine.root()).expect("marked");
+
+    assert!(!machine.enabled().expect("read"));
+    let startup = machine
+        .launch_instructions(
+            tmp.path(),
+            crate::Sharing::Shared,
+            "nexus",
+            crate::tools::ToolNames::Bare,
+            true,
+        )
+        .expect("instructions");
+    assert!(
+        !startup.contains("Plan Zeta") && !startup.contains("Plan Theta"),
+        "{startup}"
+    );
+    assert!(machine.prompt_file("A startup prompt").is_err());
+    let session = crate::tools::Session::with_store(machine.clone(), tmp.path(), None, None, Some("shared"));
+    assert!(session.is_none());
+
+    // The removal finishes: nothing stays, the mark included.
+    machine.remove_copy().expect("removed");
+    assert!(!withdrawing(machine.root()));
+    assert_eq!(machine.copy_mark(), None);
+    assert_eq!(fs::read_dir(sibling(machine.root(), "v")).expect("versions").count(), 0);
+}
+
+/// A copy a host wrote in place, before this layout, is replaced the same way, and nothing of it stays.
+#[test]
+fn a_copy_written_in_place_is_replaced_whole() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let root = tmp.path().join("memory-copy");
+    let old = Store::new(root.clone());
+    old.set_enabled(true).expect("memory on");
+    old.remember(Scope::Shared, Source::Person, "Written in place")
+        .expect("a note");
+    fs::write(root.join("copy.json"), b"{}").expect("the old mark");
+
+    let machine = Store::new(root.clone());
+    machine
+        .install_copy(&copy(tmp.path(), "New shared", "New repository"))
+        .expect("installed");
+    assert_eq!(shown(&machine), ["New repository", "New shared"]);
+    assert!(fs::symlink_metadata(&root).expect("there").file_type().is_symlink());
+    assert_eq!(fs::read_dir(sibling(&root, "v")).expect("versions").count(), 1);
+}
