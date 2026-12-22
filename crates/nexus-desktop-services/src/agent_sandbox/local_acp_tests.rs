@@ -244,7 +244,7 @@ fn wrap_fixture(
     spawn: &Spawn,
     agent: SessionAgent,
     thread: Option<&str>,
-    _: super::Use,
+    _: super::Use<'_>,
 ) -> std::io::Result<Option<Spawn>> {
     assert_eq!(agent, SessionAgent::Acp);
     let mut spawn = spawn.clone();

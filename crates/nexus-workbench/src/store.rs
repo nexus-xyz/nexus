@@ -2188,6 +2188,17 @@ impl Store {
             .map_err(sql)
     }
 
+    pub(crate) fn has_notice(&self, thread_id: &str, text: &str) -> Result<bool> {
+        let body = serde_json::to_string(&WbEvent::notice(text)).map_err(sql)?;
+        self.db
+            .query_row(
+                "select exists(select 1 from events where thread_id = ?1 and body = ?2)",
+                params![thread_id, body],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
     pub fn events_after(&self, thread_id: &str, after: i64) -> Result<Vec<StoredEvent>> {
         events_after(&self.db, thread_id, after)
     }

@@ -10,23 +10,21 @@ use std::time::Instant;
 use crate::event::SessionAgent;
 use crate::process::Spawn;
 
-/// The policy selected for an agent launch. Claude can apply its own Seatbelt profile on macOS.
+/// The policy selected for an agent launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     Exempt,
     Desktop,
-    Claude,
 }
 
-#[derive(Clone, Copy)]
-pub enum Use {
-    Agent(Policy),
+pub enum Use<'a> {
+    Agent(Policy, &'a mut Option<&'static str>),
     Probe(Policy, Instant, ProbeEnd),
     Terminal,
 }
 
 /// The sandboxed command, or `None` to start the command as it is.
-pub type Wrap = fn(&Spawn, SessionAgent, Option<&str>, Use) -> io::Result<Option<Spawn>>;
+pub type Wrap = fn(&Spawn, SessionAgent, Option<&str>, Use<'_>) -> io::Result<Option<Spawn>>;
 
 type Classify = fn(SessionAgent, Option<&Spawn>) -> Policy;
 static HOOK: OnceLock<(Wrap, Classify)> = OnceLock::new();
@@ -48,7 +46,7 @@ pub(crate) fn policy(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
 }
 
 pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: Option<&str>) -> io::Result<Cow<'a, Spawn>> {
-    wrap_launch(spawn, agent, thread, policy(agent, Some(spawn)))
+    wrap_launch(spawn, agent, thread, policy(agent, Some(spawn)), &mut None)
 }
 
 pub(crate) fn wrap_launch<'a>(
@@ -56,8 +54,9 @@ pub(crate) fn wrap_launch<'a>(
     agent: SessionAgent,
     thread: Option<&str>,
     policy: Policy,
+    notice: &mut Option<&'static str>,
 ) -> io::Result<Cow<'a, Spawn>> {
-    Ok(wrap(spawn, agent, thread, Use::Agent(policy))?.map_or(Cow::Borrowed(spawn), Cow::Owned))
+    Ok(wrap(spawn, agent, thread, Use::Agent(policy, notice))?.map_or(Cow::Borrowed(spawn), Cow::Owned))
 }
 
 pub(crate) fn shared_terminal_available(platform: &str, policy: Policy) -> bool {
@@ -68,7 +67,7 @@ pub(crate) fn terminal(spawn: &Spawn, agent: SessionAgent, thread: &str) -> io::
     wrap(spawn, agent, Some(thread), Use::Terminal)
 }
 
-fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
+fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use<'_>) -> io::Result<Option<Spawn>> {
     HOOK.get()
         .map_or(Ok(None), |(wrap, _)| wrap(spawn, agent, thread, purpose))
 }

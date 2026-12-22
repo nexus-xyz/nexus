@@ -67,7 +67,12 @@ fn workbench(folder: &Path) -> Workbench {
     .expect("fixture workbench")
 }
 
-fn fixture_wrap(launch: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
+fn fixture_wrap(
+    launch: &Spawn,
+    agent: SessionAgent,
+    thread: Option<&str>,
+    purpose: Use<'_>,
+) -> io::Result<Option<Spawn>> {
     assert_eq!(agent, SessionAgent::Claude);
     assert!(matches!(purpose, Use::Terminal));
     let thread = thread.expect("terminal has a session id");

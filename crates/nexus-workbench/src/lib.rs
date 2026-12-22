@@ -7321,13 +7321,15 @@ impl Workbench {
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent, Some(&launch.spawn)));
         live.state().sandbox = Some(sandbox);
-        let spawned = agent_sandbox::wrap_launch(&launch.spawn, agent, Some(&thread_id), sandbox).and_then(|start| {
-            if live.saved_provider {
-                local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
-            } else {
-                tied_spawn::spawn_tied(&start)
-            }
-        });
+        let mut sandbox_notice = None;
+        let spawned = agent_sandbox::wrap_launch(&launch.spawn, agent, Some(&thread_id), sandbox, &mut sandbox_notice)
+            .and_then(|start| {
+                if live.saved_provider {
+                    local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
+                } else {
+                    tied_spawn::spawn_tied(&start)
+                }
+            });
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
@@ -7386,6 +7388,11 @@ impl Workbench {
             process::kill(child.id());
         }
         let saved = (|| {
+            if let Some(text) = sandbox_notice
+                && !self.store().has_notice(&thread_id, text)?
+            {
+                self.append(&thread_id, WbEvent::notice(text))?;
+            }
             if let Some(session) = &launch.nexus_session {
                 self.store().open_session(session, &thread_id, now_ms())?;
             }

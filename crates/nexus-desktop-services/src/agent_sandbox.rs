@@ -37,6 +37,8 @@ use nexus_workbench::process::Spawn;
 
 use crate::paths::home;
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod claude_settings;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(all(test, target_os = "linux"))]
@@ -252,30 +254,25 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
     }
 }
 
-fn classify(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
-    sandbox_policy(policy::enabled(), Os::this(), agent, || {
-        spawn
-            .zip(home().as_deref())
-            .is_some_and(|(spawn, home)| policy::claude_sandbox_on(&claude_settings(spawn, home)))
-    })
+fn classify(agent: SessionAgent, _spawn: Option<&Spawn>) -> Policy {
+    sandbox_policy(policy::enabled(), Os::this(), agent)
 }
 
-fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent, claude_owns_sandbox: impl FnOnce() -> bool) -> Policy {
+fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent) -> Policy {
     if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
         Policy::Exempt
-    } else if os == Os::Mac && agent == SessionAgent::Claude && claude_owns_sandbox() {
-        Policy::Claude
     } else {
         Policy::Desktop
     }
 }
 
 /// The workbench's hook for agent launches, probes and shared terminals.
-fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
-    let (policy, configure_agent, deadline) = match purpose {
-        Use::Agent(policy) => (policy, true, None),
-        Use::Probe(policy, deadline, _) => (policy, true, Some(deadline)),
-        Use::Terminal => (Policy::Desktop, false, None),
+fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use<'_>) -> io::Result<Option<Spawn>> {
+    let configure_agent = !matches!(&purpose, Use::Terminal);
+    let (policy, deadline) = match &purpose {
+        Use::Agent(policy, _) => (*policy, None),
+        Use::Probe(policy, deadline, _) => (*policy, Some(*deadline)),
+        Use::Terminal => (Policy::Desktop, None),
     };
     #[cfg(windows)]
     if !configure_agent {
@@ -290,36 +287,45 @@ fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) 
     let Some((home, sandbox)) = launch_decision(policy, home.as_deref(), || tool(deadline))? else {
         return Ok(None);
     };
+    #[cfg(target_os = "macos")]
+    let mut configured;
+    #[cfg(target_os = "macos")]
+    let spawn = if configure_agent && agent == SessionAgent::Claude {
+        configured = spawn.clone();
+        let notice = match purpose {
+            Use::Agent(_, notice) => Some(notice),
+            _ => None,
+        };
+        let session = notice.is_some() && thread.is_some();
+        let text = claude_settings::configure(&mut configured, home, session)?;
+        if let Some(notice) = notice {
+            *notice = text;
+        }
+        &configured
+    } else {
+        spawn
+    };
     let wrapped = wrap_with(spawn, agent, thread, home, sandbox, configure_agent)?;
     #[cfg(target_os = "linux")]
     let wrapped = match purpose {
         Use::Probe(_, _, end) => bwrap_probe_lifetime(wrapped, Some(end)),
         _ => wrapped,
     };
+    if let Some(deadline) = deadline {
+        nexus_workbench::agent_sandbox::probe_remaining(deadline)?;
+    }
     Ok(Some(wrapped))
-}
-
-#[derive(Debug)]
-enum Sandbox<T> {
-    Desktop(T),
-    Claude,
 }
 
 fn launch_decision<T>(
     policy: Policy,
     home: Option<&Path>,
     tool: impl FnOnce() -> io::Result<T>,
-) -> io::Result<Option<(&Path, Sandbox<T>)>> {
+) -> io::Result<Option<(&Path, T)>> {
     if policy == Policy::Exempt {
         return Ok(None);
     }
-    let home = sandbox_home(home)?;
-    let sandbox = if policy == Policy::Claude {
-        Sandbox::Claude
-    } else {
-        Sandbox::Desktop(tool()?)
-    };
-    Ok(Some((home, sandbox)))
+    Ok(Some((sandbox_home(home)?, tool()?)))
 }
 
 fn sandbox_home(home: Option<&Path>) -> io::Result<&Path> {
@@ -345,8 +351,8 @@ fn wrap_with(
     agent: SessionAgent,
     thread: Option<&str>,
     home: &Path,
-    sandbox: Sandbox<SandboxTool>,
-    configure_agent: bool,
+    sandbox: SandboxTool,
+    #[cfg_attr(target_os = "macos", allow(unused_variables))] configure_agent: bool,
 ) -> io::Result<Spawn> {
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
     let install = protected_install(home);
@@ -379,55 +385,34 @@ fn wrap_with(
             "The sandbox cannot open this session's secrets folder.",
         ));
     }
-    #[cfg(not(target_os = "linux"))]
-    let mut spawn = spawn.clone();
-    #[cfg(target_os = "linux")]
     let spawn = spawn.clone();
-    #[cfg(not(target_os = "linux"))]
-    let own_sandbox = matches!(sandbox, Sandbox::Claude);
-    #[cfg(not(target_os = "linux"))]
-    if configure_agent && agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
-        #[cfg(target_os = "macos")]
-        let (plan, shell_only) = if own_sandbox {
-            (
-                with_resolved_paths(&plan),
-                with_resolved_spellings(vec![policy::secrets_base(home)]),
-            )
-        } else {
-            (plan.clone(), Vec::new())
-        };
-        #[cfg(not(target_os = "macos"))]
-        let shell_only: Vec<PathBuf> = Vec::new();
-        policy::with_claude_denies(&mut spawn.args, &plan, home, own_sandbox, &shell_only);
+    #[cfg(windows)]
+    {
+        let mut spawn = spawn;
+        if configure_agent && agent == SessionAgent::Claude && thread.is_some() {
+            policy::with_claude_denies(&mut spawn.args, &plan, home, &[]);
+        }
+        windows_launcher(spawn, sandbox, plan, home, install)
     }
     #[cfg(target_os = "linux")]
-    let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
-    #[cfg(target_os = "linux")]
-    let keyring = crate::keychain::uses_linux_keyring(&crate::keychain::vault());
-    match sandbox {
-        #[cfg(windows)]
-        Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install),
-        #[cfg(target_os = "linux")]
-        Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool, bus.as_deref(), keyring),
-        #[cfg(target_os = "linux")]
-        Sandbox::Desktop(tool) => sandboxed_with(
-            spawn,
-            &plan,
-            tool,
-            bus.as_deref(),
-            keyring,
-            (agent == SessionAgent::Claude && thread.is_some()).then_some(home),
-        ),
-        #[cfg(not(any(target_os = "linux", windows)))]
-        Sandbox::Desktop(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
-        Sandbox::Claude => {
-            static OWN: OnceLock<()> = OnceLock::new();
-            log_once(&OWN, || {
-                "agent sandbox: Claude Code keeps its own sandbox here, with the closed folders denied".to_string()
-            });
-            Ok(spawn)
+    {
+        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+        let keyring = crate::keychain::uses_linux_keyring(&crate::keychain::vault());
+        if !configure_agent {
+            sandboxed_terminal(spawn, &plan, sandbox, bus.as_deref(), keyring)
+        } else {
+            sandboxed_with(
+                spawn,
+                &plan,
+                sandbox,
+                bus.as_deref(),
+                keyring,
+                (agent == SessionAgent::Claude && thread.is_some()).then_some(home),
+            )
         }
     }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    Ok(sandboxed_with(spawn, &plan, sandbox))
 }
 
 #[cfg(target_os = "linux")]
@@ -439,36 +424,6 @@ fn bwrap_probe_lifetime(mut wrapped: Spawn, end: Option<nexus_workbench::agent_s
         wrapped.args.remove(flag);
     }
     wrapped
-}
-
-/// Claude Code's settings layers for `spawn`, from lowest to highest precedence: user (`CLAUDE_CONFIG_DIR` or
-/// `~/.claude`), the project's shared and local files, the launch's inline `--settings`, and managed settings.
-fn claude_settings(spawn: &Spawn, home: &Path) -> Vec<Option<serde_json::Value>> {
-    let read = |path: PathBuf| {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-    };
-    let user = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"));
-    let inline = spawn
-        .args
-        .iter()
-        .position(|arg| arg == "--settings")
-        .and_then(|at| spawn.args.get(at + 1))
-        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
-    let project = spawn.cwd.join(".claude");
-    vec![
-        read(user.join("settings.json")),
-        read(project.join("settings.json")),
-        read(project.join("settings.local.json")),
-        inline,
-        read(PathBuf::from(
-            "/Library/Application Support/ClaudeCode/managed-settings.json",
-        )),
-    ]
 }
 
 #[cfg(target_os = "macos")]
@@ -646,7 +601,7 @@ fn sandboxed_with(
         rules.files.extend(bus_aliases);
         let secrets = policy::secrets_base(home);
         let shell_only: Vec<_> = secrets.canonicalize().into_iter().collect();
-        policy::with_claude_denies(&mut spawn.args, &rules, home, false, &shell_only);
+        policy::with_claude_denies(&mut spawn.args, &rules, home, &shell_only);
     }
     let mut args = policy::bwrap_args(&plan);
     for name in [

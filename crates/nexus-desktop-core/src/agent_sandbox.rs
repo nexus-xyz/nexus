@@ -44,14 +44,11 @@
 //! On macOS, the Seatbelt deny rule covers the entry itself.
 //! Moving a data folder gives it a new installation ID, so its approvals need review again.
 //!
-//! Claude Code gets file-tool permission rules and shell sandbox settings ([`with_claude_denies`]).
+//! On Linux and Windows, Claude Code gets file-tool permission rules and shell sandbox settings ([`with_claude_denies`]).
 //! `sandbox.filesystem.denyRead` closes the protected paths, and `allowRead` reopens the readable and writable folders.
 //! `denyWrite` and file-tool rules protect read-only folders and closed folders with no reopened children.
 //! The secrets folder gets only the sandbox rule: a `Read` deny rule also covers the file commands
 //! Claude Code recognises in Bash, and no allow rule beats a deny, so it would block the agent's own secret.
-//! Claude Code's own sandbox holds only its shell commands. On macOS that sandbox is Seatbelt too, so a Claude Code
-//! with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these folders
-//! denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
 //!
 //! ## What the sandbox does not cover
 //!
@@ -97,9 +94,11 @@
 //! Requested-secret folders remain readable on Windows.
 //! Sandboxed Windows agents can still read the user's Credential Manager.
 //! On macOS, Codex keeps its own sandbox ([`left_out`]).
-//! On macOS, Claude Code keeps its own sandbox when enabled ([`claude_sandbox_on`]).
-//! In that case, Claude Code's settings enforce the path restrictions for its file tools and shell commands.
-//! Shared terminals and orchestration for those two macOS exceptions run without the Desktop sandbox.
+//! On macOS, Desktop turns off Claude Code's Bash sandbox for launches that Desktop wraps.
+//! Claude Code's own sandbox rules do not apply in these sessions.
+//! Desktop refuses the launch when local managed settings require Claude Code's sandbox.
+//! If remote managed settings require it, Claude Code's shell commands may fail inside the Desktop sandbox.
+//! Shared terminals and orchestration for the macOS Codex exception run without the Desktop sandbox.
 //! On macOS, sandboxed sessions can reach exempt agents, which can reach Nexus.
 //! A computer can apply this policy to queued sessions only when it knows the local session that started the tree.
 
@@ -460,18 +459,6 @@ pub fn icacls_has_entry(dacl: &str, access: WindowsAccess) -> bool {
     icacls_entry_count(dacl, access) != 0
 }
 
-/// Whether Claude Code's own sandbox is on, from its settings `layers` from lowest to highest precedence (user,
-/// project, local, the launch's `--settings`, managed): the highest layer that sets `sandbox.enabled` wins. Off when
-/// none does, as in Claude Code.
-pub fn claude_sandbox_on(layers: &[Option<serde_json::Value>]) -> bool {
-    layers
-        .iter()
-        .rev()
-        .flatten()
-        .find_map(|layer| layer["sandbox"]["enabled"].as_bool())
-        .unwrap_or(false)
-}
-
 /// Claude Code's sandbox path for `path`: `~/`-relative under `home`, absolute elsewhere, with `/` separators.
 fn claude_sandbox_path(path: &Path, home: &Path) -> String {
     let slashes = |path: &Path| {
@@ -521,10 +508,9 @@ fn claude_rule(tool: &str, dir: &Path, home: &Path) -> String {
 }
 
 /// Adds path restrictions to Claude Code's inline `--settings` for its file tools and shell sandbox.
-/// With `own_sandbox`, set `allowUnsandboxedCommands: false` to keep shell commands under these restrictions.
-/// [`secrets_base`], and each other spelling of it in `shell_only`, gets only the sandbox deny: a permission rule would
-/// also refuse the agent's own secret, in its open session folder, to its shell.
-pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool, shell_only: &[PathBuf]) {
+/// The secrets base and its aliases in `shell_only` get only the sandbox deny.
+/// Claude Code can then read the session's own secret in its shell.
+pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, shell_only: &[PathBuf]) {
     if plan.closed.is_empty() && plan.runtime_dirs.is_empty() && plan.files.is_empty() && plan.read_only.is_empty() {
         return;
     }
@@ -581,9 +567,6 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_
     let deny_write: Vec<_> = write_denied().map(sandbox_path).collect();
     if !deny_write.is_empty() {
         add_to(&mut settings, &["sandbox", "filesystem", "denyWrite"], deny_write);
-    }
-    if own_sandbox && let Some(sandbox) = settings["sandbox"].as_object_mut() {
-        sandbox.insert("allowUnsandboxedCommands".into(), serde_json::Value::Bool(false));
     }
     let text = settings.to_string();
     match existing {

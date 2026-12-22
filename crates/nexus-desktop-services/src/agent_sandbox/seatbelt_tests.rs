@@ -64,7 +64,7 @@ fn assert_registry_is_closed(home: &Path) {
     };
     for agent in [SessionAgent::Antigravity, SessionAgent::Acp] {
         let policy = classify(agent, Some(&spawn));
-        let wrapped = wrap(&spawn, agent, Some("registry-test"), Use::Agent(policy))
+        let wrapped = wrap(&spawn, agent, Some("registry-test"), Use::Agent(policy, &mut None))
             .expect("prepare the shared sandbox")
             .expect("sandbox must be available");
         assert_eq!(wrapped.program, Path::new(SANDBOX_EXEC));
