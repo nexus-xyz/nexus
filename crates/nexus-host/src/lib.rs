@@ -31,6 +31,7 @@ pub mod files;
 pub mod gateway;
 pub mod git_push;
 pub mod keep_awake;
+pub mod lifetime;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
