@@ -1,7 +1,8 @@
 //! The prompt for a client that asks for outside access (the Nexus app's `ConsentPrompt`, `outside-access.tsx`), over
 //! the window. Nothing runs for the client before the person approves. Deny or a click outside denies; Allow
 //! read only grants reading; Allow read and act shows only when the client asked to act. A prompt nobody answers in
-//! two minutes denies (`nexus_desktop_mcp::outside`).
+//! two minutes denies (`nexus_desktop_mcp::outside`). The same prompt asks the person to allow one start, stop, message
+//! as them or approval answer (`nexus_desktop_mcp::outside::confirm`): Allow runs that call only.
 
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::component::{h_flex, v_flex};
@@ -14,6 +15,13 @@ use super::Workspace;
 
 /// The prompt's title and what it says under it.
 fn words(request: &ConsentRequest) -> (String, &'static str) {
+    if let Some(action) = &request.action {
+        return (
+            format!("Let “{}” {action}?", request.client),
+            "A program on this computer asks to act as you. Nexus cannot tell whether you or an agent started it: \
+             allow only a request you just made.",
+        );
+    }
     let what = match request.scope {
         Scope::Act => "read, start, message and stop your Code sessions",
         Scope::Read => "read your Code sessions",
@@ -99,7 +107,13 @@ impl Render for OutsidePrompt {
             let id = id.clone();
             cx.listener(move |this, _, _, cx| this.answer(id.clone(), Some(Scope::Act), cx))
         };
-        let asks_to_act = request.scope == Scope::Act;
+        // A call the person confirms: allowing it runs that one call, and grants nothing.
+        let allow = {
+            let id = id.clone();
+            cx.listener(move |this, _, _, cx| this.answer(id.clone(), Some(Scope::Act), cx))
+        };
+        let confirms = request.action.is_some();
+        let asks_to_act = request.scope == Scope::Act && !confirms;
         let dialog = v_flex()
             .id("outside-consent")
             .occlude()
@@ -126,7 +140,12 @@ impl Render for OutsidePrompt {
                     .gap(px(8.))
                     .justify_end()
                     .child(button("outside-deny", "Deny", false).on_click(deny))
-                    .child(button("outside-read", "Allow read only", !asks_to_act).on_click(read))
+                    .when(confirms, |row| {
+                        row.child(button("outside-allow", "Allow", true).on_click(allow))
+                    })
+                    .when(!confirms, |row| {
+                        row.child(button("outside-read", "Allow read only", !asks_to_act).on_click(read))
+                    })
                     .when(asks_to_act, |row| {
                         row.child(button("outside-act", "Allow read and act", true).on_click(act))
                     }),
@@ -165,6 +184,7 @@ mod tests {
             client: "nexus CLI".into(),
             scope: Scope::Read,
             at: 0,
+            action: None,
         };
         assert_eq!(words(&request).0, "Allow “nexus CLI” to read your Code sessions?");
         request.scope = Scope::Act;
@@ -172,5 +192,7 @@ mod tests {
             words(&request).0,
             "Allow “nexus CLI” to read, start, message and stop your Code sessions?"
         );
+        request.action = Some("stop session t_a".into());
+        assert_eq!(words(&request).0, "Let “nexus CLI” stop session t_a?");
     }
 }

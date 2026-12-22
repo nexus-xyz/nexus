@@ -13,9 +13,13 @@
 //! - The tools ([`tools`], run by the app's [`Host`]): a start goes through the app's own New session path, so it takes the
 //!   project's route, model, worktree choice and permission mode; a mode asked for is used only when it is lower.
 //! - The caller ([`caller`]): the socket names the process that connected. A process that one of the app's sessions
-//!   started may read, and may message a session as its own session. It may not start, stop or message as the person.
+//!   started may read, and may message a session as its own session. It may not act as the person: no start, stop,
+//!   message as the person, or change to the app ([`tools::person_acts`]).
+//! - Confirmation ([`confirm`]): the socket cannot prove that a caller is the person, so the person allows each start,
+//!   stop, message as them and approval answer in the app.
 
 pub mod caller;
+pub mod confirm;
 pub mod grants;
 pub mod pull_owner;
 #[cfg(unix)]
@@ -38,7 +42,7 @@ const MAX_PENDING: usize = 3;
 /// The longest client name.
 const MAX_CLIENT: usize = 64;
 
-/// A client asking for access, as the prompt shows it.
+/// A client asking for access, or for one call the person confirms, as the prompt shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsentRequest {
@@ -46,6 +50,9 @@ pub struct ConsentRequest {
     pub client: String,
     pub scope: Scope,
     pub at: i64,
+    /// A call to confirm: what it asks to do ([`confirm::describe`]). None: the client asks for access.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
 }
 
 /// What the endpoint needs from the app: the prompt, and the tools run for a granted client.
@@ -74,6 +81,7 @@ pub struct Outside {
     grants: Mutex<Grants>,
     pending: Mutex<Waiting>,
     consent_wait: Duration,
+    confirm_wait: Duration,
 }
 
 fn error(code: &str, message: &str) -> Value {
@@ -83,14 +91,16 @@ fn error(code: &str, message: &str) -> Value {
 /// A call that acts as the person, from a process that one of the app's sessions started.
 pub const IN_SESSION: &str = "in_session";
 
-fn in_session_refusal() -> Value {
-    let message = "This process runs in a Nexus session, so it cannot start, stop or message sessions as the person. \
-                   Message a session as your own session: run nexus sessions send from the agent's terminal_run, or \
-                   use inbox_send. Start a session with start_session. The person can run the command in their own \
-                   terminal.";
+const IN_SESSION_MESSAGE: &str = "This process runs in a Nexus session, so it cannot act as the person: start, stop or \
+                   message sessions as them, or change the app. Message a session as your own session: run nexus \
+                   sessions send from the agent's terminal_run, or use inbox_send. Start a session with start_session. \
+                   The person can run the command in their own terminal.";
+
+/// A tool's refusal, machine-readable by its `code`.
+fn refusal(code: &str, message: &str) -> Value {
     json!({
         "content": [{"type": "text", "text": message}],
-        "structuredContent": {"error": {"code": IN_SESSION, "message": message}},
+        "structuredContent": {"error": {"code": code, "message": message}},
         "isError": true
     })
 }
@@ -112,6 +122,7 @@ impl Outside {
             grants: Mutex::new(grants),
             pending: Mutex::new(HashMap::new()),
             consent_wait: CONSENT_WAIT,
+            confirm_wait: confirm::CONFIRM_WAIT,
         }
     }
 
@@ -195,7 +206,11 @@ impl Outside {
                         grant.client
                     ))
                 } else if tools::person_acts(name, &args) && caller.in_session(|id| host.is_session(id)) {
-                    return json!({"jsonrpc": "2.0", "id": id, "result": in_session_refusal()});
+                    return json!({"jsonrpc": "2.0", "id": id, "result": refusal(IN_SESSION, IN_SESSION_MESSAGE)});
+                } else if confirm::high_impact(name, &args)
+                    && let Err((code, message)) = self.confirm(host, &grant.client, name, &args)
+                {
+                    return json!({"jsonrpc": "2.0", "id": id, "result": refusal(code, &message)});
                 } else {
                     // An app action's notice names the client that ran it: the grant's name, never the client's word.
                     if name == tools::DO {
@@ -228,6 +243,7 @@ impl Outside {
             client: client.clone(),
             scope,
             at: grants::now_s(),
+            action: None,
         };
         {
             let mut waiting = self.waiting();
@@ -269,7 +285,7 @@ mod tests {
     }
 
     impl Fake {
-        fn wait_for_prompts(&self, count: usize) -> Vec<ConsentRequest> {
+        pub(super) fn wait_for_prompts(&self, count: usize) -> Vec<ConsentRequest> {
             let (asked, waited) = self
                 .shown
                 .wait_timeout_while(self.asked.lock().expect("lock"), Duration::from_secs(5), |asked| {
@@ -293,6 +309,42 @@ mod tests {
         fn call(&self, name: &str, _: &Map<String, Value>) -> Result<Value, String> {
             self.calls.lock().expect("lock").push(name.into());
             Ok(json!({"called": name}))
+        }
+    }
+
+    /// A fake app whose person answers each prompt as it shows: allows it when `allow`, else denies it. `ours` is the
+    /// one session id the app has.
+    pub(super) struct Answering {
+        pub outside: Arc<Outside>,
+        pub allow: bool,
+        pub ours: &'static str,
+        pub asked: Mutex<Vec<ConsentRequest>>,
+        pub calls: Mutex<Vec<String>>,
+    }
+
+    impl Answering {
+        pub(super) fn new(outside: &Arc<Outside>, allow: bool) -> Answering {
+            Answering {
+                outside: outside.clone(),
+                allow,
+                ours: "t_ours",
+                asked: Mutex::default(),
+                calls: Mutex::default(),
+            }
+        }
+    }
+
+    impl Host for Answering {
+        fn ask(&self, request: &ConsentRequest) {
+            self.asked.lock().expect("lock").push(request.clone());
+            self.outside.answer(&request.id, self.allow.then_some(Scope::Act));
+        }
+        fn call(&self, name: &str, _: &Map<String, Value>) -> Result<Value, String> {
+            self.calls.lock().expect("lock").push(name.into());
+            Ok(json!({"called": name}))
+        }
+        fn is_session(&self, id: &str) -> bool {
+            id == self.ours
         }
     }
 
@@ -335,9 +387,9 @@ mod tests {
         let approved = connect(&outside, &fake, "act", Some(Scope::Act));
         let token = approved["token"].as_str().expect("token").to_string();
         assert_eq!(approved["scope"], "act");
-        let reply = outside.handle(&*fake, &call(&token, tools::STOP));
+        let reply = outside.handle(&*fake, &call(&token, tools::NAME));
         assert_eq!(reply["result"]["isError"], false);
-        assert_eq!(*fake.calls.lock().expect("lock"), [tools::STOP]);
+        assert_eq!(*fake.calls.lock().expect("lock"), [tools::NAME]);
     }
 
     #[test]
@@ -399,8 +451,9 @@ mod tests {
             "params": {"name": name, "arguments": arguments}}})
     }
 
-    /// A process of one of the app's sessions reads, and messages as its own session. It never starts, stops or
-    /// messages as the person, even with a grant that may act. The refusal is machine-readable.
+    /// A process of one of the app's sessions reads, and messages as its own session. It never acts as the person,
+    /// even with a grant that may act: no start, stop or message as them, and no change to the app (an app action that
+    /// changes something, a name, a project). The refusal is machine-readable.
     #[test]
     fn a_session_process_cannot_act_as_the_person() {
         let mut grants = Grants::default();
@@ -416,6 +469,14 @@ mod tests {
             call(&token, tools::START),
             call(&token, tools::STOP),
             call(&token, tools::ANSWER_APPROVAL),
+            call_with(&token, tools::NAME, json!({"session_id": "t_b", "name": "lead"})),
+            call_with(&token, tools::ADD_PROJECT, json!({"path": "/tmp/elsewhere"})),
+            call_with(
+                &token,
+                tools::DO,
+                json!({"id": "session.archive", "args": {"session_id": "t_b"}}),
+            ),
+            call_with(&token, tools::DO, json!({"id": "setting.set"})),
         ] {
             for caller in [&from_session, &Caller::Unidentified] {
                 let reply = outside.handle_from(&fake, &request, caller);
@@ -424,50 +485,47 @@ mod tests {
             }
         }
         assert!(fake.calls.lock().expect("lock").is_empty());
+        assert!(fake.asked.lock().expect("lock").is_empty());
         for request in [
             call(&token, tools::LIST),
             call(&token, tools::SHOW),
             call_with(&token, tools::SEND, as_session),
+            call_with(&token, tools::DO, json!({"id": "session.list"})),
         ] {
             let reply = outside.handle_from(&fake, &request, &from_session);
             assert_eq!(reply["result"]["isError"], false, "{request}");
         }
         assert_eq!(
             *fake.calls.lock().expect("lock"),
-            [tools::LIST, tools::SHOW, tools::SEND]
+            [tools::LIST, tools::SHOW, tools::SEND, tools::DO]
         );
     }
 
-    /// The person's own processes act as before, and so does a session of another app (a test build an agent runs).
+    /// The person's own processes act once the person allows it in the app, and so does a session of another app (a
+    /// test build an agent runs). A process of this app's session is refused before anything asks the person.
     #[test]
     fn the_person_and_another_apps_session_still_act() {
-        struct Ours;
-        impl Host for Ours {
-            fn ask(&self, _: &ConsentRequest) {}
-            fn call(&self, name: &str, _: &Map<String, Value>) -> Result<Value, String> {
-                Ok(json!({"called": name}))
-            }
-            fn is_session(&self, id: &str) -> bool {
-                id == "t_ours"
-            }
-        }
         let mut grants = Grants::default();
         let token = grants.add("nexus CLI", Scope::Act).expect("granted");
-        let outside = Outside::new(grants);
+        let outside = Arc::new(Outside::new(grants));
+        let host = Answering::new(&outside, true);
         let other = Caller::Process {
             sessions: vec!["t_elsewhere".into()],
         };
         for caller in [&Caller::person(), &other] {
             for name in [tools::START, tools::STOP, tools::SEND] {
-                let reply = outside.handle_from(&Ours, &call(&token, name), caller);
+                let reply = outside.handle_from(&host, &call(&token, name), caller);
                 assert_eq!(reply["result"]["isError"], false, "{name}");
             }
         }
+        assert_eq!(host.asked.lock().expect("lock").len(), 6);
+        assert_eq!(host.calls.lock().expect("lock").len(), 6);
         let ours = Caller::Process {
             sessions: vec!["t_ours".into()],
         };
-        let reply = outside.handle_from(&Ours, &call(&token, tools::START), &ours);
-        assert_eq!(reply["result"]["isError"], true);
+        let reply = outside.handle_from(&host, &call(&token, tools::START), &ours);
+        assert_eq!(reply["result"]["structuredContent"]["error"]["code"], IN_SESSION);
+        assert_eq!(host.asked.lock().expect("lock").len(), 6);
     }
 
     #[test]
