@@ -1,5 +1,5 @@
-//! The app's one window: Desktop's frame, head and sidebar (`shell.rs`), the open chat beside them, the composer under
-//! it.
+//! The app's one window: Desktop's frame, head and sidebar (`shell.rs`), and the open chat with its composer beside
+//! them (`chat.rs`).
 //!
 //! Each chat has its own address (`route`): opening one adds it to the tab's history, Back and Forward reopen it,
 //! and a reload or a copied link opens it again.
@@ -8,26 +8,27 @@
 //! nexus.inc's sign-in, and its boot data says where Sign out goes (`route::Links`). Served anywhere else (a static
 //! preview), the app has no sign-in and offers a preview with sample chats instead.
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TaskExt as _,
-    Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TaskExt as _, Window, div, px,
 };
 
 #[cfg(target_family = "wasm")]
 use crate::browser;
+use crate::chat::ASK;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
-use crate::{direction, fonts};
 #[cfg(target_family = "wasm")]
 use nexus_client_core::sse;
+use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
-use nexus_desktop_ui::tokens;
-use nexus_desktop_ui::{buttons, chat_message, external_link, kit_theme};
-use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
+use nexus_desktop_ui::{buttons, kit_theme, tokens};
 
 /// Where the app stands with the person's sign-in.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +54,16 @@ pub struct OpenChat {
     pub streaming: Option<String>,
     /// Gateway has no chat with this id (deleted, or a wrong link).
     pub missing: bool,
+    /// Its messages are on their way.
+    pub loading: bool,
+}
+
+impl OpenChat {
+    /// A new chat, before its first message: the page draws its question and the composer in the middle. A chat with an
+    /// id is not one, even with no messages: it may have failed to load.
+    pub fn is_empty(&self) -> bool {
+        self.id.is_none() && self.messages.is_empty() && self.streaming.is_none()
+    }
 }
 
 pub struct NexusWeb {
@@ -82,24 +93,44 @@ pub struct NexusWeb {
     /// The window's text for screen readers and the browser's find.
     #[cfg(target_family = "wasm")]
     mirror: Option<crate::a11y::Mirror>,
-    error: Option<SharedString>,
-    composer: Entity<InputState>,
-    transcript: ScrollHandle,
+    pub(crate) error: Option<SharedString>,
+    pub(crate) composer: Entity<TextareaState>,
+    /// The composer's placeholder as last set.
+    pub(crate) placeholder: &'static str,
+    /// Whether the composer's text has wrapped, so its button has a row of its own.
+    pub(crate) composer_stacked: Rc<Cell<bool>>,
+    pub(crate) transcript: ScrollHandle,
+    /// The height of the composer floating over the transcript's foot.
+    pub(crate) dock: DockHeight,
+    /// The message just copied: its button shows a check until the reset runs.
+    pub(crate) copied: Option<usize>,
+    pub(crate) _copied_reset: Option<Task<()>>,
     /// Desktop's frame and sidebar (`shell.rs`).
     pub(crate) shell: crate::shell::Shell,
     /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
-    transcript_focus: FocusHandle,
+    pub(crate) transcript_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl NexusWeb {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Ask Nexus anything"));
-        let subscription = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.submit(window, cx);
-            }
+        // As Desktop's: it grows with its text up to ten lines, Enter sends and Shift + Enter starts a line.
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(ASK)
+                .submit_on_enter(true)
+                .auto_grow(1, 10)
         });
+        let subscription = cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                // Send follows the text, and the ring follows the focus.
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
+            },
+        );
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
         let (base, route, links) = address();
         let list_open = route.chat.is_none();
@@ -120,7 +151,12 @@ impl NexusWeb {
             mirror: Self::mirror(cx),
             error: None,
             composer,
+            placeholder: ASK,
+            composer_stacked: Rc::default(),
             transcript: ScrollHandle::new(),
+            dock: DockHeight::default(),
+            copied: None,
+            _copied_reset: None,
             transcript_focus: cx.focus_handle(),
             shell,
             _subscriptions: vec![subscription, sidebar_events],
@@ -437,8 +473,8 @@ impl NexusWeb {
                 id: Some(id.clone()),
                 title: if missing { NOT_FOUND.into() } else { title },
                 messages: crate::preview::messages(&id),
-                streaming: None,
                 missing,
+                ..OpenChat::default()
             };
             self.transcript.scroll_to_bottom();
             cx.notify();
@@ -447,6 +483,7 @@ impl NexusWeb {
         self.open = OpenChat {
             id: Some(id.clone()),
             title,
+            loading: true,
             ..OpenChat::default()
         };
         cx.notify();
@@ -462,6 +499,7 @@ impl NexusWeb {
                 if this.open.id.as_deref() != Some(id.as_str()) {
                     return;
                 }
+                this.open.loading = false;
                 match chat {
                     Ok(chat) => {
                         this.open.title = chat.summary.title;
@@ -485,9 +523,14 @@ impl NexusWeb {
     #[cfg(not(target_family = "wasm"))]
     fn fetch_chat(&mut self, _: String, _: &mut Context<Self>) {}
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() || self.open.streaming.is_some() || self.open.missing || self.phase != Phase::Ready {
+        if text.is_empty()
+            || self.open.loading
+            || self.open.streaming.is_some()
+            || self.open.missing
+            || self.phase != Phase::Ready
+        {
             return;
         }
         self.composer
@@ -708,9 +751,10 @@ impl Render for NexusWeb {
                 mirror.sync(snapshot);
             }
         }
+        let palette = crate::shell::palette(window);
         // The kit draws Markdown, inputs and scrollbars from its own theme.
         kit_theme::apply(crate::shell::is_dark(window), window, cx);
-        let palette = crate::shell::palette(window);
+        self.sync_placeholder(window, cx);
         let root = div()
             .size_full()
             .flex()
@@ -729,7 +773,7 @@ impl Render for NexusWeb {
             Phase::NoAccess => root.items_center().justify_center().child(self.no_access(palette, cx)),
             Phase::Ready => {
                 // A narrow window shows one column: the sidebar, or the open chat.
-                let main = (!narrow(window) || !self.list_open).then(|| self.main(palette, cx).into_any_element());
+                let main = (!narrow(window) || !self.list_open).then(|| self.render_chat(palette, window, cx));
                 root.child(self.render_frame(palette, main, window, cx))
             }
         }
@@ -790,96 +834,8 @@ impl NexusWeb {
             )
     }
 
-    fn main(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<gpui_kit::AnyElement> = self
-            .open
-            .messages
-            .iter()
-            .enumerate()
-            .map(|(index, message)| message_row(index, message.role == "user", message.content.clone(), palette))
-            .collect();
-        if let Some(answer) = &self.open.streaming {
-            let text = if answer.is_empty() {
-                "…".to_string()
-            } else {
-                answer.clone()
-            };
-            rows.push(message_row(rows.len(), false, text, palette));
-        }
-        let empty = rows.is_empty() && !self.open.missing;
-        let missing = self.open.missing;
-        div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .child(
-                div()
-                    .id("transcript")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.transcript)
-                    // A press on an answer focuses its text view. A press between messages focuses the transcript:
-                    // with the composer focused, Ctrl or Cmd + C would copy the composer's empty selection instead.
-                    // The window's Copy then copies what the drag selected.
-                    .track_focus(&self.transcript_focus)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            if !this.transcript_focus.contains_focused(window, cx) {
-                                this.transcript_focus.focus(window, cx);
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .mx_auto()
-                            .max_w(px(CHAT_WIDTH))
-                            .w_full()
-                            .px_4()
-                            .py_6()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .children(empty.then(|| {
-                                div()
-                                    .pt_24()
-                                    .text_center()
-                                    .text_lg()
-                                    .text_color(palette.muted)
-                                    .child("What can I help with?")
-                            }))
-                            .children(missing.then(|| self.not_found(palette, cx)))
-                            .children(rows),
-                    ),
-            )
-            .children(self.error.clone().map(|error| {
-                div()
-                    .mx_auto()
-                    .max_w(px(CHAT_WIDTH))
-                    .w_full()
-                    .px_4()
-                    .pb_2()
-                    .text_color(palette.destructive)
-                    .child(error)
-            }))
-            // A chat that is not there takes no message.
-            .children((!missing).then(|| {
-                div().mx_auto().max_w(px(CHAT_WIDTH)).w_full().px_4().pb_4().child(
-                    div()
-                        .p_2()
-                        .rounded(px(tokens::radius::COMPOSER))
-                        .bg(palette.raised)
-                        .border_1()
-                        .border_color(palette.border)
-                        .child(Input::new(&self.composer).appearance(false)),
-                )
-            }))
-    }
-
     /// The open chat's address names a chat Gateway does not have.
-    fn not_found(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn not_found(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .pt_24()
             .flex()
@@ -947,27 +903,6 @@ pub const NARROW: f32 = 640.;
 /// Whether the window is narrower than [`NARROW`], such as a phone held upright.
 pub(crate) fn narrow(window: &Window) -> bool {
     window.viewport_size().width < px(NARROW)
-}
-
-/// One message as Desktop's chat draws it (`nexus_desktop_ui::chat_message`): the person's in its bubble on the
-/// right, an answer as Markdown.
-fn message_row(index: usize, mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
-    // Right-to-left text (Arabic, Hebrew, ...) aligns right, as a browser's `dir="auto"` does (`direction`).
-    let right = direction::right_to_left(&text);
-    if mine {
-        let bubble = chat_message::question_bubble(palette).child(text);
-        div()
-            .flex()
-            .justify_end()
-            .child(if right { bubble.text_right() } else { bubble })
-            .into_any_element()
-    } else {
-        // A new fallback font changes the id, so the answer shapes again with it (fonts::loaded).
-        let id = gpui_kit::ElementId::NamedInteger(format!("message-{}", fonts::loaded()).into(), index as u64);
-        let view = external_link::message_markdown(id, text.into()).selectable(true);
-        let answer = chat_message::answer(view, palette);
-        if right { answer.text_right() } else { answer }.into_any_element()
-    }
 }
 
 /// Desktop's text buttons (`nexus_desktop_ui::buttons`).

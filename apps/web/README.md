@@ -124,7 +124,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | File | What it is |
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
-| `src/app.rs` | The one view: signed-out card, transcript, composer. Messages draw with Desktop's `nexus_desktop_ui::chat_message`. |
+| `src/app.rs` | The one view and its state: the sign-in, the chats, the open chat. |
+| `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |

@@ -7,6 +7,9 @@ pub mod a11y;
 pub mod app;
 #[cfg(target_family = "wasm")]
 mod browser;
+mod chat;
+#[cfg(test)]
+mod chat_tests;
 mod direction;
 pub mod fonts;
 pub mod gateway;

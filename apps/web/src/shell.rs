@@ -236,8 +236,10 @@ impl NexusWeb {
                 self.history.forward(),
                 palette,
             ));
+        // An empty chat has its question in the middle, and no title.
+        let titled = !covers && !self.open().is_empty();
         window_head::bar().child(window_head::content().text_color(palette.foreground).child(head).when(
-            !covers,
+            titled,
             |content| {
                 content.child(
                     h_flex().flex_1().min_w(px(0.)).h_full().overflow_hidden().child(
