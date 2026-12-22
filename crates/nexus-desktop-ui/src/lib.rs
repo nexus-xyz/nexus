@@ -29,7 +29,6 @@ pub mod facet;
 pub mod file_icons;
 pub mod find_bar;
 pub mod floating_dock;
-#[cfg(not(target_family = "wasm"))]
 pub mod fold_rows;
 pub mod folder_motion;
 pub mod format;
@@ -56,7 +55,6 @@ pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;
 pub mod panel_state;
-#[cfg(not(target_family = "wasm"))]
 pub mod permission_cards;
 pub mod platform;
 pub mod profile_mark;

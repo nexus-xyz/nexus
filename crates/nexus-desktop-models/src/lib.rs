@@ -7,7 +7,7 @@
 #![allow(clippy::manual_split_once, clippy::unnecessary_sort_by)]
 
 pub mod agent;
-pub mod agent_questions;
+pub use nexus_desktop_transcript::agent_questions;
 pub mod attached_files;
 pub mod bot_cron;
 pub mod bot_github;
@@ -31,7 +31,7 @@ pub mod effort;
 pub mod gateway_project_delete;
 pub mod gateway_projects;
 pub mod inbox;
-pub mod inbox_message;
+pub use nexus_desktop_transcript::inbox_message;
 pub mod local_clone;
 pub mod mention_text;
 pub mod page_id;
@@ -54,6 +54,6 @@ pub mod projects_mode;
 pub mod prompt_history;
 pub mod queued_edit;
 pub mod slash;
-pub mod stacked_replies;
-pub mod subagent_rows;
-pub mod voice_summary;
+pub use nexus_desktop_transcript::stacked_replies;
+pub use nexus_desktop_transcript::subagent_rows;
+pub use nexus_desktop_transcript::voice_summary;
