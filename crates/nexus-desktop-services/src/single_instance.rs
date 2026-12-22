@@ -231,6 +231,21 @@ mod tests {
     fn two_windows_on_one_workspace_cannot_corrupt_its_state() {
         use nexus_desktop_core::atomic_file::write_atomic;
 
+        const ISOLATED: &str = "NEXUS_TEST_INSTANCE_LOCK_ISOLATED";
+        if std::env::var_os(ISOLATED).is_none() {
+            // Another test can fork while the lock is held. Until exec, its child can delay the final close.
+            let output = nexus_workbench::process::command(std::env::current_exe().expect("test executable"))
+                .args([
+                    "--exact",
+                    "single_instance::tests::two_windows_on_one_workspace_cannot_corrupt_its_state",
+                ])
+                .env(ISOLATED, "1")
+                .output()
+                .expect("run the lock test in its own process");
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        }
+
         let dir = std::env::temp_dir().join(format!("nexus-gpui-two-windows-{}", std::process::id()));
         let socket = socket_name(&dir);
         let Launch::First(first) = claim_with(&dir, &socket, &handoff(&[])) else {
