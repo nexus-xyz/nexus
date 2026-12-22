@@ -1,5 +1,5 @@
 //! A plain project: one the person made with a name and no folder, kept in the sidebar's project groups
-//! (`workspace/project_groups.rs`, which re-exports it at its old path).
+//! (`nexus_desktop_sidebar::project_groups`). `nexus_desktop_models::plain_project` re-exports it at its old path.
 
 use serde::{Deserialize, Serialize};
 

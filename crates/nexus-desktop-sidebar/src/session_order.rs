@@ -3,7 +3,7 @@
 //! the order does not name yet (a new one, or one back from Settled) shows on top, as it would with no order. Pinned
 //! sessions stay above the others: a drag moves a session only among the ones pinned as it is.
 
-use nexus_desktop_sessions::code::CodeSession;
+use nexus_session_types::code_sessions::CodeSession;
 
 pub use nexus_view_models::lists::{keep_missing, moved_all};
 

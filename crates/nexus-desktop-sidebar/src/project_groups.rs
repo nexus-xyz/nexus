@@ -8,6 +8,7 @@
 //! per organization. Gateway has no project for a chat yet. When it gets one, this file is the import source.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "native")]
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ impl Home {
     }
 }
 
-pub use nexus_desktop_models::plain_project::PlainProject;
+pub use nexus_session_types::plain_project::PlainProject;
 
 /// A section the person made in the sidebar (Claude's "New section"): a name, over the projects, that holds the
 /// sessions they move in, from any project. It is this person's and this computer's alone: it is kept here with the
@@ -557,6 +558,7 @@ impl Groups {
     /// Merges these groups' picks with `file`'s, the organization's groups as saved now: each folder changed here
     /// takes the next revision and wins, and every other folder takes the file's pick, which another window may have
     /// changed since this one read it.
+    #[cfg(feature = "native")]
     fn merge_picks(&mut self, file: &Groups) {
         let mut merged = Groups {
             pick_rev: self.pick_rev.max(file.pick_rev),
@@ -643,10 +645,12 @@ fn drop_other_copies(
 
 pub use nexus_view_models::lists::{mixed, section_key};
 
+#[cfg(feature = "native")]
 fn file() -> Option<PathBuf> {
     nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join(nexus_desktop_services::groups_file::NAME))
 }
 
+#[cfg(feature = "native")]
 /// Every organization's groups in `file`. No file yet is none; a file that doesn't read or parse is an error, so a save
 /// never writes over it with one organization's groups alone.
 fn read_all(file: &Path) -> Result<BTreeMap<String, Groups>, String> {
@@ -666,15 +670,18 @@ fn read_all(file: &Path) -> Result<BTreeMap<String, Groups>, String> {
     })
 }
 
+#[cfg(feature = "native")]
 /// The organization's groups, or none yet. An error leaves the file as it is.
 pub fn load(org: &str) -> Result<Groups, String> {
     load_at(&file().ok_or("No data folder")?, org)
 }
 
+#[cfg(feature = "native")]
 pub fn load_at(file: &Path, org: &str) -> Result<Groups, String> {
     Ok(read_all(file)?.remove(org).unwrap_or_default())
 }
 
+#[cfg(feature = "native")]
 /// Saves the organization's groups, and answers them as saved: with the picks merged with the file's
 /// ([`Groups::merge_picks`]). A failure keeps the change on screen until the app closes, and a file that doesn't read
 /// stays untouched.
@@ -685,6 +692,7 @@ pub fn save(org: &str, groups: &Groups) -> Result<Groups, String> {
 /// A save's error when a folder's pick is no longer at the revision the groups expect ([`Groups::expect_pick_rev`]).
 pub const PICK_CHANGED: &str = "a folder's project changed since that step";
 
+#[cfg(feature = "native")]
 /// One read, merge and write of the groups file at a time, for every window and an organization rename's move. It
 /// fails when a rename's move holds the file too long ([`nexus_desktop_services::groups_file::SAVE_WAIT`]).
 pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String> {

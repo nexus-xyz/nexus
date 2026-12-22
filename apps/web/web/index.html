@@ -13,19 +13,22 @@
     <link rel="modulepreload" href="/__NEXUS_JS__" />
     <link rel="preload" href="/__NEXUS_WASM__" as="fetch" type="application/wasm" crossorigin />
     <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #18181a; }
-      #nexus-shell { position: fixed; inset: 0; display: flex; background: #18181a; }
-      /* GPUI draws the border inside the 256 px (its last column, x = 255): border-box, or the edge sits 1 px right. */
-      #nexus-shell > div { box-sizing: border-box; width: 256px; flex-shrink: 0; background: #1c1c1e; border-right: 1px solid #2e2e30; }
+      /* The app's empty frame (shell.rs, empty_frame): the ground, and the sidebar's card 8 px in from its edges. */
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #1c1c1e; }
+      #nexus-shell { position: fixed; inset: 0; background: #1c1c1e; }
+      #nexus-shell > div {
+        position: absolute; top: 8px; bottom: 8px; left: 8px; width: 256px; border-radius: 12px;
+        background: #2c2c2e; box-shadow: 0 0 0 1px #ffffff0f, 0 1px 3px #00000026;
+      }
       @media (prefers-color-scheme: light) {
-        html, body, #nexus-shell { background: #fbfbfc; }
-        #nexus-shell > div { background: #f2f2f4; border-right-color: #dcdcdf; }
+        html, body, #nexus-shell { background: #f4f4f6; }
+        #nexus-shell > div { background: #ffffff; box-shadow: 0 0 0 1px #0000000d, 0 1px 3px #0000000d; }
       }
       /* One column under 640 px wide, as in the app (app.rs, NARROW): the chat list's empty column on the home, the
          page colour on a chat. boot.js sets data-list from the address before the app starts. */
       @media (max-width: 639.98px) {
         #nexus-shell > div { display: none; }
-        #nexus-shell[data-list] > div { display: block; width: 100%; }
+        #nexus-shell[data-list] > div { display: block; width: auto; right: 8px; }
       }
     </style>
     <script type="module" src="/boot.js"></script>

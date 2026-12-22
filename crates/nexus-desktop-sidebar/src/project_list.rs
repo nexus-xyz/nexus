@@ -81,7 +81,7 @@ pub fn merge<'a, T>(repos: Vec<RepoGroup<'a, T>>, plain: &'a [PlainProject]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_desktop_sessions::code::CodeProject;
+    use nexus_session_types::code_sessions::CodeProject;
 
     fn code(id: &str, added_at: i64, pinned: bool) -> CodeProject {
         CodeProject {
