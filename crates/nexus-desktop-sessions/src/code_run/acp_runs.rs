@@ -1,6 +1,7 @@
 //! Run approved local ACP profiles under the Desktop account binding.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     path::Path,
     sync::Arc,
@@ -8,10 +9,10 @@ use std::{
 
 use nexus_task::SpawnBoxed as _;
 use nexus_workbench::{
-    Workbench,
+    Host as _, Workbench,
     acp_profile::{LocalScope, ProfileId, Profiles},
     api::StartAuthority,
-    event::WbEvent,
+    event::{SessionAgent, WbEvent},
     local_acp::{History, LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, check_launch_policy},
     store::custom::{CustomEvent, CustomThread, CustomThreadStatus},
 };
@@ -31,7 +32,7 @@ pub struct AcpProfileStatus {
     pub id: ProfileId,
     pub name: String,
     pub command_label: String,
-    pub reason: Option<&'static str>,
+    pub reason: Option<Cow<'static, str>>,
     pub icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
@@ -60,7 +61,8 @@ impl super::GpuiHost {
             .acp_proposals
             .as_ref()
             .map_err(|_| nexus_workbench::local_acp::LOCAL_ONLY)?;
-        let entries = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, false))?;
+        let refusal = self.org_limits().agent_refusal(SessionAgent::Acp);
+        let entries = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, &refusal, false))?;
         Ok(serde_json::json!({"profiles": entries.into_iter().map(|entry| {
             serde_json::json!({
                 "id": entry.id.to_string(), "name": entry.name,
@@ -70,26 +72,34 @@ impl super::GpuiHost {
     }
 }
 
-fn profile_status(owner: LocalScope, profiles: &Profiles, with_icons: bool) -> Vec<AcpProfileStatus> {
+/// `refusal`: why the organization lets no custom agent run here, if it does not.
+fn profile_status(
+    owner: LocalScope,
+    profiles: &Profiles,
+    refusal: &Option<String>,
+    with_icons: bool,
+) -> Vec<AcpProfileStatus> {
     let policy_allows_launch = check_launch_policy().is_ok();
     profiles
         .approved_profiles(owner)
         .map(|(id, profile)| {
-            let reason = if !profile.environment_names().is_empty() {
-                Some(ENV_UNAVAILABLE)
+            let reason = if let Some(refusal) = refusal {
+                Some(refusal.clone().into())
+            } else if !profile.environment_names().is_empty() {
+                Some(ENV_UNAVAILABLE.into())
             } else if !policy_allows_launch {
-                Some(UNAVAILABLE)
+                Some(UNAVAILABLE.into())
             } else {
-                profiles.check_approval(id, owner).err()
+                profiles.check_approval(id, owner).err().map(Cow::from)
             };
             AcpProfileStatus {
                 id,
                 name: profile.name().to_owned(),
                 command_label: command_label(profile.command(), profile.args()),
-                reason,
                 icon: (with_icons && reason.is_none())
                     .then(|| profiles.icon(id, owner).map(nexus_desktop_ui::profile_mark::image))
                     .flatten(),
+                reason,
             }
         })
         .collect()
@@ -138,13 +148,15 @@ impl AcpRunner {
 
     pub(super) async fn profiles_guarded(&self, current: Guard) -> Result<Vec<AcpProfileStatus>, String> {
         let adapter = self.adapter.clone();
+        let refusal = self.wb.org_limits().agent_refusal(SessionAgent::Acp);
         self.runtime
             .spawn_blocking_boxed(move || {
                 let unavailable = || nexus_workbench::local_acp::LOCAL_ONLY.to_owned();
                 if !current() {
                     return Err(unavailable());
                 }
-                let profiles = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, true))?;
+                let profiles =
+                    adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, &refusal, true))?;
                 current().then_some(profiles).ok_or_else(unavailable)
             })
             .await

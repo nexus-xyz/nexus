@@ -42,6 +42,8 @@ pub struct TestHost {
     /// Gateway's session routes for cloud children, as a fake gives them (`tests/orchestra/session_place.rs`).
     pub cloud: Mutex<Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
+    /// The organization's managed limits, as the app reads them from its policy.
+    pub org_limits: Mutex<nexus_workbench::org_limits::OrgLimits>,
     pub plan_reads: AtomicUsize,
     pub plan_usage: Mutex<Vec<PlanUsage>>,
     pub plan_read_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -104,6 +106,10 @@ pub fn fake_acp_install(root: &Path) -> PathBuf {
 }
 
 impl Host for TestHost {
+    fn org_limits(&self) -> nexus_workbench::org_limits::OrgLimits {
+        *self.org_limits.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn opencode_config_roots(&self, _env: &HashMap<String, String>) -> nexus_workbench::opencode_config::Roots {
         nexus_workbench::opencode_config::Roots {
             system: Some(self.memory.join("system-opencode")),

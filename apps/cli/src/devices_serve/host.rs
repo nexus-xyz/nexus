@@ -144,6 +144,11 @@ impl ServeHost {
 }
 
 impl Host for ServeHost {
+    fn org_limits(&self) -> nexus_workbench::org_limits::OrgLimits {
+        static LIMITS: std::sync::OnceLock<nexus_workbench::org_limits::OrgLimits> = std::sync::OnceLock::new();
+        *LIMITS.get_or_init(crate::session_log::org_limits)
+    }
+
     fn tool_path(&self) -> String {
         self.env.get("PATH").cloned().unwrap_or_default()
     }

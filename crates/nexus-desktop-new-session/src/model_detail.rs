@@ -9,6 +9,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::card_buttons::{focusable_control, mode_icon};
+use nexus_desktop_ui::menu::UNAVAILABLE;
 use nexus_desktop_ui::model_panel_parts::{reasoning_choices, section, segment, track};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::{self, Tip as _};
@@ -54,6 +55,8 @@ pub struct ModeLook {
     /// The hover: the mode's name, or what picking it restarts.
     pub hint: SharedString,
     pub on: bool,
+    /// Why the organization does not allow it here: it shows dim, and a click picks nothing.
+    pub locked: Option<SharedString>,
 }
 
 /// What the pane shows, as the window works it out.
@@ -82,6 +85,8 @@ pub struct DetailLook {
     pub modes: Vec<ModeLook>,
     /// The picked mode's name and meaning.
     pub mode_words: (&'static str, &'static str),
+    /// The organization's limit on the modes, when it locks one of them.
+    pub mode_limit: Option<String>,
     /// The pane edits an open session.
     pub in_session: bool,
     /// The pane's row is the one in use: its controls change it. When it isn't, the pane previews it with a "Use"
@@ -274,7 +279,7 @@ pub fn render_model_detail<H: ModelPanelHost>(
         .into_iter()
         .map(|each| {
             let hint = each.hint;
-            segment(
+            let button = segment(
                 SharedString::from(format!("launch-mode-{}", each.mode.as_str())),
                 Icon::new(mode_icon(each.mode))
                     .size(px(15.))
@@ -282,9 +287,17 @@ pub fn render_model_detail<H: ModelPanelHost>(
                     .into_any_element(),
                 each.on,
                 palette,
-            )
-            .tip_icon(hint)
-            .on_click(pick(&row, DetailPick::Mode(each.mode), cx))
+            );
+            match each.locked {
+                Some(why) => button
+                    .opacity(UNAVAILABLE)
+                    .cursor_default()
+                    .aria_label(hint)
+                    .tip_disabled(why),
+                None => button
+                    .tip_icon(hint)
+                    .on_click(pick(&row, DetailPick::Mode(each.mode), cx)),
+            }
         })
         .collect::<Vec<_>>();
     let (mode_name, mode_hint) = look.mode_words;
@@ -299,7 +312,18 @@ pub fn render_model_detail<H: ModelPanelHost>(
                     .text_size(px(12.))
                     .child(div().flex_none().child(mode_name))
                     .child(div().min_w(px(0.)).text_color(palette.faint).child(mode_hint)),
-            ),
+            )
+            .when_some(look.mode_limit, |section, limit| {
+                section.child(
+                    h_flex()
+                        .debug_selector(|| "launch-mode-limit".into())
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child(Icon::new(Lucide::Lock).size(px(12.)))
+                        .child(div().min_w(px(0.)).child(limit)),
+                )
+            }),
     )
 }
 

@@ -358,8 +358,9 @@ impl Workspace {
         if let Some(session) = self.key_session() {
             self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.started_mode, cx);
         } else {
-            let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
-            if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {
+            let agent = self.code_form.agent;
+            let modes = self.org_limits_here().offered(agent);
+            if let Some(next) = cycle::next_mode(self.form_mode(agent), &modes) {
                 self.code_form.mode = next;
                 self.code_form.remember_mode();
                 cx.notify();

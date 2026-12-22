@@ -23,6 +23,7 @@ use nexus_workbench::driver::label;
 #[cfg(test)]
 use nexus_workbench::event::Via;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent};
+use nexus_workbench::org_limits::OrgLimits;
 #[cfg(test)]
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 #[cfg(test)]
@@ -763,7 +764,7 @@ impl Workspace {
                 .selected_server_model()
                 .map(str::to_owned)
                 .or_else(|| self.opencode_model(form.agent, form.model.clone())),
-            permission_mode: form.mode.as_str().to_string(),
+            permission_mode: self.form_mode(form.agent).as_str().to_string(),
             effort: form
                 .effort
                 .filter(|_| self.opencode_model(form.agent, form.model.clone()) == form.model),
@@ -1637,7 +1638,7 @@ impl Workspace {
             Vec::new()
         };
         let mode_note = (profile.is_none() || options.mode)
-            .then(|| super::code_dock::mode_note(agent, mode_for_agent(agent, Some(form.mode))))
+            .then(|| super::code_dock::mode_note(agent, self.form_mode(agent)))
             .flatten();
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let open = self.overlay.launch_menu();
@@ -1832,6 +1833,24 @@ impl Workspace {
             && self.picker_harness_error().is_none()
     }
 
+    /// The organization's limits where the picker's session runs. They are this computer's: a cloud session and one on
+    /// another machine answer to the policy there.
+    pub(super) fn org_limits_here(&self) -> OrgLimits {
+        let cloud = self.cloud_ui.on && matches!(self.view, View::NewCode);
+        if cloud || self.picker_machine().is_some() {
+            OrgLimits::default()
+        } else {
+            crate::managed::policy().org_limits()
+        }
+    }
+
+    /// The mode a new session of `agent` starts in: the form's, as the agent offers it, within the organization's limit.
+    /// The form keeps the person's pick, which holds again where the limit does not apply.
+    pub(super) fn form_mode(&self, agent: SessionAgent) -> PermissionMode {
+        let mode = mode_for_agent(agent, Some(self.code_form.mode));
+        self.org_limits_here().lowered(agent, mode).unwrap_or(mode)
+    }
+
     fn picker_agent_installed(&self, agent: SessionAgent) -> bool {
         if self.cloud_ui.on && matches!(self.view, View::NewCode) {
             return super::harness::offers_agent_on(agent, true);
@@ -1848,8 +1867,13 @@ impl Workspace {
             Some(_) => self.picker_machine().is_some(),
             None => self.cloud_ui.on || self.picker_machine().is_some(),
         };
+        let limits = self.org_limits_here();
         let mut catalogs = SessionAgent::ALL
             .into_iter()
+            .filter(|agent| {
+                session_pick.as_ref().is_some_and(|(current, _)| current == agent)
+                    || limits.agent_refusal(*agent).is_none()
+            })
             // A session lists its own agent and those it can switch to; the switch refuses any other. Its own agent
             // stays whatever `offers_agent_on` says for the target machine.
             .filter(|agent| {
@@ -1885,10 +1909,12 @@ impl Workspace {
     /// session's machine, and installed. The ones it can't switch to show dim, with the reason.
     pub(super) fn session_offered_agents(&self) -> Vec<SessionAgent> {
         let remote = self.picker_machine().is_some();
+        let limits = self.org_limits_here();
         SessionAgent::ALL
             .into_iter()
             .filter(|agent| {
-                self.lists_agent_here(*agent)
+                limits.agent_refusal(*agent).is_none()
+                    && self.lists_agent_here(*agent)
                     && super::harness::offers_agent_on(*agent, remote)
                     && self.picker_agent_installed(*agent)
             })
@@ -2717,19 +2743,25 @@ impl Workspace {
         let mode_agent = session.map_or(row.agent, |session| session.agent);
         let started = session.and_then(|session| session.started_mode);
         let behavior = nexus_workbench::harness::harness(mode_agent);
-        let mode = values.as_ref().map_or(form.mode, |values| values.mode);
-        let mode = mode_for_agent(mode_agent, Some(mode));
+        let mode = match values.as_ref() {
+            Some(values) => mode_for_agent(mode_agent, Some(values.mode)),
+            None => self.form_mode(mode_agent),
+        };
+        let mode_limit = mode_limit(mode_agent, self.org_limits_here());
         let modes = MODES
             .iter()
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
                 let (name, _) = crate::agents::modes::mode_words(mode_agent, each);
+                let locked = self.org_limits_here().mode_refusal(each).and(mode_limit.as_deref());
                 let hint = super::code_dock::mode_restart_hint(mode_agent, started, each)
+                    .filter(|_| locked.is_none())
                     .map_or_else(|| SharedString::from(name), SharedString::from);
                 ModeLook {
                     mode: each,
                     hint,
                     on: mode == each,
+                    locked: locked.map(|limit| format!("{name}. {limit}").into()),
                 }
             })
             .collect();
@@ -2755,6 +2787,7 @@ impl Workspace {
             speed,
             modes,
             mode_words: crate::agents::modes::mode_words(mode_agent, mode),
+            mode_limit,
             in_session,
             in_use: picked,
             using: (!picked).then(|| self.in_use_name()).flatten(),
@@ -3431,6 +3464,43 @@ fn payer_name(payer: Payer, agent: SessionAgent, org: &str) -> Option<String> {
         Payer::Plan => Some(plan_payer_label(agent)),
         _ if org.is_empty() => Some("Team budget".into()),
         _ => Some(format!("{org} budget")),
+    }
+}
+
+/// What the panel says when the organization locks a mode `agent` offers: the highest one it allows, in the menu's words.
+/// None when every mode is open.
+fn mode_limit(agent: SessionAgent, limits: OrgLimits) -> Option<String> {
+    let offered = nexus_workbench::harness::harness(agent).offered_modes();
+    if offered.iter().all(|mode| limits.mode_refusal(*mode).is_none()) {
+        return None;
+    }
+    Some(match limits.offered(agent).last() {
+        Some(highest) => {
+            let (name, _) = crate::agents::modes::mode_words(agent, *highest);
+            format!("Your organization allows up to {name}.")
+        }
+        None => "Your organization allows none of these modes.".into(),
+    })
+}
+
+#[cfg(test)]
+mod mode_limit_tests {
+    use super::{OrgLimits, PermissionMode, SessionAgent, mode_limit};
+
+    #[test]
+    fn the_limit_reads_in_the_agents_own_words_and_only_when_it_locks_a_mode() {
+        let up_to = |mode| OrgLimits {
+            max_mode: Some(mode),
+            ..OrgLimits::default()
+        };
+        let said = |agent, mode| mode_limit(agent, up_to(mode)).unwrap_or_default();
+        assert_eq!(mode_limit(SessionAgent::Claude, OrgLimits::default()), None);
+        assert_eq!(
+            mode_limit(SessionAgent::Claude, up_to(PermissionMode::BypassPermissions)),
+            None
+        );
+        assert!(said(SessionAgent::Claude, PermissionMode::Default).ends_with("up to Manual."));
+        assert!(said(SessionAgent::Codex, PermissionMode::Default).ends_with("up to Ask for approval."));
     }
 }
 

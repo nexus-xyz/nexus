@@ -28,6 +28,7 @@ pub use control::Performed;
 use opencode::Opencode;
 
 use nexus_workbench::device_link::LinkState;
+use nexus_workbench::org_limits::{ALLOWED_AGENTS, LimitSource, MAX_PERMISSION_MODE, OrgLimits};
 use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -135,6 +136,60 @@ fn set_switch(text: &str) -> bool {
 /// Unset, it is on; set to a value the CLI cannot read, it is off. Linux has no managed preferences, as for the
 /// desktop.
 pub fn allow_local_cache() -> bool {
+    managed_value("AllowLocalCache").as_deref().is_none_or(set_switch)
+}
+
+/// The organization's limits for the sessions this CLI starts ([`org_limit_sources`]), with what could not be read
+/// printed.
+pub fn org_limits() -> OrgLimits {
+    let (limits, errors) = OrgLimits::together(org_limit_sources());
+    for error in errors {
+        eprintln!("nexus: managed policy: {error}");
+    }
+    limits
+}
+
+/// Where this computer's limits come from: the managed JSON files, then the managed `MaxPermissionMode` and
+/// `AllowedAgents`, from the same places as the desktop app. A value the CLI cannot read is the strictest.
+pub fn org_limit_sources() -> Vec<LimitSource> {
+    let preferences = preference_limits(managed_value);
+    OrgLimits::managed_files().into_iter().chain(preferences).collect()
+}
+
+fn preference_limits(read: impl Fn(&str) -> Option<String>) -> Option<LimitSource> {
+    let mode = read(MAX_PERMISSION_MODE);
+    let agents = read(ALLOWED_AGENTS);
+    if mode.is_none() && agents.is_none() {
+        return None;
+    }
+    let mut errors = Vec::new();
+    let mode = mode.map_or_else(OrgLimits::default, |text| {
+        OrgLimits::from_mode(&text).unwrap_or_else(|why| {
+            errors.push(why);
+            OrgLimits {
+                agents: None,
+                ..OrgLimits::STRICTEST
+            }
+        })
+    });
+    let agents = agents.map_or_else(OrgLimits::default, |text| {
+        let (limits, error) = OrgLimits::from_agents(text.split(','));
+        errors.extend(error);
+        limits
+    });
+    Some(LimitSource {
+        place: if cfg!(windows) {
+            r"Group Policy (Software\Policies\Nexus)".into()
+        } else {
+            "Managed preferences (xyz.nexus.mac)".into()
+        },
+        limits: mode.and(agents),
+        errors,
+    })
+}
+
+/// One managed preference's text: macOS preferences, else Windows Group Policy, HKLM then HKCU. None when unset.
+fn managed_value(key: &str) -> Option<String> {
     let read = |program: &str, args: &[&str]| {
         std::process::Command::new(program)
             .args(args)
@@ -145,18 +200,23 @@ pub fn allow_local_cache() -> bool {
             .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
     };
     if cfg!(target_os = "macos") {
-        return read("/usr/bin/defaults", &["read", "xyz.nexus.mac", "AllowLocalCache"])
-            .as_deref()
-            .is_none_or(set_switch);
+        return read("/usr/bin/defaults", &["read", "xyz.nexus.mac", key]);
     }
     if cfg!(windows) {
         for hive in [r"HKLM\Software\Policies\Nexus", r"HKCU\Software\Policies\Nexus"] {
-            if let Some(text) = read("reg", &["query", hive, "/v", "AllowLocalCache"]) {
-                return text.split_whitespace().last().is_some_and(set_switch);
+            if let Some(text) = read("reg", &["query", hive, "/v", key]) {
+                return Some(registry_value(&text));
             }
         }
     }
-    true
+    None
+}
+
+/// The value in `reg query`'s answer, whose last line reads `    AllowedAgents    REG_SZ    claude, codex`.
+fn registry_value(text: &str) -> String {
+    let typed = text.lines().rev().find_map(|line| line.split_once("REG_"));
+    let value = typed.and_then(|(_, rest)| rest.split_once(char::is_whitespace));
+    value.map_or("", |(_, value)| value).trim().to_string()
 }
 
 /// What the agent's run knows before it starts.
@@ -633,6 +693,35 @@ mod tests {
         for unreadable in ["maybe", "", "2"] {
             assert!(!set_switch(unreadable), "{unreadable:?} is off");
         }
+    }
+
+    #[test]
+    fn the_preferences_limits_fail_closed_one_by_one() {
+        use nexus_workbench::event::{PermissionMode, SessionAgent};
+        let read = |mode: Option<&'static str>, agents: Option<&'static str>| {
+            preference_limits(move |key| if key == MAX_PERMISSION_MODE { mode } else { agents }.map(String::from))
+        };
+        assert_eq!(read(None, None), None);
+        let both = read(Some("auto"), Some("claude, codex")).expect("set");
+        assert_eq!(both.limits.max_mode, Some(PermissionMode::Auto));
+        assert!(both.errors.is_empty() && both.limits.agent_refusal(SessionAgent::Nexus).is_some());
+        let typo = read(Some("ask"), None).expect("set");
+        assert_eq!(typo.limits.max_mode, Some(PermissionMode::Plan));
+        assert_eq!((typo.limits.agents, typo.errors.len()), (None, 1));
+        let none = read(None, Some("")).expect("set");
+        assert_eq!(none.limits.max_mode, None);
+        assert!(none.limits.agent_refusal(SessionAgent::Claude).is_some());
+    }
+
+    #[test]
+    fn a_registry_value_keeps_its_spaces() {
+        let answer = |kind: &str, value: &str| {
+            format!("\r\nHKEY_LOCAL_MACHINE\\Software\\Policies\\Nexus\r\n    Key    {kind}    {value}\r\n\r\n")
+        };
+        assert_eq!(registry_value(&answer("REG_SZ", "claude, codex")), "claude, codex");
+        assert_eq!(registry_value(&answer("REG_DWORD", "0x0")), "0x0");
+        assert_eq!(registry_value(&answer("REG_SZ", "")), "");
+        assert_eq!(registry_value(""), "");
     }
 
     #[test]

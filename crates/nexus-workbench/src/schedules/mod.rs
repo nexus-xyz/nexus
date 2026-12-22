@@ -571,7 +571,8 @@ impl Workbench {
                 project_id: schedule.project_id.clone(),
                 agent: schedule.agent,
                 model: schedule.model.clone(),
-                permission_mode: schedule.permission_mode,
+                // Nobody is here to pick another mode: the run stays within the organization's limit.
+                permission_mode: self.org_limits().lowered(schedule.agent, schedule.permission_mode)?,
                 effort: schedule.effort,
                 via: schedule.via,
                 provider: None,

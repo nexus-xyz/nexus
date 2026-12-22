@@ -1121,7 +1121,9 @@ pub fn managed() -> (Policy, PathBuf) {
     let path = managed_config_path(&env);
     let file = load_managed_config(&path);
     let source = policy::system();
-    (Policy::merge(source.as_ref(), file, &path.display().to_string()), path)
+    let policy = Policy::merge(source.as_ref(), file, &path.display().to_string())
+        .with_limits(nexus_workbench::org_limits::OrgLimits::from_managed_files());
+    (policy, path)
 }
 
 /// The Gateway to use: a locked managed URL, else the person's, else the managed one, else `NEXUS_URL`, else

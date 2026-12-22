@@ -350,7 +350,7 @@ async fn lists_approved_profiles_with_environment_as_unlaunchable() {
         .expect("list the approved profile");
     assert!(!listed.launchable());
     let reason = "Desktop cannot supply this profile's environment variables.";
-    assert_eq!(listed.reason, Some(reason));
+    assert_eq!(listed.reason.as_deref(), Some(reason));
     assert_eq!(
         fixture
             .runner

@@ -518,7 +518,7 @@ impl Workbench {
             project_id: project.id,
             agent,
             model: session.model.clone().filter(|model| !model.trim().is_empty()),
-            permission_mode: PermissionMode::Auto,
+            permission_mode: self.org_limits().lowered(agent, PermissionMode::Auto)?,
             effort: None,
             via,
             provider: None,

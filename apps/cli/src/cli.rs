@@ -541,6 +541,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
+    // This computer's own policy: it needs no sign-in, unlike the Gateway's, below.
+    if command == "policy" && rest0 == Some("status") {
+        let sources = crate::session_log::org_limit_sources();
+        return Ok(crate::policy_status::run(&sources, json, style, |line| {
+            ctx.io.out(line)
+        }));
+    }
     if command == "budgets" && (rest0 == Some("help") || args.has("help")) {
         if json {
             return Ok(print(

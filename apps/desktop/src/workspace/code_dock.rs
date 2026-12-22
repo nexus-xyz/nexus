@@ -694,8 +694,9 @@ impl Workspace {
                 true
             }
             View::NewCode => {
-                let offered = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
-                if let Some(next) = next_prompt_mode(self.code_form.mode, offered) {
+                let agent = self.code_form.agent;
+                let offered = self.org_limits_here().offered(agent);
+                if let Some(next) = next_prompt_mode(self.form_mode(agent), &offered) {
                     self.code_form.mode = next;
                     self.code_form.remember_mode();
                     cx.notify();
@@ -713,7 +714,7 @@ impl Workspace {
         started: Option<PermissionMode>,
         cx: &mut Context<Self>,
     ) {
-        match nexus_workbench::cycle::next_session_mode(agent, current, started) {
+        match nexus_workbench::cycle::next_session_mode(agent, current, started, self.org_limits_here()) {
             Ok(Some(next)) => self.update_session(None, None, Some(next), cx),
             Ok(None) => {}
             Err(text) => {

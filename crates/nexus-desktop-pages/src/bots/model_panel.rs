@@ -275,6 +275,7 @@ impl BotPage {
             }),
             modes: Vec::new(),
             mode_words: ("", ""),
+            mode_limit: None,
             in_session: true,
             in_use: picked,
             using,

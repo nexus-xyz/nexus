@@ -137,7 +137,12 @@ fn a_running_session_from_an_older_host_has_no_launch_mode() {
     assert_eq!(session.mode, PermissionMode::Plan);
     assert_eq!(session.started_mode, None);
     assert_eq!(
-        nexus_workbench::cycle::next_session_mode(session.agent, session.mode, session.started_mode),
+        nexus_workbench::cycle::next_session_mode(
+            session.agent,
+            session.mode,
+            session.started_mode,
+            Default::default()
+        ),
         Ok(Some(PermissionMode::Default))
     );
     let _ = std::fs::remove_dir_all(data);

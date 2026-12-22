@@ -1823,6 +1823,13 @@
           "examples": []
         },
         {
+          "name": "policy status",
+          "usage": "nexus policy status",
+          "description": "The limits your organization sets for agents on this computer",
+          "flags": [],
+          "examples": []
+        },
+        {
           "name": "policy set",
           "usage": "nexus policy set <target> --allow a,b --deny c",
           "description": "Replace a list (--allow all, --deny none clear it); owners and admins",

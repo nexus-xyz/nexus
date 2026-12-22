@@ -98,7 +98,7 @@ mod tests {
                 id: ProfileId::generate(),
                 name: "Env peer".into(),
                 command_label: "peer".into(),
-                reason: Some("Needs environment"),
+                reason: Some("Needs environment".into()),
                 icon: None,
             },
             AcpProfileStatus {
