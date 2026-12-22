@@ -26,7 +26,7 @@
 //!   project (the fake has none), is refused as Gateway refuses it.
 //! - [`FakeGateway::host_online`] brings a machine's host online: the machine says `hostOnline`, and `GET …/{id}/connect`
 //!   upgrades to a host that takes every call ([`FakeGateway::host_calls`]). Before it, the machine has no
-//!   `hostOnline`, as a Gateway without the relay.
+//!   `hostOnline`, as a Gateway without the relay, or `hostOnline: false` after [`FakeGateway::host_offline`].
 //! - The connector routes: `GET /v1/connections` lists the person's connected accounts
 //!   ([`FakeGateway::set_connections`]), and `GET /v1/connections/github/repositories` pages their own repositories
 //!   ([`FakeGateway::set_own_repositories`]). Without a connection the route is 409 `github_connection_required`, as
@@ -132,6 +132,8 @@ struct Shared {
     own_repos: Mutex<Vec<Vec<Value>>>,
     /// The machines whose host is online here.
     hosts_online: Mutex<HashSet<String>>,
+    /// The machines whose host is not online yet, as a Gateway with the relay says ([`FakeGateway::host_offline`]).
+    hosts_offline: Mutex<HashSet<String>>,
     /// The machines a bot runs on, and their `managedBy` ([`FakeGateway::manage`]).
     managed: Mutex<HashMap<String, String>>,
     /// Each call a host took through `/connect`: the machine, the call and its arguments.
@@ -221,6 +223,7 @@ impl FakeGateway {
             connections: Mutex::new(Vec::new()),
             own_repos: Mutex::new(Vec::new()),
             hosts_online: Mutex::new(HashSet::new()),
+            hosts_offline: Mutex::new(HashSet::new()),
             managed: Mutex::new(HashMap::new()),
             host_calls: Mutex::new(Vec::new()),
             host_answer: Mutex::new(json!({})),
@@ -375,6 +378,14 @@ impl FakeGateway {
     pub fn host_online(&self, id: &str) {
         if let Ok(mut online) = self.shared.hosts_online.lock() {
             online.insert(id.to_string());
+        }
+    }
+
+    /// Machine `id`'s host is not online yet, and the machine says so (`hostOnline: false`) until
+    /// [`FakeGateway::host_online`].
+    pub fn host_offline(&self, id: &str) {
+        if let Ok(mut offline) = self.shared.hosts_offline.lock() {
+            offline.insert(id.to_string());
         }
     }
 
@@ -692,6 +703,8 @@ async fn machine_json(shared: &Shared, id: &str) -> (u16, Value) {
         "queuedUntil": null, "stopReason": stop_reason });
     if shared.hosts_online.lock().is_ok_and(|online| online.contains(id)) {
         answer["hostOnline"] = json!(true);
+    } else if shared.hosts_offline.lock().is_ok_and(|offline| offline.contains(id)) {
+        answer["hostOnline"] = json!(false);
     }
     if let Some(by) = shared.managed.lock().ok().and_then(|managed| managed.get(id).cloned()) {
         answer["managedBy"] = json!(by);
