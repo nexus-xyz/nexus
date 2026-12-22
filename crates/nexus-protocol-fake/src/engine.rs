@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::terminals::Terminal;
+use crate::workspace::Workspace;
+
 /// One session.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -22,10 +25,12 @@ pub struct Session {
     pub queue: Vec<String>,
     /// The last top-level text of each turn: its result.
     last_text: BTreeMap<String, String>,
+    pub workspace: Workspace,
+    pub terminals: Vec<Terminal>,
 }
 
 impl Session {
-    pub fn new(row: Map<String, Value>) -> Self {
+    pub fn new(row: Map<String, Value>, workspace: Workspace) -> Self {
         Session {
             row,
             events: Vec::new(),
@@ -35,6 +40,8 @@ impl Session {
             running: None,
             queue: Vec::new(),
             last_text: BTreeMap::new(),
+            workspace,
+            terminals: Vec::new(),
         }
     }
 
@@ -177,11 +184,13 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use nexus_protocol::conformance::SetupWorkspace;
+
     use super::*;
 
     #[test]
     fn a_delta_offset_counts_utf16_units() {
-        let mut session = Session::new(Map::new());
+        let mut session = Session::new(Map::new(), Workspace::new(&SetupWorkspace::default(), ""));
         session.delta("m", "a😀b", None);
         // "a" is one unit and the emoji is two, so offset 3 keeps "a😀".
         session.delta("m", "c", Some(3));
