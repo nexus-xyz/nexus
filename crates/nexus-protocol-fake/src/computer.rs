@@ -4,7 +4,6 @@
 use nexus_protocol::error::ErrorObject;
 use serde_json::{Value, json};
 
-use crate::calls::Effect;
 use crate::{FakeServer, Follows, not_found, text};
 
 /// The calls on a session that Gateway answers without the computer. A new message waits there.
