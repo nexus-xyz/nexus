@@ -20,6 +20,9 @@ pub struct Artifact {
     pub target: String,
     pub url: String,
     pub signature: String,
+    /// The name the signature must name, as this computer expects it (`http::Feed::file_name`). An entry saved
+    /// without it does not read, and the next check downloads again.
+    pub file: String,
 }
 
 #[derive(Clone)]
@@ -107,7 +110,7 @@ fn bounded_read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn verify(artifact: &Artifact, pubkey: &str, bytes: &[u8]) -> Option<()> {
-    crate::verify::verify(bytes, &artifact.signature, pubkey, &artifact.version, &artifact.url).ok()
+    crate::verify::verify(bytes, &artifact.signature, pubkey, &artifact.version, &artifact.file).ok()
 }
 
 #[cfg(test)]

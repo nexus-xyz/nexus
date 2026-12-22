@@ -1,7 +1,7 @@
 //! The release's feed script and the app agree on `latest.json`. The sample manifest is the one the script's own
 //! test pins (apps/desktop/packaging/test_feed.py), so a change to either side fails one of the two tests.
 use nexus_desktop_updates::Channel;
-use nexus_desktop_updates::manifest::{Manifest, package_target};
+use nexus_desktop_updates::manifest::{Manifest, package_file, package_target};
 
 const SAMPLE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -29,6 +29,13 @@ fn the_app_reads_the_manifest_the_release_writes() {
             .platform(key)
             .unwrap_or_else(|| panic!("no {key} in the manifest"));
         assert!(package.url.contains(&folder), "{} is outside {folder}", package.url);
+        // The app expects the file under the name the release signs it with.
+        let file = package_file(&manifest.version, key, false).unwrap_or_else(|| panic!("no file name for {key}"));
+        assert!(
+            package.url.ends_with(&format!("/{file}")),
+            "{} is not {file}",
+            package.url
+        );
         assert!(!package.signature.is_empty());
     }
     // This computer's own key is one of them, on every platform the release builds.

@@ -436,6 +436,7 @@ async fn check_feed(
                     cef: cef.clone(),
                     cache: Some(nexus_desktop_updates::cache::Cache::new(cache_dir(channel, served))),
                     progress: progress(updates, generation),
+                    file_name: nexus_desktop_updates::manifest::package_file,
                 },
             ))
         })
@@ -765,6 +766,8 @@ mod tests {
                 cef: None,
                 cache: None,
                 progress: Box::new(|_, _, _, _| {}),
+                // The fixture release signs `update.txt`.
+                file_name: |_, _, _| Some("update.txt".into()),
             };
             let mut coordinator = Coordinator::of(App::Desktop, "0.1.2".into(), None, 1);
             assert!(coordinator.begin(Trigger::Manual, 2));

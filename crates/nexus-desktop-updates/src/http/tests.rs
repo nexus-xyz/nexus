@@ -145,7 +145,13 @@ fn feed(server: &Server, installed: &str, mode: Mode, cache: Option<&Scratch>) -
         cef: None,
         cache: cache.map(|scratch| Cache::new(scratch.0.clone())),
         progress: Box::new(|_, _, _, _| {}),
+        file_name: fixture_name,
     }
+}
+
+/// The fixture's signature names `update.txt`: the name the test platform expects, full or thin.
+fn fixture_name(_: &str, _: &str, _: bool) -> Option<String> {
+    Some("update.txt".into())
 }
 
 async fn check(feed: &Feed) -> Result<Option<Release<Prepared>>, Failure> {
@@ -170,28 +176,62 @@ async fn a_newer_signed_release_is_downloaded_and_verified() {
     );
 }
 
-/// The fixture's signature names `update.txt`, so the thin package is served under that name in a folder of its own.
-const THIN: &str = "/desktop/stable/1.0.0/thin/update.txt";
+const THIN: &str = "/desktop/stable/1.0.0/thin.txt";
 const CEF: &str = "156.0.15+ab";
 
-/// A file signed for this version under another name (another platform's package, say) fails the check, and nothing is
-/// cached.
+/// Another platform's file, signed for this version, fails on this computer even when the feed serves it under this
+/// computer's name: the name comes from the platform, not from the feed. Nothing is cached.
 #[tokio::test]
-async fn a_file_signed_under_another_name_is_refused() {
-    const OTHER: &str = "/desktop/stable/1.0.0/other.txt";
+async fn another_platforms_file_is_refused_whatever_the_feed_calls_it() {
+    // The fixture is signed as `update.txt`; this computer expects its Windows installer's name.
+    const OURS: &str = "/desktop/stable/1.0.0/nexus-desktop-1.0.0-windows-x86_64.exe";
     let server = serve(|address| {
+        let body = serde_json::json!({
+            "version": "1.0.0",
+            "platforms": { "windows-x86_64-exe": { "url": format!("{address}{OURS}"), "signature": SIGNATURE.trim() } }
+        });
         vec![
-            (LATEST.into(), 200, manifest("1.0.0", &format!("{address}{OTHER}"))),
-            (OTHER.into(), 200, BYTES.to_vec()),
+            (LATEST.into(), 200, body.to_string().into_bytes()),
+            (OURS.into(), 200, BYTES.to_vec()),
         ]
     });
     let scratch = Scratch::new();
-    let failure = check(&feed(&server, "0.9.0", Mode::Install, Some(&scratch)))
-        .await
-        .expect_err("another file's signature");
+    let windows = Feed {
+        target: "windows-x86_64-exe".into(),
+        file_name: crate::manifest::package_file,
+        ..feed(&server, "0.9.0", Mode::Install, Some(&scratch))
+    };
+    let failure = check(&windows).await.expect_err("another platform's file");
     assert_eq!(failure.code, "verification_failed");
-    assert_eq!(server.hits(OTHER), 1);
+    assert_eq!(server.hits(OURS), 1);
     assert!(!scratch.0.join("artifact").exists());
+}
+
+/// The feed's URL does not name the file: an encoded or unrelated last path part changes nothing.
+#[tokio::test]
+async fn the_feeds_url_does_not_name_the_file() {
+    for path in [
+        "/desktop/stable/1.0.0/update%2Etxt",
+        "/desktop/stable/1.0.0/anything.bin",
+    ] {
+        let path = path.to_string();
+        let served = path.clone();
+        let server = serve(move |address| {
+            vec![
+                (LATEST.into(), 200, manifest("1.0.0", &format!("{address}{served}"))),
+                (served, 200, BYTES.to_vec()),
+            ]
+        });
+        let release = check(&feed(&server, "0.9.0", Mode::Install, None))
+            .await
+            .expect("checked")
+            .expect("newer");
+        assert!(
+            matches!(release.artifact, Prepared::Verified { thin: false, .. }),
+            "{path}"
+        );
+        assert_eq!(server.hits(&path), 1, "{path}");
+    }
 }
 
 /// A feed announcing 1.0.0 with a thin package for `cef` at `thin_url` (under the server's address), which serves

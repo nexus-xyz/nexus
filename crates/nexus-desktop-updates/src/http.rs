@@ -188,7 +188,13 @@ pub struct Feed {
     /// Where a completed download is kept across launches.
     pub cache: Option<Cache>,
     pub progress: Progress,
+    /// The name the release signs an update file under: [`crate::manifest::package_file`]. A test names its fixture.
+    pub file_name: FileName,
 }
+
+/// The name an update file is signed under, by version, package key ([`Feed::target`]) and whether it is the thin
+/// package. None: no file this computer can take.
+pub type FileName = fn(version: &str, target: &str, thin: bool) -> Option<String>;
 
 impl Feed {
     /// The folder the manifest is in. An update file must be under it: a manifest cannot send the app anywhere
@@ -228,13 +234,15 @@ pub struct Candidate {
 
 impl Feed {
     /// The verified bytes of one update file: from the cache when it holds this file, else downloaded and checked
-    /// against `signature`, `version` and the file name `url` ends with, then cached.
-    async fn verified(&self, version: &str, url: &str, signature: &str) -> Result<Vec<u8>, Failure> {
+    /// against `signature`, `version` and the name this computer expects for it ([`Feed::file_name`]), then cached.
+    /// The feed's URL never names the file.
+    async fn verified(&self, version: &str, url: &str, signature: &str, thin: bool) -> Result<Vec<u8>, Failure> {
         let artifact = Artifact {
             version: version.to_string(),
             target: self.target.clone(),
             url: url.to_string(),
             signature: signature.to_string(),
+            file: (self.file_name)(version, &self.target, thin).unwrap_or_default(),
         };
         if let Some(bytes) = self
             .cache
@@ -250,7 +258,7 @@ impl Feed {
         })
         .await?;
         (self.progress)(version, bytes.len() as u64, Some(bytes.len() as u64), true);
-        crate::verify::verify(&bytes, signature, &self.pubkey, version, url)?;
+        crate::verify::verify(&bytes, signature, &self.pubkey, version, &artifact.file)?;
         if let Some(cache) = &self.cache
             && let Err(error) = cache.save(&artifact, &bytes)
         {
@@ -303,7 +311,7 @@ impl crate::Feed for Feed {
         // The thin package, when there is one for this CEF. Whatever goes wrong with it, the full package follows.
         if let Some(thin) = thin {
             let bytes = if self.in_folder(&thin.url) {
-                self.verified(&release.version, &thin.url, &thin.signature).await
+                self.verified(&release.version, &thin.url, &thin.signature, true).await
             } else {
                 Err(Failure::new(
                     "invalid_download_origin",
@@ -325,7 +333,9 @@ impl crate::Feed for Feed {
                 ),
             }
         }
-        let bytes = self.verified(&release.version, &full.url, &full.signature).await?;
+        let bytes = self
+            .verified(&release.version, &full.url, &full.signature, false)
+            .await?;
         Ok(Prepared::Verified {
             bytes,
             url: full.url,
