@@ -386,18 +386,14 @@ fn messages_sent_while_an_answer_streams_wait_and_go_in_order(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn escape_stops_the_answer_and_what_waits_goes_on(cx: &mut TestAppContext) {
+fn escape_stops_the_answer_and_what_waits_still_waits(cx: &mut TestAppContext) {
     let (app, mut server, cx) = two_wait(cx);
     server.stream("As far as it got", cx);
     cx.simulate_keystrokes("escape");
     server.settle(cx);
-    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got", "Second", "… "]);
+    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got"]);
     assert_eq!(error(&app, cx), None, "a stopped answer is no failure");
-    // Nothing waits after the last one: Escape ends the work.
-    for _ in 0..2 {
-        cx.simulate_keystrokes("escape");
-        server.settle(cx);
-    }
+    assert_eq!(waiting(&app, cx), ["Second", "Third"]);
     app.read_with(cx, |app, _| assert!(!app.open().stoppable));
 }
 
