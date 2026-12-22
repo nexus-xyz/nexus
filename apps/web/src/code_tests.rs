@@ -166,7 +166,13 @@ fn a_server_that_tells_no_projects_leaves_the_sessions_in_general(cx: &mut TestA
 #[gpui_kit::test]
 fn a_permission_goes_out_once_and_its_card_goes(cx: &mut TestAppContext) {
     let (_, mut server, cx) = open(cx);
-    asks(&mut server, "rq_1", "Bash", json!({"command": "npm test"}), cx);
+    // Only a request whose agent suggests it can be allowed for the rest of the session.
+    let ask = json!({"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash",
+        "input": {"command": "npm test"}, "description": null,
+        "suggestions": [{"type": "acceptForSession", "label": "Allow npm test", "raw": "acceptForSession"}]});
+    server.emit_in("cs_c", ask, cx);
+    draw(cx);
+    draw(cx);
     for shows in [
         "permission-allow-rq_1",
         "permission-session-rq_1",
