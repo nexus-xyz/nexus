@@ -89,6 +89,7 @@ mod terminal_watch_gating;
 mod terminal_watch_restart;
 #[cfg(unix)]
 mod terminal_watch_silence;
+mod verify;
 #[cfg(unix)]
 mod worktree_cleanup;
 
