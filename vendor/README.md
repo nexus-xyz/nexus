@@ -16,6 +16,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 - `gpui/Cargo.toml`: in WebAssembly, `image` builds the PNG, JPEG, GIF and WebP decoders only. The others are
   native only. They took 0.7 MB of the web app's bundle (`apps/web`), and a browser page has no use for them.
 - `gpui/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
+- `gpui/src/style.rs`: `TextStyle::highlight` draws a range that asks for 700 at 600. GPUI Kit's Markdown marks bold
+  text with 700, which looks heavy beside 400, and has no setting for it. The terminal sets its own weight.
 - `gpui/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
   `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
 - `gpui_platform_apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
