@@ -94,7 +94,8 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-workbench` | Runs Claude Code and Codex sessions as child processes and keeps their event logs. | `nexus-client`, `nexus-agents`, `nexus-providers`, `nexus-local-agents`, `nexus-agent-memory` |
 | `nexus-desktop-updates` | The updater: reads a channel's feed and checks signatures. | none |
 | `nexus-remote` | The desktop side of a remote machine: installs and reaches `nexus-host` over SSH. | `nexus-workbench`, `nexus-desktop-updates` |
-| `nexus-desktop-core` | Desktop settings, managed policy, keychain secrets and the device key. No UI toolkit. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-providers`, `nexus-local-agents` |
+| `nexus-desktop-values` | Plain Desktop values the browser app shares: chat width, panel motion, the title bar's double click. Builds for WebAssembly. | none |
+| `nexus-desktop-core` | Desktop settings, managed policy, keychain secrets and the device key. No UI toolkit. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-providers`, `nexus-local-agents`, `nexus-desktop-values` |
 | `nexus-host` | The headless workbench for a server. Also a binary. | `nexus-workbench`, `nexus-client`, `nexus-remote`, `nexus-desktop-core`, `nexus-agent-memory` |
 | `nexus-cloud` | Cloud machines: a provider client and the link that reaches a machine's host. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-desktop-core` |
 | `nexus-pull-requests` | Pull requests through `gh` and `glab`, and the watch that reports changes. | `nexus-workbench`, `nexus-remote`, `nexus-desktop-core` |
@@ -102,6 +103,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-browser` | The session browser's rules: allowed addresses, dev-server checks, cookie import. | `nexus-client` |
 | `nexus-desktop-record` | Screen recordings for agents (macOS). | none |
 | `nexus-theme-rules` | The colour theme and layout rules every app shares, with fixtures for other languages. No UI, no I/O; builds for wasm. | none |
+| `nexus-protocol` | The core protocol's wire types, and the `protocol.json` schema made from them. No I/O; builds for wasm. | `nexus-session-types` |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
 | `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory` |
 

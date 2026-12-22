@@ -17,6 +17,7 @@ import { Icon } from "@/icon";
 import { RowLead } from "@/drawer-row-lead";
 import { NavIcon, NavRow, NavSection, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { RowMenu, type RowAction } from "@/row-menu";
+import { phoneSessions } from "@/phone-sessions";
 import { sessionDetail, sessionKey, sessionTitle, useHistoryTitles, type UnifiedSession } from "@/session-history";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { SwipeActions, type SwipeAction } from "@/swipe-actions";
@@ -165,11 +166,12 @@ export function DrawerSessions({
     } });
   };
   const pins = useSessionPins(core, drawerOpen, organization.pinned);
-  // A pinned session of a person you hid leaves the drawer too (`team-sessions.ts`).
+  // A pinned session of a person you hid leaves the drawer too (`team-sessions.ts`), and so does a computer's while the
+  // phone shows none (`phone-sessions.ts`).
   const { hidden } = useHiddenAuthors();
   const olderPins = useMemo(() => {
     const recentKeys = new Set(sessions.map(sessionKey));
-    return visibleSessions(pins.rows, hidden).filter((row) => !recentKeys.has(sessionKey(row)));
+    return phoneSessions(visibleSessions(pins.rows, hidden)).filter((row) => !recentKeys.has(sessionKey(row)));
   }, [pins.rows, sessions, hidden]);
   const pinTitles = useHistoryTitles(core, olderPins);
   const titles = { ...pinTitles, ...recentTitles };

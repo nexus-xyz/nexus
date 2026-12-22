@@ -97,6 +97,8 @@ mod import_setup_install_view;
 mod import_setup_view;
 pub(crate) mod instructions;
 mod keep_awake;
+mod keep_awake_cloud;
+mod keep_awake_cloud_now;
 pub mod local_providers;
 mod local_sessions;
 mod mcp;
@@ -133,8 +135,6 @@ pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCH
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
-#[cfg_attr(test, allow(unused_imports))] // The workspace's new-device card calls them outside tests.
-pub use devices::{ACT_ELSEWHERE, DeviceNotices, NoticeAnswer, answer_notice, read_notices};
 
 /// A page of Nexus UI that the app can show (`nexus-desktop-models`).
 pub use crate::models::page_id::PageId;
@@ -467,7 +467,7 @@ impl PageExt for PageId {
                 |_, _, cx| Some(cloud::build_locked(cx)),
             ),
             Self::DesktopApp => Device(|_, ctx, window, cx| desktop_app::build(ctx, window, cx)),
-            Self::KeepAwake => Device(|_, ctx, window, cx| keep_awake::build(ctx, window, cx)),
+            Self::KeepAwake => Mixed(|_, device, account, window, cx| keep_awake::build(device, account, window, cx)),
             Self::LocalSessions => Device(|_, ctx, window, cx| local_sessions::build(ctx, window, cx)),
             Self::SharedMemory => Device(|_, ctx, _, cx| shared_memory::build(ctx, cx)),
             Self::Privacy => Mixed(|_, ctx, account, window, cx| privacy::build(ctx, account, window, cx)),

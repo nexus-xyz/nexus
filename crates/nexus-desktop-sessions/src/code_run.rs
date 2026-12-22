@@ -21,8 +21,9 @@
 //! connected server (`nexus_remote::cleanup`). Both loops belong to the runner, so they run only while this build
 //! holds the store's lock, and they stop when the runner goes.
 //!
-//! Session sync runs with the store too. It is on by default, and runs only with the managed `AllowLocalCache`, a
-//! sign-in and this computer's device key. The backend comes from `nexus_desktop_core::session_sync`.
+//! Session sync and Remote control are off in this build (`nexus_workbench::session_sync::AVAILABLE`): the runner
+//! starts neither. With them on, sync runs only with the managed `AllowLocalCache`, a sign-in and this computer's
+//! device key. The backend comes from `nexus_desktop_core::session_sync`.
 //!
 //! With "Keep agents running when Nexus quits" on, the runner does not take the lock: the background service holds it
 //! and runs the sessions (`service.rs`). The commands go there (`nexus_remote::engine`), the service runs its own upkeep,
@@ -47,6 +48,7 @@ use nexus_desktop_core::session_sync;
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::api::{AgentInfo, Api, CreateArgs, Machine, UpdateArgs, WorktreeArgs};
+use nexus_workbench::app_actions::acp_setup::{Review as AcpReview, Unavailable as AcpUnavailable};
 use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
@@ -69,6 +71,8 @@ pub use acp_runs::{AcpProfileStatus, AcpRunner};
 mod acp_proposals;
 #[cfg(all(feature = "test-support", target_os = "linux"))]
 pub use acp_proposals::PickerFixture;
+#[cfg(unix)]
+pub(crate) use acp_proposals::desktop_service_blocker;
 pub use acp_proposals::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface,
@@ -574,13 +578,16 @@ async fn upkeep(workbench: Workbench, tick: Duration) {
     workbench.end_lost_sessions().await;
     // A schedule's webhook listens from the start; its runs wait for the first tick.
     workbench.serve_triggers().await;
-    loop {
-        tokio::time::sleep(tick).await;
-        workbench.reap_idle();
-        workbench.continue_at_resets(nexus_workbench::now_ms()).await;
-        // Read the clock again: the resets can wait on Gateway for a while.
-        workbench.run_schedules(nexus_workbench::now_ms()).await;
-    }
+    let ticks = async {
+        loop {
+            tokio::time::sleep(tick).await;
+            workbench.reap_idle();
+            workbench.continue_at_resets(nexus_workbench::now_ms()).await;
+            // Read the clock again: the resets can wait on Gateway for a while.
+            workbench.run_schedules(nexus_workbench::now_ms()).await;
+        }
+    };
+    tokio::join!(ticks, workbench.delete_copies_until_shutdown());
 }
 
 /// The worktree sweep on this computer: after `sweep_first`, then every
@@ -801,7 +808,7 @@ impl CodeRunner {
         gateway: &str,
         scope: &str,
         loops: Loops,
-        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Option<Arc<acp_proposals::Adapter>>,
+        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         // The Nexus app (or its background service) holds the lock while it runs: it keeps the sessions and runs the
         // schedules, and this build reads them.
@@ -963,17 +970,19 @@ impl CodeRunner {
                 swept.clone(),
             ))
             .abort_handle();
-        // It asks the host for a backend on each pass: none while the switch is off.
+        // Off in this build (`session_sync::AVAILABLE`): no sync worker, no link host and no `serve` socket.
         let computer = api.clone();
         let sync = api.workbench().clone();
-        let syncs = runtime
-            .spawn_boxed(async move {
-                tokio::join!(
-                    sync.run_session_sync_until_shutdown(),
-                    computer.run_computer_control_until_shutdown()
-                );
-            })
-            .abort_handle();
+        let syncs = nexus_workbench::session_sync::AVAILABLE.then(|| {
+            runtime
+                .spawn_boxed(async move {
+                    tokio::join!(
+                        sync.run_session_sync_until_shutdown(),
+                        computer.run_computer_control_until_shutdown()
+                    );
+                })
+                .abort_handle()
+        });
         let runner = CodeRunner {
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
@@ -986,7 +995,7 @@ impl CodeRunner {
             secrets,
             app_socket,
             outside,
-            syncs: Some(syncs),
+            syncs,
             settings: loops.settings.clone(),
             keep_running: loops.keep_running.clone(),
             #[cfg(unix)]
@@ -1038,7 +1047,7 @@ impl CodeRunner {
             app: OnceLock::new(),
             mcp_setup: Default::default(),
             sync: Arc::default(),
-            acp_proposals: None,
+            acp_proposals: Err(desktop_service_blocker()),
         });
         host.start_draft_admission(&runtime);
         let mut local = local(&host)?;
@@ -1642,7 +1651,7 @@ impl CodeRunner {
                     message_id: Some(message_id),
                     text,
                     attachments,
-                    error,
+                    error: local_sessions::attachment_error_for_display(error),
                 },
             };
             let _ = events.unbounded_send(event);
@@ -2415,7 +2424,7 @@ pub struct GpuiHost {
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
     mcp_setup: mcp_setup::Slot,
-    acp_proposals: Option<Arc<acp_proposals::Adapter>>,
+    acp_proposals: Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
 }
@@ -2660,8 +2669,8 @@ impl Host for GpuiHost {
         self.local_acp_publication(f)
     }
 
-    fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
-        self.acp_proposals.clone().map(|review| review as _)
+    fn acp_setup(&self) -> Result<Arc<dyn AcpReview>, AcpUnavailable> {
+        self.acp_proposals.as_ref().map_err(|reason| *reason)?.review()
     }
 
     fn local_acp_profiles(&self) -> Result<Value, String> {
@@ -2715,9 +2724,9 @@ impl Host for GpuiHost {
         crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
-    /// source is for another Gateway.
+    /// source is for another Gateway. Archive ends a cloud child's machine as the sidebar's Archive does.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        let sessions = crate::cloud::AppCloudSessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -3298,7 +3307,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         app: OnceLock::new(),
         mcp_setup: Default::default(),
         sync: Arc::default(),
-        acp_proposals: None,
+        acp_proposals: Err(AcpUnavailable::NotReady),
     }
 }
 
@@ -4351,29 +4360,19 @@ pub mod tests {
     }
 
     #[test]
-    fn session_sync_runs_with_the_store_and_stops_with_the_runner() {
+    fn the_runner_starts_no_session_sync_and_no_remote_control() {
         let scope = format!("{GATEWAY}|org-sync");
         let data = store_with_a_missed_schedule("sync", &scope);
         let (runner, _events) = CodeRunner::start_in(data.clone(), GATEWAY, &scope, quick(Duration::from_secs(60)))
             .expect("the store opens")
             .expect("free, so taken");
-        let syncs = runner.syncs.clone().expect("this build runs session sync");
-        assert!(
-            !syncs.is_finished(),
-            "the sync loop runs while this build owns the store"
-        );
-        // Sync has no switch, but the test's sign-in source gives no client (`loops`): no backend, so no Gateway call
-        // and no device key read. Tests keep the keychain in memory too (`keychain::vault`).
+        assert!(runner.syncs.is_none(), "no sync worker and no link host");
         assert!(runner.host.session_sync().is_none());
         assert!(
             runner.host.sign_in().is_none(),
             "signed out: no device key goes to the service"
         );
         drop(runner);
-        assert!(
-            wait_for(Duration::from_secs(5), || syncs.is_finished()),
-            "the sync loop ended with the lock"
-        );
         let _ = std::fs::remove_dir_all(data);
     }
 

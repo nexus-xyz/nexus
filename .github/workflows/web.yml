@@ -8,7 +8,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/web/**", "crates/nexus-client-core/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py"]
+    paths: ["apps/web/**", "crates/nexus-client-core/**", "crates/nexus-desktop-ui/**", "crates/nexus-desktop-values/**", "crates/nexus-session-types/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py"]
 
 permissions:
   contents: read
@@ -20,7 +20,7 @@ concurrency:
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
   CI_PATHS: >-
-    apps/web/** crates/nexus-client-core/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py
+    apps/web/** crates/nexus-client-core/** crates/nexus-desktop-ui/** crates/nexus-desktop-values/** crates/nexus-session-types/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: 0
 
@@ -72,12 +72,19 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --check -p nexus-web-gpui
       - name: cargo clippy (wasm32)
-        run: cargo clippy --locked --target wasm32-unknown-unknown -p nexus-web-gpui -- -D warnings
+        # The app and each Desktop crate that must also build for the browser. Such a crate joins this list, and its
+        # folder joins CI_PATHS, so a Desktop change that breaks the browser build fails here.
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p nexus-web-gpui -p nexus-client-core -p nexus-session-types --all-features -- -D warnings
       - name: cargo clippy (native)
         run: cargo clippy --locked -p nexus-web-gpui --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --locked -p nexus-web-gpui
       - name: Build the bundle
+        # This build only proves the bundle builds. Thin LTO keeps it as fast as before; the fat link that shipped
+        # bundles use (Cargo.toml, profile.web) adds about 4 minutes on one core.
+        env:
+          CARGO_PROFILE_WEB_LTO: thin
+          CARGO_PROFILE_WEB_CODEGEN_UNITS: 16
         # install-action's cargo-binstall puts wasm-bindgen in ~/.cargo/bin. On runners whose cargo lives elsewhere
         # (/usr/local/cargo), that folder is not on PATH.
         run: PATH="$HOME/.cargo/bin:$PATH" apps/web/scripts/build.sh

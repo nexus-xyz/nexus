@@ -104,6 +104,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             transcript: None,
             paused: false,
             wake: None,
+            mcp_calls: crate::mcp_calls::Calls::default(),
         }),
     });
     (live, input)

@@ -346,17 +346,68 @@ impl AssetSource for Assets {
                 .find(|(_, id, _, _)| *id == name)
                 .map(|(_, _, bytes, _)| Cow::Borrowed(*bytes)));
         }
-        gpui_kit::assets::AllAssets.load(path)
+        kit().load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        gpui_kit::assets::AllAssets.list(path)
+        kit().list(path)
     }
+}
+
+/// GPUI Kit's icons: built in natively.
+#[cfg(not(target_family = "wasm"))]
+fn kit() -> &'static gpui_kit::assets::AllAssets {
+    &gpui_kit::assets::AllAssets
+}
+
+/// GPUI Kit's icons in the browser: its default component set, built into the bundle ([`web_icons`]). Kit's own web
+/// source would fetch each icon from the page's origin, which does not serve them.
+#[cfg(target_family = "wasm")]
+fn kit() -> &'static web_icons::WebIcons {
+    &web_icons::WebIcons
+}
+
+/// The icons GPUI Kit's components draw by default (its `default-icons.txt`), embedded: about 6 KB of the bundle once
+/// compressed, where the whole catalog would add about 64 KB. The app's own widgets use icons from this set. The web
+/// app registers [`web_icons::WebIcons`] alone: [`Assets`] would also bring the marks and logos, about 1 MB.
+#[cfg(any(target_family = "wasm", test))]
+pub mod web_icons {
+    gpui_kit::assets::icon_assets!(pub WebIcons, [
+        ALargeSmall, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Asterisk, Ban, BatteryCharging, BatteryFull,
+        BatteryLow, BatteryMedium, BatteryWarning, Battery, Bell, BookOpen, Bot, Building2, Calendar, CaseSensitive,
+        ChartPie, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck,
+        CircleUser, CircleX, Close, Copy, Cpu, Dash, Delete, EllipsisVertical, Ellipsis, ExternalLink, EyeOff, Eye,
+        FileText, File, FolderClosed, FolderOpen, Folder, Frame, GalleryVerticalEnd, Github, Globe, HardDrive,
+        HeartOff, Heart, Inbox, Info, Inspector, LayoutDashboard, LoaderCircle, Loader, Map, Maximize, MemoryStick,
+        Menu, Mic, Minimize, Minus, Moon, Network, Palette, PanelBottomOpen, PanelBottom, PanelLeftClose,
+        PanelLeftOpen, PanelLeft, PanelRightClose, PanelRightOpen, PanelRight, Pause, Play, Plus, Redo2, Redo,
+        RefreshCw, Replace, ResizeCorner, RotateCw, Search, Settings2, Settings, SortAscending, SortDescending,
+        SquareTerminal, Square, StarFill, StarOff, Star, Sun, ThumbsDown, ThumbsUp, TriangleAlert, Undo2, Undo, User,
+        WindowClose, WindowMaximize, WindowMinimize, WindowRestore,
+    ]);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The browser build has every icon GPUI Kit's components draw: the default set native builds embed.
+    #[test]
+    fn the_browser_icons_are_the_kit_default_set() {
+        let defaults = gpui_kit::assets::Assets.list("icons/").unwrap();
+        let web = web_icons::WebIcons.list("icons/").unwrap();
+        assert_eq!(
+            web.len(),
+            defaults.len(),
+            "the kit's default set changed: update web_icons"
+        );
+        for path in defaults {
+            assert!(
+                web_icons::WebIcons.load(&path).unwrap().is_some(),
+                "{path} is not in web_icons"
+            );
+        }
+    }
 
     #[test]
     #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]

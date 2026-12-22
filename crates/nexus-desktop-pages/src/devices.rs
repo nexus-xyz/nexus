@@ -39,7 +39,6 @@ use crate::palette::Palette;
 mod approver;
 mod gateway_trust;
 mod gateway_view;
-mod notices;
 mod org_key;
 mod remote_computers;
 mod remote_consent;
@@ -48,12 +47,16 @@ mod sign_in;
 mod trust_pin;
 mod view;
 use gateway_trust::{DeviceTrust, Parts, read_device_trust};
-pub use notices::{ACT_ELSEWHERE, DeviceNotices, NoticeAnswer, answer_notice, read_notices};
 pub use sign_in::register_this_computer;
 pub(super) use view::build_locked;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
+
+/// Whether the page shows session sync's and Remote control's parts: pairing and approvals, the phone, Remote control,
+/// other computers, Trust Gateway's list, the recovery key and a device reset. Off in this build
+/// ([`nexus_workbench::session_sync::AVAILABLE`]): the page keeps This device and the list with Revoke.
+const SYNC: bool = nexus_workbench::session_sync::AVAILABLE;
 
 /// How long a pending device can be approved after it registers: Gateway's `PAIRING_TTL_MS`.
 const PAIRING_TTL_MS: i64 = 15 * 60 * 1000;
@@ -144,7 +147,9 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     });
     // The Code callback reads Workspace. Wait until its page-construction update has ended.
     let control = view.clone();
-    cx.defer(move |cx| control.update(cx, |page, cx| page.load_control(cx)));
+    if SYNC {
+        cx.defer(move |cx| control.update(cx, |page, cx| page.load_control(cx)));
+    }
     Some(view.into())
 }
 

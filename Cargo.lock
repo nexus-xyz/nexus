@@ -5848,6 +5848,7 @@ dependencies = [
  "keyring",
  "nexus-client",
  "nexus-credentials",
+ "nexus-desktop-values",
  "nexus-local-agents",
  "nexus-providers",
  "nexus-remote",
@@ -5914,6 +5915,7 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-board-client",
  "nexus-browser",
  "nexus-client",
  "nexus-cloud",
@@ -6169,6 +6171,7 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-agents",
  "nexus-browser",
  "nexus-client",
  "nexus-desktop-core",
@@ -6176,6 +6179,7 @@ dependencies = [
  "nexus-desktop-record",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-local-agents",
  "nexus-process-tree",
  "nexus-resources",
  "nexus-task",
@@ -6371,6 +6375,7 @@ dependencies = [
  "image",
  "log",
  "nexus-desktop-core",
+ "nexus-desktop-values",
  "nexus-remote",
  "nexus-theme-rules",
  "nexus-workbench",
@@ -6386,7 +6391,9 @@ dependencies = [
  "smallvec",
  "sys-locale",
  "unicode-normalization",
+ "unicode-segmentation",
  "url",
+ "web-time",
 ]
 
 [[package]]
@@ -6403,6 +6410,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+]
+
+[[package]]
+name = "nexus-desktop-values"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6566,6 +6581,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-protocol"
+version = "0.1.0"
+dependencies = [
+ "nexus-session-types",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-providers"
 version = "0.1.0"
 dependencies = [
@@ -6619,6 +6644,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-session-types"
+version = "0.1.0"
+dependencies = [
+ "nexus-agents",
+ "nexus-providers",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-task"
 version = "0.1.0"
 dependencies = [
@@ -6629,6 +6664,7 @@ dependencies = [
 name = "nexus-theme-rules"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde_json",
  "unicode-properties",
 ]
@@ -6651,11 +6687,15 @@ dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.3",
  "gpui-kit",
+ "hex",
  "js-sys",
  "log",
  "nexus-client-core",
+ "nexus-desktop-ui",
+ "nexus-desktop-values",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6675,6 +6715,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iana-time-zone",
+ "image",
  "nexus-agent-memory",
  "nexus-agents",
  "nexus-client",
@@ -6685,11 +6726,13 @@ dependencies = [
  "nexus-process-tree",
  "nexus-providers",
  "nexus-resources",
+ "nexus-session-types",
  "nexus-task",
  "nix 0.31.3",
  "portable-pty",
  "regex",
  "reqwest",
+ "resvg 0.46.0",
  "rusqlite",
  "serde",
  "serde_json",
@@ -6697,6 +6740,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
+ "unicase",
  "url",
  "uuid",
 ]

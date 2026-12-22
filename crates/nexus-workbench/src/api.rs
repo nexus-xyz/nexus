@@ -246,6 +246,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_place",
     "wb_session_start_place_set",
     "wb_session_start_answer",
+    "wb_session_start_dismiss",
     "wb_app_action_undo",
     "wb_app_action_answer",
     "wb_app_action",
@@ -797,6 +798,9 @@ pub struct SendAsSessionArgs {
     pub token: String,
     pub thread_id: String,
     pub text: String,
+    /// The sender's key: a retry with it within the inbox's time to live sends nothing again.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1507,6 +1511,16 @@ impl Api {
                     a.location,
                     a.place,
                 ))
+            }
+            "wb_session_start_dismiss" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    request_id: String,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.wb.dismiss_session_start(&a.thread_id, &a.request_id))
             }
             "wb_app_action_undo" => {
                 #[derive(Deserialize)]
@@ -2851,7 +2865,13 @@ impl Api {
     pub async fn send_as_session(&self, args: SendAsSessionArgs) -> Result<serde_json::Value> {
         let sent = self
             .wb
-            .send_as_session(&args.from, &args.token, &args.thread_id, &args.text, None)
+            .send_as_session(
+                &args.from,
+                &args.token,
+                &args.thread_id,
+                &args.text,
+                args.key.as_deref(),
+            )
             .await
             .map_err(|error| error.message)?;
         Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))

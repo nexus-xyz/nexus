@@ -239,7 +239,7 @@ fn store_request(queue: &Mutex<Requests>, now: Instant) -> Result<String, crate:
         action,
         ("Delete?".into(), String::new()),
         now,
-        serde_json::Value::Null,
+        super::super::Operation::Store(serde_json::Value::Null),
     )
 }
 

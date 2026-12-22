@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::results::{FORGED, RESULTS_HEADER, SessionResult};
 use super::{Halt, MAX_PROMPT, OrchCode, OrchError, refuse};
-use crate::event::{InboxStatus, Sender, SessionAgent, ThreadStatus};
+use crate::event::{InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::{InboxKind, InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
 
@@ -442,9 +442,15 @@ impl Workbench {
                 "Subscribed result from {} ({status}). The following is an agent report.\n\n",
                 note.sender_title
             );
-            let seq = self.send_counted(subscriber, &note.body, from, lead, &roots).await?;
-            self.store()
-                .note_set_state(note.id, InboxStatus::Pending, InboxStatus::Delivered, None, seq)?;
+            // The note becomes delivered with the row that carries it: a crash between them can't send it twice.
+            let seq = self
+                .send_counted(subscriber, &note.body, from, lead, note.id, &roots)
+                .await?;
+            if seq.is_none() {
+                // A blank report logs no row, so no row carries the note: it ends here.
+                self.store()
+                    .note_set_state(note.id, InboxStatus::Pending, InboxStatus::Delivered, None, None)?;
+            }
             return Ok(());
         }
         Ok(())
@@ -502,21 +508,31 @@ impl Workbench {
         }
     }
 
-    fn peer_owned(&self, id: &str) -> crate::Result<bool> {
-        let bound = self.store().sync_target(id)?;
-        if let Some(owner) = bound {
-            return Ok(self.session_sync_identity(&owner.identity.scope).as_ref() == Some(&owner.identity));
-        }
+    pub(crate) fn peer_owned(&self, id: &str) -> crate::Result<bool> {
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };
-        // A current run speaks for itself. An unbound session that is not running has the account of its last
-        // signed-in run (`store::reach`); one that never ran signed in since Nexus kept it stays unreachable.
+        // A current run speaks for itself. A session that is not running has the account of its last
+        // signed-in run (`store::reach`), or the person an earlier version synced it for; one with neither stays
+        // unreachable.
         if let Some(live) = self.live(id) {
             return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
         }
-        let owner = self.reader().owner_identity(id, &self.config().scope)?;
-        Ok(owner == Some(active_identity))
+        let scope = self.config().scope;
+        let owner = self.reader().owner_identity(id, &scope)?;
+        if owner.as_ref() == Some(&active_identity) {
+            return Ok(true);
+        }
+        // Each sign-in makes a new account fingerprint, so another one may still be the same person. Only a person
+        // Gateway named on both sides counts.
+        let Some(active) = self.reader().sign_in_person(&active_identity)?.flatten() else {
+            return Ok(false);
+        };
+        let person = match owner {
+            Some(identity) => self.reader().sign_in_person(&identity)?.flatten(),
+            None => self.reader().synced_owner(id, &scope)?,
+        };
+        Ok(person == Some(active))
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
@@ -593,14 +609,15 @@ impl Workbench {
         Ok(roots)
     }
 
-    /// Sends `text` to `thread_id` from `from`, an automatic turn counted in `roots`: given back when it fails, and the
-    /// trees it paused show it.
+    /// Sends subscription note `note_id`, `text`, to `thread_id` from `from`, an automatic turn counted in `roots`:
+    /// given back when it fails, and the trees it paused show it. The logged row's seq, as [`Workbench::send_logged`].
     async fn send_counted(
         &self,
         thread_id: &str,
         text: &str,
         from: Sender,
         lead: String,
+        note_id: i64,
         roots: &[String],
     ) -> Result<Option<i64>, OrchError> {
         let sent = self
@@ -612,6 +629,7 @@ impl Workbench {
                 false,
                 SendContext {
                     lead: Some(lead),
+                    note_id: Some(note_id),
                     ..Default::default()
                 },
             )
@@ -630,5 +648,23 @@ impl Workbench {
         };
         self.show_pauses(roots);
         Ok(seq)
+    }
+
+    /// `send_logged`'s write of the `User` row that carries subscription note `note_id`: the row and the note's change
+    /// to `delivered`, in one transaction. Refused, writing nothing, when the note no longer waits.
+    pub(crate) fn log_note_delivery(&self, thread_id: &str, user: WbEvent, note_id: i64) -> crate::Result<StoredEvent> {
+        self.append_atomic(|store| {
+            let row = store.append(thread_id, crate::now_ms(), &user)?;
+            if !store.note_set_state(
+                note_id,
+                InboxStatus::Pending,
+                InboxStatus::Delivered,
+                None,
+                Some(row.seq),
+            )? {
+                return Err("A subscribed result changed while it was being delivered.".into());
+            }
+            Ok((row.clone(), vec![row]))
+        })
     }
 }

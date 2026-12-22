@@ -7,6 +7,10 @@ mod agent_share;
 mod agent_trust;
 mod agents;
 mod analytics;
+mod analytics_agents_adoption;
+mod analytics_cloud_artifacts;
+mod analytics_cloud_web;
+mod analytics_coding_agents_web;
 mod artifacts;
 mod billing;
 mod bots;
@@ -42,8 +46,6 @@ mod review_status;
 mod routines;
 mod runner;
 mod service_accounts;
-#[cfg(unix)]
-mod session_sync_e2e;
 #[cfg(unix)]
 mod sessions;
 mod sessions_cloud;

@@ -255,7 +255,9 @@ impl Workspace {
                     .then_some(nexus_workbench::event::SessionAgent::Acp)
             })
             .is_some_and(|agent| harness(agent).session_features().uses_simple_approvals);
-        let agent_label = agent.map_or("The agent", super::code_title::code_meter::agent_name);
+        let agent_label = self.code_session().map_or("The agent", |session| {
+            super::session_peek::session_agent_label(session, super::code_title::code_meter::agent_name)
+        });
         let mut footer = None;
         let rows: Vec<_> = pending
             .into_iter()

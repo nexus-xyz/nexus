@@ -43,6 +43,9 @@ pub const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
     "This computer"
 };
 
+/// The Desktop label when a custom session has no approved profile name.
+pub const CUSTOM_AGENT_LABEL: &str = "Custom agent";
+
 /// A session's transcript as read: its blocks from event `start` to the end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transcript {
@@ -546,7 +549,7 @@ impl CodeReader {
         };
         let sessions = local.list_from(threads, Some(epoch)).await;
         let admitted = local.sidebar_epoch(self.scope.as_str()) == Some(epoch);
-        let mut names = HashMap::new();
+        let mut profiles = HashMap::new();
         let threads = sessions
             .into_iter()
             .filter_map(|session| {
@@ -554,12 +557,12 @@ impl CodeReader {
                     if !admitted {
                         return None;
                     }
-                    names.insert(session.summary.id.clone(), name);
+                    profiles.insert(session.summary.id.clone(), (name, session.profile_icon));
                 }
                 Some(session.summary)
             })
             .collect();
-        self.overview_from(Ok(threads), names)
+        self.overview_from(Ok(threads), profiles)
     }
 
     fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
@@ -573,7 +576,7 @@ impl CodeReader {
     fn overview_from(
         &self,
         threads: Result<Vec<nexus_workbench::event::ThreadSummary>, String>,
-        mut names: HashMap<String, String>,
+        mut profiles: HashMap<String, (String, Option<nexus_desktop_ui::profile_mark::ProfileImage>)>,
     ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
         let threads = match threads {
             Ok(threads) => threads,
@@ -582,7 +585,10 @@ impl CodeReader {
         let (archived, active): (Vec<_>, Vec<_>) = threads.into_iter().partition(|thread| thread.archived);
         let mut row = |thread| {
             let mut session = CodeSession::of(thread);
-            session.profile_name = names.remove(&session.id);
+            if let Some((name, icon)) = profiles.remove(&session.id) {
+                session.profile_name = Some(name);
+                session.profile_icon = icon;
+            }
             session
         };
         let mut archived: Vec<_> = archived

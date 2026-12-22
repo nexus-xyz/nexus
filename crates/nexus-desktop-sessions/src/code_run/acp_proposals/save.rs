@@ -4,16 +4,17 @@ use std::{
 };
 
 use nexus_task::SpawnBoxed;
-use nexus_workbench::acp_profile::{Declaration, ProfileId, Profiles, ToolGroup, setup::SaveReview};
+use nexus_workbench::acp_profile::{Declaration, ProfileConflict, ProfileId, Profiles, ToolGroup, setup::SaveReview};
 
 use super::{AcpProposalReview, AcpProposalSurface, Adapter, Authority, STALE, UNAVAILABLE, Uuid, local_acp};
 use super::{Outcome, SaveError, message, owner_epoch};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AcpProposalSaveError {
     Retryable,
     PreviewChanged,
     Stale,
+    Conflict(ProfileConflict),
 }
 
 impl From<SaveError> for AcpProposalSaveError {
@@ -22,6 +23,7 @@ impl From<SaveError> for AcpProposalSaveError {
             SaveError::Stale => Self::Stale,
             SaveError::PreviewChanged => Self::PreviewChanged,
             SaveError::Retryable(_) => Self::Retryable,
+            SaveError::Conflict(conflict) => Self::Conflict(conflict),
         }
     }
 }
@@ -29,14 +31,20 @@ impl From<SaveError> for AcpProposalSaveError {
 /// The verified declaration for the final approval screen. It carries only environment names.
 pub struct AcpProposalSavePreview {
     name: String,
+    submitted_json: String,
     declaration: Declaration,
     environment_names: Vec<String>,
     requested_groups: Vec<ToolGroup>,
+    icon: nexus_workbench::acp_profile::IconPreview,
 }
 
 impl AcpProposalSavePreview {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn submitted_json(&self) -> &str {
+        &self.submitted_json
     }
 
     pub fn declaration(&self) -> &Declaration {
@@ -45,6 +53,10 @@ impl AcpProposalSavePreview {
 
     pub fn environment_names(&self) -> &[String] {
         &self.environment_names
+    }
+
+    pub fn icon(&self) -> &nexus_workbench::acp_profile::IconPreview {
+        &self.icon
     }
 
     pub fn requested_groups(&self) -> &[ToolGroup] {
@@ -93,6 +105,7 @@ impl AcpProposalSurface {
                 .map_err(|_| "Could not verify the local ACP profile scope.")?;
             let profiles = Profiles::open(&path, &authority.scope, authority.local_scope, |_, _| BTreeMap::new())?;
             let name = review.preview().name().to_owned();
+            let submitted_json = review.preview().submitted_json().to_owned();
             let environment_names = review.preview().environment_names().to_vec();
             let requested_groups = review.preview().requested_groups().to_vec();
             let review = adapter.proposals.prepare_save(owner_epoch(&authority), &review, values, &profiles).map_err(message)?;
@@ -100,6 +113,7 @@ impl AcpProposalSurface {
             let checked = review.review().declaration();
             let preview = Arc::new(AcpProposalSavePreview {
                 name,
+                submitted_json,
                 declaration: Declaration {
                     command: checked.command.clone(),
                     resolved: checked.resolved.clone(),
@@ -110,6 +124,7 @@ impl AcpProposalSurface {
                 },
                 environment_names,
                 requested_groups,
+                icon: review.review().icon().clone(),
             });
             Ok(AcpProposalSave {
                 authority,
@@ -187,6 +202,7 @@ impl Adapter {
             .map_err(|_| AcpProposalSaveError::Stale)?
             .take()
             .ok_or(AcpProposalSaveError::Retryable)?;
+        let mut accepted = None;
         let result = self.proposals.commit(
             owner_epoch(authority),
             &prepared.review,
@@ -194,6 +210,7 @@ impl Adapter {
             |run, accept| {
                 self.accept(authority, surface, run, || {
                     accept();
+                    accepted = Some(run.clone());
                     Ok(())
                 })
             },
@@ -203,6 +220,12 @@ impl Adapter {
             Ok((id, run)) => {
                 run.record(Outcome::Applied);
                 return Ok(id);
+            }
+            Err(SaveError::Conflict(conflict)) => {
+                if let Some(run) = accepted {
+                    run.record(Outcome::ProfileConflict(conflict.clone()));
+                }
+                return Err(AcpProposalSaveError::Conflict(conflict));
             }
             Err(error) => error,
         };

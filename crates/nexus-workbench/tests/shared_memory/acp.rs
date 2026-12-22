@@ -232,6 +232,7 @@ fn setup(name: &str) -> Setup {
         }
     });
     *s.host.session_mcp.lock().expect("fake server setup") = builtin();
+    *s.host.antigravity_program.lock().expect("fixture program") = Some(crate::support::fake_acp_install(&s.root));
     s.host
         .extra
         .lock()

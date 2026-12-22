@@ -124,9 +124,26 @@ impl Render for ReviewCard {
                 }),
             ));
         }
-        let built = render_action_card(action, &target, &self.content.request, 1, palette)
+        let mark = self
+            .content
+            .icon
+            .as_ref()
+            .map(|icon| nexus_desktop_ui::profile_mark::artwork(icon, 16.).into_any_element());
+        let built = render_action_card(action, &target, &self.content.request, 1, palette, mark)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.key(&key_target, event, window, cx);
+            }))
+            .children(self.content.proposal_json.clone().map(|json| {
+                div()
+                    .id("acp-proposal-json")
+                    .max_h(rems(10.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .bg(palette.hover)
+                    .text_color(palette.foreground)
+                    .font_family(crate::tokens::CODE_FONT)
+                    .child(json)
             }))
             .child(buttons)
             .into_any_element();
@@ -185,6 +202,10 @@ fn protects_session(session: Option<&str>, origin: Option<&str>) -> bool {
 
 pub(crate) fn input(workspace: &Workspace) -> CardInput {
     workspace.code_state.card_input.clone()
+}
+
+pub(crate) fn show_save_conflict(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+    workspace.show_notice(message, None, nexus_desktop_core::notice::NOTICE, cx);
 }
 
 #[cfg(test)]

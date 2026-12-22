@@ -645,13 +645,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
-    // Devices for encrypted session sync: this computer, pairing, revoking.
+    // Devices: the person's devices, and revoking one.
     if (command == "devices" || command == "device")
         && (rest0 == Some("help") || (args.has("help") && rest.get(1).is_none()))
     {
         if json {
             return Ok(print(
-                &json!({ "usage": "nexus devices <command>", "commands": ["list", "pair", "revoke", "control"] }),
+                &json!({ "usage": "nexus devices <command>", "commands": ["list", "revoke"] }),
             ));
         }
         for line in crate::devices::devices_help(style) {
@@ -750,6 +750,20 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return notices::notices_command(&rest, ctx, config, style, json, args);
     }
 
+    // The removed device commands ask Gateway nothing, so they answer signed out too: a login item that still starts one
+    // must not fail, and `serve --uninstall` removes it.
+    if (command == "devices" || command == "device") && rest0.is_some_and(crate::devices::removed) {
+        let cmd = Cmd {
+            core: cli_client(&config.url, config.api_key.as_deref()),
+            style,
+            json,
+            args,
+            ctx,
+            config,
+        };
+        return crate::devices::devices_command(&rest, &cmd);
+    }
+
     let Some(api_key) = &config.api_key else {
         // Without an account (NEXUS_BYO_PROVIDERS): chat says how to get one or use an agent instead; any other
         // command says it needs an account, and where to make one.
@@ -808,7 +822,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 .unwrap_or_else(|| ui_url(&config.url, &ctx.env_fn()));
             return search::search_command(&rest, &cmd, &ui);
         }
-        "analytics" => return teams::analytics_command(&cmd, None),
+        "analytics" => {
+            // The Usage tabs beside Overview and Breakdown: Coding agents, Cloud, Artifacts and Adoption.
+            if let Some(code) = rest.first().and_then(|tab| crate::usage_tabs::tab_command(tab, &cmd)) {
+                return code;
+            }
+            return teams::analytics_command(&cmd, None);
+        }
         "budget" => return teams::budget_command(&rest, &cmd),
         "budgets" => return budgets::budgets_command(&rest, &cmd),
         // Billing (Rust gateway, owners): the card on file through Stripe Checkout, an unpaid month, the statements.
@@ -861,7 +881,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "agents" | "agent" if agent_share => return agent_share::agent_share_command(&rest[1..], &cmd),
         "agents" | "agent" => {
             let format = exports::format(&cmd)?.unwrap_or("csv");
-            let query = exports::filters(&cmd, exports::SESSION_FILTERS, None);
+            let query = exports::filters(&cmd, exports::SESSION_FILTERS, None, None);
             return exports::write_file(&cmd, "/v1/agents/sessions/export", format, &query);
         }
         "spend" => {
@@ -1498,7 +1518,10 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
-                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
+                    // Session sync and Remote control are off in this build: the sign-in says nothing about them.
+                    if nexus_workbench::session_sync::AVAILABLE
+                        && let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key)
+                    {
                         ctx.io.out(&line);
                         // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
                         // Remote control, and a yes makes this computer start sessions for the phone.
@@ -2255,7 +2278,8 @@ fn spend_lines(style: &Style, spend: &Value, manifests: &[Value], person: Option
     let limit = person.and_then(|person| n_opt(person, "limitUsd"));
     let mine = person.map(|person| n(person, "spentUsd")).unwrap_or(0.0);
     let your_limit = limit.map(|limit| {
-        let share = if limit != 0.0 { mine / limit } else { 1.0 };
+        // Spent and held, as `nexus budgets` and the web draw it.
+        let share = person.and_then(crate::budgets::limit_share).unwrap_or(0.0);
         kv(
             "Your limit",
             format!(

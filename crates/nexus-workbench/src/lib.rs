@@ -57,6 +57,7 @@ pub mod cloud_start;
 pub mod codex;
 mod codex_computer_use;
 pub mod default_setup;
+mod deleted_copies;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 pub mod code_skills;
@@ -103,6 +104,7 @@ pub mod machine_awake;
 pub mod markdown_indent;
 pub mod markdown_newline;
 pub mod mcp_bridge;
+mod mcp_calls;
 pub mod mcp_launch;
 pub mod mcp_servers;
 #[cfg(feature = "memory-mcp")]
@@ -162,7 +164,7 @@ mod rewind;
 pub mod rotate;
 pub mod run_job;
 pub mod run_mark;
-mod running_work;
+pub mod running_work;
 pub mod runs_as;
 pub mod schedules;
 pub mod scope_rename;
@@ -173,14 +175,14 @@ mod send_now_hold;
 pub mod send_once;
 pub mod send_step;
 pub mod session_choice;
-pub mod session_name;
+pub use nexus_session_types::session_name;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
-pub mod session_tree;
+pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
 pub mod setup_timeline;
@@ -230,8 +232,8 @@ pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
 use crate::driver::{Background, Out, Protocol, QueuedTurn, Say};
 use crate::event::{
     AgentCapabilities, Decision, Delta, Effort, Image, LimitStop, NoticeKind, Pending, PermissionMode, Project, Sender,
-    SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
-    Via, WbEvent, Worktree,
+    SessionAgent, SessionAgentExt, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary,
+    TurnStatus, Usage, Via, WbEvent, Worktree,
 };
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
@@ -265,6 +267,9 @@ pub(crate) struct SendContext<'a> {
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
+    /// The subscription note this message carries (`linked::messages`): it becomes delivered in the transaction that
+    /// logs the `User` row.
+    note_id: Option<i64>,
     setup_authority: Option<app_actions::setup_rights::Authority>,
     /// The sender's id for the person's message ([`send_once`]): its `User` row is logged once per id.
     message_id: Option<&'a str>,
@@ -510,8 +515,10 @@ pub trait Host: Send + Sync + 'static {
         Err(app_actions::window::unavailable())
     }
     /// The local Desktop review adapter for custom ACP setup.
-    fn acp_setup(&self) -> Option<Arc<dyn app_actions::acp_setup::Review>> {
-        None
+    fn acp_setup(
+        &self,
+    ) -> std::result::Result<Arc<dyn app_actions::acp_setup::Review>, app_actions::acp_setup::Unavailable> {
+        Err(app_actions::acp_setup::no_desktop_review())
     }
     fn local_acp_profiles(&self) -> Result<serde_json::Value> {
         Err(local_acp::LOCAL_ONLY.into())
@@ -1329,6 +1336,8 @@ struct LiveState {
     transcript: Option<claude_transcripts::Place>,
     /// The wake-up this run's agent set for itself ([`wake`]): it lives in this process, and ends with it.
     wake: Option<wake::Pending>,
+    /// The MCP tool calls this run has in flight ([`mcp_calls`]).
+    mcp_calls: mcp_calls::Calls,
 }
 
 impl LiveState {
@@ -1554,6 +1563,9 @@ struct Inner {
     session_sync_stop: watch::Sender<bool>,
     /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
     session_sync_wake: tokio::sync::Notify,
+    /// Wakes the pass that learns whose the sign-in is and deletes Gateway's copies of deleted sessions
+    /// (`deleted_copies`).
+    deleted_copies: tokio::sync::Notify,
     /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
     session_sync_urgent: std::sync::atomic::AtomicBool,
     /// Forwarding's queue, apart from the upload pass's lock (`session_sync::forwarding`).
@@ -1590,7 +1602,7 @@ struct Inner {
     /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
     reserved: Mutex<Option<lease::Reserved>>,
     /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
-    lease_sources: Mutex<Vec<lease::Source>>,
+    lease_sources: Mutex<Vec<lease::Claims>>,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
     reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
@@ -2463,6 +2475,7 @@ impl Workbench {
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
+                deleted_copies: tokio::sync::Notify::new(),
                 session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
                 session_forwarding: tokio::sync::Mutex::new(session_sync::Forwarding::default()),
                 control_policy: Mutex::new(None),
@@ -2635,6 +2648,8 @@ impl Workbench {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .scope = scope.to_string();
         }
+        // A new sign-in: whose it is, and whose deletions may go now.
+        self.inner.deleted_copies.notify_one();
         if !SessionScope::decode(scope).is_local() {
             for (_, live) in self.all_live().into_iter().filter(|(_, live)| live.saved_provider) {
                 self.stop_live(&live, StopReason::Stop, None);
@@ -4417,6 +4432,7 @@ impl Workbench {
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
+        self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
         // The sessions it started become the person's own, unhalted, with their worktrees.
@@ -5359,6 +5375,7 @@ impl Workbench {
             typed_by_person,
             admitted_execution,
             inbox_ids,
+            note_id,
             setup_authority,
             message_id,
             by_nexus,
@@ -5516,7 +5533,10 @@ impl Workbench {
                     // A send with this id, made at the same time, logged it first.
                     None => return Ok(None),
                 },
-                None => self.append(thread_id, user)?.seq,
+                None => match note_id {
+                    Some(note) => self.log_note_delivery(thread_id, user, note)?.seq,
+                    None => self.append(thread_id, user)?.seq,
+                },
             },
         };
         if let Some(batch) = &batch {
@@ -6751,6 +6771,7 @@ impl Workbench {
                 transcript: None,
                 paused: false,
                 wake: None,
+                mcp_calls: mcp_calls::Calls::default(),
             }),
         });
         let required_payer = self.store().computer_required_payer(&thread_id, &record.scope)?;
@@ -7551,6 +7572,7 @@ impl Workbench {
                 self.observe_native_terminal(thread_id, live, &event)?;
                 self.observe_browser_routing(thread_id, live, &event)?;
                 self.observe_wake(thread_id, live, &event);
+                live.state().mcp_calls.observe(&event, now_ms());
                 if let WbEvent::Commands { commands } = &event {
                     if let Some(native) = harness::harness(live.agent).session_features().native_commands
                         && let Some(capabilities) = &mut live.state().capabilities

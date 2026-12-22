@@ -6,6 +6,7 @@ use nexus_workbench::acp_profile::{Profile, ProfileId, Profiles};
 use nexus_workbench::{
     Workbench,
     acp_profile::LocalScope,
+    app_actions::acp_setup::{Authority, RevokeTarget},
     local_acp::{LOCAL_ONLY, UNAVAILABLE},
 };
 use uuid::Uuid;
@@ -75,6 +76,13 @@ impl Owner {
 }
 
 impl Control {
+    fn check_revocation_authority(&self, authority: &Authority) -> Result<(), &'static str> {
+        self.current()
+            .is_some_and(|(current, _)| current.same_epoch(authority))
+            .then_some(())
+            .ok_or(LOCAL_ONLY)
+    }
+
     fn account_at(&self, epoch: Uuid) -> Result<&AccountBinding, String> {
         self.account
             .as_ref()
@@ -318,11 +326,81 @@ impl Adapter {
         read: impl FnOnce(LocalScope, &Profiles) -> T,
     ) -> Result<T, String> {
         self.with_operation(self.ready_epoch()?, |adapter, epoch, installation| {
-            let ready = adapter.require_epoch(epoch, installation)?;
-            let path = local_acp::existing_profile_database()?;
-            let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
-            Ok(read(ready.owner, &profiles))
+            let (owner, profiles) = adapter.read_profiles(epoch, installation)?;
+            Ok(read(owner, &profiles))
         })
+    }
+
+    pub(in crate::code_run) fn read_profiles(
+        &self,
+        epoch: Uuid,
+        installation: Uuid,
+    ) -> Result<(LocalScope, Profiles), String> {
+        let ready = self.require_epoch(epoch, installation)?;
+        let path = local_acp::existing_profile_database()?;
+        let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
+        Ok((ready.owner, profiles))
+    }
+
+    pub(super) fn read_revocation_target(
+        &self,
+        authority: &Authority,
+        id: ProfileId,
+    ) -> Result<Option<RevokeTarget>, String> {
+        self.with_operation(authority.epoch, |adapter, epoch, installation| {
+            let (owner, profiles) = adapter.read_profiles(epoch, installation)?;
+            let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.check_revocation_authority(authority)?;
+            Ok(RevokeTarget::lookup(&profiles, owner, id)?)
+        })
+    }
+
+    pub(super) fn apply_revocation(
+        &self,
+        wb: &Workbench,
+        authority: &Authority,
+        target: &RevokeTarget,
+    ) -> Result<(), String> {
+        let epoch = authority.epoch;
+        let installation = self.checked_installation()?;
+        // Starts and resumes hold a read guard until they register the process.
+        let _profiles = self.runtime_owner.profile_work.write().map_err(|_| LOCAL_ONLY)?;
+        let (owner, mut profiles) = self.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
+        let live_ids = self.with_runs(epoch, |runs| Ok(runs.keys().cloned().collect::<Vec<_>>()))?;
+        let history = wb.custom_acp_history();
+        let mut matching_ids = Vec::new();
+        let mut lookup_errors = Vec::new();
+        for id in live_ids {
+            match history.thread(&id) {
+                Ok(thread) if ProfileId::parse(&thread.profile) == Some(target.id()) => matching_ids.push(id),
+                Ok(_) => {}
+                Err(error) => lookup_errors.push((id, error)),
+            }
+        }
+
+        let processes = {
+            let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+            let mut control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.check_revocation_authority(authority)?;
+            target.revoke(&mut profiles, owner)?;
+            matching_ids
+                .into_iter()
+                .filter_map(|id| control.runs.remove(&id))
+                .collect::<Vec<_>>()
+        };
+
+        for (id, error) in lookup_errors {
+            log::warn!("Could not match local ACP session {id} to the revoked profile: {error}");
+        }
+
+        // Cleanup publishes history through the account and control locks.
+        futures::executor::block_on(futures::future::join_all(processes.iter().map(|process| async {
+            if let Err(error) = process.stop().await {
+                log::warn!("Could not stop revoked local ACP session {}: {error}", process.id());
+            }
+        })));
+        self.require_epoch(epoch, self.checked_installation()?)?;
+        Ok(())
     }
 
     fn with_operation<T>(
@@ -412,6 +490,8 @@ impl CodeRunner {
                 .flatten();
             let (_watcher, mut settings) = watch.unzip();
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            let mut profile_watcher = None;
+            let mut profile_changes = None;
             loop {
                 tokio::select! {
                     changed = history.changed() => {
@@ -421,6 +501,20 @@ impl CodeRunner {
                         continue;
                     }
                     _ = interval.tick() => {}
+                    change = async {
+                        match profile_changes.as_mut() {
+                            Some(changes) => futures::StreamExt::next(changes).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if change.is_none() {
+                            profile_changes = None;
+                            profile_watcher = None;
+                        } else if events.unbounded_send(CodeEvent::LocalAcpHistoryChanged).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     change = async {
                         match settings.as_mut() {
                             Some(settings) => settings.next().await,
@@ -434,19 +528,38 @@ impl CodeRunner {
                 }
                 let Some(adapter) = adapter.upgrade() else { break };
                 let keep_running = keep_running.clone();
-                if nexus_task::spawn_blocking(move || adapter.check_sidebar_admission(keep_running.as_ref()))
-                    .await
-                    .is_ok_and(|changed| changed)
-                    && events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged).is_err()
+                let needs_profile_watch = profile_watcher.is_none();
+                if let Ok((admission_changed, watch)) = nexus_task::spawn_blocking(move || {
+                    let changed = adapter.check_sidebar_admission(keep_running.as_ref());
+                    let watch = needs_profile_watch
+                        .then(crate::services::wakeups::local_acp_profile_changes)
+                        .flatten();
+                    (changed, watch)
+                })
+                .await
                 {
-                    break;
+                    let watch_started = watch.is_some();
+                    if let Some((watcher, changes)) = watch {
+                        profile_watcher = Some(watcher);
+                        profile_changes = Some(changes);
+                    }
+                    let event = if admission_changed {
+                        Some(CodeEvent::LocalAcpAdmissionChanged)
+                    } else {
+                        watch_started.then_some(CodeEvent::LocalAcpHistoryChanged)
+                    };
+                    if let Some(event) = event
+                        && events.unbounded_send(event).is_err()
+                    {
+                        break;
+                    }
                 }
             }
         });
     }
 
     pub fn refresh_acp_sidebar_admission(&self) {
-        let Some(adapter) = self.host.acp_proposals.clone() else {
+        let Ok(adapter) = self.host.acp_proposals.clone() else {
             return;
         };
         let keep_running = self.keep_running.clone();
@@ -481,7 +594,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) fn reopen_local_acp_after_cancelled_update(&self) {
-        if let Some(adapter) = &self.host.acp_proposals
+        if let Ok(adapter) = &self.host.acp_proposals
             && let Ok(mut control) = adapter.control.lock()
             && control.runtime == Admission::Updating
         {
@@ -490,7 +603,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench, update: bool) {
-        if let Some(adapter) = &self.host.acp_proposals {
+        if let Ok(adapter) = &self.host.acp_proposals {
             adapter.close(wb, update);
             let _transition = adapter.runtime_owner.drain.lock().await;
             if let Err(error) = adapter.drain_runs(wb).await {
@@ -505,7 +618,7 @@ impl GpuiHost {
         &self,
         action: impl FnOnce(&str, LocalScope) -> T,
     ) -> Result<T, String> {
-        self.acp_proposals.as_ref().ok_or(UNAVAILABLE)?.with_owner(action)
+        self.acp_proposals.as_ref().map_err(|_| UNAVAILABLE)?.with_owner(action)
     }
 
     pub(in crate::code_run) fn local_acp_publication(
@@ -514,7 +627,7 @@ impl GpuiHost {
     ) -> Result<(), String> {
         self.acp_proposals
             .as_ref()
-            .ok_or(UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?
             .with_publication(publish)
     }
 }

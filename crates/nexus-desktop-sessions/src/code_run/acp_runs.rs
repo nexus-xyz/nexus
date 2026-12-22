@@ -30,7 +30,9 @@ const ENV_UNAVAILABLE: &str = "Desktop cannot supply this profile's environment 
 pub struct AcpProfileStatus {
     pub id: ProfileId,
     pub name: String,
+    pub command_label: String,
     pub reason: Option<&'static str>,
+    pub icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 impl AcpProfileStatus {
@@ -57,8 +59,8 @@ impl super::GpuiHost {
         let adapter = self
             .acp_proposals
             .as_ref()
-            .ok_or(nexus_workbench::local_acp::LOCAL_ONLY)?;
-        let entries = adapter.with_profile_read(profile_status)?;
+            .map_err(|_| nexus_workbench::local_acp::LOCAL_ONLY)?;
+        let entries = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, false))?;
         Ok(serde_json::json!({"profiles": entries.into_iter().map(|entry| {
             serde_json::json!({
                 "id": entry.id.to_string(), "name": entry.name,
@@ -68,7 +70,7 @@ impl super::GpuiHost {
     }
 }
 
-fn profile_status(owner: LocalScope, profiles: &Profiles) -> Vec<AcpProfileStatus> {
+fn profile_status(owner: LocalScope, profiles: &Profiles, with_icons: bool) -> Vec<AcpProfileStatus> {
     let policy_allows_launch = check_launch_policy().is_ok();
     profiles
         .approved_profiles(owner)
@@ -83,10 +85,38 @@ fn profile_status(owner: LocalScope, profiles: &Profiles) -> Vec<AcpProfileStatu
             AcpProfileStatus {
                 id,
                 name: profile.name().to_owned(),
+                command_label: command_label(profile.command(), profile.args()),
                 reason,
+                icon: (with_icons && reason.is_none())
+                    .then(|| profiles.icon(id, owner).map(nexus_desktop_ui::profile_mark::image))
+                    .flatten(),
             }
         })
         .collect()
+}
+
+fn command_label(command: &Path, args: &[String]) -> String {
+    let mut label = command.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    for arg in args {
+        label.push(' ');
+        if arg.is_empty() || arg.contains(char::is_whitespace) || arg.contains(['"', '\\']) {
+            label.push_str(&format!("{arg:?}"));
+        } else {
+            label.push_str(arg);
+        }
+    }
+    label
+}
+
+#[cfg(test)]
+#[test]
+fn command_label_shows_the_file_name_and_keeps_literal_arguments_distinct() {
+    let command = Path::new("tools").join("agents").join("hermes");
+    let args = ["acp", "--profile", "work team", ""].map(str::to_owned);
+    assert_eq!(
+        command_label(&command, &args),
+        "hermes acp --profile \"work team\" \"\""
+    );
 }
 
 impl AcpRunner {
@@ -96,7 +126,7 @@ impl AcpRunner {
         runtime: &Handle,
     ) -> Option<Self> {
         Some(Self {
-            adapter: host.acp_proposals.as_ref()?.clone(),
+            adapter: host.acp_proposals.as_ref().ok()?.clone(),
             wb: api.workbench().clone(),
             runtime: runtime.clone(),
         })
@@ -114,7 +144,7 @@ impl AcpRunner {
                 if !current() {
                     return Err(unavailable());
                 }
-                let profiles = adapter.with_profile_read(profile_status)?;
+                let profiles = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, true))?;
                 current().then_some(profiles).ok_or_else(unavailable)
             })
             .await
@@ -230,47 +260,77 @@ impl AcpRunner {
     }
 
     pub(super) async fn session_rows(&self, sidebar_epoch: Option<Uuid>) -> Result<Vec<super::LocalSession>, String> {
-        let revision = *self.wb.local_acp_history_changes().borrow();
-        if let Some(rows) = sidebar_epoch.and_then(|epoch| self.adapter.sidebar_rows(epoch, revision)) {
-            return Ok(rows);
-        }
+        let history_revision = *self.wb.local_acp_history_changes().borrow();
         let wb = self.wb.clone();
-        let rows = self
-            .adapter
+        self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, installation| {
-                let threads = wb.custom_acp_history().threads()?;
-                if threads.is_empty() {
-                    return Ok((true, Vec::new()));
+                let mut rows =
+                    if let Some(rows) = sidebar_epoch.and_then(|epoch| adapter.sidebar_rows(epoch, history_revision)) {
+                        rows
+                    } else {
+                        let rows: Vec<_> = wb
+                            .custom_acp_history()
+                            .threads()?
+                            .into_iter()
+                            .map(super::local_session_projection::session)
+                            .collect();
+                        if let Some(epoch) = sidebar_epoch {
+                            adapter.remember_sidebar_rows(epoch, history_revision, &rows);
+                        }
+                        rows
+                    };
+                if rows.is_empty() {
+                    return Ok(rows);
                 }
-                let profiles = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new());
+
+                // Cache history only. Approval can change while the session has no new events.
+                let profiles = if sidebar_epoch.is_some() {
+                    adapter.read_profiles(epoch, installation)
+                } else {
+                    adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())
+                };
                 if let Err(error) = &profiles {
                     log::warn!("Could not read local ACP profile names: {error}");
                 }
-                Ok((
-                    profiles.is_ok(),
-                    threads
-                        .into_iter()
-                        .map(|thread| {
-                            let mut session = super::local_session_projection::session(thread);
-                            let name = match (session.identity, &profiles) {
-                                (Some(SessionIdentity::Acp(id)), Ok((owner, profiles))) => {
-                                    profiles.get(id, *owner).map(|saved| saved.profile().name())
-                                }
-                                _ => None,
-                            };
-                            if let Some(name) = name {
-                                session.profile_name = Some(name.to_owned());
+                if sidebar_epoch.is_some() {
+                    let approved = profiles.as_ref().ok().map(|(owner, profiles)| {
+                        (
+                            *owner,
+                            profiles,
+                            profiles.approved_profiles(*owner).collect::<BTreeMap<_, _>>(),
+                        )
+                    });
+                    let mut icons = BTreeMap::new();
+                    for session in &mut rows {
+                        let name = match (session.identity, &approved) {
+                            (Some(SessionIdentity::Acp(id)), Some((owner, profiles, approved)))
+                                if let Some(profile) = approved.get(&id) =>
+                            {
+                                session.profile_icon = icons
+                                    .entry(id)
+                                    .or_insert_with(|| {
+                                        profiles.icon(id, *owner).map(nexus_desktop_ui::profile_mark::image)
+                                    })
+                                    .clone();
+                                Some(profile.name())
                             }
-                            session
-                        })
-                        .collect(),
-                ))
+                            _ => None,
+                        };
+                        session.profile_name = Some(name.unwrap_or(crate::code::CUSTOM_AGENT_LABEL).to_owned());
+                    }
+                } else if let Ok((owner, profiles)) = profiles {
+                    // Outside access still lists the saved profile name after revocation.
+                    for session in &mut rows {
+                        if let Some(SessionIdentity::Acp(id)) = session.identity
+                            && let Some(profile) = profiles.get(id, owner)
+                        {
+                            session.profile_name = Some(profile.profile().name().to_owned());
+                        }
+                    }
+                }
+                Ok(rows)
             })
-            .await?;
-        if let Some(epoch) = sidebar_epoch.filter(|_| rows.0) {
-            self.adapter.remember_sidebar_rows(epoch, revision, &rows.1);
-        }
-        Ok(rows.1)
+            .await
     }
 
     pub(super) async fn delete(&self, id: String) -> Result<(), String> {
