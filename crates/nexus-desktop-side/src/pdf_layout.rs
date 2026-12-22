@@ -1,0 +1,233 @@
+//! Where a PDF's pages sit on the reader's canvas: a column of pages, or a book's two-page rows, each centred, with gaps between rows. Page sizes come from the document
+//! before any page draws, so the whole document lays out at once and only the pages near the view draw. Positions are
+//! in logical pixels from the canvas's top left; points are PDF points from a page's top left. Zoom keeps a document
+//! point under the pointer by locating it before the change and placing it after.
+
+use std::ops::Range;
+
+/// Space between rows of pages, and around the document.
+pub const GAP: f32 = 8.;
+/// Zoom steps, as logical pixels per point (1 is actual size): Cmd + and Cmd − move to the next one.
+pub const STEPS: [f32; 15] = [
+    0.25, 0.5, 0.67, 0.75, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3., 4., 8.,
+];
+pub const MIN_SCALE: f32 = 0.25;
+pub const MAX_SCALE: f32 = 8.;
+
+/// The document laid out at one scale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub scale: f32,
+    /// Each page's box `[left, top, right, bottom]`, in document order.
+    pub pages: Vec<[f32; 4]>,
+    /// Each row's first page and its top and bottom.
+    rows: Vec<(usize, f32, f32)>,
+    /// The canvas: at least as wide as asked, so narrow pages centre in the view.
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Layout {
+    /// Lay out pages of `sizes` (points) at `scale`: one per row, or with `book` page 1 alone on the right and then
+    /// each even page beside the odd one after it, the spine at the canvas's centre. `min_width` is the view's width.
+    pub fn new(sizes: &[(f32, f32)], scale: f32, book: bool, min_width: f32) -> Self {
+        let rows: Vec<Range<usize>> = if book {
+            let mut rows = Vec::new();
+            if !sizes.is_empty() {
+                rows.push(0..1);
+            }
+            let mut first = 1;
+            while first < sizes.len() {
+                rows.push(first..(first + 2).min(sizes.len()));
+                first += 2;
+            }
+            rows
+        } else {
+            (0..sizes.len()).map(|n| n..n + 1).collect()
+        };
+        let size = |n: usize| (sizes[n].0 * scale, sizes[n].1 * scale);
+        // In a book even pages sit left of the spine and odd pages right; each side is as wide as its widest page,
+        // so the spine stays put.
+        let on_left = |n: usize| book && (n + 1).is_multiple_of(2);
+        let side = |left: bool| {
+            (0..sizes.len())
+                .filter(|&n| on_left(n) == left)
+                .map(|n| size(n).0)
+                .fold(0f32, f32::max)
+        };
+        let (left_side, right_side) = (side(true), side(false));
+        let width = (left_side + right_side + 2. * GAP).max(min_width);
+        let spine = if book {
+            (width - left_side - right_side) / 2. + left_side
+        } else {
+            width / 2.
+        };
+        let mut pages = vec![[0f32; 4]; sizes.len()];
+        let mut placed_rows = Vec::with_capacity(rows.len());
+        let mut top = GAP;
+        for row in rows {
+            let high = row.clone().map(|n| size(n).1).fold(0f32, f32::max);
+            for n in row.clone() {
+                let (wide, tall) = size(n);
+                let left = match (book, on_left(n)) {
+                    (false, _) => spine - wide / 2.,
+                    (true, true) => spine - wide,
+                    (true, false) => spine,
+                };
+                pages[n] = [left, top, left + wide, top + tall];
+            }
+            placed_rows.push((row.start, top, top + high));
+            top += high + GAP;
+        }
+        Self {
+            scale,
+            pages,
+            rows: placed_rows,
+            width,
+            height: top,
+        }
+    }
+
+    /// The pages whose rows meet the band from `top` to `bottom`.
+    pub fn visible(&self, top: f32, bottom: f32) -> Range<usize> {
+        let first_row = self.rows.partition_point(|&(_, _, row_bottom)| row_bottom < top);
+        let end_row = self.rows.partition_point(|&(_, row_top, _)| row_top <= bottom);
+        if first_row >= end_row {
+            return 0..0;
+        }
+        let start = self.rows[first_row].0;
+        let end = self.rows.get(end_row).map_or(self.pages.len(), |row| row.0);
+        start..end
+    }
+
+    /// The page most of the band from `top` to `bottom` shows: the indicator's page.
+    pub fn most_visible(&self, top: f32, bottom: f32) -> usize {
+        self.visible(top, bottom)
+            .max_by(|a, b| {
+                let shown = |n: usize| (self.pages[n][3].min(bottom) - self.pages[n][1].max(top)).max(0.);
+                shown(*a).total_cmp(&shown(*b)).then(b.cmp(a))
+            })
+            .unwrap_or(0)
+    }
+
+    /// The canvas point `(x, y)` as a page and a point on it (points from its top left), taking the nearest page.
+    pub fn locate(&self, x: f32, y: f32) -> (usize, f32, f32) {
+        let row = self
+            .rows
+            .partition_point(|&(_, _, bottom)| bottom + GAP / 2. < y)
+            .min(self.rows.len() - 1);
+        let first = self.rows[row].0;
+        let end = self.rows.get(row + 1).map_or(self.pages.len(), |next| next.0);
+        let page = (first..end)
+            .min_by(|a, b| {
+                let off = |n: usize| (self.pages[n][0] - x).max(x - self.pages[n][2]).max(0.);
+                off(*a).total_cmp(&off(*b))
+            })
+            .unwrap_or(first);
+        let [left, top, ..] = self.pages[page];
+        (page, (x - left) / self.scale, (y - top) / self.scale)
+    }
+
+    /// Where point `(x, y)` of page `page` sits on the canvas.
+    pub fn place(&self, page: usize, x: f32, y: f32) -> (f32, f32) {
+        let [left, top, ..] = self.pages[page.min(self.pages.len().saturating_sub(1))];
+        (left + x * self.scale, top + y * self.scale)
+    }
+}
+
+/// The scroll offset that keeps what was under `anchor` (a point in the view) under it after re-laying out from `from`
+/// to `to`, the view scrolled to `scroll` before; kept within the canvas for a view of `view` size.
+pub fn anchored(from: &Layout, to: &Layout, scroll: (f32, f32), anchor: (f32, f32), view: (f32, f32)) -> (f32, f32) {
+    if from.pages.is_empty() || to.pages.is_empty() {
+        return (0., 0.);
+    }
+    let (page, x, y) = from.locate(scroll.0 + anchor.0, scroll.1 + anchor.1);
+    let (to_x, to_y) = to.place(page, x, y);
+    (
+        (to_x - anchor.0).clamp(0., (to.width - view.0).max(0.)),
+        (to_y - anchor.1).clamp(0., (to.height - view.1).max(0.)),
+    )
+}
+
+/// The next zoom step up (`up`) or down from `scale`.
+pub fn step(scale: f32, up: bool) -> f32 {
+    let next = if up {
+        STEPS.iter().copied().find(|step| *step > scale * 1.01)
+    } else {
+        STEPS.iter().rev().copied().find(|step| *step < scale / 1.01)
+    };
+    next.unwrap_or(scale).clamp(MIN_SCALE, MAX_SCALE)
+}
+
+/// The scale that fits the widest page (or a book's widest spread) in a view `view_width` wide.
+pub fn fit_width(sizes: &[(f32, f32)], book: bool, view_width: f32) -> f32 {
+    let widest = sizes.iter().map(|page| page.0).fold(1f32, f32::max) * if book { 2. } else { 1. };
+    ((view_width - 2. * GAP) / widest).clamp(MIN_SCALE, MAX_SCALE)
+}
+
+/// The scale that fits page `page` whole (or its spread) in a view of `view` size.
+pub fn fit_page(sizes: &[(f32, f32)], page: usize, book: bool, view: (f32, f32)) -> f32 {
+    let Some(&(wide, tall)) = sizes.get(page) else {
+        return 1.;
+    };
+    let wide = wide * if book { 2. } else { 1. };
+    ((view.0 - 2. * GAP) / wide)
+        .min((view.1 - 2. * GAP) / tall)
+        .clamp(MIN_SCALE, MAX_SCALE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LETTER: (f32, f32) = (612., 792.);
+
+    #[test]
+    fn a_column_stacks_pages_centred_with_gaps_and_finds_the_pages_in_view() {
+        let layout = Layout::new(&[LETTER; 5], 0.5, false, 400.);
+        assert_eq!(layout.width, 400.);
+        assert_eq!(layout.pages[0], [47., 8., 353., 404.]);
+        assert_eq!(layout.pages[1][1], 404. + GAP);
+        assert_eq!(layout.height, 8. + 5. * (396. + 8.));
+        assert_eq!(layout.visible(0., 300.), 0..1);
+        assert_eq!(layout.visible(390., 420.), 0..2);
+        assert_eq!(layout.visible(5000., 6000.), 0..0);
+        assert_eq!(layout.most_visible(300., 700.), 1);
+    }
+
+    #[test]
+    fn a_book_puts_page_one_alone_on_the_right_then_even_left_and_odd_right_about_the_spine() {
+        let layout = Layout::new(&[LETTER; 4], 0.5, true, 0.);
+        let spine = layout.width / 2.;
+        assert_eq!(layout.pages[0][0], spine, "page 1 starts at the spine");
+        assert_eq!(layout.pages[1][2], spine, "page 2 ends at the spine");
+        assert_eq!(layout.pages[2][0], spine, "page 3 starts at the spine");
+        assert_eq!(layout.pages[1][1], layout.pages[2][1], "a spread shares its top");
+        assert_eq!(layout.pages[3][2], spine, "page 4 alone on the left");
+        assert_eq!(layout.visible(450., 460.), 1..3);
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer_still() {
+        let sizes = [LETTER; 20];
+        let from = Layout::new(&sizes, 1., false, 700.);
+        let to = Layout::new(&sizes, 2.5, false, 700.);
+        let (scroll, anchor, view) = ((0., 5000.), (300., 200.), (700., 900.));
+        let before = from.locate(scroll.0 + anchor.0, scroll.1 + anchor.1);
+        let after_scroll = anchored(&from, &to, scroll, anchor, view);
+        let after = to.locate(after_scroll.0 + anchor.0, after_scroll.1 + anchor.1);
+        assert_eq!(before.0, after.0, "the same page");
+        assert!((before.1 - after.1).abs() * to.scale <= 1. && (before.2 - after.2).abs() * to.scale <= 1.);
+    }
+
+    #[test]
+    fn zoom_steps_walk_the_ladder_and_fits_fill_the_view() {
+        assert_eq!(step(1., true), 1.1);
+        assert_eq!(step(1., false), 0.9);
+        assert_eq!(step(1.03, true), 1.1);
+        assert_eq!(step(8., true), 8.);
+        assert_eq!(step(0.25, false), 0.25);
+        assert_eq!(fit_width(&[LETTER], false, 628.), 1.);
+        assert_eq!(fit_page(&[LETTER], 0, false, (2000., 808.)), 1.);
+    }
+}

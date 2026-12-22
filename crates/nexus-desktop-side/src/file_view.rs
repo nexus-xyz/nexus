@@ -8,16 +8,18 @@
 
 use crate::ui::format::file_size;
 use crate::ui::tooltip::Tip as _;
+use std::cell::Cell;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Editor, EditorState, Position, RopeExt as _};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, Position, RopeExt as _};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::inline_media::{self, Loaded, MediaKind};
@@ -36,10 +38,25 @@ mod format;
 mod git;
 mod language;
 mod merge;
+mod pdf_canvas;
 use editor::{Draft, LocalDocument, Resolve};
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
-actions!(file_view, [SaveFile, FormatDocument]);
+// Copy the text selected on a PDF page (⌘C / Ctrl+C), turn its pages (← and →) and zoom it (⌘+, ⌘−, ⌘0), while the
+// page has focus.
+actions!(
+    file_view,
+    [
+        SaveFile,
+        FormatDocument,
+        CopyPdfText,
+        PdfPreviousPage,
+        PdfNextPage,
+        PdfZoomIn,
+        PdfZoomOut,
+        PdfActualSize
+    ]
+);
 
 pub fn init_highlighting() {
     let registry = gpui_kit::component::highlighter::LanguageRegistry::singleton();
@@ -87,7 +104,32 @@ enum Body {
         editor: Entity<EditorState>,
         local: Option<Box<LocalDocument>>,
     },
-    Pdf(PdfPages),
+    Pdf(Box<PdfPages>),
+}
+
+/// How the PDF reader lays out a PDF (its View choices): all pages in one column you scroll through, a book's
+/// two-page rows, or one page at a time that turns over. Builds without the reader show one page at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadMode {
+    Continuous,
+    Book,
+    OnePage,
+}
+
+/// How long a page takes to turn over.
+const FLIP: std::time::Duration = crate::motion::SLOW;
+
+/// Text selected on a PDF page: a clear blue over the white paper, as macOS selects, in either app theme (the theme's
+/// focus colour faded too far on paper).
+fn selection_tint() -> Hsla {
+    hsla(211. / 360., 0.95, 0.55, 0.36)
+}
+
+/// A page turning over: the pages it leaves, whether it goes forward, and a number that starts its animation afresh.
+struct Flip {
+    from: Vec<super::pdf::Sheet>,
+    forward: bool,
+    id: usize,
 }
 
 /// A PDF's pages, one drawn at a time (`PdfPreview`).
@@ -96,27 +138,125 @@ struct PdfPages {
     /// The page shown, from 1, and the count once the document has read.
     page: usize,
     pages: Option<usize>,
-    drawn: Option<(Arc<Image>, (f32, f32))>,
+    /// The pages drawn (one, or a spread), and their size together.
+    drawn: Option<(Vec<super::pdf::Sheet>, (f32, f32))>,
     /// The shown page's text, for a screen reader.
     text: SharedString,
     error: Option<String>,
-    /// The page, width and screen ratio last asked for: a change draws again.
-    asked: Option<(usize, u32, u32)>,
+    /// The first page, page count, width and screen ratio last asked for: a change draws again.
+    asked: Option<(usize, usize, u32, u32)>,
     _draw: Option<Task<()>>,
+    /// PDF reader: the layout, and for Continuous and Book the canvas that scrolls and zooms (`pdf_canvas.rs`),
+    /// opening while its render thread starts.
+    mode: ReadMode,
+    canvas: Option<pdf_canvas::Canvas>,
+    _opening: Option<Task<()>>,
+    /// The pages shown before a turn, and whether it went forward: kept on screen until the next ones draw, then
+    /// turned over (`flip`).
+    leaving: Option<(Vec<super::pdf::Sheet>, bool)>,
+    flip: Option<Flip>,
+    _flip: Option<Task<()>>,
+    /// The shown page's glyphs and their boxes, for selecting text (PDF reader, `reader.rs`).
+    glyphs: Arc<Vec<super::pdf::PageGlyph>>,
+    /// The selection on the shown page, from the glyph pressed on to the glyph under the pointer, and whether the
+    /// button is still down.
+    selection: Option<(usize, usize)>,
+    selecting: bool,
+    /// Where the page image was painted, to turn the pointer into page pixels.
+    image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The shown page's links, and the one pressed on: released on it without a drag, it is followed.
+    links: Arc<Vec<super::pdf::PageLink>>,
+    pressed_link: Option<super::pdf::LinkTarget>,
+    /// Focused by a press on the page, so ⌘C / Ctrl+C copies its selection. None in tests without a window.
+    focus: Option<FocusHandle>,
+    /// The page number being typed, in place of "Page N".
+    goto: Option<(Entity<InputState>, Subscription)>,
 }
 
 impl PdfPages {
-    /// Ask for the page, width and ratio `asked`. Another one forgets the page shown, its text and its error until it
-    /// draws, so a screen reader never reads one page's text under another's name. Answers whether to draw.
-    fn ask(&mut self, asked: (usize, u32, u32)) -> bool {
+    fn new(bytes: Arc<Vec<u8>>) -> Self {
+        Self {
+            bytes,
+            page: 1,
+            pages: None,
+            drawn: None,
+            text: SharedString::default(),
+            error: None,
+            asked: None,
+            _draw: None,
+            glyphs: Arc::default(),
+            selection: None,
+            selecting: false,
+            image_bounds: Rc::default(),
+            links: Arc::default(),
+            pressed_link: None,
+            focus: None,
+            goto: None,
+            mode: if super::reader::enabled() {
+                ReadMode::Continuous
+            } else {
+                ReadMode::OnePage
+            },
+            canvas: None,
+            _opening: None,
+            leaving: None,
+            flip: None,
+            _flip: None,
+        }
+    }
+
+    /// One page at a time never shows two side by side; a book's spreads scroll on the canvas.
+    fn spread_on(&self, _: f32) -> bool {
+        false
+    }
+
+    /// Keep the pages shown, to turn them over once page `to`'s draw.
+    fn turn_from(&mut self, to: usize) {
+        if let Some((sheets, _)) = &self.drawn
+            && to != self.page
+            && super::reader::enabled()
+        {
+            self.leaving = Some((sheets.clone(), to > self.page));
+        }
+    }
+
+    /// Ask for the first page, page count, width and ratio `asked`. Another one forgets the page shown, its text,
+    /// glyphs, selection and error until it draws, so a screen reader never reads one page's text under another's
+    /// name. Answers whether to draw.
+    fn ask(&mut self, asked: (usize, usize, u32, u32)) -> bool {
         if self.asked == Some(asked) {
             return false;
         }
         self.asked = Some(asked);
         self.drawn = None;
+        self.flip = None;
+        self._flip = None;
         self.text = SharedString::default();
+        self.glyphs = Arc::default();
+        self.links = Arc::default();
+        self.pressed_link = None;
+        self.selection = None;
+        self.selecting = false;
         self.error = None;
         true
+    }
+
+    /// The pointer at `position` (window pixels) as a point on the drawn page, if the page has been painted.
+    fn page_point(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let bounds = self.image_bounds.get()?;
+        Some((
+            f32::from(position.x - bounds.origin.x),
+            f32::from(position.y - bounds.origin.y),
+        ))
+    }
+
+    /// The selected text, when a selection of two glyphs or more is made and the button is up.
+    fn selected_text(&self) -> Option<String> {
+        if self.mode != ReadMode::OnePage {
+            return self.canvas.as_ref()?.selected_text();
+        }
+        let (a, b) = self.selection.filter(|_| !self.selecting)?;
+        (a != b).then(|| super::reader::text_between(&self.glyphs, a, b))
     }
 }
 
@@ -944,16 +1084,10 @@ fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView
             return Body::Nothing;
         };
         preview.data = None;
-        return Body::Pdf(PdfPages {
-            bytes: Arc::new(bytes),
-            page: 1,
-            pages: None,
-            drawn: None,
-            text: SharedString::default(),
-            error: None,
-            asked: None,
-            _draw: None,
-        });
+        return Body::Pdf(Box::new(PdfPages {
+            focus: Some(cx.focus_handle()),
+            ..PdfPages::new(Arc::new(bytes))
+        }));
     }
     if preview.media_type.starts_with("image/") {
         let bytes = preview.bytes();
@@ -1344,14 +1478,27 @@ impl FileView {
         else {
             return;
         };
+        // Continuous and Book draw on the canvas, through its render thread.
+        if pdf.mode != ReadMode::OnePage {
+            self.prepare_canvas(window, cx);
+            return;
+        }
         // The preview's width less its padding, as the Nexus app's box less 24.
         let width = (self.width - 2. * INSET).floor().max(100.);
         let ratio = window.scale_factor().clamp(1., 2.);
-        let asked = (pdf.page, width as u32, (ratio * 100.) as u32);
-        if self.width <= 0. || !pdf.ask(asked) {
+        let (page, count) = super::reader::shown_with(pdf.page, pdf.spread_on(width));
+        let asked = (page, count, width as u32, (ratio * 100.) as u32);
+        if self.width <= 0. {
             return;
         }
-        let (bytes, page) = (pdf.bytes.clone(), pdf.page);
+        if !pdf.ask(asked) {
+            // Already drawn: a turn within the spread shown turns nothing over.
+            if pdf.drawn.is_some() {
+                pdf.leaving = None;
+            }
+            return;
+        }
+        let bytes = pdf.bytes.clone();
         #[cfg(test)]
         let draw = match self.pending_pdf.take() {
             Some(read) => cx
@@ -1359,12 +1506,12 @@ impl FileView {
                 .spawn(async move { read.await.expect("fixture PDF reply must be completed") }),
             None => cx
                 .background_executor()
-                .spawn(async move { super::pdf::draw(bytes, page, width, ratio) }),
+                .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio) }),
         };
         #[cfg(not(test))]
         let draw = cx
             .background_executor()
-            .spawn(async move { super::pdf::draw(bytes, page, width, ratio) });
+            .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio) });
         pdf._draw = Some(cx.spawn(async move |this, cx| {
             let drawn = draw.await;
             let _ = this.update(cx, |this, cx| {
@@ -1386,13 +1533,34 @@ impl FileView {
                                 cx.notify();
                                 return;
                             }
-                            pdf.drawn = Some((drawn.image, drawn.size));
+                            pdf.drawn = Some((drawn.sheets, drawn.size));
                             pdf.text = drawn.text.into();
+                            pdf.glyphs = drawn.glyphs;
+                            pdf.links = drawn.links;
                             pdf.error = None;
+                            // The pages left behind turn over onto these.
+                            if let Some((from, forward)) = pdf.leaving.take() {
+                                let id = pdf.flip.as_ref().map_or(0, |flip| flip.id + 1);
+                                pdf.flip = Some(Flip { from, forward, id });
+                                pdf._flip = Some(cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(FLIP).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        if let State::Ready {
+                                            body: Body::Pdf(pdf), ..
+                                        } = &mut this.state
+                                            && pdf.flip.as_ref().is_some_and(|flip| flip.id == id)
+                                        {
+                                            pdf.flip = None;
+                                            cx.notify();
+                                        }
+                                    });
+                                }));
+                            }
                         }
                         Err(error) => {
                             pdf.error = Some(error);
                             pdf.drawn = None;
+                            pdf.leaving = None;
                             pdf.text = SharedString::default();
                         }
                     }
@@ -1402,20 +1570,325 @@ impl FileView {
         }));
     }
 
-    /// Go `step` pages back or forward.
+    /// Go a page (or a spread) back or forward, `step` -1 or 1.
     fn turn(&mut self, step: isize, cx: &mut Context<Self>) {
         if !self.is_current() {
             return;
         }
+        let width = (self.width - 2. * INSET).floor().max(100.);
         if let State::Ready {
             body: Body::Pdf(pdf), ..
         } = &mut self.state
             && let Some(pages) = pdf.pages
         {
-            pdf.page = pdf.page.saturating_add_signed(step).clamp(1, pages);
+            let book = pdf.mode == ReadMode::Book;
+            let to = super::reader::turned(pdf.page, step, pdf.spread_on(width) || book, pages);
+            if let Some(canvas) = pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage) {
+                canvas.jump(to);
+            } else {
+                pdf.turn_from(to);
+            }
+            pdf.page = to;
             cx.notify();
         }
     }
+
+    /// Show page `page` (from 1), kept within the document.
+    fn go_to(&mut self, page: usize, cx: &mut Context<Self>) {
+        if let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        {
+            let to = page.clamp(1, pdf.pages.unwrap_or(page).max(1));
+            if let Some(canvas) = pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage) {
+                canvas.jump(to);
+            } else {
+                pdf.turn_from(to);
+            }
+            pdf.page = to;
+            cx.notify();
+        }
+    }
+
+    /// Lay the PDF out as `mode`, keeping the page shown.
+    fn set_mode(&mut self, mode: ReadMode, cx: &mut Context<Self>) {
+        if let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+            && pdf.mode != mode
+        {
+            pdf.mode = mode;
+            pdf.asked = None;
+            pdf.leaving = None;
+            if let Some(canvas) = &mut pdf.canvas {
+                canvas.relayout(mode == ReadMode::Book, pdf.page);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Type a page number in place of "Page N": Enter goes there, leaving the field leaves the page as it is.
+    fn start_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(pdf.page.to_string()));
+        let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+            let typed = match event {
+                InputEvent::PressEnter { .. } => input.read(cx).value().trim().parse::<usize>().ok(),
+                InputEvent::Blur => None,
+                _ => return,
+            };
+            if let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &mut this.state
+            {
+                pdf.goto = None;
+            }
+            if let Some(page) = typed {
+                this.go_to(page, cx);
+            }
+            cx.notify();
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        pdf.goto = Some((input, subscription));
+        cx.notify();
+    }
+
+    /// Start (`start`) or extend the text selection to the glyph under `position`; `done` ends a drag. A press and a
+    /// release on the same glyph select nothing; on a link, they follow it.
+    fn select(
+        &mut self,
+        position: Point<Pixels>,
+        start: bool,
+        done: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        if !start && !pdf.selecting && pdf.pressed_link.is_none() {
+            return;
+        }
+        let point = pdf.page_point(position);
+        let link = point
+            .and_then(|(x, y)| super::reader::link_at(&pdf.links, x, y))
+            .map(|link| link.target.clone());
+        let at = point.and_then(|(x, y)| super::reader::glyph_at(&pdf.glyphs, x, y));
+        if start {
+            if let Some(focus) = &pdf.focus {
+                window.focus(focus, cx);
+            }
+            pdf.pressed_link = link.clone();
+            pdf.selection = at.map(|at| (at, at));
+            pdf.selecting = at.is_some();
+        } else if let (Some((from, _)), Some(at)) = (pdf.selection, at)
+            && pdf.selecting
+        {
+            pdf.selection = Some((from, at));
+        }
+        if done {
+            pdf.selecting = false;
+            let dragged = pdf.selection.is_some_and(|(a, b)| a != b);
+            if !dragged {
+                pdf.selection = None;
+            }
+            let follow = pdf
+                .pressed_link
+                .take()
+                .filter(|pressed| !dragged && link.as_ref() == Some(pressed));
+            match follow {
+                Some(super::pdf::LinkTarget::Page(page)) => return self.go_to(page, cx),
+                Some(super::pdf::LinkTarget::Web(address)) => crate::external_link::open(&address, cx),
+                None => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// Copy the selected text of the PDF page (⌘C / Ctrl+C).
+    fn copy_selection(&mut self, _: &CopyPdfText, _: &mut Window, cx: &mut Context<Self>) {
+        if let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &self.state
+            && let Some(text) = pdf.selected_text()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+}
+
+/// The drawn pages, each where it sits, and the pages left behind turning over onto them (`Flip`): the
+/// two-dimensional page turn, a page narrowing to its left edge or the spine and the next one opening from it,
+/// darkening as it lifts.
+fn sheets_layer(sheets: &[super::pdf::Sheet], (width, height): (f32, f32), flip: Option<&Flip>) -> AnyElement {
+    let layer = div()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .flex_none()
+        .children(sheets.iter().map(|sheet| sheet_at(sheet, sheet.left, sheet.size.0, 0.)));
+    let Some(flip) = flip else {
+        return layer.into_any_element();
+    };
+    let (from, to, forward) = (flip.from.clone(), sheets.to_vec(), flip.forward);
+    layer
+        .child(div().absolute().inset_0().with_animation(
+            ("pdf-flip", flip.id),
+            Animation::new(FLIP).with_easing(crate::motion::standard),
+            move |turning, t| turning.children(turned_over(&from, &to, forward, t)),
+        ))
+        .into_any_element()
+}
+
+/// A page's image at `left`, squeezed to `wide`, under a shade of `shade` black.
+fn sheet_at(sheet: &super::pdf::Sheet, left: f32, wide: f32, shade: f32) -> Div {
+    div()
+        .absolute()
+        .left(px(left))
+        .top_0()
+        .w(px(wide.max(0.)))
+        .h(px(sheet.size.1))
+        .overflow_hidden()
+        .child(
+            img(ImageSource::Image(sheet.image.clone()))
+                .size_full()
+                .object_fit(ObjectFit::Fill),
+        )
+        .when(shade > 0., |page| {
+            page.child(div().absolute().inset_0().bg(hsla(0., 0., 0., shade)))
+        })
+}
+
+/// What covers the new pages at `t` (0 to 1) of a turn from the pages `from` to `to`. A spread to a spread: going
+/// forward, the old right page narrows into the spine, uncovering the new right page, then the new left page opens out
+/// of the spine over the old left one; back, the same mirrored. One page: going forward, the old page folds away to its
+/// left edge, uncovering the next; back, the earlier page unfolds from the left edge over it.
+fn turned_over(from: &[super::pdf::Sheet], to: &[super::pdf::Sheet], forward: bool, t: f32) -> Vec<Div> {
+    const SHADE: f32 = 0.28;
+    if from.len() == 2 && to.len() == 2 {
+        let spine = to[1].left;
+        let (first_half, share) = if t < 0.5 {
+            (true, 1. - 2. * t)
+        } else {
+            (false, 2. * t - 1.)
+        };
+        let shade = SHADE * (1. - share);
+        return match (forward, first_half) {
+            (true, true) => vec![
+                sheet_at(&from[0], from[0].left, from[0].size.0, 0.),
+                sheet_at(&from[1], spine, from[1].size.0 * share, shade),
+            ],
+            (true, false) => vec![
+                sheet_at(&from[0], from[0].left, from[0].size.0, 0.),
+                sheet_at(&to[0], spine - to[0].size.0 * share, to[0].size.0 * share, shade),
+            ],
+            (false, true) => vec![
+                sheet_at(&from[1], from[1].left, from[1].size.0, 0.),
+                sheet_at(&from[0], spine - from[0].size.0 * share, from[0].size.0 * share, shade),
+            ],
+            (false, false) => vec![
+                sheet_at(&from[1], from[1].left, from[1].size.0, 0.),
+                sheet_at(&to[1], spine, to[1].size.0 * share, shade),
+            ],
+        };
+    }
+    let (Some(old), Some(new)) = (from.first(), to.first()) else {
+        return Vec::new();
+    };
+    if forward {
+        vec![sheet_at(old, old.left, old.size.0 * (1. - t), SHADE * t)]
+    } else {
+        vec![
+            sheet_at(old, old.left, old.size.0, 0.),
+            sheet_at(new, new.left, new.size.0 * t, SHADE * (1. - t)),
+        ]
+    }
+}
+
+/// Drawn PDF pages whose text can be selected (PDF reader): a drag from glyph to glyph tints one box per line,
+/// and ⌘C / Ctrl+C copies it. Their links show the pointing hand, and a click follows one. ← and → turn the pages.
+fn selectable_page(
+    pdf: &PdfPages,
+    picture: AnyElement,
+    (width, height): (f32, f32),
+    cx: &mut Context<FileView>,
+) -> AnyElement {
+    let boxes = pdf
+        .selection
+        .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
+        .unwrap_or_default();
+    let tints = boxes.iter().map(|[left, top, right, bottom]| {
+        div()
+            .absolute()
+            .left(px(*left))
+            .top(px(*top))
+            .w(px(right - left))
+            .h(px(bottom - top))
+            .bg(selection_tint())
+    });
+    // Only the pointer's shape: the page's own listeners select and follow.
+    let links = pdf.links.iter().enumerate().map(|(n, link)| {
+        let [left, top, right, bottom] = link.rect;
+        div()
+            .id(("pdf-link", n))
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(right - left))
+            .h(px(bottom - top))
+            .cursor_pointer()
+    });
+    let bounds = pdf.image_bounds.clone();
+    div()
+        .id("file-pdf-text")
+        .debug_selector(|| "file-pdf-text".into())
+        .key_context("PdfPage")
+        .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
+        .on_action(cx.listener(FileView::copy_selection))
+        .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
+        .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .flex_none()
+        .cursor(CursorStyle::IBeam)
+        .child(picture)
+        .children(tints)
+        .children(links)
+        .child(
+            canvas(move |painted, _, _| bounds.set(Some(painted)), |_, _, _, _| {})
+                .absolute()
+                .inset_0()
+                .size_full(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.select(event.position, true, false, window, cx)
+            }),
+        )
+        .on_mouse_move(
+            cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.select(event.position, false, false, window, cx)
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| this.select(event.position, false, true, window, cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| this.select(event.position, false, true, window, cx)),
+        )
+        .into_any_element()
 }
 
 /// The shown PDF page's text as a screen reader reads it, as the Nexus app's hidden paragraph (`sr-only`) under the
@@ -1738,8 +2211,57 @@ impl Render for FileView {
             Body::Code { editor, .. } => code_view(editor, !saveable, palette),
             Body::Pdf(pdf) => {
                 let (page, pages) = (pdf.page, pdf.pages);
-                let first = pages.is_none() || page == 1;
-                let last = pages.is_none_or(|pages| page >= pages);
+                let (shown_first, shown_count) =
+                    super::reader::shown_with(page, pdf.spread_on((self.width - 2. * INSET).floor().max(100.)));
+                let first = pages.is_none() || shown_first == 1;
+                let last = pages.is_none_or(|pages| shown_first + shown_count > pages);
+                // "Pages 14–15 of 760" while a spread shows both.
+                let shown_label = match pages {
+                    Some(pages) if shown_count == 2 && shown_first < pages => {
+                        format!("Pages {shown_first}–{} of {pages}", shown_first + 1)
+                    }
+                    _ => page_label(page, pages),
+                };
+                // PDF reader: "Page N" is a field to type the page to go to.
+                let label = match &pdf.goto {
+                    Some((input, _)) => h_flex()
+                        .px(px(4.))
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .text_color(palette.foreground)
+                        .child("Page")
+                        .child(div().w(px(48.)).child(Input::new(input).xsmall()))
+                        .child(
+                            pages
+                                .map(|pages| format!("of {pages}"))
+                                .unwrap_or_else(|| "of …".into()),
+                        )
+                        .into_any_element(),
+                    None => div()
+                        .id("pdf-page-number")
+                        .px(px(4.))
+                        .text_size(px(12.))
+                        .text_color(palette.foreground)
+                        .child(shown_label)
+                        .when(super::reader::enabled() && pages.is_some(), |label| {
+                            label
+                                .cursor_pointer()
+                                .rounded(px(4.))
+                                .hover(|style| style.bg(palette.menu_hover))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Go to page").build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| this.start_goto(window, cx)))
+                        })
+                        .into_any_element(),
+                };
+                // PDF reader: zoom and the layout. The Workbench's own Expand button gives the page the window.
+                let reader_tools = super::reader::enabled().then(|| {
+                    h_flex()
+                        .gap(px(2.))
+                        .children(pdf_canvas::zoom_tools(pdf, palette, cx))
+                        .child(pdf_canvas::mode_tools(pdf.mode, palette, cx))
+                });
                 let turn = |id: &'static str, label: &'static str, off: bool, step: isize| {
                     link_button(id, label, false, palette)
                         .when(off, |button| button.opacity(0.4).cursor_default())
@@ -1750,20 +2272,31 @@ impl Render for FileView {
                 column = column.child(
                     actions(h_flex())
                         .child(turn("pdf-previous", "Previous", first, -1))
-                        .child(
-                            div()
-                                .px(px(4.))
-                                .text_size(px(12.))
-                                .text_color(palette.foreground)
-                                .child(page_label(page, pages)),
-                        )
-                        .child(turn("pdf-next", "Next", last, 1)),
+                        .child(label)
+                        .child(turn("pdf-next", "Next", last, 1))
+                        .children(reader_tools),
                 );
                 if let Some(error) = &pdf.error {
                     column = column.child(message(format!("This PDF could not be displayed. {error}"), palette));
                 }
-                let shown = pdf.drawn.clone().map(|(image, (width, height))| {
-                    img(ImageSource::Image(image)).w(px(width)).h(px(height)).flex_none()
+                if pdf.mode != ReadMode::OnePage {
+                    return column
+                        .child(pdf_canvas::element(pdf, measure, palette, cx))
+                        .into_any_element();
+                }
+                // While the next pages draw, the ones left behind stay on screen.
+                let leaving = pdf.leaving.as_ref().map(|(sheets, _)| {
+                    let size = sheets.iter().fold((0f32, 0f32), |(wide, high), sheet| {
+                        (wide + sheet.size.0, high.max(sheet.size.1))
+                    });
+                    (sheets.clone(), size)
+                });
+                let shown = pdf.drawn.clone().or(leaving).map(|(sheets, (width, height))| {
+                    let picture = sheets_layer(&sheets, (width, height), pdf.flip.as_ref());
+                    if !super::reader::enabled() {
+                        return picture;
+                    }
+                    selectable_page(pdf, picture, (width, height), cx)
                 });
                 let text = pdf.text.clone();
                 scroller("file-pdf")
@@ -1996,20 +2529,83 @@ mod tests {
     #[test]
     fn turning_the_pdf_page_forgets_the_last_pages_text_until_the_new_one_draws() {
         let mut pdf = PdfPages {
-            bytes: Arc::new(Vec::new()),
-            page: 1,
             pages: Some(2),
-            drawn: None,
             text: "Quarterly report".into(),
-            error: None,
-            asked: Some((1, 400, 100)),
-            _draw: None,
+            asked: Some((1, 1, 400, 100)),
+            selection: Some((0, 3)),
+            ..PdfPages::new(Arc::new(Vec::new()))
         };
-        assert!(!pdf.ask((1, 400, 100)));
+        assert!(!pdf.ask((1, 1, 400, 100)));
         assert_eq!(pdf.text.as_ref(), "Quarterly report");
-        assert!(pdf.ask((2, 400, 100)));
+        assert!(pdf.ask((2, 1, 400, 100)));
         assert_eq!(pdf.text.as_ref(), "");
-        assert!(pdf.drawn.is_none() && pdf.error.is_none());
+        assert!(pdf.drawn.is_none() && pdf.error.is_none() && pdf.selection.is_none());
+        // Two pages side by side are another drawing.
+        assert!(pdf.ask((2, 2, 400, 100)));
+    }
+
+    #[test]
+    fn a_turn_keeps_the_pages_shown_to_turn_them_over_and_a_turn_to_the_same_page_keeps_none() {
+        let sheet = super::super::pdf::Sheet {
+            page: 4,
+            image: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+            size: (300., 400.),
+            left: 0.,
+        };
+        let mut pdf = PdfPages {
+            page: 4,
+            pages: Some(9),
+            drawn: Some((vec![sheet], (300., 400.))),
+            ..PdfPages::new(Arc::new(Vec::new()))
+        };
+        pdf.turn_from(4);
+        assert!(pdf.leaving.is_none());
+        pdf.turn_from(5);
+        assert!(
+            pdf.leaving
+                .as_ref()
+                .is_some_and(|(sheets, forward)| sheets[0].page == 4 && *forward)
+        );
+        pdf.turn_from(2);
+        assert!(pdf.leaving.as_ref().is_some_and(|(_, forward)| !forward));
+    }
+
+    #[test]
+    fn a_turn_over_a_spread_covers_the_new_pages_with_the_old_ones_until_half_way() {
+        let sheet = |page: usize, left: f32| super::super::pdf::Sheet {
+            page,
+            image: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+            size: (300., 400.),
+            left,
+        };
+        let (from, to) = ([sheet(14, 0.), sheet(15, 300.)], [sheet(16, 0.), sheet(17, 300.)]);
+        // Forward: the old left page and the old right page narrowing into the spine; then the new left page opening.
+        assert_eq!(turned_over(&from, &to, true, 0.25).len(), 2);
+        assert_eq!(turned_over(&from, &to, true, 0.75).len(), 2);
+        // One page back: the old page stays under the earlier one unfolding.
+        assert_eq!(turned_over(&from[..1], &to[..1], false, 0.5).len(), 2);
+        assert_eq!(turned_over(&from[..1], &to[..1], true, 0.5).len(), 1);
+    }
+
+    #[test]
+    fn a_finished_selection_of_two_glyphs_or_more_gives_its_text() {
+        let glyph = |text: &str, left: f32| super::super::pdf::PageGlyph {
+            text: text.into(),
+            rect: [left, 0., left + 10., 12.],
+            em: 12.,
+        };
+        let mut pdf = PdfPages {
+            glyphs: Arc::new(vec![glyph("R", 0.), glyph("e", 10.), glyph("L", 30.), glyph("U", 40.)]),
+            selection: Some((0, 3)),
+            selecting: true,
+            mode: ReadMode::OnePage,
+            ..PdfPages::new(Arc::new(Vec::new()))
+        };
+        assert_eq!(pdf.selected_text(), None, "not while the button is down");
+        pdf.selecting = false;
+        assert_eq!(pdf.selected_text().as_deref(), Some("Re LU"));
+        pdf.selection = Some((2, 2));
+        assert_eq!(pdf.selected_text(), None, "one glyph is no selection");
     }
 
     #[test]

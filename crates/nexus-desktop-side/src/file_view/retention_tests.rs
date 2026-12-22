@@ -326,6 +326,73 @@ fn held_video_result_cannot_create_a_player_after_authority_loss(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn the_canvas_opens_the_pdf_lays_out_every_page_and_draws_the_ones_in_view(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(3)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = host.update_in(cx, |_, window, cx| {
+        cx.new(|cx| {
+            FileView::restore(
+                place(dir.path()),
+                FileViewState {
+                    path: "pages.pdf".into(),
+                    ..Default::default()
+                },
+                Arc::new(|| true),
+                window,
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    // The render thread is a real thread: give it turns until the pages it was asked for come back.
+    let drawn = |view: &FileView| match &view.state {
+        State::Ready {
+            body: Body::Pdf(pdf), ..
+        } => pdf
+            .canvas
+            .as_ref()
+            .map(|canvas| canvas.shown.iter().filter(|(_, _, image)| image.is_some()).count()),
+        _ => None,
+    };
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| {
+            view.width = 400.;
+            view.draw_pdf(window, cx);
+        });
+        cx.run_until_parked();
+        if view.read_with(cx, |view, _| drawn(view)) == Some(3) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    view.read_with(cx, |view, _| {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &view.state
+        else {
+            panic!("a loaded PDF");
+        };
+        assert_eq!(pdf.pages, Some(3));
+        assert_eq!(pdf.page, 1);
+        let canvas = pdf.canvas.as_ref().expect("the canvas opened");
+        assert_eq!(canvas.layout.as_ref().map(|layout| layout.pages.len()), Some(3));
+        assert_eq!(drawn(view), Some(3), "the three pages fit in an 800 px view and draw");
+    });
+}
+
+/// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
+fn one_page(view: &mut FileView) {
+    if let State::Ready {
+        body: Body::Pdf(pdf), ..
+    } = &mut view.state
+    {
+        pdf.mode = super::ReadMode::OnePage;
+    }
+}
+
+#[gpui_kit::test]
 fn held_pdf_draw_cannot_publish_after_revocation_and_a_fresh_draw_still_works(cx: &mut TestAppContext) {
     init(cx);
     let dir = TempDir::new();
@@ -354,6 +421,7 @@ fn held_pdf_draw_cannot_publish_after_revocation_and_a_fresh_draw_still_works(cx
     view.update_in(cx, |view, window, cx| {
         view.width = 330.;
         view.pending_pdf = Some(pending);
+        one_page(view);
         view.draw_pdf(window, cx);
     });
     cx.run_until_parked();
@@ -390,6 +458,7 @@ fn held_pdf_draw_cannot_publish_after_revocation_and_a_fresh_draw_still_works(cx
     cx.run_until_parked();
     fresh.update_in(cx, |view, window, cx| {
         view.width = 330.;
+        one_page(view);
         view.draw_pdf(window, cx);
     });
     cx.run_until_parked();

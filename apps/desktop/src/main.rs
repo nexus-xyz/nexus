@@ -133,6 +133,16 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         // In an edited file in Files, save it instead (`side/file_view.rs`): the deeper context wins.
         KeyBinding::new(shortcut!("s"), side::file_view::SaveFile, Some("FileView")),
         KeyBinding::new("alt-shift-f", side::file_view::FormatDocument, Some("FileView")),
+        // On a PDF page with focus (`side/file_view.rs`): copy its selected text, turn its pages, and zoom it instead
+        // of the app's text size (`zoom.rs`).
+        KeyBinding::new(shortcut!("c"), side::file_view::CopyPdfText, Some("PdfPage")),
+        KeyBinding::new("left", side::file_view::PdfPreviousPage, Some("PdfPage")),
+        KeyBinding::new("right", side::file_view::PdfNextPage, Some("PdfPage")),
+        KeyBinding::new(shortcut!("="), side::file_view::PdfZoomIn, Some("PdfPage")),
+        KeyBinding::new(shortcut!("+"), side::file_view::PdfZoomIn, Some("PdfPage")),
+        KeyBinding::new(shortcut!("shift-="), side::file_view::PdfZoomIn, Some("PdfPage")),
+        KeyBinding::new(shortcut!("-"), side::file_view::PdfZoomOut, Some("PdfPage")),
+        KeyBinding::new(shortcut!("0"), side::file_view::PdfActualSize, Some("PdfPage")),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",

@@ -1,0 +1,665 @@
+//! The PDF reader's canvas: every page of the PDF laid out at once (`pdf_layout.rs`) in a scroller, in one column or a book's rows, drawing only the pages near the view through the
+//! render thread (`pdf_engine.rs`). Zoom by pinch, by ⌘ or Ctrl with the wheel (both keep the point under the pointer
+//! still), or by ⌘+ / ⌘− / ⌘0; Fit width until the person zooms. While a sharper drawing is on its way the view shows
+//! the nearest one it has, scaled. Drawings past a byte budget are let go, least recently shown first, and their GPU
+//! textures freed. Text is selected and links followed on the page under the pointer, in its own points.
+
+use std::collections::HashMap;
+
+use super::super::pdf::LinkTarget;
+use super::super::pdf_engine::{Done, Engine, Key, PageText, capped_bucket};
+use super::super::pdf_layout::{self as layout, GAP, Layout};
+use super::*;
+
+/// Drawn pages kept, in bytes: about fifty pages at 100% on a Retina screen.
+const BUDGET: usize = 400 * 1024 * 1024;
+
+pub(super) struct Canvas {
+    engine: Engine,
+    sizes: Vec<(f32, f32)>,
+    book: bool,
+    /// The zoom the person chose, in logical pixels per point; None fits the width.
+    zoom: Option<f32>,
+    pub(super) layout: Option<Layout>,
+    /// The view width the layout was made for.
+    laid_for: f32,
+    scroll: ScrollHandle,
+    /// Where the view and the document were painted, to place the pointer.
+    view: Rc<Cell<Option<Bounds<Pixels>>>>,
+    document: Rc<Cell<Option<Point<Pixels>>>>,
+    /// A page (from 1) to bring to the top of the view at the next frame.
+    jump: Option<usize>,
+    drawings: HashMap<Key, (Arc<RenderImage>, u64)>,
+    frame: u64,
+    texts: HashMap<usize, Arc<PageText>>,
+    /// The pages to paint this frame: index, box, and the drawing to show.
+    pub(super) shown: Vec<(usize, [f32; 4], Option<Arc<RenderImage>>)>,
+    /// The page the view shows most of, from 0.
+    current: usize,
+    /// The selection: a page, and the glyphs pressed on and under the pointer; whether the button is down.
+    selection: Option<(usize, usize, usize)>,
+    selecting: bool,
+    pressed_link: Option<LinkTarget>,
+    _answers: Task<()>,
+}
+
+impl Canvas {
+    /// Lay out again as a book or a column, keeping page `page` (from 1) at the top.
+    pub(super) fn relayout(&mut self, book: bool, page: usize) {
+        self.book = book;
+        self.layout = None;
+        self.jump = Some(page);
+    }
+
+    /// Bring page `page` (from 1) to the top of the view.
+    pub(super) fn jump(&mut self, page: usize) {
+        self.jump = Some(page);
+    }
+
+    pub(super) fn selected_text(&self) -> Option<String> {
+        let (page, a, b) = self.selection.filter(|_| !self.selecting)?;
+        let text = self.texts.get(&page)?;
+        (a != b).then(|| super::super::reader::text_between(&text.glyphs, a, b))
+    }
+
+    /// The zoom shown, in logical pixels per point.
+    fn scale(&self) -> f32 {
+        self.layout.as_ref().map_or(1., |layout| layout.scale)
+    }
+
+    /// The view's size, before it has been painted the pane's.
+    fn view_size(&self, fallback_width: f32) -> (f32, f32) {
+        self.view.get().map_or((fallback_width, 800.), |bounds| {
+            (f32::from(bounds.size.width), f32::from(bounds.size.height))
+        })
+    }
+
+    /// The scroll position, positive.
+    fn scrolled(&self) -> (f32, f32) {
+        let offset = self.scroll.offset();
+        (-f32::from(offset.x), -f32::from(offset.y))
+    }
+
+    fn scroll_to(&self, (x, y): (f32, f32)) {
+        self.scroll.set_offset(point(px(-x), px(-y)));
+    }
+
+    /// The pointer at `position` (window pixels) as a page and a point on it.
+    fn locate(&self, position: Point<Pixels>) -> Option<(usize, f32, f32)> {
+        let origin = self.document.get()?;
+        let layout = self.layout.as_ref()?;
+        Some(layout.locate(f32::from(position.x - origin.x), f32::from(position.y - origin.y)))
+    }
+}
+
+impl FileView {
+    /// Open the canvas's render thread for the PDF, once.
+    fn open_canvas(&mut self, cx: &mut Context<Self>) {
+        let permit = self.lifetime.capture();
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        if pdf.canvas.is_some() || pdf._opening.is_some() {
+            return;
+        }
+        let bytes = pdf.bytes.clone();
+        let opening = cx.background_executor().spawn(async move {
+            if cfg!(test) {
+                Engine::open_inline(bytes)
+            } else {
+                Engine::open(bytes)
+            }
+        });
+        pdf._opening = Some(cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update(cx, |this, cx| {
+                if !permit.current() {
+                    return;
+                }
+                let restore = this.pdf_page.take();
+                let State::Ready {
+                    body: Body::Pdf(pdf), ..
+                } = &mut this.state
+                else {
+                    return;
+                };
+                match opened {
+                    Ok((engine, opened, mut answers)) => {
+                        let answer_permit = permit.clone();
+                        let task = cx.spawn(async move |this, cx| {
+                            while let Some(done) = futures::StreamExt::next(&mut answers).await {
+                                if !answer_permit.current()
+                                    || this.update(cx, |this, cx| this.answered(done, cx)).is_err()
+                                {
+                                    return;
+                                }
+                            }
+                        });
+                        let pages = opened.sizes.len();
+                        let page = restore.unwrap_or(pdf.page).clamp(1, pages);
+                        pdf.pages = Some(pages);
+                        pdf.page = page;
+                        pdf.canvas = Some(Canvas {
+                            engine,
+                            sizes: opened.sizes,
+                            book: pdf.mode == ReadMode::Book,
+                            zoom: None,
+                            layout: None,
+                            laid_for: 0.,
+                            scroll: ScrollHandle::new(),
+                            view: Rc::default(),
+                            document: Rc::default(),
+                            jump: Some(page),
+                            drawings: HashMap::new(),
+                            frame: 0,
+                            texts: HashMap::new(),
+                            shown: Vec::new(),
+                            current: page - 1,
+                            selection: None,
+                            selecting: false,
+                            pressed_link: None,
+                            _answers: task,
+                        });
+                    }
+                    Err(error) => pdf.error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// A drawing or a page's text came back from the render thread.
+    fn answered(&mut self, done: Done, cx: &mut Context<Self>) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let Some(canvas) = pdf.canvas.as_mut() else {
+            return;
+        };
+        match done {
+            Done::Page(key, image) => {
+                canvas.engine.settle(key);
+                canvas.drawings.insert(key, (image, canvas.frame));
+            }
+            Done::Skipped(key) => canvas.engine.settle(key),
+            Done::Text(page, text) => {
+                canvas.texts.insert(page, text);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Before painting: lay out for the zoom and the view, find the pages near the view, ask for their drawings at
+    /// the zoom, pick what each shows meanwhile, and let go of drawings past the budget.
+    pub(super) fn prepare_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fallback = self.width;
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let Some(canvas) = pdf.canvas.as_mut() else {
+            self.open_canvas(cx);
+            return;
+        };
+        let view = canvas.view_size(fallback);
+        let scale = canvas
+            .zoom
+            .unwrap_or_else(|| layout::fit_width(&canvas.sizes, canvas.book, view.0));
+        let stale =
+            canvas.layout.as_ref().is_none_or(|old| old.scale != scale) || (canvas.laid_for - view.0).abs() > 0.5;
+        if stale {
+            canvas.laid_for = view.0;
+            let next = Layout::new(&canvas.sizes, scale, canvas.book, view.0);
+            // Keep what is at the top left of the view there (a resize, a fit).
+            if let Some(old) = &canvas.layout {
+                canvas.scroll_to(layout::anchored(old, &next, canvas.scrolled(), (0., 0.), view));
+            }
+            canvas.layout = Some(next);
+        }
+        let Some(placed) = canvas.layout.as_ref() else {
+            return;
+        };
+        if let Some(page) = canvas.jump.take() {
+            let top = placed.pages[(page - 1).min(placed.pages.len() - 1)][1] - GAP;
+            canvas.scroll_to((canvas.scrolled().0, top.max(0.)));
+        }
+        let (_, top) = canvas.scrolled();
+        let bottom = top + view.1;
+        let near = placed.visible(top - view.1 * 0.5, bottom + view.1);
+        canvas.current = placed.most_visible(top, bottom);
+        pdf.page = canvas.current + 1;
+        // Most wanted first: the pages in view, nearest the middle, then the ones around.
+        let middle = (top + bottom) / 2.;
+        let mut order: Vec<usize> = near.clone().collect();
+        order.sort_by(|a, b| {
+            let distance = |n: usize| ((placed.pages[n][1] + placed.pages[n][3]) / 2. - middle).abs();
+            distance(*a).total_cmp(&distance(*b))
+        });
+        let ratio = window.scale_factor();
+        let keys: Vec<Key> = order
+            .iter()
+            .map(|&page| Key {
+                page,
+                bucket: capped_bucket(canvas.sizes[page], scale * ratio),
+            })
+            .collect();
+        canvas.engine.want(&keys);
+        for page in placed.visible(top, bottom) {
+            canvas.engine.text(page);
+        }
+        canvas.frame += 1;
+        let frame = canvas.frame;
+        canvas.shown = near
+            .map(|page| {
+                let wanted = keys.iter().find(|key| key.page == page).map_or(0, |key| key.bucket);
+                let best = canvas
+                    .drawings
+                    .iter_mut()
+                    .filter(|(key, _)| key.page == page)
+                    .min_by_key(|(key, _)| (key.bucket - wanted).abs() * 2 + i32::from(key.bucket < wanted))
+                    .map(|(_, (image, used))| {
+                        *used = frame;
+                        image.clone()
+                    });
+                (page, placed.pages[page], best)
+            })
+            .collect();
+        // Let go of the least recently shown drawings past the budget.
+        let bytes = |image: &RenderImage| {
+            let size = image.size(0);
+            (size.width.0.max(0) as usize) * (size.height.0.max(0) as usize) * 4
+        };
+        let mut total: usize = canvas.drawings.values().map(|(image, _)| bytes(image)).sum();
+        if total > BUDGET {
+            let mut old: Vec<(Key, u64)> = canvas
+                .drawings
+                .iter()
+                .filter(|(_, (_, used))| *used != frame)
+                .map(|(key, (_, used))| (*key, *used))
+                .collect();
+            old.sort_by_key(|(_, used)| *used);
+            for (key, _) in old {
+                if total <= BUDGET {
+                    break;
+                }
+                if let Some((image, _)) = canvas.drawings.remove(&key) {
+                    total -= bytes(&image);
+                    canvas.engine.settle(key);
+                    let _ = window.drop_image(image);
+                }
+            }
+        }
+    }
+
+    /// Zoom to `scale` (None fits the width), keeping what is under `anchor` (window pixels; the view's middle when
+    /// None) where it is.
+    fn zoom_canvas(&mut self, scale: Option<f32>, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let fallback = self.width;
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let Some(canvas) = pdf.canvas.as_mut() else {
+            return;
+        };
+        let Some(old) = canvas.layout.clone() else {
+            return;
+        };
+        let view = canvas.view_size(fallback);
+        let target = scale
+            .unwrap_or_else(|| layout::fit_width(&canvas.sizes, canvas.book, view.0))
+            .clamp(layout::MIN_SCALE, layout::MAX_SCALE);
+        let origin = canvas.view.get().map(|bounds| bounds.origin);
+        let at = match (anchor, origin) {
+            (Some(anchor), Some(origin)) => (f32::from(anchor.x - origin.x), f32::from(anchor.y - origin.y)),
+            _ => (view.0 / 2., view.1 / 2.),
+        };
+        let next = Layout::new(&canvas.sizes, target, canvas.book, view.0);
+        canvas.scroll_to(layout::anchored(&old, &next, canvas.scrolled(), at, view));
+        canvas.layout = Some(next);
+        canvas.zoom = scale.map(|_| target);
+        cx.notify();
+    }
+
+    fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
+        let scale = self.canvas().map(|canvas| layout::step(canvas.scale(), up));
+        if scale.is_some() {
+            self.zoom_canvas(scale, None, cx);
+        }
+    }
+
+    fn canvas(&self) -> Option<&Canvas> {
+        match &self.state {
+            State::Ready {
+                body: Body::Pdf(pdf), ..
+            } if pdf.mode != ReadMode::OnePage => pdf.canvas.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Start (`start`) or extend the selection to the glyph under `position`, on the page pressed on; `done` ends a
+    /// drag. A press and a release on the same glyph select nothing; on a link they follow it.
+    fn select_on_canvas(
+        &mut self,
+        position: Point<Pixels>,
+        start: bool,
+        done: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let focus = pdf.focus.clone();
+        let Some(canvas) = pdf.canvas.as_mut() else {
+            return;
+        };
+        if !start && !canvas.selecting && canvas.pressed_link.is_none() {
+            return;
+        }
+        let Some((page, x, y)) = canvas.locate(position) else {
+            return;
+        };
+        let text = canvas.texts.get(&page).cloned();
+        let link = text
+            .as_ref()
+            .and_then(|text| super::super::reader::link_at(&text.links, x, y))
+            .map(|link| link.target.clone());
+        let at = text
+            .as_ref()
+            .and_then(|text| super::super::reader::glyph_at(&text.glyphs, x, y));
+        if start {
+            if let Some(focus) = &focus {
+                window.focus(focus, cx);
+            }
+            canvas.pressed_link = link.clone();
+            canvas.selection = at.map(|at| (page, at, at));
+            canvas.selecting = at.is_some();
+        } else if let Some((from_page, from, _)) = canvas.selection
+            && canvas.selecting
+            && from_page == page
+            && let Some(at) = at
+        {
+            canvas.selection = Some((page, from, at));
+        }
+        if done {
+            canvas.selecting = false;
+            let dragged = canvas.selection.is_some_and(|(_, a, b)| a != b);
+            if !dragged {
+                canvas.selection = None;
+            }
+            let follow = canvas
+                .pressed_link
+                .take()
+                .filter(|pressed| !dragged && link.as_ref() == Some(pressed));
+            match follow {
+                Some(LinkTarget::Page(page)) => return self.go_to(page, cx),
+                Some(LinkTarget::Web(address)) => crate::external_link::open(&address, cx),
+                None => {}
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// Zoom out, the zoom (pressing it fits the width), zoom in: only on the canvas.
+pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Option<Div> {
+    let canvas = pdf.canvas.as_ref().filter(|_| pdf.mode != ReadMode::OnePage)?;
+    let fitted = canvas.zoom.is_none();
+    let percent = format!("{:.0}%", canvas.scale() * 100.);
+    Some(
+        h_flex()
+            .gap(px(2.))
+            .child(
+                icon_button("pdf-zoom-out", Lucide::ZoomOut, palette)
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Zoom out").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
+            )
+            .child(
+                div()
+                    .id("pdf-zoom")
+                    .px(px(4.))
+                    .min_w(px(44.))
+                    .text_size(px(12.))
+                    .text_color(palette.foreground)
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.menu_hover))
+                    .child(percent)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(if fitted {
+                            "Fitted to the width"
+                        } else {
+                            "Fit width"
+                        })
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_canvas(None, None, cx))),
+            )
+            .child(
+                icon_button("pdf-zoom-in", Lucide::ZoomIn, palette)
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Zoom in").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
+            ),
+    )
+}
+
+/// The layout choices: all pages in a column, a book's spreads, or one page at a time.
+pub(super) fn mode_tools(mode: ReadMode, palette: Palette, cx: &mut Context<FileView>) -> Div {
+    let choice = |id: &'static str, icon: Lucide, label: &'static str, this_mode: ReadMode| {
+        icon_button(id, icon, palette)
+            .when(mode == this_mode, |button| button.bg(palette.menu_hover))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_mode(this_mode, cx)))
+    };
+    h_flex()
+        .gap(px(2.))
+        .child(choice(
+            "pdf-continuous",
+            Lucide::Rows3,
+            "Continuous scroll",
+            ReadMode::Continuous,
+        ))
+        .child(choice("pdf-book", Lucide::Columns2, "Book pages", ReadMode::Book))
+        .child(choice("pdf-one-page", Lucide::File, "One page", ReadMode::OnePage))
+}
+
+/// The canvas: a scroller over the laid-out document, painting the pages near the view.
+pub(super) fn element(
+    pdf: &PdfPages,
+    measure: impl IntoElement,
+    palette: Palette,
+    cx: &mut Context<FileView>,
+) -> AnyElement {
+    let Some(canvas) = pdf.canvas.as_ref() else {
+        return div().flex_1().child(measure).into_any_element();
+    };
+    let Some(placed) = canvas.layout.as_ref() else {
+        return div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .child(measure)
+            .into_any_element();
+    };
+    let scale = placed.scale;
+    let pages = canvas.shown.iter().map(|(page, [left, top, right, bottom], image)| {
+        div()
+            .absolute()
+            .left(px(*left))
+            .top(px(*top))
+            .w(px(right - left))
+            .h(px(bottom - top))
+            .bg(gpui_kit::white())
+            .when_some(image.clone(), |sheet, image| {
+                sheet.child(img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Fill))
+            })
+            .id(("pdf-canvas-page", *page))
+    });
+    // The selection's lines, and the links' pointing hand, on their page.
+    let on_page = |page: usize, [left, top, right, bottom]: [f32; 4]| {
+        let origin = placed.pages[page];
+        [
+            origin[0] + left * scale,
+            origin[1] + top * scale,
+            origin[0] + right * scale,
+            origin[1] + bottom * scale,
+        ]
+    };
+    let tints: Vec<Div> = canvas
+        .selection
+        .and_then(|(page, a, b)| {
+            let text = canvas.texts.get(&page)?;
+            Some(
+                super::super::reader::line_boxes(&text.glyphs, a, b)
+                    .into_iter()
+                    .map(|line| {
+                        let [left, top, right, bottom] = on_page(page, line);
+                        div()
+                            .absolute()
+                            .left(px(left))
+                            .top(px(top))
+                            .w(px(right - left))
+                            .h(px(bottom - top))
+                            .bg(selection_tint())
+                    })
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let links: Vec<Stateful<Div>> = canvas
+        .shown
+        .iter()
+        .filter_map(|(page, ..)| Some((*page, canvas.texts.get(page)?)))
+        .flat_map(|(page, text)| {
+            text.links.iter().enumerate().map(move |(n, link)| {
+                let [left, top, right, bottom] = on_page(page, link.rect);
+                div()
+                    .id(("pdf-canvas-link", page * 10_000 + n))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(right - left))
+                    .h(px(bottom - top))
+                    .cursor_pointer()
+            })
+        })
+        .collect();
+    let (view, document) = (canvas.view.clone(), canvas.document.clone());
+    let text: SharedString = canvas
+        .texts
+        .get(&canvas.current)
+        .map(|text| text.text.clone().into())
+        .unwrap_or_default();
+    let current = canvas.current + 1;
+    let page_document = div()
+        .id("file-pdf-document")
+        .debug_selector(|| "file-pdf-text".into())
+        .role(accesskit::Role::Image)
+        .aria_label(format!("PDF page {current}"))
+        .a11y_synthetic_children(move |builder| {
+            if let Some(node) = page_text(&text) {
+                builder.push_child(builder.synthetic_node_id("text"), node);
+            }
+        })
+        .key_context("PdfPage")
+        .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
+        .on_action(cx.listener(FileView::copy_selection))
+        .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
+        .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
+        .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
+        .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
+        .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Some(1.), None, cx)))
+        .relative()
+        .w(px(placed.width))
+        .h(px(placed.height))
+        .cursor(CursorStyle::IBeam)
+        .children(pages)
+        .children(tints)
+        .children(links)
+        .child(
+            gpui_kit::canvas(move |painted, _, _| document.set(Some(painted.origin)), |_, _, _, _| {})
+                .absolute()
+                .inset_0()
+                .size_full(),
+        )
+        // ⌘ or Ctrl with the wheel zooms at the pointer instead of scrolling.
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+            let zooming = if cfg!(target_os = "macos") {
+                event.modifiers.platform
+            } else {
+                event.modifiers.control
+            };
+            if !zooming {
+                return;
+            }
+            let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+            if let Some(scale) = this.canvas().map(Canvas::scale) {
+                this.zoom_canvas(Some(scale * (dy / 100.).exp()), Some(event.position), cx);
+            }
+            cx.stop_propagation();
+        }))
+        .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+            if let Some(scale) = this.canvas().map(Canvas::scale) {
+                this.zoom_canvas(Some(scale * (1. + event.delta)), Some(event.position), cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.select_on_canvas(event.position, true, false, window, cx)
+            }),
+        )
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+            this.select_on_canvas(event.position, false, false, window, cx)
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                this.select_on_canvas(event.position, false, true, window, cx)
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                this.select_on_canvas(event.position, false, true, window, cx)
+            }),
+        );
+    div()
+        .relative()
+        .flex_1()
+        .min_h(px(0.))
+        .bg(palette.menu_hover)
+        .child(measure)
+        .child(
+            gpui_kit::canvas(move |painted, _, _| view.set(Some(painted)), |_, _, _, _| {})
+                .absolute()
+                .inset_0()
+                .size_full(),
+        )
+        .child(
+            div()
+                .id("file-pdf-canvas")
+                .absolute()
+                .inset_0()
+                .overflow_scroll()
+                .track_scroll(&canvas.scroll)
+                // A scroll shows other pages: paint again.
+                .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
+                .child(page_document),
+        )
+        .into_any_element()
+}
