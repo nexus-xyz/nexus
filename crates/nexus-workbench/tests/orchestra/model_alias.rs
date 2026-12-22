@@ -83,7 +83,7 @@ impl Machine for Catalog {
         Box::pin(async { true })
     }
 
-    fn discover_models(&self, agent: &AgentInfo, _: &str) -> BoxFuture<'static, Option<Vec<Model>>> {
+    fn discover_models(&self, agent: &AgentInfo, _: &str) -> BoxFuture<'static, Result<Option<Vec<Model>>, String>> {
         *self
             .probes
             .lock()
@@ -121,7 +121,7 @@ impl Machine for Catalog {
             if upgraded {
                 tokio::time::sleep(Duration::from_secs(21)).await;
             }
-            Some(models)
+            Ok(Some(models))
         })
     }
 }

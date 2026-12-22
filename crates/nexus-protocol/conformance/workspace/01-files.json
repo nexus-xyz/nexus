@@ -1,0 +1,36 @@
+{
+  "name": "workspace-files",
+  "about": "Folders list by name, one level at a time, in pages. A search finds files by name, or lines by text, in any letter case.",
+  "covers": ["workspace", "paging"],
+  "needs": ["workspace"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "workspace": {"files": {
+      "README.md": {"text": "# Hello\n"},
+      "src/a.rs": {"text": "fn a() {}\n// redirect here\n"},
+      "src/b.rs": {"text": "fn b() {}\n"},
+      "src/ui/Login.rs": {"text": "fn redirect() {}\n"}
+    }, "links": {"latest": "src/a.rs"}}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2, "limits": {"fileBytes": "$number", "folderEntries": "$number", "searchMatches": "$number", "changedFiles": "$number", "diffBytes": "$number"}}}},
+    {"send": {"id": 1, "call": "listSessionFiles", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 1, "ok": {"entries": [{"name": "README.md", "path": "README.md", "kind": "file", "size": 8}, {"name": "latest", "path": "latest", "kind": "link"}, {"name": "src", "path": "src", "kind": "folder", "size": "$absent"}], "next": "$absent"}}},
+    {"send": {"id": 2, "call": "listSessionFiles", "args": {"session": "cs_a", "path": "src", "limit": 2}}},
+    {"expect": {"id": 2, "ok": {"entries": [{"name": "a.rs", "path": "src/a.rs"}, {"name": "b.rs", "path": "src/b.rs"}], "next": "$save:next"}}},
+    {"send": {"id": 3, "call": "listSessionFiles", "args": {"session": "cs_a", "path": "src", "limit": 2, "cursor": "$var:next"}}},
+    {"expect": {"id": 3, "ok": {"entries": [{"name": "ui", "path": "src/ui", "kind": "folder"}], "next": "$absent"}}},
+    {"send": {"id": 4, "call": "searchSessionFiles", "args": {"session": "cs_a", "query": "login", "by": "name"}}},
+    {"expect": {"id": 4, "ok": {"matches": [{"path": "src/ui/Login.rs", "line": "$absent"}], "next": "$absent"}}},
+    {"send": {"id": 5, "call": "searchSessionFiles", "args": {"session": "cs_a", "query": "REDIRECT", "by": "text", "limit": 1}}},
+    {"expect": {"id": 5, "ok": {"matches": [{"path": "src/a.rs", "line": 2, "text": "// redirect here"}], "next": "$save:more"}}},
+    {"send": {"id": 6, "call": "searchSessionFiles", "args": {"session": "cs_a", "query": "REDIRECT", "by": "text", "limit": 1, "cursor": "$var:more"}}},
+    {"expect": {"id": 6, "ok": {"matches": [{"path": "src/ui/Login.rs", "line": 1, "text": "fn redirect() {}"}], "next": "$absent"}}},
+    {"send": {"id": 7, "call": "searchSessionFiles", "args": {"session": "cs_a", "query": "redirect", "by": "text", "path": "src/ui"}}},
+    {"expect": {"id": 7, "ok": {"matches": [{"path": "src/ui/Login.rs", "line": 1}]}}},
+    {"send": {"id": 8, "call": "listSessionFiles", "args": {"session": "cs_a", "path": "nope"}}},
+    {"expect": {"id": 8, "error": {"type": "not_found", "code": "file_not_found", "param": "path"}}},
+    {"send": {"id": 9, "call": "listSessionFiles", "args": {"session": "cs_missing"}}},
+    {"expect": {"id": 9, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"expectQuiet": null}
+  ]
+}
