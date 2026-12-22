@@ -15,6 +15,7 @@ mod turns;
 
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::session::{EventBody, QueuedMessage, SessionLive, SessionPush, StoredEvent};
+use nexus_protocol::turn_events;
 use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
@@ -214,7 +215,7 @@ impl SessionStore {
                 error,
                 ..
             } => {
-                let state = turns::ended_as(*status);
+                let state = turn_events::ended_as(*status);
                 self.turns.end(turn_id, state, *cost_usd, error.clone(), stored);
                 self.partials.end_turn();
             }

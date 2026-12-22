@@ -48,6 +48,7 @@ impl Workbench {
         let record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&record, "schedule sessions")?;
+        self.allow_nexus(&record, request.agent.unwrap_or(record.summary.agent))?;
         let summary = record.summary;
         let agent = request.agent.unwrap_or(summary.agent);
         let same_agent = agent == summary.agent;
@@ -69,6 +70,7 @@ impl Workbench {
             request.model = Some(model);
         }
         let current = self.schedule_caller(caller)?;
+        self.allow_nexus(&current, agent)?;
         self.caller_trusted(&current)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&current, "schedule sessions")?;
         let mode = mode.lower(ceiling);
@@ -111,12 +113,13 @@ impl Workbench {
 
     /// Deletes a schedule an agent added on the caller's project.
     pub fn unschedule_for(&self, caller: &str, id: &str) -> Result<(), OrchError> {
-        let project = self.schedule_caller(caller)?.summary.project_id;
+        let caller = self.schedule_caller(caller)?;
         let schedule = self
             .schedule_in_scope(id)
             .ok()
-            .filter(|schedule| schedule.project_id == project)
+            .filter(|schedule| schedule.project_id == caller.summary.project_id)
             .ok_or_else(|| OrchError::new(OrchCode::BadInput, "No such schedule on this project."))?;
+        self.allow_nexus(&caller, schedule.agent)?;
         if schedule.created_by.is_none() {
             return Err(OrchError::new(
                 OrchCode::NotYourSession,
