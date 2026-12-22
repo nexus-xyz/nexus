@@ -1425,12 +1425,14 @@ pub(crate) mod tests {
             #[cfg(feature = "muse")]
             SessionAgent::Muse,
         ] {
-            let entry = agent.coding().expect("coding agent").entry();
+            let coding = agent.coding().expect("coding agent");
+            let entry = coding.entry();
             let plan_refusal = format!("{} sessions are not available in this build.", entry.identity.name);
-            for (via, expected) in [
-                (Via::Nexus, entry.route_unsupported()),
-                (Via::Subscription, plan_refusal.clone()),
-            ] {
+            let mut refused = vec![(Via::Nexus, entry.route_unsupported())];
+            if coding != Agent::Copilot {
+                refused.push((Via::Subscription, plan_refusal.clone()));
+            }
+            for (via, expected) in refused {
                 let request = crate::LaunchRequest {
                     agent,
                     ..auto_request(via)
@@ -1450,15 +1452,17 @@ pub(crate) mod tests {
                 .await;
                 assert_eq!(result.err().expect("launch refused"), expected);
             }
-            let result = local_subscription(
-                SubscriptionAdmission(()),
-                &local_request(agent),
-                program.clone(),
-                env.clone(),
-                |_| panic!("refused launch reached process setup"),
-            )
-            .await;
-            assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+            if coding != Agent::Copilot {
+                let result = local_subscription(
+                    SubscriptionAdmission(()),
+                    &local_request(agent),
+                    program.clone(),
+                    env.clone(),
+                    |_| panic!("refused launch reached process setup"),
+                )
+                .await;
+                assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+            }
         }
         server.abort();
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);

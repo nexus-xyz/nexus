@@ -138,19 +138,16 @@ async fn copilot_in_plan_cannot_run_or_stage_a_terminal_command() {
     )
     .expect("fixture workbench");
 
-    for op in ["run", "stage_shell"] {
-        let result = workbench
+    for op in ["run", "request_user", "open"] {
+        let refusal = workbench
             .terminal(
                 "copilot-plan",
                 op,
                 json!({"command":"echo fixture","request_id":op}),
                 false,
             )
-            .await;
-        assert!(
-            result
-                .expect_err("Plan must refuse the command")
-                .starts_with("terminal_plan_mode:")
-        );
+            .await
+            .expect_err("Plan must refuse the command");
+        assert!(refusal.starts_with("terminal_plan_mode:"), "{op}: {refusal}");
     }
 }

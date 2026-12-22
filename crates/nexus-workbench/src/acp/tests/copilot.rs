@@ -72,3 +72,48 @@ fn the_permission_card_uses_the_tool_call_id_to_keep_the_server_name() {
 fn reply(driver: &mut Driver, request: &Value, result: Value) -> Vec<Out> {
     driver.read(&json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string())
 }
+
+#[test]
+fn a_required_model_refusal_closes_before_a_late_mode_reply_can_send_the_option() {
+    let mut driver = Copilot.protocol(&Start {
+        model: Some("wanted"),
+        mode: PermissionMode::Plan,
+        ..start()
+    });
+    let init = sent(&driver.open()).remove(0);
+    let out = driver.read(&json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1}}).to_string());
+    let open = sent(&out).remove(0);
+    assert!(
+        driver
+            .say(Say::User {
+                text: "waiting".into(),
+                images: vec![]
+            })
+            .is_empty()
+    );
+
+    let out = driver.read(
+        &json!({"jsonrpc":"2.0","id":open["id"],"result":{
+            "sessionId":SESSION,"configOptions":[
+                {"id":"mode","currentValue":"https://agentclientprotocol.com/protocol/session-modes#agent"},
+                {"id":"allow_all","currentValue":"off"},
+                {"id":"model","currentValue":"present","options":[{"value":"present"},{"value":"wanted"}]},
+            ]
+        }})
+        .to_string(),
+    );
+    assert_eq!(methods(&out), ["session/set_config_option", "session/set_mode"]);
+    let requests = sent(&out);
+    let refused = driver.read(
+        &json!({"jsonrpc":"2.0","id":requests[0]["id"],
+            "error":{"code":-32602,"message":"model refused"}
+        })
+        .to_string(),
+    );
+    assert!(
+        matches!(&refused[..], [Out::Event(WbEvent::Error { text, .. }), Out::Close]
+        if text == "GitHub Copilot could not select this session's requested model.")
+    );
+    let late = driver.read(&json!({"jsonrpc":"2.0","id":requests[1]["id"],"result":{}}).to_string());
+    assert!(late.is_empty());
+}

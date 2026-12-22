@@ -668,7 +668,7 @@ mod tests {
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => false,
                 #[cfg(feature = "copilot")]
-                SessionAgent::Copilot => false,
+                SessionAgent::Copilot => true,
                 #[cfg(feature = "vibe")]
                 SessionAgent::Vibe => false,
                 #[cfg(feature = "muse")]

@@ -1035,6 +1035,8 @@ mod tests {
                 "OpenCode",
                 #[cfg(feature = "grok")]
                 "Grok",
+                #[cfg(feature = "copilot")]
+                "GitHub Copilot",
             ],
             "or",
         );

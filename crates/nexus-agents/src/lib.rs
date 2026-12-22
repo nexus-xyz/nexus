@@ -346,11 +346,17 @@ mod tests {
         assert_eq!(Agent::from_command("antigravity"), None);
         assert_eq!(Agent::parse_named("cursor"), None);
         assert_eq!(Agent::parse_named("cursor-agent"), None);
-        let expected = if cfg!(feature = "grok") {
-            "claude|codex|agy|opencode|grok"
-        } else {
-            "claude|codex|agy|opencode"
-        };
+        let expected = [
+            "claude",
+            "codex",
+            "agy",
+            "opencode",
+            #[cfg(feature = "grok")]
+            "grok",
+            #[cfg(feature = "copilot")]
+            "copilot",
+        ]
+        .join("|");
         assert_eq!(Agent::commands("|"), expected);
         assert_eq!(Agent::setup_commands("|"), expected);
     }
