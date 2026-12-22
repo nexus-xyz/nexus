@@ -45,6 +45,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "session-list",
         "the list's changes go at most once a second, and the scenario does not wait",
     ),
+    (
+        "account",
+        "this host has no list of the person's organizations and projects",
+    ),
     ("queue", NO_WORDS),
     ("interrupt", NO_WORDS),
     ("queue-words", NO_WORDS),

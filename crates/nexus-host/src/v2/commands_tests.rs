@@ -127,6 +127,43 @@ fn a_question_takes_its_answer_as_text() {
     });
 }
 
+/// Each question gets its own answer, not the one text the log keeps.
+#[test]
+fn each_question_takes_its_own_answer() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let questions = json!([{"question": "Which one?"}, {"question": "Which colours?", "id": "colours"}]);
+        let question = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "AskUserQuestion",
+            "input": {"questions": questions}, "description": null, "suggestions": []});
+        asks(&mut host, question).await;
+        let args = |decision: &str, answers: Value| {
+            json!({"session": "a", "requestId": "rq", "decision": decision, "message": "For the log",
+                "answers": answers})
+        };
+        let denied = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("deny", json!({"colours": ["red"]})),
+        )
+        .await;
+        assert_eq!(denied["error"]["param"], "answers", "{denied}");
+        let unknown = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("allow", json!({"Which?": ["red"]})),
+        )
+        .await;
+        assert_eq!(unknown["error"]["param"], "answers", "{unknown}");
+        let given = json!({"Which one?": ["The first", "The second"], "colours": ["red", "blue"]});
+        let answered = command(&mut host, "answerSessionPrompt", args("allow", given)).await;
+        assert_eq!(answered["ok"], json!({}), "{answered}");
+        host.settle().await;
+        let told = host.sessions.get_mut("a").expect("the session").told().join("\n");
+        assert!(told.contains(r#""Which one?":"The first, The second""#), "{told}");
+        assert!(told.contains(r#""colours":["red","blue"]"#), "{told}");
+    });
+}
+
 /// The agent gets its own rule back unchanged, so it saves it where it said.
 #[test]
 fn always_allow_hands_the_agent_its_saved_rule() {
