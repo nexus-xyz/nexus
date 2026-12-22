@@ -474,6 +474,7 @@ impl Workbench {
     ) -> std::result::Result<Value, OrchError> {
         let grant = &caller_grant.agent_id;
         let identity = caller_grant.choice_identity.clone();
+        self.allow_nexus(&self.record(parent)?, child.agent)?;
         let requested = self.place_child(parent, &placement).map_err(|error| {
             if account.is_some() && error.gateway_code.as_deref() == Some("device_unavailable") {
                 start_account::route_refusal("Placement on another computer")

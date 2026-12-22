@@ -4,8 +4,9 @@
 //!
 //! A sign-out leaves a mark ([`ProjectCache::sign_out_mark`]) until every cache is gone. While it is there, no sync opens or restores
 //! any cache, of this account or another (`Target::open`): a cache that would not go never comes back with its
-//! notes and unsent changes, not even on a sign-in to the same account. Each open tries the cleanup again, and so does
-//! a background retry, past the next sign-in; the mark goes once nothing is left.
+//! notes and unsent changes, not even on a sign-in to the same account. Only the sweep removes, off every caller's
+//! thread and outside the cache gate ([`sweep`]); each open while the mark holds asks for it again, past the next
+//! sign-in. The mark goes once nothing is left.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -13,13 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use nexus_agent_memory::project::ProjectCache;
-use nexus_task::SpawnBoxed;
 
-use super::engine::backoff;
-use super::gate;
-
-/// How many times a failed removal is tried again in the background.
-const RETRIES: u32 = 5;
+use super::{gate, sweep};
 
 /// Memory roots whose sign-out mark could be written nowhere: their cleanup is pending in this process until it ends.
 static UNMARKED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
@@ -28,20 +24,16 @@ fn unmarked() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
     UNMARKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Remove every cache under `root` now, under the cache gate with a new epoch, so no sync of the account that left
-/// opens one after it. What failed stays marked, and is tried again in the background, whatever sign-in comes next.
+/// The app handled a sign-out: mark it, as [`mark_sign_out`] does. It removes nothing on the app's thread: a cache a
+/// session still writes to can keep a removal waiting on SQLite.
 pub fn sign_out(root: PathBuf) {
-    let failed = gate::advance(&root, |_| begin(&root));
-    if failed == 0 {
-        return;
-    }
-    log::warn!("project memory: {failed} caches were not removed at sign-out; no cache opens until they are");
-    retry(root);
+    mark_sign_out(root);
 }
 
 /// A sign-out dropped the token: mark it now, under the cache gate with a new epoch, before any sign-in can come. A
 /// sign-in that comes before the app handles the sign-out then finds the cleanup pending, and no cache opens until it
 /// ran. The removal starts at once in the background ([`sweep`]), so the caches go even if no project syncs after.
+/// The gate is held only to write the mark: Gateway calls this under its credential lock.
 pub fn mark_sign_out(root: PathBuf) {
     gate::advance(&root, |_| {
         if let Err(error) = mark(&root) {
@@ -49,22 +41,7 @@ pub fn mark_sign_out(root: PathBuf) {
             unmarked().insert(root.clone());
         }
     });
-    sweep(root);
-}
-
-/// Remove every cache under `root` now, on the runtime the retry runs on, then keep retrying what failed. It never
-/// runs on the caller's thread: Gateway calls [`mark_sign_out`] under its credential lock, and a cache a session still
-/// writes to can keep a removal waiting on SQLite.
-fn sweep(root: PathBuf) {
-    crate::runtime::runtime().spawn_boxed(async move {
-        if gate::locked(|| cleared(&root)) {
-            return;
-        }
-        log::warn!("project memory: some caches were not removed at sign-out; no cache opens until they are");
-        if !retry_until_cleared(root, retry_wait).await {
-            log::warn!("project memory: some caches could not be removed at sign-out; each sync start tries again");
-        }
-    });
+    sweep::request(&root);
 }
 
 /// Whether a sign-out's cleanup is unfinished under `root`, for a test.
@@ -78,40 +55,13 @@ pub(super) fn sign_out_pending(root: &Path) -> bool {
 pub fn resume(root: PathBuf) {
     if pending(&root) {
         log::info!("project memory: a sign-out's cleanup was unfinished; trying it again");
-        retry(root);
+        sweep::request(&root);
     }
 }
 
-fn retry(root: PathBuf) {
-    crate::runtime::runtime().spawn_boxed(async move {
-        if !retry_until_cleared(root, retry_wait).await {
-            log::warn!("project memory: some caches could not be removed at sign-out; each sync start tries again");
-        }
-    });
-}
-
-/// The wait before retry `attempt`: the engine's backoff; a fixed second in tests, so a test sees the production
-/// retry run in time.
-fn retry_wait(attempt: u32) -> std::time::Duration {
-    if cfg!(test) {
-        return std::time::Duration::from_secs(1);
-    }
-    backoff(attempt).unwrap_or_default()
-}
-
-/// Try the cleanup again after each `wait`, up to [`RETRIES`] times, whatever sign-in comes meanwhile. Whether it
-/// finished.
-async fn retry_until_cleared(root: PathBuf, wait: impl Fn(u32) -> std::time::Duration) -> bool {
-    for attempt in 1..=RETRIES {
-        tokio::time::sleep(wait(attempt)).await;
-        if gate::locked(|| cleared(&root)) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Mark the sign-out, then remove every cache; the mark goes when nothing failed. How many failed. Run under the gate.
+/// Mark the sign-out, then remove every cache; the mark goes when nothing failed. How many failed. For a test that
+/// needs a cleanup left unfinished.
+#[cfg(test)]
 pub(super) fn begin(root: &Path) -> usize {
     if let Err(error) = mark(root) {
         log::warn!("project memory: the sign-out mark wasn't written: {}", error.kind());
@@ -168,21 +118,66 @@ fn unmark(root: &Path) {
 
 /// Whether a sign-out's cleanup is unfinished under `root`: a mark is there or can't be looked up, or none could be
 /// written in this process.
-fn pending(root: &Path) -> bool {
+pub(super) fn pending(root: &Path) -> bool {
     unmarked().contains(root) || ProjectCache::sign_out_pending_at(root)
 }
 
-/// Whether no sign-out's cleanup is left under `root`, so a cache may open. With the cleanup pending, it runs again
-/// first: true once nothing is left and no mark is. Run under the gate.
+/// Whether no sign-out's cleanup is left under `root`, so a cache may open. With the cleanup pending it asks for the
+/// sweep and answers false: the caller removes nothing, so the gate it holds never waits on a busy cache. Run under
+/// the gate.
 pub(super) fn cleared(root: &Path) -> bool {
     if !pending(root) {
         return true;
     }
-    if remove_all(root) > 0 {
+    sweep::request(root);
+    false
+}
+
+/// The sweep's last step: when nothing is left under `root`, lift the mark. Whether the cleanup ended. It reads
+/// folders only and opens no cache, so it is quick under the gate, where it runs: no cache opens between the check and
+/// the mark's removal.
+pub(super) fn finish(root: &Path) -> bool {
+    if left_over(root) {
         return false;
     }
     unmark(root);
     !pending(root)
+}
+
+/// Whether anything [`remove_all`] removes is still under `root`, or can't be listed.
+fn left_over(root: &Path) -> bool {
+    let accounts = match std::fs::read_dir(root.join("projects")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    for account in accounts {
+        let Ok(dir) = account.map(|entry| entry.path()) else {
+            return true;
+        };
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(_) => return true,
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".db")
+                || name.ends_with(".db-wal")
+                || name.ends_with(".db-shm")
+                || name.contains(".pre-v1-")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Remove every account's caches and set-aside copies under `root`, going on past each failure. How many failed.
@@ -333,10 +328,12 @@ mod tests {
         refuse(true);
         assert!(begin(&root) > 0);
         assert!(!ProjectCache::sign_out_pending_at(&root), "no mark on disk");
-        assert!(!cleared(&root), "pending all the same");
+        assert!(pending(&root), "pending all the same");
+        assert!(!finish(&root), "the cache is left");
         assert!(cache.exists(), "the cache stays as it was");
         refuse(false);
-        assert!(cleared(&root), "it ends once the cache goes");
+        assert_eq!(remove_all(&root), 0);
+        assert!(finish(&root), "it ends once the cache goes");
         assert!(!cache.exists());
         assert!(cleared(&root), "and stays ended");
     }

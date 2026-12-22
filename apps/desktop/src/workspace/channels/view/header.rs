@@ -44,9 +44,13 @@ impl Channels {
             } else {
                 "Search messages"
             };
+            let back = if crate::paths::new_design() {
+                "Back to chat"
+            } else {
+                "Back to Board"
+            };
             return row.px(px(20.)).child(title(name, p)).child(div().flex_1()).child(
-                tool("back-to-board", Lucide::X, "Back to Board", p)
-                    .on_click(cx.listener(|this, _, w, cx| this.escape(w, cx))),
+                tool("back-to-board", Lucide::X, back, p).on_click(cx.listener(|this, _, w, cx| this.escape(w, cx))),
             );
         }
         let thread = self.destination.root.is_some();
