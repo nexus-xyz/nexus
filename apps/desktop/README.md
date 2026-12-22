@@ -25,6 +25,8 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   PDFs without labels use file positions.
   After following a link or going to a page, ⌘[, the mouse's back button or the "Back to page N" chip returns to the
   line you were reading, at any zoom or layout; ⌘] goes forward again. Scrolling and ← / → are not jumps.
+  A PDF on this computer opens again at the line you were reading, with its zoom and layout, even after a restart.
+  Changing the layout or fitting the zoom keeps that line in place.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.
@@ -143,7 +145,7 @@ A machine session's window closes when the sign-in changes, or when the session 
 While the machine sleeps or its connection is down, the window says so and stays open.
 It reads again when the machine answers. Opening or showing the window does not wake the machine.
 Saving a file or typing in a command does, as in the main window. Unsaved edits move with the window.
-Transfers preserve filters, expanded folders, Show all, file/line selection, preview mode, image zoom and PDF page.
+Transfers preserve filters, expanded folders, Show all, file/line selection, preview mode, image zoom and the PDF's line, zoom and layout.
 Fresh views reread the original session folder. Open in editor keeps that folder/path/line and uses the current saved editor.
 Agent completion refreshes detached file lists, including after the source window closes.
 Files and Browser return independently, including when their shared destination waits for Account or local store readiness.
