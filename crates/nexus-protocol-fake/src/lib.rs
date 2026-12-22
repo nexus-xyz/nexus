@@ -7,6 +7,7 @@
 //! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
 //! app of the owner. Any other token is the owner's Nexus app.
 //! Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
+//! [`serve`] puts it on a loopback WebSocket for a client that needs a real socket.
 //! Its TypeScript twin, `packages/kit/src/protocol/fake-server.ts`, behaves the same way.
 
 // A refusal is half of what the fake answers, and the fake serves tests: boxing every `ErrorObject` buys nothing.
@@ -18,6 +19,8 @@
 mod calls;
 mod clock;
 mod engine;
+#[cfg(not(target_family = "wasm"))]
+pub mod serve;
 mod start;
 mod terminals;
 mod tools;

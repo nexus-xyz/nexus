@@ -1,5 +1,6 @@
 # A fake core protocol server for tests: a fake clock and a fake engine, in memory, with no I/O. It plays every
-# conformance scenario in crates/nexus-protocol/conformance. Its TypeScript twin is packages/kit/src/protocol/fake-server.ts.
+# conformance scenario in crates/nexus-protocol/conformance. Natively, `serve` also puts it on a loopback WebSocket.
+# Its TypeScript twin is packages/kit/src/protocol/fake-server.ts.
 [package]
 name = "nexus-protocol-fake"
 description = "An in-memory Nexus core protocol server with a fake clock, for tests."
@@ -15,6 +16,12 @@ nexus-protocol.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+futures.workspace = true
+nexus-task = { path = "../nexus-task" }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true

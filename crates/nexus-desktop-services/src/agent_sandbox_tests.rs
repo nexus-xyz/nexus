@@ -206,14 +206,26 @@ fn can_sandbox() -> bool {
         eprintln!("Sandbox test skipped. No bubblewrap at a trusted system path.");
         return false;
     }
-    tool().expect("start the sandbox with the system tool");
+    tool(None).expect("start the sandbox with the system tool");
     true
+}
+
+#[cfg(unix)]
+#[test]
+fn the_availability_check_uses_the_probe_deadline() {
+    use std::time::{Duration, Instant};
+    let mut command = nexus_workbench::process::command("/bin/sleep");
+    command.arg("1");
+    assert!(!probe_sandbox(
+        command,
+        Some(Instant::now() + Duration::from_millis(50))
+    ));
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn seatbelt_tool_starts() {
-    tool().expect("sandbox-exec must run on macOS");
+    tool(None).expect("sandbox-exec must run on macOS");
 }
 
 #[cfg(unix)]
@@ -390,7 +402,7 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         SessionAgent::Antigravity,
         Some("own"),
         &tree.root,
-        Sandbox::Desktop(tool().expect("sandbox available")),
+        Sandbox::Desktop(tool(None).expect("sandbox available")),
         true,
     )
     .expect("prepare sandbox");
@@ -617,7 +629,7 @@ fn coding_probes_only_bypass_the_wrapper_for_platform_exceptions() {
         let decision = launch_decision(
             sandbox_policy(true, Os::this(), agent, || false),
             Some(&tree.root),
-            tool,
+            || tool(None),
         );
         assert_eq!(
             matches!(decision, Ok(None)),
@@ -674,7 +686,7 @@ fn a_probe_keeps_session_secrets_closed_and_returns_stdout_and_exit_status() {
         SessionAgent::Claude,
         None,
         &tree.root,
-        Sandbox::Desktop(tool().expect("sandbox available")),
+        Sandbox::Desktop(tool(None).expect("sandbox available")),
         true,
     )
     .expect("prepare sandbox");
@@ -686,16 +698,23 @@ fn a_probe_keeps_session_secrets_closed_and_returns_stdout_and_exit_status() {
 
 #[cfg(unix)]
 #[test]
-fn a_sandboxed_probe_returns_at_its_deadline() {
+fn a_sandboxed_probe_timeout_ends_its_descendant() {
     use std::time::{Duration, Instant};
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
     if !can_sandbox() {
         return;
     }
     let tree = Tree::new("probe-timeout");
+    let marker = tree.root.display().to_string();
     let probe = Spawn {
-        program: "/bin/sleep".into(),
-        args: vec!["10".into()],
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "NEXUS_PROBE_DESCENDANT=$1 /bin/sleep 30 & wait".into(),
+            "sh".into(),
+            marker.clone(),
+        ],
         env: Default::default(),
         cwd: tree.root.clone(),
     };
@@ -704,14 +723,109 @@ fn a_sandboxed_probe_returns_at_its_deadline() {
         SessionAgent::Claude,
         None,
         &tree.root,
-        Sandbox::Desktop(tool().expect("sandbox available")),
+        Sandbox::Desktop(tool(None).expect("sandbox available")),
         true,
     )
     .expect("prepare sandbox");
-    let limit = Duration::from_millis(200);
-    let started = Instant::now();
-    assert!(nexus_workbench::process::stdout_within(command(&wrapped), limit).is_none());
-    assert!((limit..Duration::from_secs(5)).contains(&started.elapsed()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let mut child = nexus_workbench::agent_sandbox::spawn_prepared_probe(
+            &wrapped,
+            Instant::now() + Duration::from_secs(5),
+            nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+        )
+        .expect("start the sandbox");
+        let descendants = || nexus_process_tree::with_env("NEXUS_PROBE_DESCENDANT", |value| value == marker);
+        let pid = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(pid) = descendants().into_iter().next() {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the descendant started");
+        let mut lines = BufReader::new(child.take_stdout().expect("probe stdout")).lines();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), lines.next_line())
+                .await
+                .is_err()
+        );
+        drop(child);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while descendants().contains(&pid) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "the sandboxed descendant still runs after cancellation"
+        );
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_nonrenewing_bubblewrap_probe_ends_with_its_parent() {
+    use nexus_workbench::agent_sandbox::ProbeEnd;
+    use std::time::{Duration, Instant};
+
+    const MARKER: &str = "NEXUS_PROBE_PARENT_TEST";
+    if let Some(root) = std::env::var_os(MARKER).map(PathBuf::from) {
+        let probe = Spawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "NEXUS_PROBE_PARENT_LEAF=$1 exec /bin/sleep 20".into(),
+                "sh".into(),
+                root.display().to_string(),
+            ],
+            env: Default::default(),
+            cwd: root,
+        };
+        let wrapped = sandboxed_with(probe, &Plan::default(), tool(None).expect("bubblewrap"));
+        command(&bwrap_probe_lifetime(wrapped, Some(ProbeEnd::Immediate)))
+            .status()
+            .expect("run probe");
+        return;
+    }
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("probe-parent-exit");
+    let (_, module) = module_path!().split_once("::").expect("test module");
+    let mut parent = nexus_workbench::process::command(std::env::current_exe().expect("fixture executable"))
+        .args([
+            "--exact",
+            &format!("{module}::a_nonrenewing_bubblewrap_probe_ends_with_its_parent"),
+        ])
+        .env(MARKER, &tree.root)
+        .spawn()
+        .expect("start probe parent");
+    let alive = || {
+        !nexus_process_tree::with_env("NEXUS_PROBE_PARENT_LEAF", |value| value == tree.root.to_string_lossy())
+            .is_empty()
+    };
+    let wait_until = |expected| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive() != expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        alive() == expected
+    };
+    let started = wait_until(true);
+    parent.kill().expect("end the probe parent");
+    parent.wait().expect("reap the probe parent");
+    assert!(started, "the probe started before its parent exited");
+    assert!(
+        wait_until(false),
+        "Bubblewrap left the probe running after its parent exited"
+    );
 }
 
 #[cfg(unix)]
@@ -893,4 +1007,54 @@ fn a_sandboxed_terminal_refuses_to_start_on_windows() {
             .to_string()
             .contains("Shared terminals are unavailable in sandboxed Windows sessions.")
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bubblewrap_keeps_nexus_agent_state_closed_with_its_parent() {
+    if !can_sandbox() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("home");
+    let home = temp.path();
+    let data = home.join("data");
+    let mut agent = Spawn {
+        program: "nexus".into(),
+        args: vec!["__agent".into(), "--session".into(), "one".into()],
+        env: Default::default(),
+        cwd: home.into(),
+    };
+    nexus_workbench::agent_cli_config::desktop::prepare(&mut agent, home, &data, false)
+        .expect("protected Desktop state");
+    ensure_folders(home, None).expect("sandbox folders");
+    let config = Path::new(&agent.env["NEXUS_CONFIG"]);
+    let session = config.with_file_name("agent-sessions").join("one.json");
+    std::fs::write(&session, "earlier context").expect("saved conversation");
+    let closed = home.join(".nexus");
+    let plan = policy::plan(Os::Linux, home, &|_| None, None, false, None, None);
+    let check = Spawn {
+        program: "/bin/sh".into(),
+        args: [
+            "-c",
+            r#"! (printf changed > "$1") &&
+               ! (printf changed > "$2") &&
+               ! mv "$3" "$3.old" &&
+               ! mv "$4" "$4.old" &&
+               touch "$5""#,
+            "sh",
+            config.to_str().expect("config path"),
+            session.to_str().expect("session path"),
+            config.parent().expect("state folder").to_str().expect("folder path"),
+            closed.to_str().expect("parent path"),
+            home.join("writable").to_str().expect("writable path"),
+        ]
+        .map(String::from)
+        .to_vec(),
+        env: Default::default(),
+        cwd: home.into(),
+    };
+    assert!(run(&sandboxed(check, &plan)).0);
+    assert!(home.join("writable").is_file());
+    assert_eq!(std::fs::read_to_string(config).expect("config"), "{}\n");
+    assert_eq!(std::fs::read_to_string(session).expect("session"), "earlier context");
 }

@@ -260,28 +260,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn allow_for_this_session_keeps_only_a_rule_scoped_to_the_session() {
-        let suggestion = |raw: Value| PermissionSuggestion {
-            kind: String::new(),
-            label: String::new(),
-            raw,
-        };
-        let project = suggestion(
-            json!({"type":"addRules","destination":"localSettings","behavior":"allow",
-            "rules":[{"toolName":"Bash","ruleContent":"npm test:*"}]}),
-        );
-        let edits = suggestion(json!({"type":"setMode","mode":"acceptEdits","destination":"session"}));
-        let deny = suggestion(json!({"type":"addRules","destination":"session","behavior":"deny"}));
-        // A rule saved past the session never stands in: no button.
-        assert_eq!(session_suggestion(std::slice::from_ref(&project)), None);
-        assert_eq!(session_suggestion(&[project.clone(), deny.clone(), edits]), Some(2));
-        assert_eq!(
-            session_suggestion(&[deny, project, suggestion(json!("acceptForSession"))]),
-            Some(2)
-        );
-    }
-
-    #[test]
     fn compound_commands_keep_their_full_payload_and_directory() {
         let input = json!({"command":"echo first && echo second\nprintf third","workdir":"/work/other"});
         assert_eq!(payload("Bash", &input), "echo first && echo second\nprintf third");

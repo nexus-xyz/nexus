@@ -1,7 +1,8 @@
 //! Where a turn is and what it gave, by its id: the core protocol's `getTurn` (docs/protocol, "Turns and prompts").
 //!
 //! Everything is read from the session's log, so the answer is the same after a restart and needs no parent session.
-//! The answer's text comes in pages, so a long one reads whole.
+//! The answer's text comes in pages, so a long one reads whole. How a turn ends and what it gave are the protocol
+//! crate's rules ([`turn_events`]), the same for every server.
 //!
 //! A message of the person's has its turn's id from the moment it is logged ([`message_turn_id`]), so an app can ask
 //! about a message that still waits. What becomes of the message decides its turn:
@@ -17,11 +18,12 @@ use std::time::Duration;
 
 use nexus_protocol::args::GetTurnArgs;
 use nexus_protocol::hello::Limits;
-use nexus_protocol::turns::{Turn, TurnResult, TurnState, Usage};
+use nexus_protocol::turn_events;
+use nexus_protocol::turns::{Turn, TurnState};
 use nexus_protocol::wire::Time;
 use sha2::{Digest, Sha256};
 
-use crate::event::{StoredEvent, TurnStatus, WbEvent};
+use crate::event::WbEvent;
 use crate::store::Reader;
 use crate::{Result, Workbench};
 
@@ -68,42 +70,6 @@ pub fn message_turn_id(thread_id: &str, seq: i64) -> String {
 pub(crate) fn wire_time(at: i64) -> Time {
     let at = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default();
     Time(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-}
-
-/// One page of a long text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextPage {
-    pub text: String,
-    /// The whole text's length, in UTF-16 units.
-    pub length: u32,
-    /// Where the next page starts. None on the last page.
-    pub next: Option<u32>,
-}
-
-/// The page of `text` from `offset`, at most `units` long, both in UTF-16 units. A page never cuts a character in two,
-/// and is never empty before the end: a limit shorter than the next character still gives that character. None when
-/// `offset` is inside a character or past the end.
-pub fn text_page(text: &str, offset: u32, units: u32) -> Option<TextPage> {
-    let (mut at, mut start, mut end) = (0u32, None, None);
-    for (byte, character) in text.char_indices() {
-        let wide = character.len_utf16() as u32;
-        if at == offset {
-            start = Some(byte);
-        }
-        if start.is_some() && end.is_none() && at > offset && at + wide > offset.saturating_add(units) {
-            end = Some((byte, at));
-        }
-        at += wide;
-    }
-    if at == offset {
-        start = Some(text.len());
-    }
-    let start = start?;
-    Some(TextPage {
-        text: text[start..end.map_or(text.len(), |(byte, _)| byte)].to_owned(),
-        length: at,
-        next: end.map(|(_, next)| next),
-    })
 }
 
 fn is_final(turn: &Turn) -> bool {
@@ -182,66 +148,15 @@ fn started(
     let WbEvent::TurnStart { turn_id: own } = &first.event else {
         return Err(TurnError::NotFound);
     };
-    let ends = |mark: &&StoredEvent| matches!(&mark.event, WbEvent::TurnEnd { turn_id, .. } if turn_id == own);
-    // A log can lack a turn's end. The next turn's start then ends it, because a session runs one turn at a time.
-    let Some(end) = rest.iter().find(ends).or(rest.first()) else {
+    let Some(end) = turn_events::ended(own, rest.iter().map(|mark| (mark.seq, mark.at, &mark.event))) else {
         return Ok(turn);
     };
-    let cost_usd = match &end.event {
-        WbEvent::TurnEnd {
-            turn_id,
-            status,
-            cost_usd,
-            ..
-        } if turn_id == own => {
-            turn.state = match status {
-                TurnStatus::Completed => TurnState::Done,
-                TurnStatus::Interrupted => TurnState::Interrupted,
-                TurnStatus::Error => TurnState::Failed,
-            };
-            *cost_usd
-        }
-        _ => {
-            turn.state = TurnState::Interrupted;
-            None
-        }
-    };
+    turn.state = end.state;
     turn.ended_at = Some(wire_time(end.at));
-    let page = match reader.last_text(thread_id, start, end.seq)? {
-        Some(text) => Some(text_page(&text, offset, units).ok_or(TurnError::Offset)?),
-        None if offset > 0 => return Err(TurnError::Offset),
-        None => None,
-    };
-    turn.result = Some(TurnResult {
-        text_length: page.as_ref().map(|page| page.length),
-        next_offset: page.as_ref().and_then(|page| page.next),
-        text: page.map(|page| page.text),
-        usage: usage(&reader.events_of_kinds(thread_id, &["usage"], start, end.seq)?),
-        cost_usd,
-    });
+    let said = reader.events_of_kinds(thread_id, &["text", "usage"], start, end.seq)?;
+    let whole = turn_events::result(said.iter().map(|stored| &stored.event), end.cost_usd);
+    turn.result = Some(turn_events::paged(whole, offset, units).ok_or(TurnError::Offset)?);
     Ok(turn)
-}
-
-/// The tokens of a turn's calls, its sub-agents' included, as its cost includes them. None: the agent reported none.
-fn usage(events: &[StoredEvent]) -> Option<Usage> {
-    let mut sum = None;
-    for stored in events {
-        if let WbEvent::Usage {
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            ..
-        } = &stored.event
-        {
-            let sum = sum.get_or_insert_with(Usage::default);
-            sum.input_tokens += input_tokens;
-            sum.output_tokens += output_tokens;
-            sum.cache_read_tokens += cache_read_tokens;
-            sum.cache_write_tokens += cache_write_tokens;
-        }
-    }
-    sum
 }
 
 /// What became of message `seq`, which has no `TurnStart` of its own. None: the log does not say (a message from
