@@ -678,6 +678,20 @@ export type QueueChange = {
   kind: "cancel";
 };
 
+/** A message that waits for its turn. Whoever may read the session may read it. */
+export type QueuedMessage = {
+  /** The id its turn will have. `changeQueuedMessage` takes it as `message`. */
+  turn: string;
+  text: string;
+  /**
+   * It waits until a person lets it go: a person held it, or in a chat the answer before it was
+   * stopped or failed.
+   */
+  held: boolean;
+  /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
+  error?: ErrorObject | null;
+};
+
 export type ReadSessionFileAnswer = {
   content: string;
   encoding: Encoding;
@@ -901,6 +915,17 @@ export type SessionLive = {
   partials: Delta[];
   prompts: OpenPrompt[];
   turn?: Turn | null;
+  /**
+   * The messages that wait for their turn, the next one first. A server that sends it also sends `sessionQueue` when
+   * it changes. Absent: the server does not say, and the row's `queued` only counts them.
+   */
+  queue?: QueuedMessage[] | null;
+};
+
+/** `sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`. */
+export type SessionQueue = {
+  session: string;
+  queue: QueuedMessage[];
 };
 
 /** One session, as lists and `getSession` give it. */
@@ -1606,6 +1631,7 @@ export const OPERATIONS = [
       "sessionEvents",
       "sessionLive",
       "sessionDelta",
+      "sessionQueue",
       "lagged",
       "subscriptionEnded"
     ]
@@ -2048,6 +2074,8 @@ export interface Pushes {
   sessionLive: SessionLive;
 
   sessionDelta: SessionDelta;
+
+  sessionQueue: SessionQueue;
 
   lagged: Lagged;
 

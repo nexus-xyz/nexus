@@ -136,6 +136,16 @@ impl<'a> GatewayGroups<'a> {
         Some(project.machine.is_none() && own.machine.is_none())
     }
 
+    /// For a session in a Gateway group: the machine it runs on, None on this computer or outside a Gateway group.
+    pub(super) fn session_machine(&self, session: &str) -> Option<&str> {
+        let (project, own) = self.projects.iter().find_map(|project| {
+            let own = project.sessions.iter().find(|own| own.id == session)?;
+            Some((project, own))
+        })?;
+        self.owner(project)?;
+        own.machine.as_deref().or(project.machine.as_deref())
+    }
+
     /// Whether a shown Gateway project, the only one to list it, has repository `key` (`host/owner/name`).
     pub(super) fn lists(&self, key: &str) -> bool {
         owner_of(&self.listed.projects, key).is_some_and(|owner| !self.groups.gateway_hidden(&owner.id))

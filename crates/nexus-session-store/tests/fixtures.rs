@@ -53,6 +53,9 @@ fn part(store: &SessionStore, name: &str) -> Value {
             .map(|option| json!(option.decision))
             .collect(),
         "turn" => json!(store.current_turn().map(|turn| &turn.id)),
+        "queue" => store.queue().map_or(Value::Null, |queue| {
+            queue.iter().map(|message| json!(message.text)).collect()
+        }),
         "turns" => store.turns().iter().map(|turn| json!([turn.id, turn.state])).collect(),
         other => panic!("the store has no part `{other}`"),
     }

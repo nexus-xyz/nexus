@@ -43,6 +43,8 @@ pub struct State {
     pub state_answer: Option<Value>,
     /// The state route refuses with 409 `project_memory_off`.
     pub state_says_off: bool,
+    /// Runs once, as the change feed is next asked, such as another connection taking the cache's write lock.
+    pub on_changes: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub struct Fake {
@@ -141,6 +143,9 @@ impl State {
             return Ok(refused(403, "memory_read_forbidden", json!({})));
         }
         if let Some(query) = call.path.strip_prefix(&format!("{base}/changes?")) {
+            if let Some(step) = self.on_changes.take() {
+                step();
+            }
             if let Some(reason) = self.reset.take() {
                 return Ok(refused(410, "memory_reset_required", json!({"reason": reason})));
             }

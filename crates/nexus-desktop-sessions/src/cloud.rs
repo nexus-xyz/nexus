@@ -37,9 +37,12 @@ use nexus_remote::machine::{Sink, Status};
 use nexus_workbench::linked::cloud::{CloudArchive, CloudRefusal, CloudSession, CloudSessions, GatewaySessions};
 use serde_json::{Value, json};
 
+/// How ending a cloud session went (`endCloudSessions`): its machine is deleted, or it may hold work that is on no
+/// remote and waits for the person's answer.
+pub use nexus_cloud::desktop::Deleted as Ended;
 pub use nexus_cloud::desktop::{
     AUTO_RETRIES, Cloud, CloudAccount, CloudClaudeAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo,
-    CloudState, CloudStep, GITHUB_NOT_CONNECTED, Options, RECONNECTING, WAKING,
+    CloudState, CloudStep, GITHUB_NOT_CONNECTED, Options, RECONNECTING, Unchecked, WAKING,
 };
 
 use crate::code_run::NewSession;
@@ -422,18 +425,10 @@ async fn running(
     }
 }
 
-/// How ending a cloud session went (`endCloudSessions`): its machine is deleted, or it holds commits that are on no
-/// remote and waits for the person's answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ended {
-    Gone,
-    /// The worktrees holding commits on no remote: nothing was deleted.
-    Unpushed(Vec<String>),
-}
-
-/// Ends a cloud session (archive or delete) by deleting its machine: unless `force`,
-/// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once. Its
-/// machine is gone before it could say that the session was archived, so an archive runs the person's hooks here.
+/// Ends a cloud session (archive or delete) by deleting its machine: unless `force`, a machine holding commits that
+/// are on no remote stays, and so does one that could not be checked without waking it. A deleted one leaves this
+/// computer's list at once. Its machine is gone before it could say that the session was archived, so an archive runs
+/// the person's hooks here.
 pub async fn end_session(
     machines: &Machines,
     cloud: &Cloud,
@@ -452,9 +447,9 @@ pub async fn end_session(
         .find(|view| view.id == machine)
         .and_then(|view| view.info.session_id)
         .filter(|session| session.starts_with("cs_"));
-    let unpushed = cloud.delete(machine, force).await?;
-    if !unpushed.is_empty() {
-        return Ok(Ended::Unpushed(unpushed));
+    let deleted = cloud.delete(machine, force).await?;
+    if deleted != Ended::Gone {
+        return Ok(deleted);
     }
     if let Some(session) = project_session
         && let Err(error) = cloud.stop_gateway_session(&session).await
@@ -541,6 +536,18 @@ impl CloudSessions for AppCloudSessions {
                 {
                     Ended::Gone => {}
                     Ended::Unpushed(worktrees) => return Ok(CloudArchive::Unpushed(worktrees)),
+                    // Archive never wakes the machine, so its work could not be checked: only the person may archive
+                    // it anyway, from the sidebar.
+                    Ended::Unchecked(why) => {
+                        let reason = match why {
+                            Unchecked::NotRunning => "its machine is not running",
+                            Unchecked::NoAnswer => "its machine did not answer",
+                        };
+                        return Err(refusal(format!(
+                            "This cloud session was not archived: {reason}, so it could not be checked for commits \
+                             that are on no remote. Ask the person to archive it from the sidebar."
+                        )));
+                    }
                 }
             }
             // `end_session` stops only a session its machine names; a stop of an ended session changes nothing.

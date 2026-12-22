@@ -119,6 +119,9 @@ impl Drop for StoreLock {
     }
 }
 
+/// What a store refuses with while the person's shared memory switch is off.
+pub(crate) const STORE_OFF: &str = "Shared memory is off. Turn it on to see and add notes.";
+
 impl Store {
     pub fn local() -> io::Result<Self> {
         Self::from_env(&|name| std::env::var(name).ok())
@@ -307,10 +310,7 @@ impl Store {
         if self.enabled()? {
             Ok(())
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Shared memory is off. Turn it on to see and add notes.",
-            ))
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, STORE_OFF))
         }
     }
 
