@@ -407,6 +407,9 @@ pub enum Out {
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
+    /// The turn about to end failed because the agent's sign-in failed, as its structured result or error says (an
+    /// API 401, Claude Code's login-required result, Codex's `unauthorized`). Comes right before its `Result`.
+    AuthFailed,
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,

@@ -148,6 +148,10 @@ pub struct CreateArgs {
     /// The first message's id, as `wb_send`'s `messageId`, for a session Gateway owns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// With `messageId`, for a session Gateway owns: the first input's turn token (`turn_token`), as `wb_send`'s
+    /// `turnToken`. Kept in memory only, so never serialized.
+    #[serde(default, skip_serializing)]
+    pub turn_token: Option<String>,
 }
 
 /// Refuse custom starts before a host reserves resources for a legacy request.
@@ -2538,11 +2542,25 @@ impl Api {
     /// A client's create that names a Gateway-owned session's creation id is refused.
     fn gateway_start(&self, args: &CreateArgs) -> Result<bool> {
         let id = args.request_id.as_deref().map(crate::creation_thread_id).transpose()?;
+        let token = args
+            .turn_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
+        let first = args.message_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
         match (args.owner.as_deref(), id) {
+            (None, _) if token.is_some() => Err("Only a session Gateway owns takes a turnToken.".into()),
             (None, Some(id)) if self.wb.gateway_owned(&id) => Err(crate::gateway_owned::GATEWAY_OWNED_REFUSAL.into()),
             (None, _) => Ok(false),
             (Some(crate::bot_turns::OWNER_GATEWAY), Some(id)) => {
+                if token.is_some() && first.is_none() {
+                    return Err("A turnToken needs the messageId of the input it is for.".into());
+                }
                 self.wb.prepare_gateway_session(&id, args.message_id.as_deref())?;
+                // Kept before the first input's turn starts, so its first tool call finds it.
+                if let (Some(token), Some(first)) = (token, first) {
+                    self.wb.set_turn_token(&id, first, token)?;
+                }
                 Ok(true)
             }
             (Some(crate::bot_turns::OWNER_GATEWAY), None) => {
@@ -3037,11 +3055,15 @@ impl Api {
         // logs the message checks again, for a repeat that comes while the first is under way. A cancelled input is
         // refused, not answered as sent (bot_turns.rs).
         self.wb.refuse_cancelled(&a.thread_id, id)?;
-        // Kept before the turn can start, so its first tool call finds it.
-        if let Some(token) = a.turn_token.as_deref().map(str::trim).filter(|token| !token.is_empty()) {
+        let repeat = self.wb.sent_before(&a.thread_id, id)?;
+        // Kept before the turn can start, so its first tool call finds it. A repeat keeps a token Gateway renewed
+        // since, and gives one only when none is held (the host restarted since the first try).
+        if let Some(token) = a.turn_token.as_deref().map(str::trim).filter(|token| !token.is_empty())
+            && (!repeat || !self.wb.has_turn_token(&a.thread_id, id))
+        {
             self.wb.set_turn_token(&a.thread_id, id, token)?;
         }
-        if self.wb.sent_before(&a.thread_id, id)? {
+        if repeat {
             return Ok(answer);
         }
         self.send_files_once(&a.thread_id, &a.text, a.images, a.files, a.queued, Some(id))

@@ -41,6 +41,8 @@ pub(crate) const NOT_RESUMED: &str = "not_resumed";
 const HALTED: &str = "halted";
 const SPEND: &str = "spend";
 const UNKNOWN: &str = "unknown";
+/// Why an input's turn failed: the agent's sign-in failed, so the bot's owner must sign it in again.
+pub const AGENT_AUTH: &str = "agent_auth";
 
 /// What a turn event says about its input, beyond the event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub(crate) enum TurnHint {
     Start { seq: Option<i64> },
     /// A `TurnEnd` that a host stop cut: the turn may resume.
     Cut,
+    /// A failed `TurnEnd`, the input's last, that failed on the agent's sign-in (`Out::AuthFailed`).
+    AuthFailed,
 }
 
 fn marks(input_id: &str) -> Map<String, Value> {
@@ -151,8 +155,9 @@ pub(crate) fn append(
                     end_marks(&input.message_id, true, None)
                 }
                 Some(input) => {
-                    store.receipt_ended(thread_id, &input.message_id, status_text(*status), None, at)?;
-                    end_marks(&input.message_id, false, None)
+                    let reason = (hint == TurnHint::AuthFailed).then_some(AGENT_AUTH);
+                    store.receipt_ended(thread_id, &input.message_id, status_text(*status), reason, at)?;
+                    end_marks(&input.message_id, false, reason)
                 }
                 None => Map::new(),
             },

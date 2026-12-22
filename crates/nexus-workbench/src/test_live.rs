@@ -97,6 +97,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             grant: Some(orchestra::Grant::new()),
             refused: None,
             busy: None,
+            auth_failed: false,
             busy_retries: 0,
             account_dir: None,
             browser: Default::default(),

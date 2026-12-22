@@ -124,11 +124,16 @@ impl BotTurns {
             .get(handle)
             .filter(|open| open.run == grant.run && open.thread == grant.thread)
             .map(|open| open.token.clone());
-        let (Some(token), Some(gateway), Some((_, runtime))) =
+        let (Some(token), Some(gateway), Some((workbench, runtime))) =
             (token, lock(&self.gateways).get(&grant.run).cloned(), self.bound.get())
         else {
             return json!({ "refused": "This tool call has ended." });
         };
+        // A call that outlives its turn, a fence or its session sends nothing more with the token.
+        if !workbench.holds_turn_token(&grant.thread, &token) {
+            lock(&self.open).remove(handle);
+            return json!({ "refused": "This tool call has ended." });
+        }
         let Ok(method) = Method::from_bytes(message["method"].as_str().unwrap_or_default().as_bytes()) else {
             return json!({ "refused": "Unknown method." });
         };

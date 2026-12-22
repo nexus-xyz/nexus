@@ -4,9 +4,11 @@
 use std::time::Duration;
 
 use nexus_workbench::Workbench;
+use nexus_workbench::gateway_owned::Origin;
 use serde_json::json;
 
 use crate::bot_turns::{Setup, of_kind, send, wait_for};
+use crate::gateway_owned::{answer, create};
 
 pub(crate) const SERVER: &str = "nexus_app";
 pub(crate) const TOOL: &str = "bot_memory_save";
@@ -80,6 +82,55 @@ async fn only_the_turns_own_open_tool_call_carries_its_token() {
         "the log never holds a token"
     );
     relay(&s, "END").await;
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The create's `turnToken` is its first input's: that input's tool call carries it with no `wb_turn_token` call.
+#[tokio::test]
+async fn a_create_gives_its_first_input_its_token() {
+    let (s, workbench) = Setup::new("turn-token-create");
+    let api = crate::api::api_for(workbench.clone(), s.root.clone());
+    let mut call = create(&s.project, "6f1c2d3e-4a5b-4c6d-8e7f-000000000003", "relay");
+    call.args["turnToken"] = json!("tok-0");
+    let created = answer(&api, call, Origin::Gateway).await.expect("created");
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s, &id, |rows| of_kind(rows, "turnStart").len() == 1).await;
+
+    relay(&s, &format!("OPEN {TOOL} {{\"note\": 1}}")).await;
+    assert_eq!(token_for(&workbench, &id, 1).await, Some("tok-0".into()));
+    relay(&s, "END").await;
+    wait_for(&s, &id, |rows| of_kind(rows, "turnEnd").len() == 1).await;
+    let stored = s.rows(&id).iter().map(ToString::to_string).collect::<String>();
+    assert!(!stored.contains("tok-0"), "the log never holds a token");
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A repeat of a send keeps the token Gateway renewed since: the old one it carries does not come back.
+#[tokio::test]
+async fn a_repeated_send_keeps_a_renewed_token() {
+    let (s, workbench) = Setup::new("turn-token-repeat");
+    let api = crate::api::api_for(workbench.clone(), s.root.clone());
+    let create = create(&s.project, "6f1c2d3e-4a5b-4c6d-8e7f-000000000004", "Hello");
+    let created = answer(&api, create, Origin::Gateway).await.expect("created");
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s, &id, |rows| of_kind(rows, "turnEnd").len() == 1).await;
+
+    let send = || nexus_workbench::api::Request {
+        id: 1,
+        call: "wb_send".into(),
+        args: json!({"threadId": id, "text": "relay", "images": [], "messageId": "m_1", "turnToken": "tok-1"}),
+    };
+    answer(&api, send(), Origin::Gateway).await.expect("sent");
+    wait_for(&s, &id, |rows| of_kind(rows, "turnStart").len() == 2).await;
+    workbench.set_turn_token(&id, "m_1", "tok-2").expect("renewed");
+    answer(&api, send(), Origin::Gateway).await.expect("repeat");
+
+    relay(&s, &format!("OPEN {TOOL} {{\"note\": 1}}")).await;
+    assert_eq!(token_for(&workbench, &id, 1).await, Some("tok-2".into()));
+    relay(&s, "END").await;
+    wait_for(&s, &id, |rows| of_kind(rows, "turnEnd").len() == 2).await;
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

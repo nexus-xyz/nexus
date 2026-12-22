@@ -218,9 +218,18 @@ pub struct Driver {
 /// A turn's `codexErrorInfo` says the plan's usage limit stopped it: `usageLimitExceeded`, as a name or as the one key
 /// of an object.
 fn usage_limit(info: Option<&Value>) -> bool {
+    names(info, "usageLimitExceeded")
+}
+
+/// A turn's `codexErrorInfo` says the agent's sign-in failed: `unauthorized`, as a name or as the one key of an object.
+fn unauthorized(info: Option<&Value>) -> bool {
+    names(info, "unauthorized")
+}
+
+fn names(info: Option<&Value>, name: &str) -> bool {
     match info {
-        Some(Value::String(name)) => name == "usageLimitExceeded",
-        Some(Value::Object(fields)) => fields.contains_key("usageLimitExceeded"),
+        Some(Value::String(said)) => said == name,
+        Some(Value::Object(fields)) => fields.contains_key(name),
         _ => false,
     }
 }
@@ -1008,6 +1017,9 @@ impl Driver {
         });
         if let Some(busy) = busy {
             out.push(Out::Busy(busy));
+        }
+        if error.is_some() && unauthorized(info) {
+            out.push(Out::AuthFailed);
         }
         if error.is_some() && usage_limit(info) {
             out.push(Out::RateLimit {

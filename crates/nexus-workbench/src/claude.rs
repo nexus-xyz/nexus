@@ -306,6 +306,9 @@ impl Translator {
                 if let Some(busy) = busy(&message).filter(|_| !compacting) {
                     out.push(Out::Busy(busy));
                 }
+                if auth_failed(&message) {
+                    out.push(Out::AuthFailed);
+                }
                 out.push(outcome);
                 out
             }
@@ -853,6 +856,17 @@ fn busy(message: &Value) -> Option<Busy> {
         message.get("api_error_status").and_then(Value::as_u64),
         &text_of(message.get("result")),
     )
+}
+
+/// Whether this failed result's turn failed on the agent's sign-in: the API's 401 (`api_error_status`), or Claude
+/// Code's login-required result ("Not logged in · Please run /login", [`crate::rotate::reads_signed_out`]). Read from
+/// the result message only, never from the turn's other text.
+fn auth_failed(message: &Value) -> bool {
+    let subtype = text_of(message.get("subtype"));
+    let failed = message.get("is_error").and_then(Value::as_bool).unwrap_or(false) || subtype != "success";
+    failed
+        && (message.get("api_error_status").and_then(Value::as_u64) == Some(401)
+            || crate::rotate::reads_signed_out(&text_of(message.get("result"))))
 }
 
 /// The provider's reply as Claude Code passes it on: "API Error: 529 {...}", JSON, or nothing.
@@ -1961,6 +1975,31 @@ mod tests {
             matches!(out.as_slice(), [Out::Busy(_), Out::Result { error: Some(e), .. }] if e == limit),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn a_turn_failed_on_the_sign_in_says_so_from_the_result_alone() {
+        let mut t = Translator::default();
+        let mut auth = |result: Value| {
+            t.line(&result.to_string())
+                .iter()
+                .any(|out| matches!(out, Out::AuthFailed))
+        };
+        let raw = r#"API Error: 401 {"type":"error","error":{"type":"authentication_error"}}"#;
+        assert!(auth(
+            json!({"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":raw})
+        ));
+        let login = "Not logged in · Please run /login";
+        assert!(auth(
+            json!({"type":"result","subtype":"success","is_error":true,"result":login})
+        ));
+        // Another failure, and a turn that went well whatever its text says, are not the sign-in.
+        assert!(!auth(
+            json!({"type":"result","subtype":"success","is_error":true,"api_error_status":500,"result":"API Error: 500"})
+        ));
+        assert!(!auth(
+            json!({"type":"result","subtype":"success","is_error":false,"result":login})
+        ));
     }
 
     #[test]

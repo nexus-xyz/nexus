@@ -50,21 +50,25 @@ async fn a_session_gateway_does_not_own_sends_its_calls_itself() {
 }
 
 /// The token goes only with the calls of the run its call was opened for, under the host's header: never one the
-/// child sends, and never after the call closes or its run ends.
+/// child sends, never once the workbench holds it no more (renewed, its input ended, a fence), and never after the
+/// call closes or its run ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handle_lends_its_token_only_to_its_own_run() {
     let dir = tempfile::tempdir().expect("dir");
     let (url, seen) = crate::test_http::gateway_heads(1, |_, _| json!({ "id": "art_1" })).await;
     let turns = Arc::new(bound(dir.path()));
+    let (workbench, _) = turns.bound.get().expect("bound");
+    workbench.set_gateway_owner("t1").expect("owner");
+    workbench.set_turn_token("t1", "m_1", "turn-secret").expect("token");
     for run in ["run-a", "run-b"] {
         lock(&turns.gateways).insert(run.into(), url.clone());
     }
-    let open = Open {
+    let open = |token: &str| Open {
         run: "run-a".into(),
         thread: "t1".into(),
-        token: "turn-secret".into(),
+        token: token.into(),
     };
-    lock(&turns.open).insert("h1".into(), open);
+    lock(&turns.open).insert("h1".into(), open("turn-secret"));
     let ask = |run: &'static str, message: Value| {
         let turns = turns.clone();
         nexus_task::spawn_blocking(move || turns.answer(&grant(run), &message))
@@ -85,6 +89,12 @@ async fn a_handle_lends_its_token_only_to_its_own_run() {
         json!({ "title": "T" })
     );
 
+    // Gateway renewed the input's token: the old one, still in the open call, goes no more.
+    workbench.set_turn_token("t1", "m_1", "renewed").expect("token");
+    let stale = ask("run-a", call.clone()).await.expect("answer");
+    assert!(stale["refused"].is_string(), "{stale}");
+
+    lock(&turns.open).insert("h1".into(), open("renewed"));
     turns.end_run("run-a");
     let ended = ask("run-a", call).await.expect("answer");
     assert!(ended["refused"].is_string(), "{ended}");

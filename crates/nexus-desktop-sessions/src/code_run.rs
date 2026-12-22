@@ -2143,6 +2143,7 @@ impl CodeRunner {
                         fast: None,
                         owner: None,
                         message_id: None,
+                        turn_token: None,
                     },
                     prefix,
                     (guarded || custom).then_some(&source),

@@ -10,6 +10,7 @@
 //! - `queue-probe`: completes tools until interrupted and reads steering input at the next tool boundary.
 //! - `crash`: exits with code 3 at once.
 //! - `model`: says the model it runs (`-c model=…`).
+//! - `signedout`: the turn fails as Codex's does when its sign-in is refused (`codexErrorInfo: unauthorized`).
 //! - `subagent`: spawns a sub-agent as Codex 0.164.0 reports one (`subAgentActivity`); its own thread answers. After
 //!   the turn's last call it reports a call's tokens of its own and ends, before the turn does.
 //!
@@ -790,7 +791,18 @@ fn main() {
                     );
                     late_child = Some((child, child_turn, call));
                 }
-                let status = if interrupted { "interrupted" } else { "completed" };
+                // "signedout": the turn fails as Codex's does when its sign-in is refused.
+                let signed_out = text.contains("signedout") && !interrupted;
+                let status = if interrupted {
+                    "interrupted"
+                } else if signed_out {
+                    "failed"
+                } else {
+                    "completed"
+                };
+                let error = signed_out.then(
+                    || json!({"message": "unexpected status 401 Unauthorized", "codexErrorInfo": "unauthorized"}),
+                );
                 if !interrupted {
                     if let Ok(title) = std::env::var("FAKE_CODEX_TITLE")
                         && let Some(prefix) = text.lines().find(|line| line.starts_with("[nexus-title:"))
@@ -828,7 +840,7 @@ fn main() {
                     );
                 }
                 out(
-                    json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": status, "error": null,
+                    json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": status, "error": error,
                     "durationMs": started.elapsed().as_millis() as u64}}}),
                 );
                 if text.contains("autoturn") {

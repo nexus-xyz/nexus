@@ -1553,6 +1553,8 @@ export interface Commands {
       owner?: string;
       /** With `owner`: the first message's id, carried as `inputId` on its `user` row and turn. */
       messageId?: string;
+      /** With `owner` and `messageId`: the first input's turn token (`wb_turn_token`), kept in memory only. */
+      turnToken?: string;
       /** The session's unique name (ThreadSummary.name); absent or null: none. Refused when invalid or taken. */
       name?: string | null;
     };
@@ -1909,8 +1911,8 @@ export interface Commands {
   wb_thread_fence: { args: { threadId: string }; result: null };
   /**
    * In a session Gateway owns: the token input `messageId`'s turn lends to its own tool calls' Gateway calls
-   * (`x-nexus-bot-turn`), in place of any it had: a renewal, the first input's after its create, or a resumed turn's.
-   * Kept in memory only. `wb_send`'s `turnToken` gives it with the input.
+   * (`x-nexus-bot-turn`), in place of any it had: a renewal, or a resumed turn's after a host restart. Kept in memory
+   * only. The create's and `wb_send`'s `turnToken` give it with the input.
    */
   wb_turn_token: { args: { threadId: string; messageId: string; token: string }; result: null };
   /**
