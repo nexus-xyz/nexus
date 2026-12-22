@@ -200,7 +200,11 @@ impl Api {
                 } else {
                     marker = None;
                 }
-                tokio::time::sleep(presence_wait(refused)).await;
+                // A change of the switch here goes out at once: the phone must not show a computer it cannot use.
+                tokio::select! {
+                    () = tokio::time::sleep(presence_wait(refused)) => {}
+                    () = self.workbench().inner.presence_wake.notified() => {}
+                }
             }
         };
         let pairings = async {
@@ -218,29 +222,32 @@ impl Api {
     /// Whether Remote control is on here. The policy check is the one Phone control and the device link use: a brief
     /// read failure keeps the last policy read, so a network blip neither turns Remote control off nor moves its
     /// generation (each change of `enabled` does), which would refuse every request a phone has on its way.
+    ///
+    /// The presence says on exactly when a request would not be refused for the switch or the policy
+    /// ([`Self::control_refusal`]): one source for both.
     pub(super) async fn computer_enabled(&self, backend: &dyn Backend) -> bool {
-        let wb = self.workbench();
-        wb.sync_current(backend)
-            && wb.inner.host.serves_computer()
-            && wb
-                .store()
-                .control_enabled_in(backend.identity(), backend.device_trust())
-                .unwrap_or(false)
-            && wb.control_policy_allows(backend).await
+        self.control_refusal(backend, None).await.is_none()
     }
-    /// [`Self::computer_enabled`] for the computer a request is for: the desktop app's (`desktop`) takes its switch from
-    /// the consent it wrote, and the policy check is this computer's.
-    pub(super) async fn computer_enabled_for(&self, backend: &dyn Backend, desktop: Option<&Desktop>) -> bool {
-        let Some(desktop) = desktop else {
-            return self.computer_enabled(backend).await;
-        };
+    /// Why the computer a request is for takes no request now, in the words the phone shows; None while it takes them.
+    /// The desktop app's computer (`desktop`) takes its switch from the consent it wrote; the policy check is this
+    /// computer's.
+    pub(super) async fn control_refusal(&self, backend: &dyn Backend, desktop: Option<&Desktop>) -> Option<Outcome> {
         let wb = self.workbench();
-        wb.sync_current(backend)
-            && wb.inner.host.serves_computer()
-            && desktop
-                .consent(backend.identity())
-                .is_some_and(|consent| consent.enabled)
-            && wb.control_policy_allows(backend).await
+        let serving = wb.sync_current(backend) && wb.inner.host.serves_computer();
+        if !serving {
+            return control_refused(false, None, false);
+        }
+        let switch = match desktop {
+            Some(desktop) => desktop.consent(backend.identity()).map(|consent| consent.enabled),
+            None => Some(
+                wb.store()
+                    .control_enabled_in(backend.identity(), backend.device_trust())
+                    .unwrap_or(false),
+            ),
+        };
+        // The policy is read only while the switch is on: its read may wait on Gateway.
+        let policy = switch == Some(true) && wb.control_policy_allows(backend).await;
+        control_refused(serving, switch, policy)
     }
     /// Sends the decisions on phones' pairing that wait. A local read when none waits.
     pub(crate) async fn publish_pairings(&self) {
@@ -273,11 +280,13 @@ impl Api {
         let identity = backend.identity().clone();
         let target = request.target.clone();
         let desktop = target.desktop.as_ref();
-        if target.expires_at <= crate::now_ms() || !self.computer_enabled_for(backend.as_ref(), desktop).await {
+        if target.expires_at <= crate::now_ms() {
             Outcome::Refused {
                 code: "unavailable".into(),
                 message: "This computer is no longer accepting new sessions.".into(),
             }
+        } else if let Some(refusal) = self.control_refusal(backend.as_ref(), desktop).await {
+            refusal
         } else if !wb
             .request_sender_allowed(&identity, backend.device_trust(), &target.sender, desktop)
             .unwrap_or(false)
@@ -469,12 +478,14 @@ impl Api {
                         agents: Some(agents),
                     };
                 }
-                if request.target.expires_at <= crate::now_ms()
-                    || !self
-                        .computer_enabled_for(backend.as_ref(), request.target.desktop.as_ref())
-                        .await
-                {
+                if request.target.expires_at <= crate::now_ms() {
                     return refused();
+                }
+                if let Some(refusal) = self
+                    .control_refusal(backend.as_ref(), request.target.desktop.as_ref())
+                    .await
+                {
+                    return refusal;
                 }
                 let s = &choice.settings;
                 let worktree = if handoff.is_some() {
@@ -724,6 +735,31 @@ impl Api {
             })
     }
 }
+/// The refusal code of a request for a computer whose Remote control switch is off. The phone then shows the computer
+/// as off, and says where to turn it on.
+pub(crate) const REMOTE_CONTROL_OFF: &str = "remote_control_off";
+/// The refusal code of a request for a computer whose organization does not allow remote control.
+pub(crate) const POLICY_REFUSED: &str = "policy";
+const REMOTE_CONTROL_OFF_TEXT: &str = "Remote control is off on this computer.";
+const POLICY_TEXT: &str =
+    "Your organization doesn't allow controlling this computer from a phone. An org admin can change it.";
+
+/// Why a computer takes no request: `serving`, this host answers for it; `switch`, its Remote control switch (None:
+/// the desktop app's consent cannot be read); `policy`, the organization allows remote control. None: it takes them.
+fn control_refused(serving: bool, switch: Option<bool>, policy: bool) -> Option<Outcome> {
+    let (code, message) = match (serving, switch, policy) {
+        (false, _, _) => ("unavailable", "This computer is no longer accepting new sessions."),
+        (true, None, _) => ("unavailable", crate::device_link::consent_snapshot::UNREAD),
+        (true, Some(false), _) => (REMOTE_CONTROL_OFF, REMOTE_CONTROL_OFF_TEXT),
+        (true, Some(true), false) => (POLICY_REFUSED, POLICY_TEXT),
+        (true, Some(true), true) => return None,
+    };
+    Some(Outcome::Refused {
+        code: code.into(),
+        message: message.into(),
+    })
+}
+
 fn refused() -> Outcome {
     Outcome::Refused {
         code: "unavailable".into(),
@@ -797,6 +833,38 @@ fn observed_creation(wb: &crate::Workbench, r: &crate::store::ThreadRecord) -> O
 mod tests {
     use super::*;
     use std::path::Path;
+
+    fn code(outcome: Option<Outcome>) -> Option<String> {
+        outcome.map(|outcome| match outcome {
+            Outcome::Refused { code, .. } => code,
+            _ => panic!("a refusal"),
+        })
+    }
+
+    /// The phone shows a computer off when its requests would be refused for the switch, and shows the policy when the
+    /// organization forbids it: a request names which, so the phone never says "Couldn't reach" for either.
+    #[test]
+    fn a_request_names_why_the_computer_takes_none() {
+        assert_eq!(code(control_refused(true, Some(true), true)), None);
+        assert_eq!(
+            code(control_refused(true, Some(false), true)).as_deref(),
+            Some(REMOTE_CONTROL_OFF)
+        );
+        assert_eq!(
+            code(control_refused(true, Some(true), false)).as_deref(),
+            Some(POLICY_REFUSED)
+        );
+        // The switch first: the person can fix it here, and the policy is not read while it is off.
+        assert_eq!(
+            code(control_refused(true, Some(false), false)).as_deref(),
+            Some(REMOTE_CONTROL_OFF)
+        );
+        assert_eq!(code(control_refused(true, None, true)).as_deref(), Some("unavailable"));
+        assert_eq!(
+            code(control_refused(false, Some(true), true)).as_deref(),
+            Some("unavailable")
+        );
+    }
 
     #[test]
     fn a_refused_presence_waits_longer_up_to_a_minute() {

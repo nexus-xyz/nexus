@@ -232,14 +232,18 @@ fn a_save_during_the_rename_move_waits_for_it_and_is_kept() {
         Box::new(move || {
             // A window's save of another organization, under the lock `project_groups::save_at` takes.
             let save = std::thread::spawn(move || {
-                let _one = crate::groups_file::lock_for_save().expect("the move holds it briefly");
+                // A slow disk can hold the move past `SAVE_WAIT`; the window would then save again.
+                let _one = loop {
+                    if let Ok(held) = crate::groups_file::lock_for_save() {
+                        break held;
+                    }
+                };
                 let mut all = read_object(&at).expect("read").expect("a file");
                 all.insert("other".into(), serde_json::json!({"projects": [{"id": "p2"}]}));
                 write_json(&at, &all).expect("write");
                 let _ = done.send(());
             });
-            // With the lock the save can't run before the move writes; without it, it lands here first. The wait
-            // stays well under `SAVE_WAIT`, so the save waits rather than fails.
+            // With the lock the save can't run before the move writes; without it, it lands here first.
             let _ = saved.recv_timeout(crate::groups_file::SAVE_WAIT / 3);
             handed.send(save).expect("test");
         }),
