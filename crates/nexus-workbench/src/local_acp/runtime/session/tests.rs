@@ -67,6 +67,7 @@ struct FakeDesktop(
 
 struct OwnerGate {
     skip: usize,
+    ready: Option<Box<dyn Fn() -> bool + Send>>,
     entered: tokio::sync::oneshot::Sender<()>,
     release: std_mpsc::Receiver<()>,
 }
@@ -80,6 +81,7 @@ impl FakeDesktop {
                     gate.skip -= 1;
                     None
                 }
+                Some(gate) if gate.ready.as_ref().is_some_and(|ready| !ready()) => None,
                 _ => slot.take(),
             }
         };
@@ -258,21 +260,23 @@ impl Fixture {
     }
 
     fn pause_owner_check(&self, skip: usize) -> (tokio::sync::oneshot::Receiver<()>, std_mpsc::Sender<()>) {
-        Self::pause_gate(&self.host.1, skip)
+        Self::pause_gate(&self.host.1, skip, None)
     }
 
     fn pause_publication(&self, skip: usize) -> (tokio::sync::oneshot::Receiver<()>, std_mpsc::Sender<()>) {
-        Self::pause_gate(&self.host.2, skip)
+        Self::pause_gate(&self.host.2, skip, None)
     }
 
     fn pause_gate(
         gate: &Mutex<Option<OwnerGate>>,
         skip: usize,
+        ready: Option<Box<dyn Fn() -> bool + Send>>,
     ) -> (tokio::sync::oneshot::Receiver<()>, std_mpsc::Sender<()>) {
         let (entered, wait) = tokio::sync::oneshot::channel();
         let (release, blocked) = std_mpsc::channel();
         *gate.lock().expect("install an owner gate") = Some(OwnerGate {
             skip,
+            ready,
             entered,
             release: blocked,
         });
@@ -455,6 +459,54 @@ pub async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
         history.events(&id).expect("read history after revocation").len(),
         events.len()
     );
+}
+
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn runtime_accepts_a_saved_approval_before_its_live_event() {
+    let fixture = Fixture::new();
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb).await;
+    ready(&mut process).await;
+
+    fn saved_request(wb: &Workbench, id: &str) -> Option<String> {
+        wb.custom_acp_history()
+            .events(id)
+            .expect("read committed history")
+            .into_iter()
+            .find_map(|row| match row.body {
+                CustomEventBody::Event(event) => match *event {
+                    WbEvent::Approval { request_id, .. } => Some(request_id),
+                    _ => None,
+                },
+                _ => None,
+            })
+    }
+
+    let inner = Arc::downgrade(&wb.inner);
+    let id = process.id().to_owned();
+    let (entered, release) = Fixture::pause_gate(
+        &fixture.host.2,
+        0,
+        Some(Box::new(move || {
+            inner
+                .upgrade()
+                .is_some_and(|inner| saved_request(&Workbench { inner }, &id).is_some())
+        })),
+    );
+    process.prompt("missing".into()).expect("start the permission turn");
+    timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("reach the approval publication gate")
+        .expect("signal the blocked publication");
+    let decision = saved_request(&wb, process.id()).map(|id| (process.decide(id.clone(), true), id));
+    release.send(()).expect("allow the live approval event");
+    let (decision, request) = decision.expect("the approval is already in history");
+    decision.expect("accept a decision on the committed approval");
+
+    turn(&mut process, TurnStatus::Completed).await;
+    assert_eq!(saved_approval_outcomes(&wb, process.id(), &request), [Decision::Allow]);
+    process.stop().await.expect("stop the peer");
 }
 
 #[runtime_test(flavor = "current_thread")]
@@ -1681,6 +1733,7 @@ macro_rules! local_acp_runtime_tests {
     ($cases:ident) => {
         $crate::local_acp_runtime_tests!(@register $cases;
             runtime_streams_unpriced_turns_and_resumes_after_restart,
+            runtime_accepts_a_saved_approval_before_its_live_event,
             runtime_cancels_pending_approval_then_runs_the_queued_turn,
             runtime_drains_a_stuck_turn_and_its_descendant,
             runtime_account_switch_during_startup_drains_before_the_next_claim,

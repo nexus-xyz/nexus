@@ -1797,11 +1797,12 @@ impl CodeRunner {
         decision: Decision,
         message: Option<String>,
         suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
     ) -> Answer<Value> {
         let sessions = self.local_sessions();
         self.ask(move |_| async move {
             sessions
-                .approve(thread, request, decision, message, suggestion, None)
+                .approve(thread, request, decision, message, suggestion, answers)
                 .await?;
             Ok(Value::Null)
         })
@@ -3153,9 +3154,7 @@ impl Host for GpuiHost {
         };
         Box::pin(async move {
             let mut launch = launched.await?;
-            // With the switch on, an agent's `nexus` does not use the person's CLI sign-in; Nexus's own agent takes its
-            // conversation along, a file copy, so off the async workers.
-            if nexus_desktop_core::agent_cli_config::enabled() {
+            if agent_kind != SessionAgent::Nexus && nexus_desktop_core::agent_cli_config::enabled() {
                 launch = nexus_task::spawn_blocking(move || {
                     let dir = crate::paths::agent_cli_config_dir();
                     let spawn = &mut launch.spawn;
@@ -3171,6 +3170,25 @@ impl Host for GpuiHost {
                 .map_err(|e| e.to_string())?;
             }
             Ok(launch)
+        })
+    }
+
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let data = self.data.clone();
+        Box::pin(async move {
+            if !nexus_desktop_core::agent_cli_config::enabled() {
+                return Ok(None);
+            }
+            nexus_desktop_core::agent_cli_config::desktop::prepare_launch(
+                spawn,
+                home(),
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
+            .await
         })
     }
 
@@ -3624,14 +3642,19 @@ fn agent_info(agent: SessionAgent) -> AgentInfo {
     if agent == SessionAgent::Nexus {
         return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
     }
-    let path = agent.coding().and_then(|_| find(agent));
-    let version = path.as_deref().and_then(version);
+    let coding = agent.coding();
+    let path = coding.and_then(|_| find(agent));
+    let (version, problem) = match coding.zip(path.as_deref()).map(|(agent, path)| version(agent, path)) {
+        Some(Ok(version)) => (version, None),
+        Some(Err(error)) => (None, Some(error.to_string())),
+        None => (None, None),
+    };
     AgentInfo {
         agent,
         path: path.map(|p| p.to_string_lossy().to_string()),
         version,
         models: None,
-        problem: None,
+        problem,
     }
 }
 
@@ -3821,7 +3844,10 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
         )
         .await;
         for (agent, models) in agents.iter_mut().zip(models) {
-            agent.models = models;
+            match models {
+                Ok(models) => agent.models = models,
+                Err(error) => agent.problem = Some(error),
+            }
         }
         let _ = answer.send(agents.to_vec());
     });
@@ -3885,28 +3911,40 @@ pub fn find(agent: SessionAgent) -> Option<PathBuf> {
 }
 
 /// `<path> --version`, once per path, giving up after five seconds.
-fn version(path: &Path) -> Option<String> {
-    static VERSIONS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+fn version(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io::Result<Option<String>> {
+    type Versions = HashMap<(nexus_client::agent_entries::Agent, PathBuf), Option<String>>;
+    static VERSIONS: OnceLock<std::sync::Mutex<Versions>> = OnceLock::new();
     let versions = VERSIONS.get_or_init(Default::default);
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(path).cloned()) {
-        return known;
+    let key = (agent, path.to_path_buf());
+    if let Some(known) = versions.lock().ok().and_then(|v| v.get(&key).cloned()) {
+        return Ok(known);
     }
-    let found = version_of(path);
+    let found = version_of(agent, path)?;
     if let Ok(mut versions) = versions.lock() {
-        versions.insert(path.to_path_buf(), found.clone());
+        versions.insert(key, found.clone());
     }
-    found
+    Ok(found)
 }
 
-fn version_of(path: &Path) -> Option<String> {
+fn version_of(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io::Result<Option<String>> {
     let mut version = process::command(path);
     version
         .arg("--version")
         .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let (status, stdout) = process::stdout_within(version, Duration::from_secs(5))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let version = nexus_client::local_agents::probe::command(agent, version, true, deadline)?;
+    let Some((status, stdout)) = process::stdout_before(version, deadline) else {
+        return Ok(None);
+    };
+    if !status.success() {
+        return Ok(None);
+    }
     // Only the first line: a leftover process may print into the output after the command exited.
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    status.success().then(|| line.to_string())
+    Ok(stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned))
 }
 
 /// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.

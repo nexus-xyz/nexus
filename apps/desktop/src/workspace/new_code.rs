@@ -43,6 +43,7 @@ use crate::code_run::AgentAccess;
 use crate::code_run::{NewSession, Payer};
 use crate::motion;
 use crate::palette::Palette;
+use crate::project_groups::RunAt;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 use nexus_desktop_new_session::chips::{effort_name, home_note};
 #[cfg(test)]
@@ -828,6 +829,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_in_gateway_project_on(project, cloud, None, window, cx);
+    }
+
+    /// [`Self::open_in_gateway_project`], with the set-up dialog on server `server` when one is picked (design
+    /// `pag_CAq2QUD3PExg`).
+    pub(super) fn open_in_gateway_project_on(
+        &mut self,
+        project: super::cloud_default::InProject,
+        cloud: bool,
+        server: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_new_code(window, cx);
         self.code_form.project = None;
         // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
@@ -837,12 +851,20 @@ impl Workspace {
         self.cloud_ui.missing = None;
         let (id, name) = (project.id.clone(), project.name.clone());
         let repo = project.repo.clone().filter(|_| cloud);
+        // New sessions set to run on a server: entering the project follows that default there.
+        let kept_server = server.is_none() && !cloud && self.groups.groups.run_server(&id).is_some();
         self.enter_project(Some(project), window, cx);
-        if !self.cloud_ui.on && repo.is_some() {
+        if kept_server {
+            // The default took it to its copy there, or opened its set-up there.
+        } else if !self.cloud_ui.on && repo.is_some() {
             self.cloud_ui.repo = repo;
             // The project's own default, read again later, does not move it back to a computer with no copy.
             self.cloud_ui.run_picked = true;
             self.pick_cloud(window, cx);
+        } else if !self.cloud_ui.on
+            && let Some(server) = server
+        {
+            self.set_up_on_server(server, window, cx);
         } else if !self.cloud_ui.on {
             let summary = self
                 .org_scope
@@ -851,7 +873,7 @@ impl Workspace {
                 .gateway_projects()
                 .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
             if let Some(summary) = summary {
-                super::project_clone_here::CloneHere::open(self, &summary, name, true, window, cx);
+                super::project_clone_here::CloneHere::open(self, &summary, name, true, None, window, cx);
             }
         }
         self.focus_composer(window, cx);
@@ -1338,6 +1360,8 @@ impl Workspace {
             });
             match (copy, server) {
                 (Some(copy), _) => return self.open_new_code_in(copy, window, cx),
+                // A Gateway project not set up on the server: its set-up opens there, for the whole project.
+                (None, Some(server)) if self.set_up_on_server(server, window, cx) => return,
                 (None, _) => {
                     self.code_form.project = None;
                     self.set_missing(Some(repo), server.map(String::from), window, cx);
@@ -1346,12 +1370,19 @@ impl Workspace {
                 }
             }
         }
+        let own = self.own_copy_on(server, None, cx);
+        if own.is_none()
+            && let Some(server) = server
+            && self.set_up_on_server(server, window, cx)
+        {
+            return;
+        }
         let there = || {
             self.projects
                 .iter()
                 .filter(|project| project.machine.as_deref() == server && !project.empty_workspace)
         };
-        let project = self.own_copy_on(server, None, cx).or_else(|| {
+        let project = own.or_else(|| {
             there()
                 .find(|project| picked.is_some() && super::repo_groups::repo_key(&project.remotes) == picked)
                 .or_else(|| there().next())
@@ -1386,6 +1417,20 @@ impl Workspace {
             .filter(|copy| copy.machine.as_deref() == server && !copy.empty_workspace)
             .find(|copy| view.own_copy(copy, &project.id))
             .map(|copy| copy.id.clone())
+    }
+
+    /// The new session is in a Gateway project with no copy of its own on server `server`: the dialog that sets it up
+    /// there opens, and the message waits for it (design `pag_CAq2QUD3PExg`, board N2). False outside a Gateway
+    /// project, and for one with no repository to clone.
+    pub(super) fn set_up_on_server(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(project) = self.cloud_ui.project.clone() else {
+            return false;
+        };
+        if !self.set_project_missing(&project, server, window, cx) {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     /// Run the new session on another session's cloud machine, in a worktree of its own there.
@@ -3209,7 +3254,7 @@ impl NewSessionHost for Workspace {
                 cx.notify();
             }
             MachinePick::Here => {
-                self.run_picked(false, cx);
+                self.run_picked(RunAt::Here, cx);
                 self.run_on(None, window, cx);
             }
             // Cloud tagged "Default": the session follows the project's default again, as it does with no pick.
@@ -3218,12 +3263,12 @@ impl NewSessionHost for Workspace {
             }
             MachinePick::Cloud => {
                 if !self.new_plain() {
-                    self.run_picked(true, cx);
+                    self.run_picked(RunAt::Cloud, cx);
                 }
                 self.pick_cloud(window, cx)
             }
             MachinePick::Server(id) => {
-                self.run_picked(false, cx);
+                self.run_picked(RunAt::Server(id.clone()), cx);
                 self.run_on(Some(&id), window, cx)
             }
             MachinePick::Running(id) => self.run_on_running(&id, window, cx),
