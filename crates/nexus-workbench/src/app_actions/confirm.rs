@@ -30,10 +30,7 @@ enum Ask {
         operation: Operation,
     },
     /// Turns schedule `id` on, if it is still the one the card showed.
-    ScheduleOn {
-        id: String,
-        approved: Approved,
-    },
+    ScheduleOn { id: String, approved: Approved },
 }
 
 struct Waiting {

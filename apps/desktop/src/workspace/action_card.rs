@@ -80,8 +80,8 @@ pub(super) fn render_app_action_card(
     let key = target.clone();
     let decline = target.clone();
     let approve = target.clone();
-    let schedule = ScheduleCard::of(request)
-        .map(|card| super::schedule_card::render_schedule(&card, action.details, palette, cx));
+    let schedule =
+        ScheduleCard::of(request).map(|card| super::schedule_card::render_schedule(&card, action.details, palette, cx));
     render_action_card(action, target, request, count, palette, None)
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
             if let Some(choice) = this.code_state.card_input.answer(event, cx)
