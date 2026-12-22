@@ -207,6 +207,9 @@ Nexus adds Linux notification regression tests. Every other change has a comment
     `framebufferOnly` off when a frame blurs. It turns it back on after 30 frames without a blur.
 - `gpui_renderer_wgpu/src/shared_texture.rs`: in WebAssembly, wgpu's device and queue are not `Send` or `Sync`, so the
   published device lives in a `thread_local` there in place of the `static Mutex`. Nothing on the web publishes one yet.
+- `gpui_renderer_wgpu/src/wgpu_context.rs` and `Cargo.toml` (`web-sys` features): when the browser takes the WebGPU
+  device away, the renderer dispatches `gpui-graphics-lost` on `window`. Nothing draws after that. `apps/web/web/boot.js`
+  shows its Reload panel. Upstream only writes to the console.
 - `gpui_platform_web/Cargo.toml`: GPUI's browser platform, for `apps/web`. Upstream pins `unicode-properties` to
   exactly 0.1.3; the copy takes any 0.1 from 0.1.3, so the workspace resolves with `nexus-theme-rules`, which needs
   0.1.5. `apps/web` turns off GPUI Kit's `web-threads` feature, so this crate builds without
