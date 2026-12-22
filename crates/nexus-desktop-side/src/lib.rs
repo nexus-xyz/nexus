@@ -52,6 +52,7 @@ pub mod pdf_engine;
 mod pdf_history;
 mod pdf_labels;
 pub mod pdf_layout;
+pub mod pdf_reading;
 pub mod reader;
 pub use crate::code_media::server;
 pub mod shared_terminals;

@@ -112,8 +112,9 @@ enum Body {
 
 /// How the PDF reader lays out a PDF (its View choices): all pages in one column you scroll through, a book's
 /// two-page rows, or one page at a time that turns over. Builds without the reader show one page at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReadMode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadMode {
     Continuous,
     Book,
     OnePage,
@@ -121,6 +122,9 @@ enum ReadMode {
 
 /// How long a page takes to turn over.
 const FLIP: std::time::Duration = crate::motion::SLOW;
+
+/// How long a PDF's view stays still before where it is being read is saved.
+const PDF_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Text selected on a PDF page: a clear blue over the white paper, as macOS selects, in either app theme (the theme's
 /// focus colour faded too far on paper).
@@ -150,9 +154,10 @@ struct PdfPages {
     /// The first page, page count, width and screen ratio last asked for: a change draws again.
     asked: Option<(usize, usize, u32, u32)>,
     _draw: Option<Task<()>>,
-    /// PDF reader: the layout, and for Continuous and Book the canvas that scrolls and zooms (`pdf_canvas.rs`),
-    /// opening while its render thread starts.
+    /// PDF reader: the layout and the canvas's zoom, and for Continuous and Book the canvas that scrolls and zooms
+    /// (`pdf_canvas.rs`), opening while its render thread starts.
     mode: ReadMode,
+    zoom: super::pdf_layout::Zoom,
     canvas: Option<pdf_canvas::Canvas>,
     _opening: Option<Task<()>>,
     /// The pages shown before a turn, and whether it went forward: kept on screen until the next ones draw, then
@@ -201,6 +206,7 @@ impl PdfPages {
             goto: None,
             history: Default::default(),
             mode: ReadMode::Continuous,
+            zoom: Default::default(),
             canvas: None,
             _opening: None,
             leaving: None,
@@ -235,6 +241,15 @@ impl PdfPages {
             .filter(|_| self.mode != ReadMode::OnePage)
             .and_then(|canvas| canvas.spot(width))
             .unwrap_or(super::pdf_layout::Spot::top(self.page))
+    }
+
+    /// The reading state to open the PDF at again: the spot, the zoom and the layout.
+    fn reading(&self, width: f32) -> super::pdf_reading::Reading {
+        super::pdf_reading::Reading {
+            spot: self.spot(width),
+            zoom: self.zoom,
+            mode: self.mode,
+        }
     }
 
     /// Show `spot`, kept within the document.
@@ -346,14 +361,30 @@ impl Drop for VideoFile {
     }
 }
 
-/// The user's file selection; renderers and native preview engines are always rebuilt.
-#[derive(Debug, Default, Clone, PartialEq)]
+/// The user's file selection; renderers and native preview engines are always rebuilt. A field missing from a saved
+/// state takes its default: a state saved with only `pdf_page` opens the PDF at that page's top.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FileViewState {
     pub path: String,
     pub line: Option<u32>,
     pub source: bool,
     pub zoom: bool,
+    /// The PDF's file page at the reading line, and where and how it was being read.
     pub pdf_page: Option<usize>,
+    pub pdf: Option<super::pdf_reading::Reading>,
+}
+
+impl FileViewState {
+    /// Where to open the PDF: its reading state, else the top of its page.
+    fn pdf_reading(&self) -> Option<super::pdf_reading::Reading> {
+        self.pdf.or_else(|| {
+            self.pdf_page.map(|page| super::pdf_reading::Reading {
+                spot: super::pdf_layout::Spot::top(page),
+                ..Default::default()
+            })
+        })
+    }
 }
 
 /// File state transferred between presentations, including any unsaved buffer.
@@ -390,7 +421,12 @@ pub struct FileView {
     pending_pdf: Option<futures::channel::oneshot::Receiver<Result<super::pdf::Drawn, String>>>,
     #[cfg(any(test, feature = "test-support"))]
     editor_fixture: Option<crate::editor_choice::Fixture>,
-    pdf_page: Option<usize>,
+    /// Where to open the PDF, until it is shown there: its layout and zoom apply as it reads, its spot once the pages'
+    /// sizes are known.
+    pdf_resume: Option<super::pdf_reading::Reading>,
+    /// The reading last kept for this file on this computer, and the save waiting for the view to settle.
+    pdf_kept: Option<super::pdf_reading::Reading>,
+    _keep_pdf: Option<Task<()>>,
     place: Place,
     /// The path as opened: relative to the session's folder, or absolute.
     path: String,
@@ -472,7 +508,9 @@ impl FileView {
             pending_pdf: None,
             #[cfg(any(test, feature = "test-support"))]
             editor_fixture: None,
-            pdf_page: saved.pdf_page,
+            pdf_resume: saved.pdf_reading(),
+            pdf_kept: None,
+            _keep_pdf: None,
             place,
             path: saved.path,
             state: State::Opening,
@@ -585,23 +623,63 @@ impl FileView {
     }
 
     pub fn snapshot(&self) -> FileViewState {
-        let pdf_page = match &self.state {
+        let pdf = match &self.state {
             State::Ready {
                 body: Body::Pdf(pdf), ..
-            } => self.pdf_page.or(Some(pdf.page)),
-            _ => self.pdf_page,
+            } => self.pdf_resume.or_else(|| Some(pdf.reading(self.width))),
+            _ => self.pdf_resume,
         };
         FileViewState {
             path: self.path.clone(),
             line: self.line,
             source: self.source,
             zoom: self.zoom,
-            pdf_page,
+            pdf_page: pdf.map(|reading| reading.spot.page),
+            pdf,
         }
     }
+
+    /// The PDF's full path on this computer and its reading state, once it has been shown where it was left: what to
+    /// keep for when it opens again.
+    fn pdf_to_keep(&self) -> Option<(String, super::pdf_reading::Reading)> {
+        let State::Ready {
+            preview,
+            body: Body::Pdf(pdf),
+        } = &self.state
+        else {
+            return None;
+        };
+        let local = matches!(self.place, Place::Here(Ok(_)));
+        (local && self.pdf_resume.is_none() && pdf.pages.is_some())
+            .then(|| (preview.path.clone(), pdf.reading(self.width)))
+    }
+
+    /// Keep where the PDF is being read, a moment after the view settles.
+    fn keep_pdf_reading(&mut self, cx: &mut Context<Self>) {
+        let Some((key, reading)) = self.pdf_to_keep() else {
+            return;
+        };
+        if self.pdf_kept == Some(reading) {
+            return;
+        }
+        self.pdf_kept = Some(reading);
+        let settle = cx.background_executor().timer(PDF_SETTLE);
+        self._keep_pdf = Some(cx.background_executor().spawn(async move {
+            settle.await;
+            super::pdf_reading::save(&key, reading);
+        }));
+    }
+
     pub fn retire(&mut self, cx: &mut Context<Self>) {
         if self.is_retired() {
             return;
+        }
+        // Closing the file keeps where it was read, without waiting for the view to settle.
+        if let Some((key, reading)) = self.pdf_to_keep() {
+            self._keep_pdf = None;
+            cx.background_executor()
+                .spawn(async move { super::pdf_reading::save(&key, reading) })
+                .detach();
         }
         self.lifetime.retire();
         self._read = None;
@@ -894,6 +972,16 @@ impl FileView {
             return self.read_video(window, cx);
         }
         let permit = self.lifetime.next();
+        // A PDF read again opens where it was being read.
+        if let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &self.state
+            && self.pdf_resume.is_none()
+        {
+            self.pdf_resume = Some(pdf.reading(self.width));
+        }
+        // A PDF on this computer opened without a reading state opens where it was last read.
+        let stored = self.pdf_resume.is_none() && matches!(self.place, Place::Here(Ok(_)));
         self.release_document(cx);
         let was_dirty = self.dirty();
         self.state = State::Opening;
@@ -906,6 +994,15 @@ impl FileView {
         let read = self.preview_read(path, permit.guard(), cx);
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
+            let kept = match &read {
+                Ok((preview, _)) if stored && preview.media_type == "application/pdf" => {
+                    let key = preview.path.clone();
+                    cx.background_executor()
+                        .spawn(async move { super::pdf_reading::load(&key) })
+                        .await
+                }
+                _ => None,
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 if !permit.current() {
                     return;
@@ -917,6 +1014,12 @@ impl FileView {
                         let mut body = body_of(&mut preview, window, cx);
                         if let Body::Pdf(pdf) = &mut body {
                             pdf.page = 1;
+                            this.pdf_resume = this.pdf_resume.or(kept);
+                            this.pdf_kept = kept;
+                            if let Some(resume) = this.pdf_resume {
+                                pdf.mode = resume.mode;
+                                pdf.zoom = resume.zoom.valid();
+                            }
                         }
                         State::Ready { preview, body }
                     }
@@ -1580,7 +1683,11 @@ impl FileView {
                     match drawn {
                         Ok(drawn) => {
                             pdf.pages = Some(drawn.pages);
-                            let desired = this.pdf_page.take().unwrap_or(pdf.page).clamp(1, drawn.pages.max(1));
+                            let desired = this
+                                .pdf_resume
+                                .take()
+                                .map_or(pdf.page, |resume| resume.within(drawn.pages).spot.page)
+                                .clamp(1, drawn.pages.max(1));
                             if pdf.page != desired {
                                 pdf.page = desired;
                                 pdf.asked = None;
@@ -1700,18 +1807,21 @@ impl FileView {
         true
     }
 
-    /// Lay the PDF out as `mode`, keeping the page shown.
+    /// Lay the PDF out as `mode`: the line read stays on the reading line; one page at a time shows the page shown most.
     fn set_mode(&mut self, mode: ReadMode, cx: &mut Context<Self>) {
+        let width = self.width;
         if let State::Ready {
             body: Body::Pdf(pdf), ..
         } = &mut self.state
             && pdf.mode != mode
         {
+            let spot = pdf.spot(width);
             pdf.mode = mode;
             pdf.asked = None;
             pdf.leaving = None;
-            if let Some(canvas) = &mut pdf.canvas {
-                canvas.relayout(mode == ReadMode::Book, pdf.page);
+            if let Some(canvas) = pdf.canvas.as_mut().filter(|_| mode != ReadMode::OnePage) {
+                canvas.relayout(mode == ReadMode::Book, spot);
+                pdf.page = spot.page;
             }
             cx.notify();
         }
@@ -2082,6 +2192,7 @@ impl Render for FileView {
             return message("This file view is no longer active.", palette).into_any_element();
         }
         self.draw_pdf(window, cx);
+        self.keep_pdf_reading(cx);
         let remote = self.remote();
         let shown_path = match &self.state {
             State::Ready { preview, .. } => preview.path.clone(),
@@ -2679,6 +2790,40 @@ mod tests {
         pdf.page = 2;
         pdf.pages = Some(5);
         assert_eq!(pdf.indicator(), "Page 2 of 5");
+    }
+
+    #[test]
+    fn a_state_saved_with_only_the_pdf_page_still_loads_and_opens_at_that_pages_top() {
+        let old: FileViewState = serde_json::from_str(r#"{ "path": "book.pdf", "pdf_page": 120 }"#).unwrap();
+        assert_eq!(
+            (old.path.as_str(), old.pdf_page, old.pdf),
+            ("book.pdf", Some(120), None)
+        );
+        let reading = old.pdf_reading().unwrap();
+        assert_eq!(reading.spot, super::super::pdf_layout::Spot::top(120));
+        assert_eq!(reading.mode, ReadMode::Continuous);
+        assert_eq!(reading.zoom, super::super::pdf_layout::Zoom::FitWidth);
+        let empty: FileViewState = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, FileViewState::default());
+        assert_eq!(empty.pdf_reading(), None);
+    }
+
+    #[test]
+    fn a_pdfs_full_reading_state_round_trips() {
+        let state = FileViewState {
+            path: "book.pdf".into(),
+            pdf_page: Some(134),
+            pdf: Some(super::super::pdf_reading::Reading {
+                spot: super::super::pdf_layout::Spot { page: 134, down: 0.375 },
+                zoom: super::super::pdf_layout::Zoom::Scale(1.5),
+                mode: ReadMode::Book,
+            }),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&state).unwrap();
+        let back: FileViewState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, state);
+        assert_eq!(back.pdf_reading(), state.pdf);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The PDF reader's canvas: every page of the PDF laid out at once (`pdf_layout.rs`) in a scroller, in one column or a book's rows, drawing only the pages near the view through the
 //! render thread (`pdf_engine.rs`). Zoom by pinch, by ⌘ or Ctrl with the wheel (both keep the point under the pointer
-//! still), or by ⌘+ / ⌘− / ⌘0; Fit width until the person zooms. While a sharper drawing is on its way the view shows
+//! still), or by ⌘+ / ⌘− / ⌘0; Fit width until the person zooms. A PDF opens at the spot, zoom and layout it was last
+//! read at (`pdf_reading.rs`), once its pages are laid out. While a sharper drawing is on its way the view shows
 //! the nearest one it has, scaled. Drawings past a byte budget are let go, least recently shown first, and their GPU
 //! textures freed. Text is selected and links followed on the page under the pointer, in its own points. Back returns
 //! from a link or a page gone to, to the line the view was on (`pdf_history.rs`).
@@ -9,7 +10,7 @@ use std::collections::HashMap;
 
 use super::super::pdf::LinkTarget;
 use super::super::pdf_engine::{Done, Engine, Key, PageText, capped_bucket};
-use super::super::pdf_layout::{self as layout, Layout, Spot};
+use super::super::pdf_layout::{self as layout, Layout, Spot, Zoom};
 use super::*;
 
 /// Drawn pages kept, in bytes: about fifty pages at 100% on a Retina screen.
@@ -19,8 +20,6 @@ pub(super) struct Canvas {
     engine: Engine,
     sizes: Vec<(f32, f32)>,
     book: bool,
-    /// The zoom the person chose, in logical pixels per point; None fits the width.
-    zoom: Option<f32>,
     pub(super) layout: Option<Layout>,
     /// The view width the layout was made for.
     laid_for: f32,
@@ -30,6 +29,9 @@ pub(super) struct Canvas {
     document: Rc<Cell<Option<Point<Pixels>>>>,
     /// A spot to bring to the reading line at the next frame, and whether to bring its page across into view too.
     jump: Option<(Spot, bool)>,
+    /// The spot last brought to the reading line, and the scroll that shows it: until the view moves it is where the
+    /// reader is, the side of a spread included, which the view alone cannot tell when it shows both pages.
+    held: Option<(Spot, (f32, f32))>,
     drawings: HashMap<Key, (Arc<RenderImage>, u64)>,
     frame: u64,
     pub(super) texts: HashMap<usize, Arc<PageText>>,
@@ -47,11 +49,11 @@ pub(super) struct Canvas {
 }
 
 impl Canvas {
-    /// Lay out again as a book or a column, keeping page `page` (from 1) at the top.
-    pub(super) fn relayout(&mut self, book: bool, page: usize) {
+    /// Lay out again as a book or a column, keeping `spot` on the reading line, its page across in view.
+    pub(super) fn relayout(&mut self, book: bool, spot: Spot) {
         self.book = book;
         self.layout = None;
-        self.jump = Some((Spot::top(page), false));
+        self.jump = Some((spot, true));
     }
 
     /// Bring page `page` (from 1) to the top of the view.
@@ -64,13 +66,34 @@ impl Canvas {
         self.jump = Some((spot, true));
     }
 
-    /// Where the view is: a jump not yet shown, else the spot at the reading line. None until laid out.
+    /// Where the view is: a jump not yet shown, the spot last shown while the view has not moved, else the spot at the
+    /// reading line. None until laid out.
     pub(super) fn spot(&self, fallback_width: f32) -> Option<Spot> {
         if let Some((spot, _)) = self.jump {
             return Some(spot);
         }
         let layout = self.layout.as_ref()?;
-        Some(layout.spot(self.scrolled(), self.view_size(fallback_width), self.current))
+        Some(
+            self.still_at()
+                .unwrap_or_else(|| layout.spot(self.scrolled(), self.view_size(fallback_width), self.current)),
+        )
+    }
+
+    /// The spot last shown, while the view is still scrolled where it showed it.
+    fn still_at(&self) -> Option<Spot> {
+        let (spot, (x, y)) = self.held?;
+        let (now_x, now_y) = self.scrolled();
+        ((now_x - x).abs() < 0.5 && (now_y - y).abs() < 0.5).then_some(spot)
+    }
+
+    /// Scroll to show `spot` (its page across too when `across`), and hold it as where the reader is.
+    fn bring(&mut self, spot: Spot, across: bool, view: (f32, f32)) {
+        let Some(layout) = self.layout.as_ref() else {
+            return;
+        };
+        let (x, y) = layout.scroll_for(spot, self.scrolled(), view);
+        self.scroll_to((if across { x } else { self.scrolled().0 }, y));
+        self.held = Some((spot, self.scrolled()));
     }
 
     pub(super) fn selected_text(&self) -> Option<String> {
@@ -92,7 +115,7 @@ impl Canvas {
     }
 
     /// The scroll position, positive.
-    fn scrolled(&self) -> (f32, f32) {
+    pub(super) fn scrolled(&self) -> (f32, f32) {
         let offset = self.scroll.offset();
         (-f32::from(offset.x), -f32::from(offset.y))
     }
@@ -136,7 +159,7 @@ impl FileView {
                 if !permit.current() {
                     return;
                 }
-                let restore = this.pdf_page.take();
+                let resume = this.pdf_resume.take();
                 let State::Ready {
                     body: Body::Pdf(pdf), ..
                 } = &mut this.state
@@ -156,7 +179,10 @@ impl FileView {
                             }
                         });
                         let pages = opened.sizes.len();
-                        let page = restore.unwrap_or(pdf.page).clamp(1, pages);
+                        // The spot read last comes back once the layout exists, kept within the pages there are now.
+                        let spot =
+                            resume.map_or(Spot::top(pdf.page.clamp(1, pages)), |resume| resume.within(pages).spot);
+                        let page = spot.page;
                         pdf.pages = Some(pages);
                         pdf.labels = opened.labels;
                         pdf.page = page;
@@ -164,13 +190,13 @@ impl FileView {
                             engine,
                             sizes: opened.sizes,
                             book: pdf.mode == ReadMode::Book,
-                            zoom: None,
                             layout: None,
                             laid_for: 0.,
                             scroll: ScrollHandle::new(),
                             view: Rc::default(),
                             document: Rc::default(),
-                            jump: Some((Spot::top(page), false)),
+                            jump: Some((spot, true)),
+                            held: None,
                             drawings: HashMap::new(),
                             frame: 0,
                             texts: HashMap::new(),
@@ -246,32 +272,38 @@ impl FileView {
         else {
             return;
         };
+        let zoom = pdf.zoom;
         let Some(canvas) = pdf.canvas.as_mut() else {
             self.open_canvas(cx);
             return;
         };
         let view = canvas.view_size(fallback);
-        let scale = canvas
-            .zoom
-            .unwrap_or_else(|| layout::fit_width(&canvas.sizes, canvas.book, view.0));
+        let scale = zoom.scale(&canvas.sizes, canvas.book, view);
         let stale =
             canvas.layout.as_ref().is_none_or(|old| old.scale != scale) || (canvas.laid_for - view.0).abs() > 0.5;
         if stale {
             canvas.laid_for = view.0;
             let next = Layout::new(&canvas.sizes, scale, canvas.book, view.0);
-            // Keep what is at the top left of the view there (a resize, a fit).
-            if let Some(old) = &canvas.layout {
+            // Keep the spot held on the reading line, else what is at the top left of the view there (a resize, a fit).
+            let held = canvas.still_at();
+            if let Some(old) = &canvas.layout
+                && held.is_none()
+            {
                 canvas.scroll_to(layout::anchored(old, &next, canvas.scrolled(), (0., 0.), view));
             }
             canvas.layout = Some(next);
+            if let Some(spot) = held {
+                canvas.bring(spot, true, view);
+            }
+        }
+        if canvas.layout.is_some()
+            && let Some((spot, across)) = canvas.jump.take()
+        {
+            canvas.bring(spot, across, view);
         }
         let Some(placed) = canvas.layout.as_ref() else {
             return;
         };
-        if let Some((spot, across)) = canvas.jump.take() {
-            let (x, y) = placed.scroll_for(spot, canvas.scrolled(), view);
-            canvas.scroll_to((if across { x } else { canvas.scrolled().0 }, y));
-        }
         let (_, top) = canvas.scrolled();
         let bottom = top + view.1;
         let near = placed.visible(top - view.1 * 0.5, bottom + view.1);
@@ -347,9 +379,9 @@ impl FileView {
         }
     }
 
-    /// Zoom to `scale` (None fits the width), keeping what is under `anchor` (window pixels; the view's middle when
-    /// None) where it is.
-    pub(super) fn zoom_canvas(&mut self, scale: Option<f32>, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    /// Zoom to `zoom`. A scale keeps what is under `anchor` (window pixels; the view's middle when None) where it is; a
+    /// fit keeps the line read on the reading line.
+    pub(super) fn zoom_canvas(&mut self, zoom: Zoom, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let fallback = self.width;
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -364,25 +396,29 @@ impl FileView {
             return;
         };
         let view = canvas.view_size(fallback);
-        let target = scale
-            .unwrap_or_else(|| layout::fit_width(&canvas.sizes, canvas.book, view.0))
-            .clamp(layout::MIN_SCALE, layout::MAX_SCALE);
-        let origin = canvas.view.get().map(|bounds| bounds.origin);
-        let at = match (anchor, origin) {
-            (Some(anchor), Some(origin)) => (f32::from(anchor.x - origin.x), f32::from(anchor.y - origin.y)),
-            _ => (view.0 / 2., view.1 / 2.),
-        };
+        let zoom = zoom.valid();
+        let target = zoom.scale(&canvas.sizes, canvas.book, view);
         let next = Layout::new(&canvas.sizes, target, canvas.book, view.0);
-        canvas.scroll_to(layout::anchored(&old, &next, canvas.scrolled(), at, view));
-        canvas.layout = Some(next);
-        canvas.zoom = scale.map(|_| target);
+        if let Zoom::Scale(_) = zoom {
+            let origin = canvas.view.get().map(|bounds| bounds.origin);
+            let at = match (anchor, origin) {
+                (Some(anchor), Some(origin)) => (f32::from(anchor.x - origin.x), f32::from(anchor.y - origin.y)),
+                _ => (view.0 / 2., view.1 / 2.),
+            };
+            canvas.scroll_to(layout::anchored(&old, &next, canvas.scrolled(), at, view));
+            canvas.layout = Some(next);
+        } else if let Some(spot) = canvas.spot(fallback) {
+            canvas.layout = Some(next);
+            canvas.bring(spot, true, view);
+        }
+        pdf.zoom = zoom;
         cx.notify();
     }
 
     fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
         let scale = self.canvas().map(|canvas| layout::step(canvas.scale(), up));
-        if scale.is_some() {
-            self.zoom_canvas(scale, None, cx);
+        if let Some(scale) = scale {
+            self.zoom_canvas(Zoom::Scale(scale), None, cx);
         }
     }
 
@@ -464,7 +500,7 @@ impl FileView {
 /// Zoom out, the zoom (pressing it fits the width), zoom in: only on the canvas.
 pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Option<Div> {
     let canvas = pdf.canvas.as_ref().filter(|_| pdf.mode != ReadMode::OnePage)?;
-    let fitted = canvas.zoom.is_none();
+    let fitted = pdf.zoom == Zoom::FitWidth;
     let percent = format!("{:.0}%", canvas.scale() * 100.);
     Some(
         h_flex()
@@ -491,7 +527,7 @@ pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<File
                     } else {
                         "Fit width"
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_canvas(None, None, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_canvas(Zoom::FitWidth, None, cx))),
             )
             .child(
                 icon_button("pdf-zoom-in", Lucide::ZoomIn, palette)
@@ -627,7 +663,7 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
-        .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Some(1.), None, cx)))
+        .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
         .relative()
         .w(px(placed.width))
         .h(px(placed.height))
@@ -653,13 +689,13 @@ pub(super) fn element(
             }
             let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
             if let Some(scale) = this.canvas().map(Canvas::scale) {
-                this.zoom_canvas(Some(scale * (dy / 100.).exp()), Some(event.position), cx);
+                this.zoom_canvas(Zoom::Scale(scale * (dy / 100.).exp()), Some(event.position), cx);
             }
             cx.stop_propagation();
         }))
         .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
             if let Some(scale) = this.canvas().map(Canvas::scale) {
-                this.zoom_canvas(Some(scale * (1. + event.delta)), Some(event.position), cx);
+                this.zoom_canvas(Zoom::Scale(scale * (1. + event.delta)), Some(event.position), cx);
             }
         }))
         .on_mouse_down(

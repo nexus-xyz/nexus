@@ -112,6 +112,7 @@ fn retiring_a_strong_old_view_keeps_selection_but_releases_body_and_blocks_actio
         source: true,
         zoom: true,
         pdf_page: None,
+        pdf: None,
     };
     let view = host.update_in(cx, |_, window, cx| {
         cx.new(|cx| FileView::restore(place(dir.path()), original.clone(), Arc::new(|| true), window, cx))
@@ -547,7 +548,9 @@ fn back_after_following_a_link_returns_to_the_same_line_at_another_zoom_and_a_ne
     draw(cx);
     view.update(cx, |view, cx| view.turn(1, cx));
     draw(cx);
-    view.update(cx, |view, cx| view.zoom_canvas(Some(2.), None, cx));
+    view.update(cx, |view, cx| {
+        view.zoom_canvas(super::super::pdf_layout::Zoom::Scale(2.), None, cx)
+    });
     draw(cx);
     let turned = view.update(cx, |view, _| state(view));
     assert_eq!(turned.1, back_to_i, "still one way back: {turned:?}");
@@ -582,6 +585,231 @@ fn back_after_following_a_link_returns_to_the_same_line_at_another_zoom_and_a_ne
         assert!(view.travel(true, cx));
         assert_eq!(state(view).0, 10);
     });
+}
+
+fn pdf_of(view: &mut FileView) -> &mut super::PdfPages {
+    match &mut view.state {
+        State::Ready {
+            body: Body::Pdf(pdf), ..
+        } => pdf,
+        _ => panic!("expected a PDF"),
+    }
+}
+
+/// Open `path` in `dir` from `saved`, and draw it in a 640 px pane until its canvas has laid the pages out.
+fn open_laid_out(
+    host: &gpui_kit::Entity<Host>,
+    dir: &std::path::Path,
+    saved: FileViewState,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> gpui_kit::Entity<FileView> {
+    let place = place(dir);
+    let view = host.update_in(cx, |_, window, cx| {
+        cx.new(|cx| FileView::restore(place, saved, Arc::new(|| true), window, cx))
+    });
+    for _ in 0..400 {
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            view.width = 640.;
+            view.draw_pdf(window, cx);
+        });
+        cx.run_until_parked();
+        let laid_out = view.update(cx, |view, _| {
+            let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &view.state
+            else {
+                return false;
+            };
+            pdf.mode == super::ReadMode::OnePage || pdf.canvas.as_ref().is_some_and(|canvas| canvas.layout.is_some())
+        });
+        if laid_out {
+            return view;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the PDF never laid out");
+}
+
+/// The page (from 1) at the canvas's reading line and how far down it, in points: what the reader sees there.
+fn line_read(view: &mut FileView) -> (usize, f32) {
+    let canvas = pdf_of(view).canvas.as_ref().expect("the canvas opened");
+    let layout = canvas.layout.as_ref().expect("laid out");
+    let (_, y) = canvas.scrolled();
+    let spot = canvas.spot(640.).expect("laid out");
+    // Across on the spot's page: in a spread, the side read.
+    let left = layout.pages[spot.page - 1][0] + 1.;
+    let (page, _, down) = layout.locate(left, y + super::super::pdf_layout::GAP);
+    (page + 1, down)
+}
+
+#[gpui_kit::test]
+fn a_pdf_opens_at_its_saved_spot_zoom_and_layout_and_a_shortened_one_at_its_last_page(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::{Spot, Zoom};
+    use super::super::pdf_reading::Reading;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(40)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = Reading {
+        spot: Spot { page: 30, down: 0.4 },
+        zoom: Zoom::Scale(1.5),
+        mode: super::ReadMode::Book,
+    };
+    let state = FileViewState {
+        path: "book.pdf".into(),
+        pdf_page: Some(30),
+        pdf: Some(saved),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), state.clone(), cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(
+            (pdf.mode, pdf.zoom, pdf.page),
+            (super::ReadMode::Book, Zoom::Scale(1.5), 30)
+        );
+        let canvas = pdf.canvas.as_ref().unwrap();
+        let layout = canvas.layout.as_ref().unwrap();
+        assert_eq!(layout.scale, 1.5);
+        // Page 30 sits left of the spine in a spread wider than the pane: the view is across on it.
+        assert!(canvas.scrolled().0 <= layout.pages[29][0], "{:?}", canvas.scrolled());
+        let (page, down) = line_read(view);
+        assert_eq!(page, 30);
+        assert!((down - 0.4 * 792.).abs() * 1.5 < 1., "{down} points down page 30");
+        let again = view.snapshot();
+        assert_eq!(again.pdf_page, Some(30));
+        let reading = again.pdf.unwrap();
+        assert_eq!((reading.zoom, reading.mode), (saved.zoom, saved.mode));
+        assert!((reading.spot.down - 0.4).abs() < 1e-3, "{reading:?}");
+    });
+    // The same state for a PDF that has since lost pages opens at its last page.
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(12)).unwrap();
+    let short = open_laid_out(&host, dir.path(), state, cx);
+    short.update(cx, |view, _| {
+        assert_eq!(pdf_of(view).page, 12);
+        assert_eq!(view.snapshot().pdf.unwrap().spot, Spot::top(12));
+    });
+    // A state saved with only its page opens at that page's top, as before.
+    let old = FileViewState {
+        path: "book.pdf".into(),
+        pdf_page: Some(5),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), old, cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(
+            (pdf.mode, pdf.zoom, pdf.page),
+            (super::ReadMode::Continuous, Zoom::FitWidth, 5)
+        );
+        assert_eq!(view.snapshot().pdf.unwrap().spot, Spot::top(5));
+    });
+}
+
+#[gpui_kit::test]
+fn two_pdfs_closed_and_opened_again_each_open_where_they_were_left(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::Zoom;
+    init(cx);
+    let dir = TempDir::new();
+    for name in ["first.pdf", "second.pdf"] {
+        std::fs::write(dir.path().join(name), super::super::pdf::tests::pdf(40)).unwrap();
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let only_path = |path: &str| FileViewState {
+        path: path.into(),
+        ..Default::default()
+    };
+    // The first is read in a book at 150%, a third of the way down page 20; the second one page at a time, on page 8.
+    let first = open_laid_out(&host, dir.path(), only_path("first.pdf"), cx);
+    first.update(cx, |view, cx| {
+        view.zoom_canvas(Zoom::Scale(1.5), None, cx);
+        view.set_mode(super::ReadMode::Book, cx);
+        pdf_of(view).show(super::super::pdf_layout::Spot {
+            page: 20,
+            down: 1. / 3.,
+        });
+    });
+    first.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    let second = open_laid_out(&host, dir.path(), only_path("second.pdf"), cx);
+    second.update(cx, |view, cx| {
+        view.set_mode(super::ReadMode::OnePage, cx);
+        view.go_to(8, cx);
+    });
+    second.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    cx.run_until_parked();
+    let left = [&first, &second].map(|view| view.update(cx, |view, _| view.snapshot().pdf.unwrap()));
+    for view in [&first, &second] {
+        view.update(cx, |view, cx| view.retire(cx));
+    }
+    cx.run_until_parked();
+    // Opened again from their paths alone, each comes back as it was left.
+    for (name, left) in ["first.pdf", "second.pdf"].into_iter().zip(left) {
+        let view = open_laid_out(&host, dir.path(), only_path(name), cx);
+        view.update(cx, |view, _| {
+            let pdf = pdf_of(view);
+            assert_eq!((pdf.mode, pdf.zoom), (left.mode, left.zoom), "{name}");
+            assert_eq!(pdf.page, left.spot.page, "{name}");
+        });
+        if left.mode == super::ReadMode::Book {
+            view.update(cx, |view, _| {
+                let (page, down) = line_read(view);
+                assert_eq!(page, 20);
+                assert!((down - 792. / 3.).abs() * 1.5 < 1., "{down} points down page 20");
+            });
+        }
+    }
+    assert_eq!(left[0].mode, super::ReadMode::Book);
+    assert_eq!((left[1].mode, left[1].spot.page), (super::ReadMode::OnePage, 8));
+}
+
+#[gpui_kit::test]
+fn switching_the_layout_and_fitting_the_zoom_keep_the_line_read(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::{GAP, Zoom};
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(40)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let state = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), state, cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    // Pages 6 and 7 sit on either side of a spread in a book.
+    for read in [6, 7] {
+        // The reading line near the bottom of the page, so the next one fills most of the view.
+        let before = view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_mut().unwrap();
+            let layout = canvas.layout.as_ref().unwrap();
+            let [_, top, _, bottom] = layout.pages[read - 1];
+            canvas.scroll_to((0., top + 0.85 * (bottom - top) - GAP));
+            line_read(view)
+        });
+        assert_eq!(before.0, read);
+        draw(cx);
+        assert_eq!(
+            view.update(cx, |view, _| pdf_of(view).page),
+            read + 1,
+            "the page shown most"
+        );
+        let changes: [(&str, fn(&mut FileView, &mut Context<FileView>)); 4] = [
+            ("book pages", |view, cx| view.set_mode(super::ReadMode::Book, cx)),
+            ("fit page", |view, cx| view.zoom_canvas(Zoom::FitPage, None, cx)),
+            ("fit width", |view, cx| view.zoom_canvas(Zoom::FitWidth, None, cx)),
+            ("continuous", |view, cx| view.set_mode(super::ReadMode::Continuous, cx)),
+        ];
+        for (change, make) in changes {
+            view.update(cx, make);
+            draw(cx);
+            let (page, down) = view.update(cx, |view, _| line_read(view));
+            assert_eq!(page, read, "after {change}");
+            assert!((down - before.1).abs() < 1., "after {change}: {down} and {}", before.1);
+        }
+    }
 }
 
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
