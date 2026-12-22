@@ -117,7 +117,7 @@ fn a_session_on_a_computer_does_not_show(cx: &mut TestAppContext) {
     });
 }
 
-/// Whether `selector` is drawn in the sidebar.
+/// Whether `selector` is drawn.
 fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     draw(cx);
     cx.debug_bounds(selector).is_some()
@@ -202,9 +202,11 @@ fn an_enter_meant_for_the_composer_allows_nothing(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn escape_stops_the_turn_but_not_while_a_permission_waits(cx: &mut TestAppContext) {
     let (app, mut server, cx) = open(cx);
+    assert!(drawn("code-working-line", cx), "the turn runs");
     asks(&mut server, "rq_1", "Bash", json!({"command": "npm test"}), cx);
-    // As on Desktop, the composer offers no Stop while the agent waits for the person.
+    // As on Desktop, the composer offers no Stop while the agent waits for the person, and only the card says so.
     assert!(!app.read_with(cx, |app, _| app.open().stoppable));
+    assert!(!drawn("code-working-line", cx));
     cx.simulate_keystrokes("escape");
     server.settle(cx);
     assert_eq!(server.calls("interruptSession"), Vec::<Value>::new());
