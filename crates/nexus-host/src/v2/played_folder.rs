@@ -1,14 +1,17 @@
 //! The folder of a session a test plays, as a scenario describes it.
 
 use std::path::Path;
-use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use nexus_protocol::conformance::{FileGit, SetupWorkspace};
 
 pub(super) fn git(folder: &Path, args: &[&str]) {
-    let ran = Command::new("git").arg("-C").arg(folder).args(args).output();
+    let ran = nexus_workbench::process::command("git")
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .output();
     let ran = ran.expect("git");
     assert!(
         ran.status.success(),
