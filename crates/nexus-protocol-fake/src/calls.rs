@@ -254,6 +254,10 @@ impl FakeServer {
                     }
                     self.forget_requests(|_, id| id == args.request_id);
                 }
+                if args.answers.is_some() && args.decision != Decision::Allow {
+                    let error = ErrorObject::new("invalid_request", "Only an allowed prompt has answers.");
+                    return Err(error.with_param("answers"));
+                }
                 self.session_mut(&args.session)?.prompts.remove(at);
                 let event = json!({
                     "kind": "approvalResolved",

@@ -433,7 +433,13 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
-- `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
+- `answerSessionPrompt` takes `session`, `requestId`, `decision`, an optional `message` and optional `answers`.
+- An agent that asks questions opens a prompt whose `approval` event has the `questions` in its `input`.
+  Answer it with `allow` and `answers`: each question's `id`, or its text when it has none, and a list of the choices.
+  The person's own words are one more entry in that list.
+  The server gives `answers` to the agent in the form the agent reads: a question with an `id` takes the list, and one
+  without takes the entries joined by a comma. `message` is what the log keeps for people.
+- `answers` with any other decision than `allow` gets `invalid_request`.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
 
 ## Workspace

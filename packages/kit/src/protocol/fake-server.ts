@@ -648,6 +648,9 @@ export class FakeServer implements Target {
           }
           this.uiWaits = this.uiWaits.filter((wait) => wait.request.id !== requestId);
         }
+        if (args.answers !== undefined && args.decision !== "allow") {
+          throw new Refusal("invalid_request", "Only an allowed prompt has answers.", "answers");
+        }
         session.prompts.delete(requestId);
         const event = { kind: "approvalResolved", requestId, decision: String(args.decision), message: args.message ?? null };
         after.push(() => this.happen({ session: sessionId, event }));
