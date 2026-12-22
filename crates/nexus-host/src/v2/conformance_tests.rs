@@ -45,10 +45,6 @@ const SKIPPED: &[(&str, &str)] = &[
     ("fast-mode", NOT_SAID),
     ("session-name", NOT_SAID),
     (
-        "session-list",
-        "the list's changes go at most once a second, and the scenario does not wait",
-    ),
-    (
         "account",
         "this host has no list of the person's organizations and projects",
     ),
@@ -56,6 +52,14 @@ const SKIPPED: &[(&str, &str)] = &[
     ("interrupt", NO_WORDS),
     ("queue-words", NO_WORDS),
     ("stop-holds-queue", NO_WORDS),
+    (
+        "session-list",
+        "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",
+    ),
+    (
+        "chat-settings",
+        "this host runs coding sessions, so it has no chat to set a team or web search on",
+    ),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";

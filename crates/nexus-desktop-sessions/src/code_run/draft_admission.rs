@@ -103,7 +103,7 @@ impl GpuiHost {
             source: match source {
                 DraftSource::InProcess => LocalDraftSource::InProcess,
                 DraftSource::BackgroundService => LocalDraftSource::Service(self.service_draft_generation()),
-                DraftSource::Machine(_) => return None,
+                DraftSource::Machine(_) | DraftSource::Core(_) => return None,
             },
             scope_generation: self.draft_scope_generation(),
             thread: thread.to_owned(),
