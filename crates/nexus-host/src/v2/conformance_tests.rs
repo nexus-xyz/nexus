@@ -41,6 +41,10 @@ const SKIPPED: &[(&str, &str)] = &[
     ("continue-after-limit", NOT_SAID),
     ("fast-mode", NOT_SAID),
     ("session-name", NOT_SAID),
+    (
+        "session-list",
+        "the list's changes go at most once a second, and the scenario does not wait",
+    ),
     ("queue", NO_WORDS),
     ("interrupt", NO_WORDS),
     ("queue-words", NO_WORDS),
