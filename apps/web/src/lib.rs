@@ -14,6 +14,7 @@ mod composer;
 mod direction;
 pub mod fonts;
 pub mod gateway;
+mod mac_keys;
 mod notice;
 mod paste;
 #[cfg(target_family = "wasm")]
@@ -39,6 +40,7 @@ pub const FONTS: [&[u8]; 5] = [
 /// Sets up the app's globals and opens its window.
 pub fn run(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
+    mac_keys::bind_for_host(cx);
     composer::bind_keys(cx);
     let fonts = FONTS.iter().map(|font| std::borrow::Cow::Borrowed(*font)).collect();
     if let Err(error) = cx.text_system().add_fonts(fonts) {
