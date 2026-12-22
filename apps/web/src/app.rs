@@ -940,7 +940,7 @@ fn place() -> u32 {
 }
 
 /// Whether the browser thinks it is online. Native builds (the tests) are.
-fn online() -> bool {
+pub(crate) fn online() -> bool {
     #[cfg(target_family = "wasm")]
     return browser::online();
     #[cfg(not(target_family = "wasm"))]

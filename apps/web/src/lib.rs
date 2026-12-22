@@ -10,7 +10,9 @@ mod browser;
 mod chat;
 #[cfg(test)]
 mod chat_tests;
+pub mod cloud;
 mod composer;
+pub mod conversation;
 mod direction;
 pub mod fonts;
 pub mod gateway;
@@ -24,6 +26,7 @@ mod preview;
 #[cfg(test)]
 mod reading_order_tests;
 pub mod route;
+mod samples;
 pub mod saved;
 mod shell;
 mod transcript;
