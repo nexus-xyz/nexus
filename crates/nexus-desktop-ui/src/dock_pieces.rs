@@ -84,6 +84,61 @@ pub fn queue_text(
     )
 }
 
+/// A row of the composer's queue's first line: its grip, tag and actions stay on it when its words open.
+pub const ON_QUEUE_LINE: f32 = 32.;
+/// How tall the queue's rows grow before they scroll (about five rows).
+pub const ON_QUEUE_CAP: f32 = 168.;
+
+/// A row of the composer's queue: its grip when it can move, the "On queue" tag and its `words` (`on_queue_words`).
+/// Its actions follow, in `queue_actions(ON_QUEUE_LINE)`.
+pub fn on_queue_row(
+    id: impl Into<ElementId>,
+    words: Stateful<Div>,
+    grip: Option<Stateful<Div>>,
+    palette: Palette,
+) -> Stateful<Div> {
+    let slot = || h_flex().flex_none().h(px(ON_QUEUE_LINE));
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_h(px(ON_QUEUE_LINE))
+        .items_start()
+        .gap(px(8.))
+        .text_size(px(13.5))
+        .text_color(palette.muted)
+        .children(grip.map(|grip| slot().child(grip)))
+        .child(slot().child(on_queue_tag(palette)))
+        .child(words)
+}
+
+/// A queue row's words: `preview` on one line, or, `open`, the whole of `full` ([`queue_text`]).
+pub fn on_queue_words(preview: impl Into<SharedString>, full: &str, open: bool, palette: Palette) -> Stateful<Div> {
+    queue_text("on-queue-words", preview, full, open, palette).py(px((ON_QUEUE_LINE - QUEUE_LINE) / 2.))
+}
+
+/// "On queue": a small hairline pill, so the row reads as waiting, not as typed text.
+pub fn on_queue_tag(palette: Palette) -> Div {
+    queue_tag(tr("On queue"), palette)
+}
+
+/// A queued row's small hairline pill: "On queue", or "Paused" while its rewrite holds the queue.
+pub fn queue_tag(label: SharedString, palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .h(px(20.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.hover)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.muted)
+        .child(label)
+}
+
 /// A queued row's actions after its words, `height` tall: they keep the row's first line however far its words open.
 pub fn queue_actions(height: f32) -> Div {
     h_flex().flex_none().h(px(height)).gap(px(8.))

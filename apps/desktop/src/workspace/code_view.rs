@@ -21,7 +21,7 @@ use nexus_desktop_code_view::rows;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
 #[cfg(test)]
 pub(super) use nexus_desktop_composer::tool_rows::ask_line;
-pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row};
+pub(super) use nexus_desktop_composer::tool_rows::{fix_request, step_row};
 pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
 pub(super) use nexus_desktop_composer::transcript_lines::{notice_row, now_on};
 #[cfg(test)]

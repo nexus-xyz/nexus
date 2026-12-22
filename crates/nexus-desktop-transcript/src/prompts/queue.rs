@@ -1,12 +1,13 @@
 //! The tool requests waiting above a Code session's composer, and which one is open. Every decision targets its
-//! original request. The app draws the queue and sends the answers (`workspace/permission_queue.rs`).
+//! original request. The app draws the queue and sends the answers.
 
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::ScrollHandle;
-use nexus_desktop_models::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
-use nexus_desktop_models::permission_rules::tool_request;
-use nexus_desktop_sessions::code::Block;
+
+use super::words::tool_request;
+use crate::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
+use crate::read::{Block, pending_approval};
 
 /// The tool requests waiting on the person, and which one is open.
 #[derive(Default)]
@@ -48,7 +49,7 @@ impl PermissionQueue {
 
     /// Questions and plans retain their existing dock priority over tool decisions.
     pub fn current<'a>(&self, blocks: &'a [Block]) -> Option<&'a Block> {
-        match nexus_desktop_sessions::code::pending_approval(blocks) {
+        match pending_approval(blocks) {
             Some(block @ Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL => Some(block),
             _ => self.selected(blocks),
         }
@@ -136,7 +137,7 @@ impl PermissionQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_workbench::event::Decision;
+    use nexus_session_types::event::Decision;
     use serde_json::json;
     fn request(id: &str, command: &str) -> Block {
         Block::Approval {

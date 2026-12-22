@@ -6795,6 +6795,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "log",
+ "nexus-desktop-command-tray",
  "nexus-desktop-ui",
  "nexus-desktop-values",
  "nexus-session-types",

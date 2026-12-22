@@ -8,14 +8,15 @@
 //!   stops the turn.
 //! - For 600 ms after the card appears, Enter does not answer it, so a key meant for the composer misses it.
 //!
-//! Enter in the reason denies; that is its own field's event (the app's `workspace/code_dock.rs`), under the same 600 ms.
+//! Enter in the reason denies; that is its own field's event, under the same 600 ms.
 //!
-//! The app's `workspace/approval_keys.rs` reads the focus and acts on the answers.
+//! The app reads the focus and acts on the answers.
 
 use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::{App, FocusHandle};
+use web_time::Instant;
 
 /// How long after a request appears its keys wait (`ARMING_MS`).
 const ARMING: Duration = Duration::from_millis(600);
@@ -145,7 +146,8 @@ impl ApprovalKeys {
 #[cfg(test)]
 mod tests {
     use super::{Focus, KeyAnswer, answer_key, typing_when_shown};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use web_time::Instant;
 
     #[test]
     fn enter_on_allow_allows_once_after_the_card_arms() {

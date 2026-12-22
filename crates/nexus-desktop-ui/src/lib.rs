@@ -31,6 +31,7 @@ pub mod find_bar;
 pub mod floating_dock;
 pub mod fold_rows;
 pub mod folder_motion;
+pub mod foot_fade;
 pub mod format;
 pub mod found_mark;
 pub mod frost;

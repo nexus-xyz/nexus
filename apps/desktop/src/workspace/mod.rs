@@ -196,7 +196,7 @@ pub(crate) mod find_bar;
 pub(crate) mod find_query;
 mod floating_dock;
 use crate::ui::folder_motion;
-mod foot_fade;
+use crate::ui::foot_fade;
 mod fork_points;
 #[cfg(test)]
 mod fork_tests;
