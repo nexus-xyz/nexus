@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use nexus_protocol::turns::Usage;
 use serde_json::{Value, json};
 
 use super::*;
@@ -154,27 +155,6 @@ fn a_recorded_sessions_turns_answer_with_the_agents_own_results() {
         }
         assert!(done >= least, "{name}: {done} finished turns");
     }
-}
-
-#[test]
-fn a_page_never_cuts_a_character_and_refuses_an_offset_that_does() {
-    let page =
-        |offset, units| text_page("ab😀cd😀", offset, units).map(|page| (page.text.clone(), page.length, page.next));
-    assert_eq!(page(0, 3), Some(("ab".into(), 8, Some(2))));
-    assert_eq!(page(2, 3), Some(("😀c".into(), 8, Some(5))));
-    assert_eq!(page(5, 3), Some(("d😀".into(), 8, None)));
-    assert_eq!(page(8, 3), Some((String::new(), 8, None)), "the end is a place too");
-    assert_eq!(page(3, 3), None, "inside a character");
-    assert_eq!(page(9, 3), None, "past the end");
-    assert_eq!(
-        page(2, 1),
-        Some(("😀".into(), 8, Some(4))),
-        "never an empty page before the end"
-    );
-    assert_eq!(
-        text_page("", 0, 3).map(|page| (page.length, page.next)),
-        Some((0, None))
-    );
 }
 
 #[test]

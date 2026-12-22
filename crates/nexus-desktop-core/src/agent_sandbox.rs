@@ -60,6 +60,13 @@
 //! On those systems, it limits reads of secrets requested by other sessions.
 //! Files outside protected paths remain writable under the user's normal permissions.
 //! Desktop session history, transcripts, and the memory store outside protected paths remain readable and writable.
+//! With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, Desktop keeps its Nexus agent config and model
+//! context under `~/.nexus/desktop-agent-state`. The sandbox closes this folder and its parent.
+//! The first launch keeps legacy model context only when the sandbox is off.
+//! The legacy files stay in place.
+//! With that setting off, a custom `NEXUS_CONFIG` outside the closed folders remains accessible.
+//! The agent's saved sessions beside that config also remain accessible.
+//! On Windows, the sandbox does not yet protect the parent folder of the agent state.
 //!
 //! Desktop leaves the sandbox off by default.
 //! With the sandbox on, Nexus's agent uses the protected installation directory and skips CLI candidates on `PATH`.

@@ -78,13 +78,12 @@ async fn api(
         command.env_clear().envs(env);
     }
     command.args(["api", "GET", route]).env("PATH", path);
-    let mut command = output::async_probe(crate::Agent::Opencode, command, env.is_none())?;
-    let output = command
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut command = output::async_probe(crate::Agent::Opencode, command, env.is_none(), deadline).await?;
+    command
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(10), output).await else {
+        .stderr(std::process::Stdio::null());
+    let Ok(output) = crate::probe::output(&mut command, false, deadline).await else {
         return Ok(None);
     };
     Ok(output

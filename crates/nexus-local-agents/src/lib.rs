@@ -38,7 +38,7 @@ pub mod opencode_models;
 mod output;
 pub mod probe;
 mod status_group;
-pub use output::stdout_within;
+pub use output::{stdout_before, stdout_within};
 mod shell;
 pub mod update;
 pub use agents::{
@@ -171,7 +171,7 @@ pub fn login_shell_path(env: &dyn Fn(&str) -> Option<String>) -> Option<String> 
     let shell = env("SHELL").filter(|shell| !shell.is_empty())?;
     let mut command = Command::new(shell);
     command.args(["-ilc", &format!("printf '{PATH_MARK}%s{PATH_MARK}' \"$PATH\"")]);
-    let (_, stdout) = stdout_within(command, Duration::from_secs(3))?;
+    let stdout = output::shell_stdout(command, Duration::from_secs(3))?;
     read_marked_path(&stdout)
 }
 
@@ -182,25 +182,19 @@ fn read_marked_path(output: &str) -> Option<String> {
     (!path.trim().is_empty()).then(|| path.trim().to_string())
 }
 
-/// Run a command with nothing on stdin and its output collected, all within the deadline (`None`: it could not start,
-/// did not finish, or something it started kept its output open). At the deadline the command is no longer waited for,
-/// and it is killed [`RETIRE_GRACE`] later if it has not ended ([`retire`]); a reader still waiting on a pipe a
-/// grandchild holds is left to end on its own, never waited for.
-fn run_with_deadline(command: Command, deadline: Duration) -> Option<(Option<i32>, String, String)> {
-    run_until(command, deadline, None, DeadlineAction::Retire)
+/// Runs a probe with both output pipes collected by its deadline.
+fn run_with_deadline(command: Command, deadline: Instant) -> Option<(Option<i32>, String, String)> {
+    run_until(command, deadline, None, probe::End::Immediate)
 }
 
-/// [`run_with_deadline`], and with `stop`: once stdout or stderr holds it, the command is killed at once and what it
-/// printed so far comes back, with no exit code. For a check that, signed out, waits for a sign-in instead of ending.
+/// For a check that waits for sign-in, a known prompt ends the probe and returns its output.
 fn run_until(
     mut command: Command,
-    deadline: Duration,
+    deadline: Instant,
     stop: Option<&str>,
-    action: DeadlineAction,
+    end: probe::End,
 ) -> Option<(Option<i32>, String, String)> {
-    if action == DeadlineAction::KillGroup {
-        status_group::isolate(&mut command);
-    }
+    probe::remaining(deadline).ok()?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -212,8 +206,7 @@ fn run_until(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let started = Instant::now();
-    let mut child = command.spawn().ok()?;
+    let (mut child, mut group) = status_group::spawn(&mut command, true).ok()?;
     // Each pipe's reader sends what it reads as it comes, then `None` at its end.
     let (sender, receiver) = mpsc::channel::<(bool, Option<Vec<u8>>)>();
     let pipes: [(bool, Box<dyn Read + Send>); 2] = [
@@ -246,27 +239,33 @@ fn run_until(
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let holds = |bytes: &[u8], needle: &str| bytes.windows(needle.len().max(1)).any(|w| w == needle.as_bytes());
     loop {
-        match receiver.recv_timeout(Duration::from_millis(15)) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            status_group::finish(child, group, end);
+            return None;
+        }
+        let poll = left.min(Duration::from_millis(15));
+        match receiver.recv_timeout(poll) {
             Ok((true, Some(chunk))) => stdout.extend(chunk),
             Ok((false, Some(chunk))) => stderr.extend(chunk),
             Ok((_, None)) => open -= 1,
             // Both pipes closed and the command still runs: wait without spinning.
-            Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(15)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(poll),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if let Some(stop) = stop.filter(|stop| !stop.is_empty())
             && (holds(&stdout, stop) || holds(&stderr, stop))
         {
-            if status.is_none() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            status_group::finish(child, group, end);
             return Some((None, text(&stdout), text(&stderr)));
         }
         // Keep the leader's PID reserved until its pipes close or its group is killed.
-        if status.is_none() && (open == 0 || action == DeadlineAction::Retire) {
+        if open == 0 {
             match child.try_wait() {
-                Ok(Some(ended)) => status = Some(ended),
+                Ok(Some(ended)) => {
+                    group.reaped();
+                    status = Some(ended);
+                }
                 Ok(None) => {}
                 Err(_) => return None,
             }
@@ -274,52 +273,18 @@ fn run_until(
         if status.is_some() && open == 0 {
             break;
         }
-        if started.elapsed() >= deadline {
-            match action {
-                DeadlineAction::KillGroup => status_group::kill(child),
-                DeadlineAction::Retire if status.is_none() => retire(child),
-                DeadlineAction::Retire => {}
-            }
-            return None;
-        }
     }
+    group.reaped();
     Some((status.and_then(|status| status.code()), text(&stdout), text(&stderr)))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DeadlineAction {
-    Retire,
-    KillGroup,
-}
-
-fn run_status(agent: Agent, command: Command) -> Option<(Option<i32>, String, String)> {
-    let check = &agent.entry().sign_in;
-    let action = if agent == Agent::Opencode {
-        DeadlineAction::KillGroup
-    } else {
-        DeadlineAction::Retire
-    };
-    run_until(command, check.status_timeout, check.status_sign_in_prompt, action)
-}
-
-/// How long a check that missed its deadline may take to end by itself before it is killed. `claude auth status`
-/// renews an expired sign-in and saves the new token only after the vendor answers: a kill between the two leaves a
-/// token the vendor already replaced, and the next renewal blanks the login.
-const RETIRE_GRACE: Duration = Duration::from_secs(30);
-
-/// Stops waiting for `child` but lets it end by itself, on a thread of its own; it is killed after [`RETIRE_GRACE`].
-fn retire(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let started = Instant::now();
-        while started.elapsed() < RETIRE_GRACE {
-            match child.try_wait() {
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                _ => return,
-            }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    });
+fn run_status(agent: Agent, command: Command, deadline: Instant) -> Option<StatusOutput> {
+    run_until(
+        command,
+        deadline,
+        agent.entry().sign_in.status_sign_in_prompt,
+        probe::End::login_status(agent),
+    )
 }
 
 /// The agent as a command: a script (the tests' stand-in agents) runs with `node`.
@@ -710,12 +675,18 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
         .map(|joined| joined.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut problem = None;
-    let version = probe::command(agent, agent_command(&bin, &["--version"], &path, env, agent), true)
-        .map_err(|error| problem = Some(error.to_string()))
-        .ok()
-        .and_then(|command| run_with_deadline(command, STATUS_TIMEOUT))
-        .filter(|(status, _, _)| *status == Some(0))
-        .and_then(|(_, stdout, _)| read_version(&stdout));
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    let version = probe::command(
+        agent,
+        agent_command(&bin, &["--version"], &path, env, agent),
+        true,
+        deadline,
+    )
+    .map_err(|error| problem = Some(error.to_string()))
+    .ok()
+    .and_then(|command| run_with_deadline(command, deadline))
+    .filter(|(status, _, _)| *status == Some(0))
+    .and_then(|(_, stdout, _)| read_version(&stdout));
     // A check that is not run leaves `login` unset, which `LocalAgentStatus` reads as not checked.
     let entry = agent.entry();
     let home = env("HOME").or_else(|| env("USERPROFILE"));
@@ -731,12 +702,13 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
         ) {
             Err(_) => (None, None),
             Ok(command) => {
-                let output = probe::command(agent, command, true)
+                let deadline = Instant::now() + entry.sign_in.status_timeout;
+                let output = probe::command_with_end(agent, command, true, deadline, probe::End::login_status(agent))
                     .map_err(|error| {
                         problem.get_or_insert_with(|| error.to_string());
                     })
                     .ok()
-                    .and_then(|command| run_status(agent, command));
+                    .and_then(|command| run_status(agent, command, deadline));
                 let (login, plan) = read_check(agent, output.as_ref());
                 (Some(login), plan)
             }
@@ -869,12 +841,19 @@ fn status_output_with_skip(
     if browser == BrowserPolicy::NoLookup {
         block_browser_lookup(bin, &mut clean)?;
     }
-    let protect =
-        |command| probe::command(agent, command, false).map_err(|error| StatusSkip::Sandbox(error.to_string()));
+    let protect = |command, deadline, end| {
+        probe::command_with_end(agent, command, false, deadline, end)
+            .map_err(|error| StatusSkip::Sandbox(error.to_string()))
+    };
     // Asked only when the check needs a version.
     let version = if entry.sign_in.status_min_version.is_some() {
-        let command = protect(command_with(bin, &["--version"], &clean, cwd))?;
-        run_with_deadline(command, STATUS_TIMEOUT)
+        let deadline = Instant::now() + STATUS_TIMEOUT;
+        let command = protect(
+            command_with(bin, &["--version"], &clean, cwd),
+            deadline,
+            probe::End::Immediate,
+        )?;
+        run_with_deadline(command, deadline)
     } else {
         None
     }
@@ -889,7 +868,12 @@ fn status_output_with_skip(
     let command = status_command(entry, version.as_deref(), &path, &lookup, browser, |args| {
         command_with(bin, args, &clean, cwd)
     })?;
-    Ok(run_status(agent, protect(command)?))
+    let deadline = Instant::now() + entry.sign_in.status_timeout;
+    Ok(run_status(
+        agent,
+        protect(command, deadline, probe::End::login_status(agent))?,
+        deadline,
+    ))
 }
 
 /// Antigravity's sign-in and, on the plan, what is left of it, from its model-free `/usage` at `bin`, run as its
@@ -1000,11 +984,12 @@ fn try_antigravity_models(
     if without_browser(&mut command, &path, &lookup).is_none() {
         return Ok(None);
     }
+    let deadline = Instant::now() + ANTIGRAVITY_MODELS_TIMEOUT;
     let Some((status, stdout, _)) = run_until(
-        probe::command(Agent::Antigravity, command, false)?,
-        ANTIGRAVITY_MODELS_TIMEOUT,
+        probe::command(Agent::Antigravity, command, false, deadline)?,
+        deadline,
         entry.sign_in.status_sign_in_prompt,
-        DeadlineAction::Retire,
+        probe::End::Immediate,
     ) else {
         return Ok(None);
     };
@@ -1047,10 +1032,11 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
         };
     };
     let mut problem = None;
-    let version = probe::command(agent, command_with(bin, &["--version"], env, cwd), false)
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    let version = probe::command(agent, command_with(bin, &["--version"], env, cwd), false, deadline)
         .map_err(|error| problem = Some(error.to_string()))
         .ok()
-        .and_then(|command| run_with_deadline(command, STATUS_TIMEOUT))
+        .and_then(|command| run_with_deadline(command, deadline))
         .filter(|(status, _, _)| *status == Some(0))
         .and_then(|(_, stdout, _)| read_version(&stdout));
     let (login, plan) = match try_login_with(agent, bin, env, cwd) {
@@ -1311,7 +1297,7 @@ mod tests {
         // The shell exits at once; the `sleep` it leaves behind holds stdout far longer than the deadline.
         command.args(["-c", "sleep 30 & echo started"]);
         let started = Instant::now();
-        assert_eq!(run_with_deadline(command, Duration::from_millis(300)), None);
+        assert_eq!(run_with_deadline(command, started + Duration::from_millis(300)), None);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
