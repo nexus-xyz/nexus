@@ -126,8 +126,11 @@ someone's computer never shows (`Cloud::listed`).
 
 Left out, because what each one needs is not in the browser. A control that could not work is not drawn:
 
-- **The side panel:** Files, Changes, Git and Terminal. With it: "Open in Changes", opening a file from its name,
-  a sub-agent's own page, a click on a watched command, and Run on a shell block.
+- **The side pane:** it has Changes, against the base branch or the last commit. Not here: one turn's or one commit's
+  changes, the commit box, the path filter, find, comments on lines, dragging its edge, and the Files, Git and Terminal
+  tabs. With them: "Open in Changes", opening a file from its name, a sub-agent's own page, a click on a watched
+  command, and Run on a shell block. A session changes at most 100 files here before the pane says that it is cut
+  short.
 - **Starting work:** a new Code session, a project's "+" and menu, "Implement in a new session", fork, compare and
   handoff.
 - **Changing a session:** the model, effort and mode pickers, Restore, Rewind and Edit, End, and Wake.

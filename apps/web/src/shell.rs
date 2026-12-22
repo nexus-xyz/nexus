@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
@@ -21,8 +21,10 @@ use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::frost::{self, Frost, Look};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
+use nexus_desktop_ui::pane_parts::INSET;
 use nexus_desktop_ui::status_marks::Marks;
 use nexus_desktop_ui::tokens;
+use nexus_desktop_ui::tooltip::Tip;
 use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
 
 use crate::app::{NexusWeb, narrow};
@@ -89,11 +91,37 @@ pub fn sidebar_width(window: &Window) -> f32 {
     }
 }
 
+/// The width of a session's side pane beside `main`: Desktop's when it opens, and less where the conversation needs the
+/// room. A narrow window has the pane in the conversation's place.
+fn side_width(window: &Window, sidebar: bool) -> f32 {
+    let whole = f32::from(window.viewport_size().width);
+    if narrow(window) {
+        return whole;
+    }
+    let sidebar = if sidebar {
+        sidebar_width(window) + frost::GUTTER
+    } else {
+        0.
+    };
+    (whole - sidebar - CONVERSATION)
+        .min((whole * 0.6).floor())
+        .clamp(SIDE_MIN, SIDE)
+}
+
+/// Desktop's sizes (`nexus_desktop_core::pane_resize`).
+const SIDE: f32 = 440.;
+const SIDE_MIN: f32 = 360.;
+const CONVERSATION: f32 = 360.;
+
 /// What the window holds for its frame: the sidebar's view, and whether it and the person's menu are open.
 pub struct Shell {
     pub sidebar: Entity<Sidebar>,
     pub open: bool,
     pub person_menu: bool,
+    /// The person opened the side pane. It stays open from one Code session to the next.
+    pub(crate) side: bool,
+    /// The server has shown that it reads a session's folder.
+    pub(crate) side_offered: bool,
     /// The menu or the name field open on a chat's row.
     pub(crate) row: Option<RowOpen>,
     marks: Entity<nexus_desktop_ui::status_marks::Overlay>,
@@ -115,6 +143,8 @@ impl Shell {
             sidebar,
             open: true,
             person_menu: false,
+            side: false,
+            side_offered: false,
             row: None,
             marks: overlay,
             edge_cue,
@@ -153,6 +183,21 @@ impl NexusWeb {
     ) -> AnyElement {
         let open = self.sidebar_open(window);
         let width = sidebar_width(window);
+        let side = main.is_some().then(|| self.side(cx)).flatten().map(|side| {
+            // Its hairline is the divider, which meets the one under the head.
+            div()
+                .flex_none()
+                .w(px(side_width(window, open)))
+                .h_full()
+                .when(!narrow(window), |pane| {
+                    pane.border_l(px(tokens::HAIRLINE)).border_color(palette.border)
+                })
+                .child(side)
+        });
+        // In a narrow window the pane takes the conversation's place.
+        let main = main.filter(|_| side.is_none() || !narrow(window));
+        let columns =
+            (main.is_some() || side.is_some()).then(|| window_head::under_head(palette).children(main).children(side));
         v_flex()
             .id("window")
             .relative()
@@ -186,7 +231,7 @@ impl NexusWeb {
                                 ),
                             )
                         })
-                        .children(main.map(|main| window_head::under_head(palette).child(main))),
+                        .children(columns),
                 ),
             )
             // Under the person's menu: a click anywhere else closes it, as on Desktop.
@@ -243,21 +288,86 @@ impl NexusWeb {
                 palette,
             ));
         // An empty chat has its question in the middle, and no title.
-        let titled = !covers && !self.open().is_empty();
-        window_head::bar().child(window_head::content().text_color(palette.foreground).child(head).when(
-            titled,
-            |content| {
-                content.child(
-                    window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
-                        div()
-                            .min_w(px(0.))
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(self.open().title.clone()),
-                    ),
-                )
-            },
-        ))
+        let side = !covers && self.side(cx).is_some();
+        let titled = !covers && !self.open().is_empty() && !(side && narrow(window));
+        let offers = titled && !side && self.shell.side_offered && self.code.is_some();
+        window_head::bar().child(
+            window_head::content()
+                .text_color(palette.foreground)
+                .child(head)
+                .when(titled, |content| {
+                    content.child(
+                        window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
+                            div()
+                                .min_w(px(0.))
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(self.open().title.clone()),
+                        ),
+                    )
+                })
+                .when(offers, |content| {
+                    content.child(
+                        focusable(bar_button("toggle-side-pane", Lucide::PanelRightOpen, palette), palette)
+                            .mr(px(8.))
+                            .debug_selector(|| "toggle-side-pane".into())
+                            .tip_icon("Show the Workbench")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
+                    )
+                })
+                .when(side, |content| {
+                    content.child(self.render_side_head(open, palette, window, cx))
+                }),
+        )
+    }
+
+    /// The side pane of the open session, while it is open.
+    fn side(&self, cx: &App) -> Option<AnyElement> {
+        let side = self.code.as_ref()?.read(cx).side()?.clone();
+        Some(side.into_any_element())
+    }
+
+    fn toggle_side(&mut self, cx: &mut Context<Self>) {
+        self.shell.side = !self.shell.side;
+        self.sync(cx);
+    }
+
+    /// The pane's part of the head: its tab, and the way to close it.
+    fn render_side_head(
+        &self,
+        sidebar: bool,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tab = h_flex()
+            .debug_selector(|| "side-tab-changes".into())
+            .flex_none()
+            .h(px(26.))
+            .px(px(8.))
+            .gap(px(6.))
+            .rounded(px(tokens::radius::CONTROL))
+            .bg(palette.selected)
+            .text_size(px(12.))
+            .child(Icon::new(Lucide::FileDiff).size(px(14.)))
+            .child("Changes");
+        h_flex()
+            .h_full()
+            // The first tab's icon sits over the pane's content.
+            .pl(px(INSET - 8.))
+            .pr(px(8.))
+            .map(|head| match narrow(window) {
+                true => head.flex_1(),
+                false => head.flex_none().w(px(side_width(window, sidebar))),
+            })
+            .child(tab)
+            .child(div().flex_1())
+            .child(
+                focusable(bar_button("close-side-pane", Lucide::PanelRightClose, palette), palette)
+                    .debug_selector(|| "close-side-pane".into())
+                    .tip_icon("Hide the Workbench")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
+            )
     }
 
     /// The sidebar's panel, which the sidebar's view draws through its host.

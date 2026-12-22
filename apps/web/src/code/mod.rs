@@ -2,10 +2,12 @@
 //! `nexus_desktop_transcript::transcript`), and under it what the agent asks, or the composer (`cards.rs`, `asks.rs`).
 //!
 //! It follows the session's [`Conversation`], which owns the connection, the messages on their way and the text that
-//! streams. What needs the machine's files, such as Changes and Terminal, is not here: README.md lists it.
+//! streams. Beside it, once the person opens the side pane, are the session's changes (`changes.rs`). README.md lists
+//! what of Desktop's side pane is not here.
 
 mod asks;
 mod cards;
+mod changes;
 mod log;
 mod rows;
 
@@ -30,6 +32,7 @@ use crate::conversation::{Conversation, State, Waiting};
 use crate::lines::{Kind, Line};
 use crate::transcript::Move;
 use asks::Dock;
+use changes::Changes;
 use log::{Asks, Log};
 
 /// What the session asks of the app around it.
@@ -71,6 +74,8 @@ pub struct CodeSession {
     fonts: usize,
     asks: Asks,
     dock: Dock,
+    /// The side pane's Changes, while the pane is open.
+    changes: Option<Entity<Changes>>,
     /// The transcript's focus: a press between its rows takes the keys off the composer.
     pub focus: FocusHandle,
     lines: Vec<Line>,
@@ -102,6 +107,7 @@ impl CodeSession {
             fonts: 0,
             asks: Asks::default(),
             dock: Dock::new(cx),
+            changes: None,
             focus: cx.focus_handle(),
             lines: Vec::new(),
             wants_caret: false,
@@ -118,6 +124,20 @@ impl CodeSession {
         if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse) {
             self.agent = agent;
         }
+    }
+
+    /// Opens or closes the side pane. Closed, it follows nothing.
+    pub fn show_side(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open == self.changes.is_some() {
+            return;
+        }
+        let place = self.chat.read(cx).client(cx).filter(|_| open);
+        self.changes = place.map(|(client, session)| cx.new(|cx| Changes::new(client, session, cx)));
+    }
+
+    /// What the side pane shows. None: it is closed.
+    pub fn side(&self) -> Option<&Entity<Changes>> {
+        self.changes.as_ref()
     }
 
     /// What to say at the transcript's foot, and whether Try again helps.

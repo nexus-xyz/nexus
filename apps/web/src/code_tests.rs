@@ -337,3 +337,107 @@ fn a_session_whose_machine_starts_says_so(cx: &mut TestAppContext) {
     draw(cx);
     assert!(cx.debug_bounds("machine-starting").is_some());
 }
+
+/// `cs_c` with a folder: one file changed, one new, and one git ignores.
+fn with_folder(cx: &mut TestAppContext, folder: Value) -> (Entity<NexusWeb>, Server, &mut VisualTestContext) {
+    let mut setup = code_setup();
+    let session = setup.sessions.last_mut().expect("cs_c");
+    session.workspace = Some(serde_json::from_value(folder).expect("a folder"));
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    assert!(
+        server.calls("watchSessionChanges").is_empty(),
+        "closed, the pane follows nothing"
+    );
+    press("toggle-side-pane", &mut server, cx);
+    (app, server, cx)
+}
+
+fn folder() -> Value {
+    json!({"files": {
+        "src/login page.ts": {"text": "one\nthree\n", "was": "one\ntwo\n", "git": "tracked"},
+        "src/new.ts": {"text": "new\n", "git": "untracked"},
+        "notes.txt": {"text": "mine", "git": "ignored"},
+    }})
+}
+
+fn changed(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
+    app.read_with(cx, |app, cx| {
+        let code = app.code.as_ref().expect("a Code session").read(cx);
+        code.side().expect("the pane is open").read(cx).paths(cx)
+    })
+}
+
+#[gpui_kit::test]
+fn the_side_pane_shows_what_the_session_changed(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_folder(cx, folder());
+    assert!(drawn("side-tab-changes", cx) && drawn("changes-diff", cx));
+    assert_eq!(changed(&app, cx), ["src/login page.ts", "src/new.ts"]);
+
+    // The agent writes another file: the list and its diff come by themselves, after the pause between two readings.
+    server
+        .fake
+        .emit(&json!({"session": "cs_c", "file": {"path": "src/later.ts", "text": "later\n"}}));
+    server.settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    draw(cx);
+    assert_eq!(changed(&app, cx), ["src/later.ts", "src/login page.ts", "src/new.ts"]);
+
+    press("close-side-pane", &mut server, cx);
+    assert!(!drawn("changes", cx) && drawn("toggle-side-pane", cx));
+    assert!(app.read_with(cx, |app, cx| {
+        app.code.as_ref().is_some_and(|code| code.read(cx).side().is_none())
+    }));
+}
+
+#[gpui_kit::test]
+fn a_pick_asks_for_its_own_changes(cx: &mut TestAppContext) {
+    let (_app, mut server, cx) = with_folder(cx, folder());
+    press("changes-source", &mut server, cx);
+    press("changes-pick-1", &mut server, cx);
+    let against: Vec<Value> = server
+        .calls("watchSessionChanges")
+        .into_iter()
+        .map(|call| call["against"]["kind"].clone())
+        .collect();
+    assert_eq!(against, ["base", "head"]);
+    let diffs = server.calls("getSessionDiff");
+    assert_eq!(
+        diffs.last().map(|call| call["against"]["kind"].clone()),
+        Some("head".into())
+    );
+    assert!(
+        drawn("changes-diff", cx) && !drawn("changes-pick-1", cx),
+        "the menu is closed"
+    );
+}
+
+#[gpui_kit::test]
+fn a_file_too_large_to_show_keeps_its_name(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    setup.limits.insert("diffBytes".into(), 20.into());
+    let big = "a line that is long\n".repeat(3);
+    let files = json!({"files": {
+        "big.txt": {"text": big, "git": "untracked"},
+        "small.txt": {"text": "x\n", "git": "untracked"},
+    }});
+    setup.sessions.last_mut().expect("cs_c").workspace = Some(serde_json::from_value(files).expect("a folder"));
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    press("toggle-side-pane", &mut server, cx);
+    assert_eq!(changed(&app, cx), ["big.txt", "small.txt"]);
+    assert!(drawn("changes-cut", cx), "the pane says that it is cut short");
+}
+
+#[gpui_kit::test]
+fn a_folder_with_nothing_to_show_says_why(cx: &mut TestAppContext) {
+    let (_app, _server, cx) = with_folder(cx, json!({"files": {}}));
+    assert!(drawn("changes-empty", cx) && drawn("changes-source", cx));
+}
+
+#[gpui_kit::test]
+fn a_folder_with_no_repository_offers_no_picks(cx: &mut TestAppContext) {
+    let (_app, _server, cx) = with_folder(cx, json!({"repository": false, "files": {"a.txt": {"text": "a"}}}));
+    assert!(drawn("changes", cx) && !drawn("changes-source", cx));
+}

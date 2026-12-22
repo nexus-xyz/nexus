@@ -35,6 +35,7 @@ use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{buttons, kit_theme, tokens};
+use nexus_protocol::hello::Feature;
 use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Sidebar, project_key};
 
 /// Where the app stands with the person's sign-in.
@@ -607,7 +608,13 @@ impl NexusWeb {
                 self.code.insert(code).clone()
             }
         };
-        code.update(cx, |code, _| code.listed_as(row.as_ref(), listed.into_iter()));
+        let offered = self.chat.read(cx).client(cx).and_then(|(client, _)| client.hello());
+        self.shell.side_offered |= offered.is_some_and(|hello| hello.features.contains(&Feature::Workspace));
+        let side = self.shell.side && self.shell.side_offered;
+        code.update(cx, |code, cx| {
+            code.listed_as(row.as_ref(), listed.into_iter());
+            code.show_side(side, cx);
+        });
     }
 
     /// The open chat as its conversation is now.
@@ -662,7 +669,7 @@ impl NexusWeb {
     }
 
     /// The chat, the list or the connection changed: draws what differs.
-    fn sync(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         if !matches!(self.phase, Phase::Ready | Phase::Starting) {
             return;

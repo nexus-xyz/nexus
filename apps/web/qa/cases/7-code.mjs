@@ -1,12 +1,12 @@
 // Cloud Code sessions: reading one, answering its agent, and what goes to Gateway.
-import { ENDED, FAILED, FIRST, PERMISSION, PLAN, PROJECTS, QUESTION, SECOND, SECOND_PERMISSION, codeSession } from "../code-session.mjs";
+import { ENDED, FAILED, FIRST, FOLDER, PERMISSION, PLAN, PROJECTS, QUESTION, SECOND, SECOND_PERMISSION, codeSession } from "../code-session.mjs";
 
 const AT = "/acme/sessions/cs_code";
 const running = [...FIRST, ...SECOND];
 
 /** Opens the session with these events, in light or dark. */
-async function open(t, events, { row, scheme = "light" } = {}) {
-  t.gateway.chats.push(codeSession(events, row));
+async function open(t, events, { row, scheme = "light", workspace } = {}) {
+  t.gateway.chats.push({ ...codeSession(events, row), workspace });
   t.gateway.projects = PROJECTS;
   const app = await t.open(AT, { context: { colorScheme: scheme } });
   await app.until((text) => text.title === "Keep people signed in" && text.messages.length > 0);
@@ -52,8 +52,24 @@ const asks = both(async (t, scheme) => {
   await app.page.keyboard.type("Thanks"); await app.wait(150);
   t.check((await app.draft()) === "Thanks", "the composer is back, with the keys");
 });
+/** The side pane's Changes: opened from the head, it follows the agent, and closed it follows nothing. */
+const changes = both(async (t, scheme) => {
+  const app = await open(t, [...running, ENDED], { scheme, workspace: FOLDER });
+  const { width } = app.page.viewportSize();
+  t.check(calls(t, "watchSessionChanges").length === 0, "closed, the pane asks for nothing");
+  const toggle = [width - 8 - 14, 8 + 22];
+  await app.click(...toggle); await app.wait(600); await app.quiet(); await t.shot("open");
+  const read = calls(t, "getSessionDiff").map(({ path }) => path).sort();
+  t.check(JSON.stringify(read) === JSON.stringify(["src/session.test.ts", "src/session.ts"]), `the two changed files are read, got ${JSON.stringify(read)}`);
+  t.gateway.core.fake.emit({ session: "cs_code", file: { path: "src/clock.ts", text: "export const clock = fake();\n" } });
+  await app.wait(1_500); await app.quiet(); await t.shot("follows");
+  t.check(calls(t, "getSessionDiff").some(({ path }) => path === "src/clock.ts"), "a file the agent writes next is read too");
+  await app.click(...toggle); await app.wait(300); await app.quiet(); await t.shot("closed");
+});
 
 export default {
+  "changes in light": changes.light,
+  "changes in dark": changes.dark,
   "a session in light": reads.light,
   "a session in dark": reads.dark,
   "a permission in light": permits.light,
