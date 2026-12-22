@@ -19,9 +19,11 @@ use crate::mcp_servers::SessionMcp;
 
 mod interrupt;
 mod levels;
+mod mode_option;
 mod permission;
 mod profile;
 mod steering;
+mod usage;
 mod wire;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
 pub use profile::ProfileKind;
@@ -72,6 +74,12 @@ pub struct Profile {
     pub gateway_provider: Option<&'static str>,
     pub app_http: Option<&'static AppHttp>,
     pub modes: Option<ModeMapping>,
+    /// Additional configuration the agent must confirm with the mode.
+    pub mode_option: Option<ModeOption>,
+    /// How to read token counts from prompt replies.
+    pub usage: UsageCounts,
+    /// Use the session context reported by usage updates.
+    pub context_from_usage_update: bool,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
     pub reports_auto_offered: bool,
@@ -121,6 +129,26 @@ impl SubscriptionAuth {
                     .is_some_and(|id| id == self.required || self.optional.contains(&id))
             })
     }
+}
+
+/// An additional setting that the peer must confirm for the selected permission mode.
+pub struct ModeOption {
+    pub option: &'static str,
+    pub value: fn(PermissionMode) -> Option<&'static str>,
+}
+
+/// How the agent reports the token counts on a prompt reply.
+#[derive(Clone, Copy)]
+pub struct UsageCounts {
+    pub running_total: bool,
+    pub input_includes_cached: bool,
+}
+
+impl UsageCounts {
+    pub const PER_TURN: Self = Self {
+        running_total: false,
+        input_includes_cached: false,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -230,6 +258,7 @@ enum Asked {
         acp_mode: &'static str,
         sent: u64,
     },
+    ModePart(mode_option::Change, mode_option::Part),
     /// A model asked for, which counts once the agent takes it: the workbench's request, or none as the session opens.
     Model {
         request: Option<String>,
@@ -311,6 +340,12 @@ enum PromptState {
     Stopping,
 }
 
+struct OpeningContext {
+    session: String,
+    used: Option<u64>,
+    size: Option<u64>,
+}
+
 pub struct Driver {
     profile: Profile,
     opening_commands: Option<(String, Vec<String>)>,
@@ -326,6 +361,7 @@ pub struct Driver {
     mode: PermissionMode,
     /// The mode the agent started in ([`ModeMapping::at_start`]).
     started_mode: PermissionMode,
+    mode_settings: mode_option::State,
     /// Whether the agent offers its `auto` mode: false once the session's answer lists modes without it, or the agent refused it.
     /// None while not known: a session's answer that lists no modes.
     auto_offered: Option<bool>,
@@ -392,6 +428,8 @@ pub struct Driver {
     waiting: VecDeque<(String, Vec<Image>)>,
     started: Option<Instant>,
     context_window: Option<u64>,
+    opening_context: Option<OpeningContext>,
+    usage: usage::Totals,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
     startup_instructions: StartupInstructions,
@@ -424,6 +462,7 @@ impl Driver {
             reverted: start.resume && start.rewind.is_some() && !start.rewind_required,
             mode,
             started_mode: mode,
+            mode_settings: mode_option::State::default(),
             auto_offered: None,
             modes_sent: 0,
             in_force: (0, PermissionMode::Default),
@@ -465,6 +504,8 @@ impl Driver {
             waiting: VecDeque::new(),
             started: None,
             context_window: None,
+            opening_context: None,
+            usage: usage::Totals::default(),
             mcp: SessionMcp::default(),
             startup_instructions: StartupInstructions::None,
             app_http_capability: None,
@@ -647,6 +688,7 @@ impl Driver {
         }
         let session = reported.unwrap_or(&self.native_id).to_string();
         self.session = Some(session.clone());
+        self.usage = usage::Totals::default();
         let current = |id| {
             option(result, id)
                 .and_then(|option| field(option, "currentValue"))
@@ -700,7 +742,7 @@ impl Driver {
             .modes
             .and_then(|modes| (modes.observed)(opened_in.as_deref()));
         if let Some(modes) = self.profile.modes {
-            if modes.confirm_opening {
+            if modes.confirm_opening && self.profile.mode_option.is_none() {
                 if (modes.requested)(self.mode, self.auto_offered).is_none() {
                     return self.refuse_opening_mode("This mode is unavailable.");
                 }
@@ -710,11 +752,26 @@ impl Driver {
             }
             self.in_force = (0, observed.unwrap_or(PermissionMode::Default));
         }
+        if self.profile.mode_option.is_some()
+            && let Err(reason) = self.read_opening_mode_option(result, observed)
+        {
+            return self.fail_mode_option(&reason);
+        }
         let mut out = vec![Out::Init {
             native_id: session,
             model: self.model.clone(),
             version: self.version.clone(),
         }];
+        if let Some(context) = self
+            .opening_context
+            .take()
+            .filter(|context| self.session.as_deref() == Some(&context.session))
+        {
+            out.push(Out::ContextUsage {
+                used: context.used,
+                size: context.size,
+            });
+        }
         if let Some((id, commands)) = self.opening_commands.take()
             && self.session.as_deref() == Some(&id)
         {
@@ -739,7 +796,8 @@ impl Driver {
             let asked = Asked::model(None, &model);
             settings.extend(self.set_option(asked, "model", &model));
         }
-        if let Some(modes) = self.profile.modes
+        if self.profile.mode_option.is_none()
+            && let Some(modes) = self.profile.modes
             && ((modes.accepts_unreported_opening && observed.is_none())
                 || (modes.confirm_opening && self.in_force.1 != self.mode)
                 || (modes.requested)(self.mode, self.auto_offered) != (modes.native)(self.in_force.1))
@@ -756,6 +814,12 @@ impl Driver {
                     self.profile.name
                 ),
             }));
+        }
+        if self.profile.mode_option.is_some() {
+            out.extend(self.start_mode_option(None, self.mode));
+            if self.closed {
+                return out;
+            }
         }
         let pick = match self.effort {
             Some(effort) => match self.thought_level(effort) {
@@ -801,12 +865,14 @@ impl Driver {
     }
 
     fn confirming_opening_mode(&self) -> bool {
-        !self.first_prompt_sent && self.profile.modes.is_some_and(|modes| modes.confirm_opening)
+        self.profile.mode_option.is_none()
+            && !self.first_prompt_sent
+            && self.profile.modes.is_some_and(|modes| modes.confirm_opening)
     }
 
     /// The turn that waited for the conversation and its settings, once both are there.
     fn send_deferred(&mut self) -> Vec<Out> {
-        if self.session.is_none() || self.settling > 0 {
+        if self.session.is_none() || self.settling > 0 || self.changing_mode_option() {
             return Vec::new();
         }
         if self.confirming_opening_mode()
@@ -903,7 +969,9 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        if let Some((text, images)) = self.waiting.pop_front() {
+        if self.profile.mode_option.is_some() && self.deferred.is_some() {
+            out.extend(self.send_deferred());
+        } else if let Some((text, images)) = self.waiting.pop_front() {
             out.extend(self.prompt(text, images));
         }
         #[cfg(feature = "grok")]
@@ -997,19 +1065,13 @@ impl Driver {
             }
         }
         if self.profile.collects_usage()
+            && (!self.profile.usage.running_total || error.is_none())
             && let Some(usage) = result.and_then(|result| result.get("usage"))
+            && let Some(usage) = self.usage.read(usage, self.profile.usage)
         {
-            let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
             out.push(Out::Call {
                 model: self.model.clone().unwrap_or_else(|| "unknown".into()),
-                usage: Usage {
-                    input_tokens: tokens("inputTokens"),
-                    output_tokens: tokens("outputTokens"),
-                    cache_read_tokens: tokens("cachedReadTokens"),
-                    cache_write_tokens: tokens("cachedWriteTokens"),
-                    // ACP reports no cache lifetime: these sessions show no warm-cache timer.
-                    cache_writes: None,
-                },
+                usage,
                 parent: None,
             });
         }
@@ -1100,6 +1162,18 @@ impl Driver {
         let code = message.pointer("/error/code").and_then(Value::as_i64);
         let signed_out = code == Some(AUTH_REQUIRED);
         let result = message.get("result").cloned().unwrap_or(Value::Null);
+        let mut permission_updates = if self.profile.mode_option.is_some()
+            && error.is_none()
+            && matches!(asked, Asked::Model { .. } | Asked::Level { .. })
+        {
+            let updates = self.check_mode_snapshot(&result);
+            if self.closed {
+                return updates;
+            }
+            updates
+        } else {
+            Vec::new()
+        };
         match (asked, error) {
             (Asked::Initialize, None) => {
                 if self.profile.is_generic() {
@@ -1210,6 +1284,7 @@ impl Driver {
                 let error = error.map(|error| if signed_out { self.sign_in(&error) } else { error });
                 self.end_turn(Some(&result), error)
             }
+            (Asked::ModePart(change, part), error) => self.answered_mode_part(change, part, message, &result, error),
             (Asked::Steer { origin, text }, error) => self.extension_answered(origin, text, &result, error),
             (
                 Asked::Level {
@@ -1242,7 +1317,8 @@ impl Driver {
                         })
                     }
                 };
-                self.level_answered(request, result)
+                permission_updates.extend(self.level_answered(request, result));
+                permission_updates
             }
             (
                 Asked::Model {
@@ -1281,7 +1357,8 @@ impl Driver {
                     }
                 };
                 out.extend(self.release_levels(id, outcome));
-                out
+                permission_updates.extend(out);
+                permission_updates
             }
             (
                 Asked::Mode {
@@ -1674,6 +1751,30 @@ impl Driver {
             .is_some_and(|session| field(params, "sessionId") == Some(session))
     }
 
+    fn context_update(&mut self, params: &Value, update: &Value) -> Vec<Out> {
+        let (used, size) = (update["used"].as_u64(), update["size"].as_u64());
+        if used.is_none() && size.is_none() {
+            return Vec::new();
+        }
+        if self.matches_session(params) {
+            return vec![Out::ContextUsage { used, size }];
+        }
+        if self.session.is_none()
+            && self.asked.values().any(|asked| matches!(asked, Asked::Open))
+            && let Some(session) = field(params, "sessionId").filter(|id| !id.is_empty())
+            && (!self.loading || session == self.native_id)
+        {
+            // Usage updates carry the current context. Text and tool updates can replay history.
+            let previous = self.opening_context.take().filter(|pending| pending.session == session);
+            self.opening_context = Some(OpeningContext {
+                session: session.into(),
+                used: used.or_else(|| previous.as_ref().and_then(|pending| pending.used)),
+                size: size.or_else(|| previous.and_then(|pending| pending.size)),
+            });
+        }
+        Vec::new()
+    }
+
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
         let call = &params["toolCall"];
@@ -1741,6 +1842,7 @@ impl Driver {
             description: call.get("title").and_then(Value::as_str).map(String::from),
             suggestions,
             parent: None,
+            feature: None,
         }));
         out
     }
@@ -1923,9 +2025,27 @@ impl Driver {
                 if self.profile.is_generic() && !self.matches_session(params) {
                     return Vec::new();
                 }
-                if field(update, "sessionUpdate") == Some("config_option_update") {
+                let kind = field(update, "sessionUpdate");
+                let permission_updates = if self.profile.mode_option.is_some()
+                    && matches!(kind, Some("current_mode_update" | "config_option_update"))
+                    && self.matches_session(params)
+                {
+                    self.check_mode_snapshot(update)
+                } else {
+                    Vec::new()
+                };
+                if self.closed {
+                    return permission_updates;
+                }
+                if kind == Some("config_option_update") {
                     self.config_updated(update);
-                    return Vec::new();
+                    return permission_updates;
+                }
+                if !permission_updates.is_empty() {
+                    return permission_updates;
+                }
+                if self.profile.context_from_usage_update && kind == Some("usage_update") {
+                    return self.context_update(params, update);
                 }
                 // A load replays the conversation the session's log already holds.
                 if self.loading || (self.profile.is_generic() && self.prompt_state == PromptState::Idle) {
@@ -1941,6 +2061,10 @@ impl Driver {
 }
 
 impl Protocol for Driver {
+    fn context_from_usage_update(&self) -> bool {
+        self.profile.context_from_usage_update
+    }
+
     fn require_launch_model(&mut self, model: &str) {
         if !self.profile.is_generic() {
             self.wanted_model = Some(model.into());
@@ -2062,12 +2186,19 @@ impl Protocol for Driver {
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
                 let mut out = self.cancel();
+                let has_mode_option = self.profile.mode_option.is_some();
+                let stop_own_turn = self.own_turn
+                    && if has_mode_option {
+                        self.prompt_state == PromptState::Idle
+                    } else {
+                        !self.running
+                    };
                 // A turn the agent started itself has no answer to end it: Stop ends it here.
-                if self.own_turn && !self.running {
+                if stop_own_turn {
                     out.extend(self.end_own_turn(true));
                 }
-                // A turn that never reached the agent ends here, and the message queued behind it runs next.
-                if self.deferred.take().is_some() {
+                // An own turn can move the next prompt into deferred while mode confirmation is pending.
+                if (!has_mode_option || !stop_own_turn) && self.deferred.take().is_some() {
                     self.echo = None;
                     self.running = false;
                     self.started = None;
@@ -2109,6 +2240,9 @@ impl Protocol for Driver {
                         }];
                     }
                     Some(_) => {}
+                }
+                if self.profile.mode_option.is_some() {
+                    return self.queue_mode_option(request, mode);
                 }
                 self.mode = mode;
                 self.set_mode(mode, Some(request.clone()))
@@ -2208,3 +2342,6 @@ impl Protocol for Driver {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::{mode_option::ready as test_mode_option_driver, test_context_usage_driver};

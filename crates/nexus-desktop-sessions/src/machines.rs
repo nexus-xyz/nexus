@@ -41,6 +41,7 @@ mod cloud_memory;
 mod core_calls;
 mod core_log;
 mod core_rows;
+mod core_shells;
 mod hooks;
 mod machine_browser;
 mod server_tools;
@@ -196,6 +197,8 @@ pub struct Machines {
     core_open: Mutex<VecDeque<(String, String)>>,
     /// Reads the sessions' rows over it (`machines/core_rows.rs`).
     core_rows: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The shells that opened over it (`machines/core_shells.rs`).
+    core_shells: core_shells::CoreShells,
     me: Weak<Machines>,
 }
 
@@ -465,6 +468,7 @@ impl Machines {
             core: Mutex::new(None),
             core_open: Mutex::default(),
             core_rows: Mutex::new(None),
+            core_shells: Default::default(),
             me: me.clone(),
         })
     }
