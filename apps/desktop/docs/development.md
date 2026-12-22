@@ -38,7 +38,7 @@ If you could not, say so in the PR body.
 
 A beta includes Board only for the organization selected at [release time](../packaging/RELEASE.md).
 Sign in with a personal login to that organization on the production Gateway. No settings are needed.
-Switch to another organization. Both sidebar layouts must hide Board and its conversations.
+Switch to another organization. Both sidebar layouts must hide the channels and direct messages.
 Stable builds hide Board. Release builds ignore the development override.
 
 For a source build, use a development account and a Board that you trust with that account's Gateway token.
@@ -52,6 +52,7 @@ cargo run --locked --profile fast -p nexus-desktop-gpui
 
 Sign in and select the organization with that tenant ID.
 Open **Board** in the sidebar.
+With **New design** on, open **Chat** in the rail. Channels and direct messages are above the chats with Nexus.
 If the row is missing, check both addresses and the active organization.
 A managed Gateway setting can override the environment.
 Use HTTPS except for a local server on the loopback interface.
@@ -68,6 +69,7 @@ Fold **Board** with its chevron and check that the other sidebar sections stay a
 Drag the left edge of the thread, shrink the window until the thread fills the pane, then
 widen it again. The split should return to your chosen width. Double-click the divider to reset it.
 Switch organizations and check that the first board closes.
+With **New design** on, the organizations are in the menu of the profile picture, on every tab.
 
 With a reply draft open, use **New channel group** beside **Channels** to select a few
 channels. Collapse the group and verify that the open conversation stays in place.
