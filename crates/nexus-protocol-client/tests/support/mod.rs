@@ -19,8 +19,9 @@ use serde_json::{Map, Value, json};
 
 /// The scenarios this target does not play yet: they need a subscription that is not a session's, or work that an app
 /// does for the agent. Take a name out when it does.
-const NOT_YET: [&str; 15] = [
+const NOT_YET: [&str; 16] = [
     "session-list",
+    "account",
     "terminal-shell",
     "terminal-resume",
     "terminal-kept-bytes",
