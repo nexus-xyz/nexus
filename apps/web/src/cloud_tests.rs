@@ -12,17 +12,25 @@ use nexus_protocol::conformance::{Received, Setup, Target as _};
 use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, pair};
 use nexus_protocol_client::{Client, Config};
 use nexus_protocol_fake::FakeServer;
+use nexus_view_models::sidebar::Arrangement;
 use serde_json::{Value, json};
 
 use crate::app::{NexusWeb, Phase};
 use crate::gateway::{Failure, Session};
 use crate::route::Route;
 
+#[path = "code_tests.rs"]
+mod code;
+
 /// The fake server at the other end of the app's connection.
 struct Server {
     fake: FakeServer,
     connections: MemoryServer,
     side: Option<ServerSide>,
+    /// What the app sent, in order.
+    heard: Vec<Value>,
+    /// The server refuses each of these calls, with the error's code.
+    refuses: Option<(&'static str, &'static str)>,
 }
 
 impl Server {
@@ -38,8 +46,16 @@ impl Server {
             }
             let Some(side) = &mut self.side else { return };
             while let Some(frame) = side.try_receive() {
-                self.fake.send(serde_json::from_str(&frame).expect("JSON"));
                 moved = true;
+                let frame: Value = serde_json::from_str(&frame).expect("JSON");
+                self.heard.push(frame.clone());
+                match self.refuses {
+                    Some((call, code)) if frame["call"] == call => {
+                        let error = json!({"type": "api_error", "code": code, "message": "Refused."});
+                        side.send(Incoming::Text(json!({"id": frame["id"], "error": error}).to_string()));
+                    }
+                    _ => self.fake.send(frame),
+                }
             }
             while let Received::Frame(frame) = self.fake.receive() {
                 side.send(Incoming::Text(frame.to_string()));
@@ -52,8 +68,18 @@ impl Server {
     }
 
     fn emit(&mut self, event: Value, cx: &mut VisualTestContext) {
-        self.fake.emit(&json!({"session": "cs_1", "event": event}));
+        self.emit_in("cs_1", event, cx);
+    }
+
+    fn emit_in(&mut self, session: &str, event: Value, cx: &mut VisualTestContext) {
+        self.fake.emit(&json!({"session": session, "event": event}));
         self.settle(cx);
+    }
+
+    /// What the app sent with each `call`.
+    fn calls(&self, call: &str) -> Vec<Value> {
+        let sent = self.heard.iter().filter(|frame| frame["call"] == call);
+        sent.map(|frame| frame["args"].clone()).collect()
     }
 
     fn stream(&mut self, text: &str, cx: &mut VisualTestContext) {
@@ -90,7 +116,7 @@ fn setup() -> Setup {
         {"row": row("cs_1", "Release plan", "chat", "cloud", 3), "events": said},
         {"row": row("cs_2", "Trip to Lisbon", "chat", "cloud", 5)},
         {"row": row("cs_3", "On my computer", "chat", "local", 6)},
-        {"row": row("cs_4", "Fix the login", "code", "cloud", 6)},
+        {"row": row("cs_4", "Code on my computer", "code", "local", 7)},
     ]}))
     .expect("a setup")
 }
@@ -101,6 +127,14 @@ fn session() -> Session {
 
 /// The app, signed in, at `chat`'s address. `made` counts the chats it asked Gateway to make: each is `cs_2`.
 fn signed_in<'a>(
+    chat: Option<&str>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<NexusWeb>, Server, Rc<Cell<u32>>, &'a mut VisualTestContext) {
+    signed_in_with(&setup(), chat, cx)
+}
+
+fn signed_in_with<'a>(
+    setup: &Setup,
     chat: Option<&str>,
     cx: &'a mut TestAppContext,
 ) -> (Entity<NexusWeb>, Server, Rc<Cell<u32>>, &'a mut VisualTestContext) {
@@ -120,11 +154,13 @@ fn signed_in<'a>(
     let (client, driver) = Client::new(config, transport, GpuiRuntime::new(cx.executor()));
     cx.executor().spawn(driver.run()).detach();
     let mut fake = FakeServer::new();
-    fake.setup(&setup());
+    fake.setup(setup);
     let mut server = Server {
         fake,
         connections,
         side: None,
+        heard: Vec::new(),
+        refuses: None,
     };
     let made = Rc::new(Cell::new(0));
     let count = Rc::clone(&made);
@@ -164,9 +200,7 @@ fn shown(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 fn listed(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
-    app.read_with(cx, |app, cx| {
-        app.listed(true, cx).0.into_iter().map(|row| row.title).collect()
-    })
+    app.read_with(cx, |app, cx| app.listed(cx).into_iter().map(|row| row.title).collect())
 }
 
 fn error(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Option<String> {
@@ -319,7 +353,11 @@ fn a_chat_is_renamed_archived_restored_and_deleted(cx: &mut TestAppContext) {
     let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
     let archived = |app: &Entity<NexusWeb>, cx: &mut VisualTestContext| {
         app.read_with(cx, |app, cx| {
-            app.archived(cx).into_iter().map(|row| row.title).collect::<Vec<_>>()
+            app.arranged(&Arrangement::default(), cx)
+                .archived
+                .into_iter()
+                .map(|row| row.title)
+                .collect::<Vec<_>>()
         })
     };
     cx.update(|window, cx| {

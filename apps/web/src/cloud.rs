@@ -12,10 +12,10 @@ use futures::StreamExt as _;
 use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
-use nexus_desktop_protocol::SessionsFeed;
+use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
 use nexus_protocol::args::{SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
 use nexus_protocol::ops::{DeleteSession, Operation, UpdateSession};
-use nexus_protocol::rows::{PlaceKind, SessionKind, SessionRow};
+use nexus_protocol::rows::{PlaceKind, Project, SessionKind, SessionRow};
 use nexus_protocol_client::{CallError, Client, Status};
 
 use crate::conversation::{self, Conversation, Told};
@@ -69,6 +69,9 @@ pub struct Cloud {
     elsewhere: HashSet<String>,
     loaded: bool,
     list: Option<(Entity<SessionsFeed>, Subscription)>,
+    /// The person's projects, whose names the sidebar groups Code sessions by. A server that does not tell them leaves
+    /// the sessions in the default section.
+    account: Option<(Entity<AccountFeed>, Subscription)>,
     /// Why the server refused the list. It is asked for again.
     refused: Option<SharedString>,
     refusals: u32,
@@ -96,6 +99,7 @@ impl Cloud {
             elsewhere: HashSet::new(),
             loaded: false,
             list: None,
+            account: None,
             refused: None,
             refusals: 0,
             trouble: None,
@@ -121,6 +125,7 @@ impl Cloud {
         self.health = Health::new(self.now(cx));
         self.client = Some(client);
         self.watch_list(cx);
+        self.watch_account(cx);
         self.wait_for_notice(cx);
     }
 
@@ -217,6 +222,21 @@ impl Cloud {
 
     pub fn row(&self, id: &str) -> Option<&SessionRow> {
         self.rows.iter().find(|row| row.id == id)
+    }
+
+    /// The person's projects, as far as the server tells them.
+    pub fn projects<'a>(&self, cx: &'a App) -> &'a [Project] {
+        match &self.account {
+            Some((feed, _)) => feed.read(cx).list().projects(),
+            None => &[],
+        }
+    }
+
+    fn watch_account(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = &self.client else { return };
+        let feed = cx.new(|cx| AccountFeed::new(client, cx));
+        let changes = cx.observe(&feed, |_, _, cx| cx.notify());
+        self.account = Some((feed, changes));
     }
 
     /// What session `id` is, as far as the list says.
@@ -417,8 +437,12 @@ impl Cloud {
     }
 }
 
-/// Whether the web lists the session: a chat. A local session belongs to the computer it runs on. A Code session
-/// comes with the views that can show its steps and answer its questions.
+/// Whether the web lists the session: a chat or a Code session in the cloud. A local session belongs to the computer it
+/// runs on.
 fn shows(row: &SessionRow) -> bool {
-    row.kind == SessionKind::Chat && row.place.kind != PlaceKind::Local
+    match row.kind {
+        SessionKind::Chat => row.place.kind != PlaceKind::Local,
+        SessionKind::Code => row.place.kind == PlaceKind::Cloud,
+        _ => false,
+    }
 }

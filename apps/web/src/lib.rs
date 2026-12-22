@@ -34,6 +34,7 @@ mod reading_order_tests;
 pub mod route;
 mod samples;
 pub mod saved;
+mod session_rows;
 mod shell;
 mod transcript;
 

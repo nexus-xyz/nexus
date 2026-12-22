@@ -34,7 +34,9 @@ use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{buttons, kit_theme, tokens};
-use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Input, Row, Sidebar};
+use nexus_view_models::sidebar::{Arrangement, Input, Sidebar};
+#[cfg(any(target_family = "wasm", test))]
+use nexus_view_models::sidebar::{DEFAULT_SECTION, Row, project_key};
 
 /// Where the app stands with the person's sign-in.
 #[derive(Debug, Clone, PartialEq)]
@@ -334,8 +336,7 @@ impl NexusWeb {
             new_chat: self.path(None),
             pages: self.pages(),
             chats: self
-                .listed(true, cx)
-                .0
+                .listed(cx)
                 .into_iter()
                 .map(|chat| Link {
                     href: self.chat_path(&chat.id).unwrap_or_default(),
@@ -685,38 +686,30 @@ impl NexusWeb {
         }
     }
 
-    /// The sidebar's chats, by the shared rules: the last used first, five and the open one unless `all`, and how
-    /// many more there are.
-    pub(crate) fn listed(&self, all: bool, cx: &App) -> (Vec<Row>, usize) {
-        let sidebar = self.sidebar(all, cx);
-        let hidden = sidebar.groups.iter().map(|group| group.hidden).sum::<usize>();
-        // The browser has no place of its own yet for the chats put aside on Desktop: they come last.
+    /// Every session of the sidebar in one list, by the shared rules, for the accessibility copy.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn listed(&self, cx: &App) -> Vec<Row> {
+        let mut all = Arrangement::default();
+        all.show_all.insert(format!("section:{DEFAULT_SECTION}"));
+        let projects = self.cloud.read(cx).projects(cx).iter();
+        all.show_all.extend(projects.map(|project| project_key(&project.id)));
+        let sidebar = self.arranged(&all, cx);
+        // The browser has no place of its own yet for the sessions put aside on Desktop: they come last.
         let aside = sidebar.snoozed.into_iter().chain(sidebar.settled);
-        let mut rows: Vec<Row> = sidebar.groups.into_iter().flat_map(|group| group.rows).collect();
-        if all {
-            rows.extend(aside);
-            return (rows, 0);
-        }
-        (rows, hidden + aside.count())
+        let listed = sidebar.groups.into_iter().flat_map(|group| group.rows);
+        listed.chain(aside).collect()
     }
 
-    /// The archived chats.
-    pub(crate) fn archived(&self, cx: &App) -> Vec<Row> {
-        self.sidebar(true, cx).archived
-    }
-
-    fn sidebar(&self, all: bool, cx: &App) -> Sidebar {
-        let mut arrangement = Arrangement::default();
-        if all {
-            arrangement.show_all.insert(format!("section:{DEFAULT_SECTION}"));
-        }
+    /// The sidebar with the person's folds.
+    pub(crate) fn arranged(&self, arrangement: &Arrangement, cx: &App) -> Sidebar {
+        let cloud = self.cloud.read(cx);
         let now = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX));
         Sidebar::of(Input {
-            sessions: self.cloud.read(cx).rows(),
-            projects: &[],
-            arrangement: &arrangement,
+            sessions: cloud.rows(),
+            projects: cloud.projects(cx),
+            arrangement,
             open: self.open.id.as_deref(),
             query: "",
             now,
