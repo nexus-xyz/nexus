@@ -8,8 +8,9 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    # Wider than the decision: crates/** for the CLI's crates. The first step narrows it as on every event.
-    paths: ["apps/cli/**", "crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py"]
+    # Wider than the decision: crates/** and vendor/** for the CLI's crates. The first step narrows it as on every
+    # event. .github/scripts/test_cargo_closure.py fails when these miss a path the decision runs on.
+    paths: ["apps/cli/**", "crates/**", "vendor/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py"]
 
 permissions:
   contents: read
