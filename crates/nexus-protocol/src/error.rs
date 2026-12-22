@@ -110,6 +110,11 @@ pub const CODES: &[CodeInfo] = &[
         "No app can take the request, and the engine has no fallback.",
     ),
     code(
+        "feature_required",
+        "permission_error",
+        "Only the owner's Nexus app that offers the prompt's feature may answer it.",
+    ),
+    code(
         "start_refused",
         "invalid_request_error",
         "The caller may not use this value for a new session. `param` names the field.",

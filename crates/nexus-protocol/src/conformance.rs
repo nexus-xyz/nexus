@@ -57,6 +57,12 @@ pub enum Need {
     /// A session's `terminals` in the setup, and an `emit` with `print` or `exit`. What is written to a terminal
     /// comes back as its output, and nothing else does.
     Terminals,
+    /// `setup.start`: the settings and the limits that new sessions follow.
+    Start,
+    /// A session's `tools` in the setup, and an `emit` with `ui`: a tool that waits for an app.
+    Tools,
+    /// `$var:appToken`: the token of a third-party app the owner allowed, with every scope.
+    ThirdParty,
     /// `$var:guestToken`: the token of a person each session is shared with. `$var:token` is the owner's.
     Guest,
 }
@@ -79,6 +85,32 @@ pub struct Setup {
     pub limits: Map<String, Value>,
     #[serde(default)]
     pub sessions: Vec<SetupSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<SetupStart>,
+}
+
+/// What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
+/// their names from the intent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupStart {
+    /// Each project's settings, by its id.
+    #[serde(default)]
+    pub projects: BTreeMap<String, Map<String, Value>>,
+    /// The person's settings.
+    #[serde(default)]
+    pub person: Map<String, Value>,
+    /// The values there are for a field. `model` has a list for each agent, by the agent's id.
+    #[serde(default)]
+    pub choices: Map<String, Value>,
+    #[serde(default)]
+    pub more_bases: bool,
+    /// The values the organization allows, for the fields it limits.
+    #[serde(default)]
+    pub policy: BTreeMap<String, Vec<Value>>,
+    /// The values the person allows a third-party app, for the fields they limit.
+    #[serde(default)]
+    pub app: BTreeMap<String, Vec<Value>>,
 }
 
 /// A session the fake engine holds, with its stored events.
@@ -94,6 +126,19 @@ pub struct SetupSession {
     pub workspace: Option<SetupWorkspace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminals: Vec<SetupTerminal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<SetupTool>,
+}
+
+/// A tool the session's agent has.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupTool {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The app features it needs.
+    #[serde(default)]
+    pub requires: Vec<String>,
 }
 
 /// A session's folder. With a repository, it is on branch `main`, with one commit and no upstream.
@@ -183,7 +228,8 @@ pub enum Step {
     Advance(u64),
     /// The engine acts in a session. `{session, event, turn?}` stores an event. `{session, file: {path, text}}` writes
     /// a file as an agent does, or deletes it when `text` is null. `{session, print: {terminal, text}}` is output (or
-    /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal.
+    /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal. `{session, ui: {id, feature, command,
+    /// args, summary, waitMs}}` is a tool that asks an app, and waits that long.
     Emit(Value),
     /// The engine streams text: `{session, delta}`.
     EmitDelta(Value),
@@ -493,12 +539,22 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "15-token-expiry",
     "16-subscription-ended",
     "17-commands-order",
+    "start/01-resolve",
+    "start/02-refused",
+    "start/03-narrowed",
+    "start/04-create",
     "terminals/01-shell",
     "terminals/02-resume",
     "terminals/03-kept-bytes",
     "terminals/04-lagged",
     "terminals/05-exit",
     "terminals/06-shared-command",
+    "tools/01-list",
+    "tools/02-ui-prompt",
+    "tools/03-ui-ends",
+    "tools/04-ui-who-answers",
+    "turns/01-pages",
+    "turns/02-wait",
     "workspace/01-files",
     "workspace/02-paths",
     "workspace/03-read-ranges",

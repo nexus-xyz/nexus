@@ -214,11 +214,15 @@ pub struct AccountChanged {
     pub removed_projects: Vec<String>,
 }
 
-/// `uiRequest`: work that needs a screen and a person. One app that listed the feature gets it, and answers with
-/// `answerUiRequest`.
+/// `uiRequest`: work that needs a screen and a person. One of the owner's Nexus apps that listed the feature gets it,
+/// and answers with `answerUiRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct UiRequest {
+    /// The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`.
     pub id: String,
+    /// The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub feature: crate::hello::Feature,
     pub command: String,
     #[serde(default)]
