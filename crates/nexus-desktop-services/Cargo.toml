@@ -15,6 +15,7 @@ license = "MIT"
 test-support = ["nexus-desktop-ui/test-support"]
 
 [dependencies]
+nexus-desktop-values = { path = "../nexus-desktop-values" }
 nexus-task = { path = "../nexus-task" }
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }

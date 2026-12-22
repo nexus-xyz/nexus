@@ -42,7 +42,7 @@ pub mod browser_routing;
 pub mod changes_source;
 pub mod chat_queue;
 mod checkpoint_scope;
-pub mod cite;
+pub use nexus_session_types::cite;
 pub mod claude;
 pub mod claude_transcripts;
 pub mod claude_trust;

@@ -65,6 +65,21 @@ impl SessionAgent {
         }
     }
 
+    /// The maker's key in the brand marks, such as `anthropic`.
+    pub fn maker(self) -> &'static str {
+        match self {
+            SessionAgent::Claude => "anthropic",
+            SessionAgent::Codex => "openai",
+            SessionAgent::Nexus => "nexus",
+            SessionAgent::Acp => "acp",
+            SessionAgent::Antigravity => "google",
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode => "opencode",
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => "grok",
+        }
+    }
+
     /// Parse an agent id on built-in request and storage paths. ACP requires a local profile.
     pub fn parse(value: &str) -> Option<SessionAgent> {
         match value {

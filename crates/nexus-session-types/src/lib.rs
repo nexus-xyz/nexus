@@ -16,6 +16,7 @@
 pub mod app_actions;
 pub mod attention;
 pub mod branch_changes;
+pub mod cite;
 pub mod code_sessions;
 pub mod crew;
 pub mod crew_chips;
@@ -23,6 +24,8 @@ pub mod crew_fold;
 pub mod event;
 pub mod interrupt;
 pub mod limit_stop;
+pub mod mode_words;
+pub mod model_label;
 pub mod picker_values;
 pub mod placement;
 pub mod plain_project;
