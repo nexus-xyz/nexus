@@ -34,17 +34,25 @@ export class SessionStore {
   #turns = new Turns();
   #phase: Phase = { kind: "catchingUp" };
 
-  /** An empty store for one session. Watch it from `after`, which is 0. */
-  constructor(readonly session: string) {}
+  /** The last `seq` before the store's first event. */
+  #start: Seq;
 
-  /** The stored events from `seq` 1, with no gaps. It is the same array after each change. */
+  /**
+   * An empty store for one session. Watch it from `after`, which is `start`. An app that keeps its older events
+   * elsewhere starts after them: the open prompts and the current turn still come whole, and `turns` starts there too.
+   */
+  constructor(readonly session: string, start: Seq = 0) {
+    this.#start = start;
+  }
+
+  /** The stored events after `start`, with no gaps. It is the same array after each change. */
   get events(): readonly StoredEvent[] {
     return this.#events;
   }
 
-  /** The last `seq` the store has: where to watch from. 0 for none. */
+  /** The last `seq` the store has: where to watch from. */
   get after(): Seq {
-    return this.#events.at(-1)?.seq ?? 0;
+    return this.#events.at(-1)?.seq ?? this.#start;
   }
 
   /** The text that streams now, in the order the items started. */
@@ -95,6 +103,7 @@ export class SessionStore {
 
   /** Drops the copy of the session: the server has fewer events, or the person opened an ended session again. */
   reset(): void {
+    this.#start = 0;
     this.#events = [];
     this.#partials = new Partials();
     this.#prompts = [];

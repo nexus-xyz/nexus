@@ -120,3 +120,14 @@ describe("a list", () => {
     expect(names(list)).toEqual(["B"]);
   });
 });
+
+it("starts after the events an app keeps elsewhere, and from 0 again after a reset", () => {
+  const store = new SessionStore("s_1", 40);
+  expect(store.after).toBe(40);
+  const event = (seq: number) => ({ seq, at: "2026-12-22T10:00:00Z", event: { kind: "notice", text: `${seq}` } });
+  expect(store.apply({ event: "sessionEvents", payload: { session: "s_1", events: [event(40), event(41)] } })).toBe("changed");
+  expect(store.events.map(({ seq }) => seq)).toEqual([41]);
+  expect(store.apply({ event: "sessionEvents", payload: { session: "s_1", events: [event(43)] } })).toBe("watchAgain");
+  store.reset();
+  expect(store.after).toBe(0);
+});

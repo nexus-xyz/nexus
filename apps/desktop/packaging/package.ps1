@@ -8,6 +8,11 @@
 # Beside the installer: nexus-desktop-<version>-windows-x86_64.pdb.zip, the exe's debug symbols. The linker writes the
 # PDB beside the exe (the `dist` profile keeps line tables), and the exe names it by its GUID and age.
 #
+# Beside it: nexus-desktop-<version>-windows-x86_64-thin.exe, the thin installer, which has the same files but CEF's
+# (installer.nsi, THIN), for an update over an install that has the same CEF. `cef-version.txt`, beside the exe in
+# both, lists CEF's files, and `<thin installer>.cef` holds its id: the CEF the thin installer needs. The script
+# prints both sizes.
+#
 # It needs NSIS's makensis: on PATH, in its default folder, or installed here with Chocolatey.
 #
 # Signing, as the Nexus app's Windows build (the release workflow): with AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT and
@@ -84,6 +89,27 @@ $english | ForEach-Object { Copy-Item $_.FullName (Join-Path $stage 'locales') }
 if (-not (Test-Path (Join-Path $stage 'CREDITS.html'))) {
   throw "no CREDITS.html beside $($libcef.FullName); a package must carry Chromium's credits"
 }
+
+# The list of CEF's files, as crates/nexus-desktop-updates/src/cef.rs reads it. The first line is the id,
+# `<CEF version>+<sha256 of the lines that follow>`. Each later line is `<sha256>  <path>`, the path relative to the
+# exe's folder with `/`, in byte order. The credits stay out: every package carries them. CEF's version is the build
+# metadata of the `cef` crate in the workspace Cargo.lock (`156.3.0+156.0.15` is CEF 156.0.15).
+$lock = Get-Content -Raw (Join-Path $crate '..\..\Cargo.lock')
+if ($lock -notmatch 'name = "cef"\r?\nversion = "[^"+]+\+([^"]+)"') { throw "no cef version in Cargo.lock" }
+$cefVersion = $Matches[1]
+[string[]]$cefPaths = Get-ChildItem -Path $stage -Recurse -File | ForEach-Object {
+  $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
+} | Where-Object { $_ -ne "$bin.exe" -and $_ -ne 'CREDITS.html' }
+if ($cefPaths.Count -eq 0) { throw "no CEF files in $stage" }
+[Array]::Sort($cefPaths, [StringComparer]::Ordinal)
+$lines = -join ($cefPaths | ForEach-Object {
+  "{0}  {1}`n" -f (Get-FileHash -Algorithm SHA256 (Join-Path $stage $_)).Hash.ToLowerInvariant(), $_
+})
+$sha256 = [Security.Cryptography.SHA256]::Create()
+$linesHash = -join ($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($lines)) | ForEach-Object { $_.ToString('x2') })
+$cefId = "$cefVersion+$linesHash"
+$utf8 = New-Object Text.UTF8Encoding $false
+[IO.File]::WriteAllText((Join-Path $stage 'cef-version.txt'), "$cefId`n$lines", $utf8)
 Copy-Item (Join-Path $PSScriptRoot 'CEF-LICENSE.txt') $stage
 # Nexus's own license (MIT), its NOTICE and the third-party notices of what the exe embeds sit beside CEF's.
 # LICENSE and NOTICE are in oss\community here, and at the root of the public repository, two folders above the app.
@@ -123,4 +149,22 @@ $nsis = [Diagnostics.Stopwatch]::StartNew()
 if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 Write-Host ("makensis took {0:N0} s" -f $nsis.Elapsed.TotalSeconds)
 Sign-File $setup
+
+# The thin installer: the same signed exe and files, without the ones cef-version.txt lists.
+$thinStage = Join-Path $out "thin\$name"
+New-Item -ItemType Directory -Path (Split-Path -Parent $thinStage) | Out-Null
+Copy-Item -Recurse $stage $thinStage
+foreach ($path in $cefPaths) { Remove-Item -Force (Join-Path $thinStage $path) }
+Get-ChildItem -Path $thinStage -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending |
+  Where-Object { -not (Get-ChildItem -Force $_.FullName) } | Remove-Item
+$thinSetup = Join-Path $out "$name-thin.exe"
+& $makensis /V2 "/DVERSION=$version" "/DSTAGE=$thinStage" "/DICON=$icon" "/DOUTFILE=$thinSetup" '/DTHIN' 'packaging\windows\installer.nsi'
+if ($LASTEXITCODE -ne 0) { throw "makensis failed for the thin installer" }
+Remove-Item -Recurse -Force (Split-Path -Parent $thinStage)
+Sign-File $thinSetup
+[IO.File]::WriteAllText("$thinSetup.cef", "$cefId`n", $utf8)
+$full = (Get-Item $setup).Length
+$thin = (Get-Item $thinSetup).Length
+Write-Host ("{0}: {1} bytes; {2}: {3} bytes, {4}% of the full package" -f (Split-Path -Leaf $setup), $full,
+  (Split-Path -Leaf $thinSetup), $thin, [math]::Floor($thin * 100 / $full))
 Write-Output $setup
