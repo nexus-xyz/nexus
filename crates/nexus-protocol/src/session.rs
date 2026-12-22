@@ -122,8 +122,7 @@ pub struct QueuedMessage {
     /// The id its turn will have. `changeQueuedMessage` takes it as `message`.
     pub turn: String,
     pub text: String,
-    /// It waits until a person lets it go. Absent: false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// It waits until a person lets it go.
     pub held: bool,
 }
 
