@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::open_enum;
 
 /// One error, as both servers and the REST API send it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorObject {
     /// The class of the error. Handle an unknown `code` by it.
     #[serde(rename = "type")]
