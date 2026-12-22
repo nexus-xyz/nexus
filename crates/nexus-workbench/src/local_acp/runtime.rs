@@ -123,7 +123,7 @@ impl LocalProcess {
         self.send(&self.control.prompts, text)
     }
 
-    /// Approval IDs that have been published and can still accept a decision.
+    /// Recorded approval IDs that can still accept a decision.
     pub fn pending_approvals(&self) -> Vec<String> {
         self.control.approvals.available()
     }

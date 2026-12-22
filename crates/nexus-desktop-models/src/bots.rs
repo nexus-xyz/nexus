@@ -61,6 +61,8 @@ pub use chat::Chat;
 
 #[path = "bots_connector_reads.rs"]
 mod connector_reads;
+#[path = "bots_conversation.rs"]
+pub mod conversation;
 #[path = "bots_edit.rs"]
 mod edit;
 #[path = "bots_history.rs"]
@@ -237,6 +239,8 @@ pub struct Bots {
     history_watches: history::Watches,
     /// Each bot's grants on project memory (`bots_memory_grants.rs`). `None` inside: Gateway keeps no grants.
     memory_grants: HashMap<String, Load<Option<Vec<nexus_client::project_memory::BotGrant>>>>,
+    /// Gateway serves bot conversations to this sign-in (`bots_conversation.rs`).
+    conversation_served: bool,
     calls: HashMap<Call, Task<()>>,
 }
 

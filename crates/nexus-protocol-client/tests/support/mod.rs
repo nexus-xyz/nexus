@@ -301,6 +301,7 @@ impl Subscription {
             WatchItem::Push(SessionPush::Events(page)) => push("sessionEvents", json!(page)),
             WatchItem::Push(SessionPush::Live(live)) => push("sessionLive", json!(live)),
             WatchItem::Push(SessionPush::Delta(delta)) => push("sessionDelta", json!(delta)),
+            WatchItem::Push(SessionPush::Queue(queue)) => push("sessionQueue", json!(queue)),
             WatchItem::Push(SessionPush::Lagged(lagged)) => {
                 let frame = push("lagged", json!(lagged));
                 self.ahead = true;
