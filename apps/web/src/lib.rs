@@ -14,7 +14,10 @@ mod composer;
 mod direction;
 pub mod fonts;
 pub mod gateway;
-mod notice;
+pub mod health;
+pub mod lines;
+pub mod notice;
+pub mod outbox;
 #[cfg(target_family = "wasm")]
 mod platform;
 mod preview;

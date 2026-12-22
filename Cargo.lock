@@ -7173,9 +7173,16 @@ dependencies = [
  "js-sys",
  "log",
  "nexus-client-core",
+ "nexus-desktop-protocol",
  "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-desktop-values",
+ "nexus-protocol",
+ "nexus-protocol-client",
+ "nexus-protocol-fake",
+ "nexus-session-store",
+ "nexus-session-types",
+ "nexus-view-models",
  "serde",
  "serde_json",
  "sha2",
@@ -7183,6 +7190,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]

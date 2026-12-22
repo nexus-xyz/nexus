@@ -1,0 +1,213 @@
+//! What the app says while it cannot reach Nexus. The client connects again by itself, so this only finds the words, and
+//! says nothing about a drop that ends before a person would notice it.
+
+use std::time::Duration;
+
+use nexus_protocol_client::Status;
+
+use crate::gateway::Failure;
+use crate::notice;
+
+/// How long a drop goes unsaid.
+const QUIET: Duration = Duration::from_millis(1500);
+/// How long the first connection may take, or a try that hangs, before the app says something.
+const SLOW: Duration = Duration::from_secs(8);
+
+/// The connection as the app last heard of it. Times come from one clock that only moves forward.
+#[derive(Debug, Clone)]
+pub struct Health {
+    status: Status,
+    /// When it was last up, or when the app started.
+    down_since: Duration,
+    /// A try failed since it was last up.
+    failed: bool,
+    /// Why nexus.inc gave no token last time.
+    sign_in: Option<Failure>,
+    /// This Gateway has no core protocol yet, or it is switched off.
+    unsupported: bool,
+}
+
+impl Health {
+    pub fn new(now: Duration) -> Health {
+        Health {
+            status: Status::Connecting,
+            down_since: now,
+            failed: false,
+            sign_in: None,
+            unsupported: false,
+        }
+    }
+
+    pub fn status(&mut self, status: Status, now: Duration) {
+        if self.is_up() && status != Status::Up {
+            self.down_since = now;
+        }
+        match status {
+            Status::Up => {
+                self.failed = false;
+                self.sign_in = None;
+                self.unsupported = false;
+            }
+            Status::Waiting { .. } | Status::Stopped { .. } => self.failed = true,
+            Status::Connecting | Status::Closed => {}
+        }
+        self.status = status;
+    }
+
+    /// nexus.inc gave a token, or said why not.
+    pub fn sign_in(&mut self, failure: Option<Failure>) {
+        self.sign_in = failure;
+    }
+
+    pub fn unsupported(&mut self) {
+        self.unsupported = true;
+    }
+
+    pub fn is_up(&self) -> bool {
+        self.status == Status::Up
+    }
+
+    /// Whether the client gave up, and connects again only when the app asks. An app too old for the server has to
+    /// load again instead.
+    pub fn gave_up(&self) -> bool {
+        matches!(self.status, Status::Stopped { .. }) && !self.outdated()
+    }
+
+    fn outdated(&self) -> bool {
+        matches!(&self.status, Status::Stopped { error: Some(error), .. } if error.code == "protocol_unsupported")
+    }
+
+    /// The sentence to show now. `online` is the browser's `navigator.onLine`.
+    pub fn notice(&self, online: bool, now: Duration) -> Option<String> {
+        if !online {
+            return Some("You're offline. Nexus connects again by itself once you're back.".into());
+        }
+        if self.is_up() {
+            return None;
+        }
+        if self.outdated() {
+            return Some("Nexus has a new version. Reload this page to keep going.".into());
+        }
+        if self.unsupported {
+            return Some(
+                "This server can't open Nexus on the web yet. It opens here by itself once the server can.".into(),
+            );
+        }
+        let wait = if self.failed { QUIET } else { SLOW };
+        if now.saturating_sub(self.down_since) < wait {
+            return None;
+        }
+        Some(match &self.sign_in {
+            Some(failure) => format!("{} Trying again.", notice::cause(failure)),
+            None => "Couldn't reach Nexus. Trying again.".into(),
+        })
+    }
+
+    /// When [`notice`](Self::notice) can change with no news, from `now`.
+    pub fn wake_in(&self, now: Duration) -> Option<Duration> {
+        if self.is_up() {
+            return None;
+        }
+        let down = now.saturating_sub(self.down_since);
+        let wait = if self.failed { QUIET } else { SLOW };
+        wait.checked_sub(down).filter(|left| !left.is_zero())
+    }
+}
+
+/// Whether a Gateway that answered a plain GET of the socket's address this way has no core protocol: an older one does
+/// not know the address, and one with the protocol switched off says so.
+pub fn is_unsupported(status: u16, body: &[u8]) -> bool {
+    let code = || {
+        let answer: serde_json::Value = serde_json::from_slice(body).ok()?;
+        Some(answer.pointer("/error/code")?.as_str()? == "core_socket_off")
+    };
+    matches!(status, 404 | 501) || (status == 503 && code().unwrap_or(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use nexus_protocol::error::ErrorObject;
+
+    use super::*;
+
+    const fn ms(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    fn waiting() -> Status {
+        Status::Waiting {
+            code: None,
+            retry_in: ms(1000),
+        }
+    }
+
+    #[test]
+    fn a_short_drop_goes_unsaid_and_a_long_one_ends_when_the_connection_is_back() {
+        let mut health = Health::new(ms(0));
+        assert_eq!(
+            health.notice(true, ms(2000)),
+            None,
+            "the first connection takes a while"
+        );
+        health.status(Status::Up, ms(2500));
+        assert_eq!(health.wake_in(ms(2500)), None);
+        health.status(waiting(), ms(10_000));
+        assert_eq!(health.notice(true, ms(11_000)), None);
+        assert_eq!(health.wake_in(ms(11_000)), Some(ms(500)));
+        health.status(Status::Connecting, ms(11_200));
+        assert!(
+            health
+                .notice(true, ms(11_500))
+                .is_some_and(|text| text.starts_with("Couldn't reach"))
+        );
+        health.status(Status::Up, ms(12_000));
+        assert_eq!(health.notice(true, ms(12_000)), None);
+    }
+
+    #[test]
+    fn the_reason_shows_when_there_is_one() {
+        let mut health = Health::new(ms(0));
+        health.status(waiting(), ms(0));
+        health.sign_in(Some(Failure::Other("Gateway is down".into())));
+        assert_eq!(
+            health.notice(true, ms(5000)).as_deref(),
+            Some("Gateway is down. Trying again.")
+        );
+        assert!(
+            health
+                .notice(false, ms(0))
+                .is_some_and(|text| text.starts_with("You're offline"))
+        );
+        health.unsupported();
+        assert!(
+            health
+                .notice(true, ms(0))
+                .is_some_and(|text| text.contains("can't open Nexus"))
+        );
+    }
+
+    #[test]
+    fn a_page_too_old_for_the_server_asks_for_a_reload_and_does_not_try_again() {
+        let stopped = |code: &str| Status::Stopped {
+            code: Some(1008),
+            error: Some(Box::new(ErrorObject::new(code, "No."))),
+        };
+        let mut health = Health::new(ms(0));
+        health.status(stopped("protocol_unsupported"), ms(0));
+        assert!(!health.gave_up());
+        assert!(health.notice(true, ms(0)).is_some_and(|text| text.contains("Reload")));
+        health.status(stopped("invalid_token"), ms(0));
+        assert!(health.gave_up());
+    }
+
+    #[test]
+    fn only_a_gateway_without_the_protocol_is_unsupported() {
+        assert!(is_unsupported(404, b"not found"));
+        assert!(is_unsupported(
+            503,
+            br#"{"error":{"code":"core_socket_off","message":"Off."}}"#
+        ));
+        assert!(!is_unsupported(503, b"<html>busy</html>"));
+        assert!(!is_unsupported(426, b""));
+    }
+}
