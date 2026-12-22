@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use nexus_agent_memory::{ChangeQueue, CloudNotes, QueuedChange, Repository, Store, tools};
+use nexus_agent_memory::{ChangeQueue, CloudNotes, PushError, QueuedChange, Repository, Store, tools};
 use nexus_workbench::memory::{OPERATION_ID, OPERATION_NEW};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -120,7 +120,7 @@ impl MemoryQueue {
                 self.retried(operation, thread, name, arguments),
             ));
         }
-        if connected && !self.has_waiting(arguments) {
+        if connected && !self.has_waiting(name, arguments) {
             return None;
         }
         let kept = self.keep(name, arguments, repository.as_ref(), (&agent, thread), operation);
@@ -209,16 +209,22 @@ impl MemoryQueue {
         nexus_workbench::memory::recalled(message, session.call("recall", &message["params"]["arguments"]))
     }
 
-    /// Whether the note that `arguments` name has a change waiting.
-    fn has_waiting(&self, arguments: &Value) -> bool {
-        let Some(id) = arguments["id"].as_str() else {
+    /// Whether the note that tool `name`'s `arguments` name has a change waiting. The id is read as the app reads it
+    /// (`tools::note_id`), so any form of the same UUID matches. An id that does not parse waits here too: the queue
+    /// then refuses it, as the app would; so does a missing one. A `remember` names no note.
+    fn has_waiting(&self, name: &str, arguments: &Value) -> bool {
+        if name == "remember" {
             return false;
+        }
+        let id = arguments["id"]
+            .as_str()
+            .and_then(|id| nexus_agent_memory::Uuid::parse_str(id).ok());
+        let Some(id) = id else {
+            return true;
         };
-        self.queue.changes().is_ok_and(|changes| {
-            changes
-                .iter()
-                .any(|change| change.note().to_string().eq_ignore_ascii_case(id.trim()))
-        })
+        self.queue
+            .changes()
+            .is_ok_and(|changes| changes.iter().any(|change| change.note() == id))
     }
 
     fn keep(
@@ -230,6 +236,8 @@ impl MemoryQueue {
         operation: Option<&str>,
     ) -> Result<Value, String> {
         let failed = |error: std::io::Error| format!("The note was not saved: {error}");
+        // The push reads the queue first too: one that does not read now is a sure refusal, before anything is kept.
+        self.queue.changes().map_err(failed)?;
         let shown = self.copy.copied_notes().map_err(failed)?;
         let change = QueuedChange::from_call(name, arguments, &shown.notes, repository, session)?;
         let answer = json!({ "id": change.note(), "kept": tools::QUEUED });
@@ -245,14 +253,27 @@ impl MemoryQueue {
             };
             self.record(operation, record).map_err(failed)?;
         }
-        if let Err(error) = self.queue.push(change) {
-            if let Err(error) = self.prune() {
-                eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
-            }
-            return Err(error);
-        }
+        let id = change.id;
+        let changes = match self.queue.push(change) {
+            Ok(()) => self.queue.changes(),
+            // Before the rename: the queue did not change.
+            Err(PushError::Refused(error)) => return Err(self.refused(error)),
+            // After the rename, at the folder sync: the change waits all the same, if the queue shows it.
+            Err(PushError::Unsynced(error)) => match self.queue.changes() {
+                Ok(changes) if changes.iter().any(|change| change.id == id) => {
+                    eprintln!("nexus-host: a kept change may not outlive a machine crash: {error}");
+                    Ok(changes)
+                }
+                Ok(_) => return Err(self.refused(error)),
+                // Its record stays, so a retry is told the same.
+                Err(read) => {
+                    eprintln!("nexus-host: a change's push did not sync ({error}) and the queue did not read: {read}");
+                    return Err(UNKNOWN_RETRY.to_string());
+                }
+            },
+        };
         // On disk from here: the change is kept, whatever the copy can show now.
-        match self.queue.changes() {
+        match changes {
             Ok(changes) => {
                 if let Err(error) = self.show(shown, &changes) {
                     eprintln!("nexus-host: the notes' copy does not show a kept change yet: {error}");
@@ -261,6 +282,14 @@ impl MemoryQueue {
             Err(error) => eprintln!("nexus-host: the kept changes did not read back: {error}"),
         }
         Ok(answer)
+    }
+
+    /// `error`, for a change the queue refused: its record goes.
+    fn refused(&self, error: String) -> String {
+        if let Err(error) = self.prune() {
+            eprintln!("nexus-host: a refused change's record stays until the next write: {error}");
+        }
+        error
     }
 
     /// Makes the copy `notes` with `changes` on top.
