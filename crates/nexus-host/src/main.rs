@@ -216,21 +216,44 @@ async fn serve(args: &[String]) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 const HOLDER_ANSWER: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Whether another host holds the lock and answers on its socket. A host that holds the lock but fails before it listens
-/// lets go of the lock, and this says no, so systemd tries again.
+/// Whether another host holds the lock and answers on its socket: the same process, on the same lock file, before and
+/// after it answers. A host that holds the lock but fails before it listens lets go of the lock, and this says no, so
+/// systemd tries again.
 #[cfg(target_os = "linux")]
 async fn another_serves(paths: &Paths) -> bool {
     let started = std::time::Instant::now();
     while started.elapsed() < HOLDER_ANSWER {
-        if nexus_host::one_host::holder(&paths.lock()).is_none() {
+        let Some(holder) = nexus_host::one_host::holder(&paths.lock()) else {
             return false;
-        }
-        if let Ok(Ok(_)) = tokio::time::timeout(LIVE_STATUS_TIMEOUT, live_status(paths)).await {
-            return nexus_host::one_host::holder(&paths.lock()).is_some();
+        };
+        if let Ok(true) = tokio::time::timeout(LIVE_STATUS_TIMEOUT, answers(paths, holder.0)).await {
+            return nexus_host::one_host::holder(&paths.lock()) == Some(holder);
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     false
+}
+
+/// Whether the process `pid` answers `host_status` on the host's socket: the socket's peer is that process. A host on a
+/// port cannot be told apart from another process on that port, so it never counts.
+#[cfg(target_os = "linux")]
+async fn answers(paths: &Paths, pid: i32) -> bool {
+    if paths.port().exists() {
+        return false;
+    }
+    let Ok(stream) = nexus_host::client::open_socket(&paths.socket()).await else {
+        return false;
+    };
+    if stream.peer_cred().ok().and_then(|peer| peer.pid()) != Some(pid) {
+        return false;
+    }
+    let Ok(token) = std::fs::read_to_string(paths.token()) else {
+        return false;
+    };
+    let Ok(mut connection) = nexus_host::client::connect(stream, token.trim()).await else {
+        return false;
+    };
+    connection.call("host_status", Value::Null).await.0.is_ok()
 }
 
 async fn login(args: &[String]) -> Result<(), String> {

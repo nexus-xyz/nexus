@@ -34,16 +34,23 @@ fn a_host_whose_own_folder_was_replaced_ends_no_one() {
 }
 
 #[test]
-fn the_folder_is_nexus_host_dir_else_under_home() {
+fn the_folder_is_nexus_host_dir_else_under_home_and_a_relative_one_starts_at_pwd() {
+    let now = Path::new("/var/retired/home/u");
     assert_eq!(
-        folder(b"HOME=/home/u\0NEXUS_HOST_DIR=/srv/h\0"),
+        folder(b"HOME=/home/u\0NEXUS_HOST_DIR=/srv/h\0", now),
         Some(PathBuf::from("/srv/h"))
     );
     assert_eq!(
-        folder(b"NEXUS_HOST_DIR=\0HOME=/home/u\0"),
+        folder(b"NEXUS_HOST_DIR=\0HOME=/home/u\0", now),
         Some(PathBuf::from("/home/u/.nexus/host"))
     );
-    assert_eq!(folder(b"PATH=/bin\0"), None);
+    // The folder it started in, though its working folder was renamed since.
+    assert_eq!(
+        folder(b"NEXUS_HOST_DIR=h\0PWD=/home/u\0", now),
+        Some(PathBuf::from("/home/u/h"))
+    );
+    assert_eq!(folder(b"NEXUS_HOST_DIR=h\0", now), Some(now.join("h")));
+    assert_eq!(folder(b"PATH=/bin\0", now), None);
 }
 
 #[test]
@@ -75,6 +82,7 @@ fn only_an_exclusive_lock_of_another_live_process_is_a_holder() {
     let lock = crate::files::Lock::take(&path).expect("lock");
     assert_eq!(holder(&path), None, "this process");
     std::fs::write(&path, format!("{other}\n")).expect("another host's id");
-    assert_eq!(holder(&path), Some(other));
+    let meta = std::fs::metadata(&path).expect("metadata");
+    assert_eq!(holder(&path), Some((other, (meta.dev(), meta.ino()))));
     drop(lock);
 }

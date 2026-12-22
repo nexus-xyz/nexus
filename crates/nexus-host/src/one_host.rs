@@ -28,8 +28,8 @@ use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 /// The name of the lock file in a host folder's `run` folder ([`crate::files::Paths::lock`]).
 const LOCK_NAME: &str = "host.lock";
 
-/// How long a host waits for the hosts it ended to exit, so their locks in its folder are free.
-const ENDED_WAIT: rustix::event::Timespec = rustix::event::Timespec { tv_sec: 5, tv_nsec: 0 };
+/// How long a host waits, in all, for the hosts it ended to exit, so their locks in its folder are free.
+const ENDED_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A `nexus-host serve` process, as `/proc` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,19 +67,24 @@ pub fn replaced(hosts: &[Serving], me: i32, dir: &Path, live: (u64, u64)) -> Vec
         .collect()
 }
 
-/// The host folder of a process with this environment (`NUL`-separated, as `/proc/<pid>/environ` holds it), as
-/// [`crate::files::Paths::from_env`] reads it, before it is resolved.
-pub fn folder(environ: &[u8]) -> Option<PathBuf> {
-    let value = |name: &str| {
-        environ.split(|b| *b == 0).find_map(|entry| {
-            let entry = std::str::from_utf8(entry).ok()?;
-            entry.strip_prefix(name)?.strip_prefix('=').filter(|v| !v.is_empty())
-        })
+/// A variable of an environment (`NUL`-separated, as `/proc/<pid>/environ` holds it), when it is not empty.
+fn variable<'a>(environ: &'a [u8], name: &str) -> Option<&'a str> {
+    environ.split(|b| *b == 0).find_map(|entry| {
+        let entry = std::str::from_utf8(entry).ok()?;
+        entry.strip_prefix(name)?.strip_prefix('=').filter(|v| !v.is_empty())
+    })
+}
+
+/// The host folder of a process with this environment, as [`crate::files::Paths::from_env`] reads it, resolved
+/// ([`resolved`]). A relative folder is read from the folder the process started in: its `PWD`, a path that a later
+/// swap does not rename, else `cwd`, where it is now.
+pub fn folder(environ: &[u8], cwd: &Path) -> Option<PathBuf> {
+    let dir = match variable(environ, nexus_credentials::machine_key::HOST_DIR_ENV) {
+        Some(dir) => PathBuf::from(dir),
+        None => Path::new(variable(environ, "HOME")?).join(".nexus").join("host"),
     };
-    if let Some(dir) = value(nexus_credentials::machine_key::HOST_DIR_ENV) {
-        return Some(PathBuf::from(dir));
-    }
-    value("HOME").map(|home| Path::new(home).join(".nexus").join("host"))
+    let start = variable(environ, "PWD").map(Path::new).filter(|pwd| pwd.is_absolute());
+    Some(resolved(start.unwrap_or(cwd), &dir))
 }
 
 /// Whether a command line (`/proc/<pid>/cmdline`) is `nexus-host serve`.
@@ -109,12 +114,12 @@ fn held_lock(proc_dir: &Path) -> Option<(u64, u64)> {
 /// in between, the pidfd still names the gone process, and a signal through it reaches no one.
 fn inspect(pid: i32) -> Option<(Serving, OwnedFd)> {
     let at = Path::new("/proc").join(pid.to_string());
+    let pidfd = pidfd_open(Pid::from_raw(pid)?, PidfdFlags::empty()).ok()?;
     if !is_serve(&std::fs::read(at.join("cmdline")).ok()?) {
         return None;
     }
-    let pidfd = pidfd_open(Pid::from_raw(pid)?, PidfdFlags::empty()).ok()?;
-    let dir = folder(&std::fs::read(at.join("environ")).ok()?)?;
-    let dir = resolved(&std::fs::read_link(at.join("cwd")).ok()?, &dir);
+    let cwd = std::fs::read_link(at.join("cwd")).ok()?;
+    let dir = folder(&std::fs::read(at.join("environ")).ok()?, &cwd)?;
     let lock = held_lock(&at)?;
     Some((Serving { pid, dir, lock }, pidfd))
 }
@@ -139,9 +144,18 @@ pub fn end_replaced_hosts(dir: &Path, lock: &Path) {
     if identity(lock) != Some(live) {
         return;
     }
-    let Ok(cwd) = std::env::current_dir() else { return };
+    let me = std::process::id() as i32;
     let listed: Vec<Serving> = found.iter().map(|(host, _)| host.clone()).collect();
-    let ends = replaced(&listed, std::process::id() as i32, &resolved(&cwd, dir), live);
+    if !listed.iter().any(|host| host.pid == me) {
+        // No pidfd (Linux before 5.3, or a sandbox that refuses it), or no `/proc`: hosts stay as they are.
+        eprintln!("nexus-host: could not read its own process, so it cannot end a host whose folder was replaced");
+        return;
+    }
+    let Ok(cwd) = std::env::current_dir() else { return };
+    let start = std::env::var_os("PWD")
+        .map(PathBuf::from)
+        .filter(|pwd| pwd.is_absolute());
+    let ends = replaced(&listed, me, &resolved(start.as_deref().unwrap_or(&cwd), dir), live);
     let mut ended = Vec::new();
     for (host, pidfd) in found.into_iter().filter(|(host, _)| ends.contains(&host.pid)) {
         match pidfd_send_signal(&pidfd, Signal::KILL) {
@@ -151,7 +165,7 @@ pub fn end_replaced_hosts(dir: &Path, lock: &Path) {
                     host.pid,
                     lock.display()
                 );
-                ended.push(pidfd);
+                ended.push((host.pid, pidfd));
             }
             Err(error) => eprintln!(
                 "nexus-host: could not end the host {} of a replaced folder: {error}",
@@ -159,19 +173,30 @@ pub fn end_replaced_hosts(dir: &Path, lock: &Path) {
             ),
         }
     }
-    for pidfd in &ended {
+    // One deadline for all of them. A host still there after it fails on its store lock, as it did before.
+    let deadline = std::time::Instant::now() + ENDED_WAIT;
+    for (pid, pidfd) in &ended {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let wait = rustix::event::Timespec {
+            tv_sec: left.as_secs() as i64,
+            tv_nsec: i64::from(left.subsec_nanos()),
+        };
         // A pidfd turns readable when its process exits.
         let mut poll = [rustix::event::PollFd::new(pidfd, rustix::event::PollFlags::IN)];
-        let _ = rustix::event::poll(&mut poll, Some(&ENDED_WAIT));
+        if !matches!(rustix::event::poll(&mut poll, Some(&wait)), Ok(1..)) {
+            eprintln!("nexus-host: the host {pid} it ended has not exited yet");
+        }
     }
 }
 
-/// The process id of the host that holds the lock at `path`, read through one descriptor: the file at the path, locked
-/// exclusively, naming a live process other than this one. A probe's shared lock is not a host.
-pub fn holder(path: &Path) -> Option<i32> {
+/// The host that holds the lock at `path`, read through one descriptor: its process id and the lock file's device and
+/// inode. The file at the path is locked exclusively and names a live process other than this one. A probe's shared
+/// lock is not a host.
+pub fn holder(path: &Path) -> Option<(i32, (u64, u64))> {
     let mut file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
-    if identity(path) != Some((meta.dev(), meta.ino())) {
+    let held = (meta.dev(), meta.ino());
+    if identity(path) != Some(held) {
         return None;
     }
     match file.try_lock_shared() {
@@ -185,7 +210,7 @@ pub fn holder(path: &Path) -> Option<i32> {
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
         Err(nix::errno::Errno::ESRCH)
     );
-    (pid != std::process::id() as i32 && alive).then_some(pid)
+    (pid != std::process::id() as i32 && alive).then_some((pid, held))
 }
 
 /// Whether systemd started this process as its unit's main process. An inherited `INVOCATION_ID` does not say that.
