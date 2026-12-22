@@ -113,30 +113,55 @@ static AFTER_SETUP: Mutex<Vec<Deferred>> = Mutex::new(Vec::new());
 /// A clone's history fetch, put off: what [`spawn_deepen`] takes.
 struct Deferred {
     dest: PathBuf,
-    path: String,
     github_https: bool,
     auth: Option<GithubAuth>,
+}
+
+/// The clones a setup run took and has not yet given back clean: taken back from its OS user, and its planted git
+/// config and hooks taken out ([`run_setup`]). A fetch as the host's user runs neither on files it does not own nor
+/// with what the setup planted. A run that stops midway leaves its clones here.
+static UNCLEARED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn hold_history(repos: &[&Path]) {
+    if let Ok(mut held) = UNCLEARED.lock() {
+        held.extend(repos.iter().map(|repo| repo.to_path_buf()));
+    }
+}
+
+fn release_history(repo: &Path) {
+    if let Ok(mut held) = UNCLEARED.lock() {
+        held.retain(|held| held != repo);
+    }
+}
+
+/// Whether no setup run holds `repo` ([`UNCLEARED`]). A poisoned lock holds every clone.
+fn cleared(repo: &Path) -> bool {
+    UNCLEARED.lock().is_ok_and(|held| !held.contains(&repo.to_path_buf()))
 }
 
 /// Held while a machine's own setup runs in these clones. Their history, which their clone left waiting, is fetched
 /// once this goes. The setup hands the clones to its own OS user for its run ([`crate::setup_user`]): a fetch as the
 /// host's user meanwhile fails on files it no longer owns.
-pub struct HistoryAfterSetup {
+pub struct HistoryAfterSetup<'a> {
     repos: Vec<PathBuf>,
     /// git's `PATH`, for a clone with nothing waiting.
     path: String,
+    /// A token for the clone at this folder, asked when its fetch starts: the clone's own may have run out during
+    /// the setup, and a setup resumed after a restart has none.
+    fresh: &'a dyn Fn(&Path) -> Option<GithubAuth>,
 }
 
-impl HistoryAfterSetup {
-    pub fn new(repos: Vec<PathBuf>, path: &str) -> Self {
+impl<'a> HistoryAfterSetup<'a> {
+    pub fn new(repos: Vec<PathBuf>, path: &str, fresh: &'a dyn Fn(&Path) -> Option<GithubAuth>) -> Self {
         Self {
             repos,
             path: path.to_string(),
+            fresh,
         }
     }
 }
 
-impl Drop for HistoryAfterSetup {
+impl Drop for HistoryAfterSetup<'_> {
     fn drop(&mut self) {
         let mut mine: Vec<Deferred> = match AFTER_SETUP.lock() {
             Ok(mut all) => {
@@ -153,36 +178,40 @@ impl Drop for HistoryAfterSetup {
                 .iter()
                 .position(|deferred| &deferred.dest == repo)
                 .map(|at| mine.swap_remove(at));
-            // A clone the setup did not give back is still its user's: a fetch as the host's would fail on it.
-            if !owned_here(repo) {
+            if !cleared(repo) {
                 eprintln!(
-                    "nexus-workbench: clone {}: its history waits: the setup did not give it back",
+                    "nexus-workbench: clone {}: its history waits: the setup did not give it back clean",
                     repo.display()
                 );
                 continue;
             }
-            match deferred {
-                Some(deferred) => spawn_deepen(deferred.dest, deferred.path, deferred.github_https, deferred.auth),
-                // Nothing waits (a setup resumed after a restart): a clone still shallow fetches with the person's
-                // GitHub CLI sign-in, as at the host's start.
-                None => resume_deepen_if_blobless(repo.clone(), self.path.clone()),
+            // Nothing waits after a restart: a cloud machine's clone still shallow fetches all the same.
+            let waits = deferred.is_some() || (blobless() && shallow(repo, &self.path));
+            if !waits {
+                continue;
             }
+            let auth = (self.fresh)(repo).or_else(|| deferred.as_ref().and_then(|deferred| deferred.auth.clone()));
+            let github_https = match &deferred {
+                Some(deferred) => deferred.github_https,
+                None => {
+                    remove_stale_lock(repo);
+                    github_https_of(repo, &self.path)
+                }
+            };
+            spawn_deepen(repo.clone(), self.path.clone(), github_https, auth);
         }
     }
 }
 
-/// Whether the host's own user owns `repo`'s git folder.
-fn owned_here(repo: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        std::fs::metadata(repo.join(".git")).is_ok_and(|meta| meta.uid() == nix::unistd::geteuid().as_raw())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = repo;
-        true
-    }
+/// Whether `dest` is a shallow clone.
+fn shallow(dest: &Path, path: &str) -> bool {
+    git_command(path, false, None)
+        .arg("-C")
+        .arg(dest)
+        .args(["rev-parse", "--is-shallow-repository"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true")
 }
 
 /// Makes clones shallow and blobless while `marker` exists (a cloud machine's host passes its `cloud.json`); None turns
@@ -333,7 +362,7 @@ fn git_command_with(path: &str, github_https: bool, auth: Option<&GithubAuth>, l
 /// to another branch finds them, and the history is fetched in the background. The session never waits for it, and a
 /// failure is only logged: the clone works without it. A clone signed in with `auth` is a machine's own setup's
 /// ([`clone_with`], [`warm`]): its history waits until that setup ends ([`HistoryAfterSetup`]).
-fn deepen_in_background(dest: PathBuf, path: String, github_https: bool, auth: Option<GithubAuth>) {
+pub(crate) fn deepen_in_background(dest: PathBuf, path: String, github_https: bool, auth: Option<GithubAuth>) {
     if let Err(error) = track_all_branches(&dest, &path) {
         eprintln!("nexus-workbench: clone {}: {error}", dest.display());
     }
@@ -343,7 +372,6 @@ fn deepen_in_background(dest: PathBuf, path: String, github_https: bool, auth: O
         waiting.retain(|deferred| deferred.dest != dest);
         waiting.push(Deferred {
             dest,
-            path,
             github_https,
             auth,
         });
@@ -440,14 +468,7 @@ pub fn resume_deepen_if_blobless(dest: PathBuf, path: String) {
 /// in the background again, signed in as the clone was. A stale `shallow.lock` (older than [`DEEPEN_LIMIT`]) is removed
 /// first.
 pub fn resume_deepen(dest: PathBuf, path: String) {
-    let shallow = git_command(&path, false, None)
-        .arg("-C")
-        .arg(&dest)
-        .args(["rev-parse", "--is-shallow-repository"])
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true");
-    if !shallow {
+    if !shallow(&dest, &path) {
         return;
     }
     remove_stale_lock(&dest);
@@ -1020,6 +1041,8 @@ fn run_setup(
             return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
         }
     };
+    // No history fetch until each clone is back and clean: a run that stops before that leaves them held.
+    hold_history(&repos);
     // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
     let hooks_before: Option<Vec<_>> = separate.then(|| repos.iter().map(|repo| hooks_of(repo)).collect());
     if separate {
@@ -1130,6 +1153,7 @@ fn run_setup(
         if let Some(before) = hooks_before.as_ref().and_then(|all| all.get(at)) {
             found.extend(take_out_planted_hooks(repo, before));
         }
+        release_history(repo);
         let name = repo
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -2216,22 +2240,47 @@ mod tests {
             git_in(&root, &args);
             root.join(name)
         };
-        let shallow = |dest: &Path| git::git(dest, &["rev-parse", "--is-shallow-repository"]).as_deref() == Ok("true");
+        // git must answer: an error is no evidence either way.
+        let shallow = |dest: &Path| match git::git(dest, &["rev-parse", "--is-shallow-repository"]).as_deref() {
+            Ok("true") => true,
+            Ok("false") => false,
+            other => panic!("git did not say: {other:?}"),
+        };
         let settled = |dest: &Path| {
             let until = Instant::now() + Duration::from_secs(60);
             while deepening(dest) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
+        let asked = Mutex::new(Vec::new());
+        let fresh = |dest: &Path| {
+            asked.lock().unwrap_or_else(|e| panic!("{e}")).push(dest.to_path_buf());
+            GithubAuth::new("fresh")
+        };
 
         let setups = shallow_clone("setups");
-        let setup = HistoryAfterSetup::new(vec![setups.clone()], &path);
+        let setup = HistoryAfterSetup::new(vec![setups.clone()], &path, &fresh);
         deepen_in_background(setups.clone(), path.clone(), false, GithubAuth::new("token"));
         settled(&setups);
         assert!(shallow(&setups), "no fetch while the setup has the clone");
         drop(setup);
         settled(&setups);
         assert!(!shallow(&setups), "the history arrives once the setup ended");
+        assert_eq!(
+            *asked.lock().unwrap_or_else(|e| panic!("{e}")),
+            std::slice::from_ref(&setups),
+            "with a fresh token"
+        );
+
+        // A clone a setup run did not give back clean keeps waiting after the setup.
+        let held = shallow_clone("held");
+        hold_history(&[held.as_path()]);
+        let setup = HistoryAfterSetup::new(vec![held.clone()], &path, &fresh);
+        deepen_in_background(held.clone(), path.clone(), false, GithubAuth::new("token"));
+        drop(setup);
+        settled(&held);
+        assert!(shallow(&held), "no fetch on a clone the setup did not give back clean");
+        release_history(&held);
 
         let persons = shallow_clone("persons");
         deepen_in_background(persons.clone(), path, false, None);
