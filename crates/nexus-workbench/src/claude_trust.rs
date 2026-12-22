@@ -283,6 +283,18 @@ pub fn project_instructions(folder: &Path) -> Option<String> {
     Some(text)
 }
 
+#[cfg(feature = "vibe")]
+pub(crate) fn agents_md(folder: &Path) -> Option<String> {
+    let folder = folder.canonicalize().ok()?;
+    let file = folder.join("AGENTS.md").canonicalize().ok()?;
+    if !file.starts_with(&folder) || !file.is_file() || file.metadata().ok()?.len() > INSTRUCTIONS_CAP as u64 {
+        return None;
+    }
+    std::fs::read_to_string(file)
+        .ok()
+        .filter(|text| !text.trim().is_empty())
+}
+
 /// Adds the instructions at `path`, then what they import, once each. A file found in the session's folder (`folder`,
 /// as given, not resolved) must stay in its real place (`inside`) once its links are followed, and so must every
 /// import: someone else's branch must not pull in a file from elsewhere on the computer. Where the file was found
@@ -764,6 +776,8 @@ pub(crate) fn settings_limit(agent: SessionAgent) -> Option<SettingsLimit> {
         SessionAgent::Claude => Some(launch),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => Some(opencode_launch),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => Some(crate::harness::vibe::launch::project_instructions),
         _ => None,
     }
 }

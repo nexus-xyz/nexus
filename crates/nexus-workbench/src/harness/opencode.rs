@@ -85,6 +85,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "effort",
         value: |effort| match effort {
             Effort::Ultra | Effort::Persistent => None,

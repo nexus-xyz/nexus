@@ -256,6 +256,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     context_from_usage_update: false,
     reports_auto_offered: true,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "thought_level",
         value: thought_level,
         unsupported: Cow::Borrowed("Antigravity thinks at low, medium, high or extra high."),

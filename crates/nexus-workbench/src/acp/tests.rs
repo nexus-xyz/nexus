@@ -14,6 +14,8 @@ mod levels;
 pub(super) mod mode_option;
 mod profile_compatibility;
 mod usage;
+#[cfg(feature = "vibe")]
+mod vibe;
 
 fn antigravity(start: &Start) -> Driver {
     Driver::new(start, ACP_PROFILE)

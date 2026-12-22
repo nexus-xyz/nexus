@@ -209,7 +209,17 @@ impl Machine for SlowDiscovery {
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         AgentInfo {
             agent,
-            path: None,
+            path: match agent {
+                SessionAgent::Nexus => Some("/installed/nexus".into()),
+                SessionAgent::Acp => panic!("custom ACP is not in the built-in picker"),
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => panic!("unavailable agent reached installation lookup"),
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => panic!("unavailable agent reached installation lookup"),
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => Some("/installed/vibe".into()),
+                _ => None,
+            },
             version: None,
             models: None,
             problem: None,
@@ -240,7 +250,7 @@ impl Machine for SlowDiscovery {
                 #[cfg(feature = "copilot")]
                 SessionAgent::Copilot => panic!("unavailable agent reached model discovery"),
                 #[cfg(feature = "vibe")]
-                SessionAgent::Vibe => panic!("unavailable agent reached model discovery"),
+                SessionAgent::Vibe => panic!("Vibe has no model catalog yet"),
                 #[cfg(feature = "muse")]
                 SessionAgent::Muse => panic!("unavailable agent reached model discovery"),
                 SessionAgent::Claude => Some(one_model("claude-model")),
@@ -297,8 +307,6 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
     for agent in [
         #[cfg(feature = "copilot")]
         SessionAgent::Copilot,
-        #[cfg(feature = "vibe")]
-        SessionAgent::Vibe,
         #[cfg(feature = "muse")]
         SessionAgent::Muse,
     ] {
@@ -311,6 +319,14 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
             "{row:?}"
         );
     }
+    #[cfg(feature = "vibe")]
+    assert!(all.iter().any(|row| row.agent == SessionAgent::Vibe
+        && row.path.as_deref() == Some("/installed/vibe")
+        && row.models.is_none()));
+    assert!(all.iter().any(|row| row.agent == SessionAgent::Nexus
+        && row.path.as_deref() == Some("/installed/nexus")
+        && row.models.is_none()));
+    assert!(all.iter().all(|row| row.agent != SessionAgent::Acp));
     // The cache answers the next read with one list, and `agent_models` with the same catalog.
     let mut cached = 0;
     let again = api.agent_models_each(|_| cached += 1).await.expect("cached");

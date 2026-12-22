@@ -46,9 +46,14 @@ impl LocalAgentT for Vibe {
     }
 
     fn launch(&self, mut options: LaunchOptions) -> (Vec<String>, HashMap<String, String>) {
-        for name in Agent::Vibe.entry().billing.plan_overrides {
-            options.env.remove(*name);
-        }
+        options.env.retain(|name, _| {
+            !Agent::Vibe
+                .entry()
+                .billing
+                .plan_overrides
+                .iter()
+                .any(|key| name.eq_ignore_ascii_case(key))
+        });
         (options.args, options.env)
     }
 

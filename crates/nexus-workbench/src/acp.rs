@@ -190,6 +190,7 @@ pub struct ToolPresentation {
 
 pub struct ThinkingLevels {
     pub option: &'static str,
+    pub listed_only: bool,
     pub value: fn(Effort) -> Option<&'static str>,
     pub unsupported: Cow<'static, str>,
 }
@@ -434,6 +435,7 @@ pub struct Driver {
     mcp: SessionMcp,
     additional_directories: Vec<PathBuf>,
     startup_instructions: StartupInstructions,
+    additional_directories: Vec<PathBuf>,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
     early_app_discovery: Option<(String, AppDiscovery)>,
@@ -510,6 +512,7 @@ impl Driver {
             mcp: SessionMcp::default(),
             additional_directories: Vec::new(),
             startup_instructions: StartupInstructions::None,
+            additional_directories: Vec::new(),
             app_http_capability: None,
             app_http_discovery: None,
             early_app_discovery: None,
@@ -545,12 +548,18 @@ impl Driver {
         };
         let mut params = json!({ "cwd": self.cwd, "mcpServers": self.mcp.servers });
         if let ProfileKind::BuiltIn { meta, .. } = self.profile.kind {
-            params["_meta"] = meta(
+            let meta = meta(
                 self.started_mode,
                 open,
                 &self.mcp.app_servers,
                 self.startup_instructions.memory(),
             );
+            if !meta.is_null() {
+                params["_meta"] = meta;
+            }
+        }
+        if !self.additional_directories.is_empty() {
+            params["additionalDirectories"] = json!(self.additional_directories);
         }
         if !self.additional_directories.is_empty() {
             params["additionalDirectories"] = json!(self.additional_directories);
@@ -721,7 +730,7 @@ impl Driver {
         if !self.resume && model_options.is_none_or(|options| options.as_array().is_some_and(Vec::is_empty)) {
             self.default_model = self.model.clone();
         }
-        let level_source = if self.resume {
+        let level_source = if self.resume && !self.profile.levels.as_ref().is_some_and(|levels| levels.listed_only) {
             DefaultSource::Preserve
         } else {
             DefaultSource::Model
