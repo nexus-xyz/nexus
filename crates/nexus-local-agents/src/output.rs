@@ -90,7 +90,7 @@ pub(crate) async fn async_probe(
     inherit_env: bool,
     deadline: Instant,
 ) -> std::io::Result<tokio::process::Command> {
-    crate::probe::command_async(agent, command, inherit_env, deadline)
+    crate::probe::command_async(agent, command, inherit_env, deadline, crate::probe::End::Immediate)
         .await
         .map(tokio::process::Command::from)
         .map(hide_console)
@@ -126,25 +126,4 @@ pub fn write_fake_script(path: &std::path::Path, body: &str) {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o755, "{} is not mode 755", path.display());
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_successful_leader_returns_its_output_without_killing_a_child_holding_the_pipe() {
-        let mut command = std::process::Command::new("/bin/sh");
-        command.args(["-c", r#"/bin/sleep 10 & printf '%s' "$!""#]);
-        let (status, output) =
-            stdout_before(command, Instant::now() + Duration::from_millis(300)).expect("the shell exited successfully");
-        let pid = nix::unistd::Pid::from_raw(output.parse().expect("descendant PID"));
-        let alive = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid.to_string()])
-            .output()
-            .expect("descendant state");
-        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
-        assert!(status.success());
-        assert!(alive.status.success() && !String::from_utf8_lossy(&alive.stdout).trim_start().starts_with('Z'));
-    }
 }

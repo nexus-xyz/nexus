@@ -45,7 +45,15 @@ pub(crate) async fn discover_with_env(
         .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
         .current_dir(std::env::temp_dir());
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let mut command = output::async_probe(crate::Agent::Claude, command, env.is_none(), deadline).await?;
+    let protected = crate::probe::command_async(
+        crate::Agent::Claude,
+        command,
+        env.is_none(),
+        deadline,
+        crate::probe::End::RenewLogin,
+    )
+    .await?;
+    let mut command = output::hide_console(protected.into());
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

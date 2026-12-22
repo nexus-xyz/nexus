@@ -703,7 +703,7 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
             Err(_) => (None, None),
             Ok(command) => {
                 let deadline = Instant::now() + entry.sign_in.status_timeout;
-                let output = probe::command(agent, command, true, deadline)
+                let output = probe::command_with_end(agent, command, true, deadline, probe::End::login_status(agent))
                     .map_err(|error| {
                         problem.get_or_insert_with(|| error.to_string());
                     })
@@ -841,13 +841,18 @@ fn status_output_with_skip(
     if browser == BrowserPolicy::NoLookup {
         block_browser_lookup(bin, &mut clean)?;
     }
-    let protect = |command, deadline| {
-        probe::command(agent, command, false, deadline).map_err(|error| StatusSkip::Sandbox(error.to_string()))
+    let protect = |command, deadline, end| {
+        probe::command_with_end(agent, command, false, deadline, end)
+            .map_err(|error| StatusSkip::Sandbox(error.to_string()))
     };
     // Asked only when the check needs a version.
     let version = if entry.sign_in.status_min_version.is_some() {
         let deadline = Instant::now() + STATUS_TIMEOUT;
-        let command = protect(command_with(bin, &["--version"], &clean, cwd), deadline)?;
+        let command = protect(
+            command_with(bin, &["--version"], &clean, cwd),
+            deadline,
+            probe::End::Immediate,
+        )?;
         run_with_deadline(command, deadline)
     } else {
         None
@@ -864,7 +869,11 @@ fn status_output_with_skip(
         command_with(bin, args, &clean, cwd)
     })?;
     let deadline = Instant::now() + entry.sign_in.status_timeout;
-    Ok(run_status(agent, protect(command, deadline)?, deadline))
+    Ok(run_status(
+        agent,
+        protect(command, deadline, probe::End::login_status(agent))?,
+        deadline,
+    ))
 }
 
 /// Antigravity's sign-in and, on the plan, what is left of it, from its model-free `/usage` at `bin`, run as its

@@ -21,7 +21,7 @@ pub enum Policy {
 #[derive(Clone, Copy)]
 pub enum Use {
     Agent(Policy),
-    Probe(Policy, Instant),
+    Probe(Policy, Instant, ProbeEnd),
     Terminal,
 }
 
@@ -105,15 +105,27 @@ impl crate::Workbench {
 pub use nexus_local_agents::probe::{Child as ProbeChild, End as ProbeEnd, remaining as probe_remaining};
 
 /// Prepares an account command before the caller decides how to handle process errors.
-pub async fn prepare_probe(spawn: &Spawn, agent: SessionAgent, deadline: Instant) -> io::Result<Cow<'_, Spawn>> {
+pub async fn prepare_probe(
+    spawn: &Spawn,
+    agent: SessionAgent,
+    deadline: Instant,
+    end: ProbeEnd,
+) -> io::Result<Cow<'_, Spawn>> {
     if !installed() {
         return Ok(Cow::Borrowed(spawn));
     }
     let spawn = spawn.clone();
     nexus_local_agents::probe::prepare_async(deadline, move || {
-        wrap(&spawn, agent, None, Use::Probe(policy(agent, Some(&spawn)), deadline))
-            .map(|protected| protected.unwrap_or(spawn))
-    }).await.map(Cow::Owned)
+        wrap(
+            &spawn,
+            agent,
+            None,
+            Use::Probe(policy(agent, Some(&spawn)), deadline, end),
+        )
+        .map(|protected| protected.unwrap_or(spawn))
+    })
+    .await
+    .map(Cow::Owned)
 }
 
 /// Starts an agent check or account command with piped input and output.
@@ -123,7 +135,7 @@ pub async fn spawn_probe(
     deadline: Instant,
     end: ProbeEnd,
 ) -> io::Result<ProbeChild> {
-    let prepared = prepare_probe(spawn, agent, deadline).await?;
+    let prepared = prepare_probe(spawn, agent, deadline, end).await?;
     spawn_prepared_probe(&prepared, deadline, end)
 }
 
@@ -138,6 +150,7 @@ fn wrap_probe_command(
     command: &Command,
     inherit_env: bool,
     deadline: Instant,
+    end: ProbeEnd,
 ) -> io::Result<Option<Command>> {
     let mut environment = std::collections::HashMap::new();
     let entries = inherit_env
@@ -187,7 +200,13 @@ fn wrap_probe_command(
             agent.entry().identity.name
         ))
     })?;
-    let Some(protected) = wrap(&spawn, agent, None, Use::Probe(policy(agent, Some(&spawn)), deadline))? else {
+    let Some(protected) = wrap(
+        &spawn,
+        agent,
+        None,
+        Use::Probe(policy(agent, Some(&spawn)), deadline, end),
+    )?
+    else {
         return Ok(None);
     };
     let mut command = crate::process::command(&protected.program);

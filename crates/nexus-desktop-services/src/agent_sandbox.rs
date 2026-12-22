@@ -285,9 +285,10 @@ fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent, claude_owns_sandbo
 
 /// The workbench's hook for agent launches, probes and shared terminals.
 fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
-    let (policy, configure_agent) = match purpose {
-        Use::Agent(policy) | Use::Probe(policy, _) => (policy, true),
-        Use::Terminal => (Policy::Desktop, false),
+    let (policy, configure_agent, deadline) = match purpose {
+        Use::Agent(policy) => (policy, true, None),
+        Use::Probe(policy, deadline, _) => (policy, true, Some(deadline)),
+        Use::Terminal => (Policy::Desktop, false, None),
     };
     #[cfg(windows)]
     if !configure_agent {
@@ -295,11 +296,20 @@ fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) 
             "Shared terminals are unavailable in sandboxed Windows sessions. Use the agent's own command tools.",
         ));
     }
+    if let Some(deadline) = deadline {
+        nexus_workbench::agent_sandbox::probe_remaining(deadline)?;
+    }
     let home = home();
-    let Some((home, sandbox)) = launch_decision(policy, home.as_deref(), tool)? else {
+    let Some((home, sandbox)) = launch_decision(policy, home.as_deref(), || tool(deadline))? else {
         return Ok(None);
     };
-    wrap_with(spawn, agent, thread, home, sandbox, configure_agent).map(Some)
+    let wrapped = wrap_with(spawn, agent, thread, home, sandbox, configure_agent)?;
+    #[cfg(target_os = "linux")]
+    let wrapped = match purpose {
+        Use::Probe(_, _, end) => bwrap_probe_lifetime(wrapped, Some(end)),
+        _ => wrapped,
+    };
+    Ok(Some(wrapped))
 }
 
 #[derive(Debug)]
@@ -399,18 +409,7 @@ fn wrap_with(
         #[cfg(target_os = "linux")]
         Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool),
         #[cfg(not(windows))]
-        Sandbox::Desktop(tool) => {
-            #[allow(unused_mut)]
-            let mut wrapped = sandboxed_with(spawn, &plan, tool);
-            // A probe may still be saving a renewed token when Desktop exits.
-            #[cfg(target_os = "linux")]
-            if thread.is_none()
-                && let Some(flag) = wrapped.args.iter().position(|arg| arg == "--die-with-parent")
-            {
-                wrapped.args.remove(flag);
-            }
-            Ok(wrapped)
-        }
+        Sandbox::Desktop(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
         Sandbox::Claude => {
             static OWN: OnceLock<()> = OnceLock::new();
             log_once(&OWN, || {
@@ -419,6 +418,17 @@ fn wrap_with(
             Ok(spawn)
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn bwrap_probe_lifetime(mut wrapped: Spawn, end: Option<nexus_workbench::agent_sandbox::ProbeEnd>) -> Spawn {
+    // Let renewal finish after Desktop exits. A hung probe can then outlive Desktop.
+    if end == Some(nexus_workbench::agent_sandbox::ProbeEnd::RenewLogin)
+        && let Some(flag) = wrapped.args.iter().position(|arg| arg == "--die-with-parent")
+    {
+        wrapped.args.remove(flag);
+    }
+    wrapped
 }
 
 /// Claude Code's settings layers for `spawn`, from lowest to highest precedence: user (`CLAUDE_CONFIG_DIR` or
@@ -476,14 +486,14 @@ fn with_resolved_spellings(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
 
 #[cfg(all(test, unix))]
 fn sandboxed(spawn: Spawn, plan: &Plan) -> Spawn {
-    sandboxed_with(spawn, plan, tool().expect("sandbox available"))
+    sandboxed_with(spawn, plan, tool(None).expect("sandbox available"))
 }
 
 #[cfg(target_os = "macos")]
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 #[cfg(target_os = "macos")]
-fn tool() -> io::Result<SandboxTool> {
+fn tool(deadline: Option<std::time::Instant>) -> io::Result<SandboxTool> {
     let sandbox_exec = Path::new(SANDBOX_EXEC);
     if !sandbox_exec.is_file() {
         return Err(sandbox_start_error(
@@ -495,7 +505,7 @@ fn tool() -> io::Result<SandboxTool> {
         .arg("-p")
         .arg(policy::seatbelt_profile(&Plan::default()))
         .arg("/usr/bin/true");
-    if probe_sandbox(command) {
+    if probe_sandbox(command, deadline) {
         Ok(sandbox_exec)
     } else {
         Err(sandbox_start_error(
@@ -505,8 +515,9 @@ fn tool() -> io::Result<SandboxTool> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn probe_sandbox(command: std::process::Command) -> bool {
-    nexus_workbench::process::stdout_within(command, std::time::Duration::from_secs(2))
+fn probe_sandbox(command: std::process::Command, deadline: Option<std::time::Instant>) -> bool {
+    let cap = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    nexus_workbench::process::stdout_before(command, deadline.map_or(cap, |deadline| deadline.min(cap)))
         .is_some_and(|(status, _)| status.success())
 }
 
@@ -523,7 +534,7 @@ fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spa
 }
 
 #[cfg(target_os = "linux")]
-fn tool() -> io::Result<SandboxTool> {
+fn tool(deadline: Option<std::time::Instant>) -> io::Result<SandboxTool> {
     const INSTALL: &str = "Install your system's bubblewrap package to provide a working /usr/bin/bwrap or equivalent.";
     let mut candidates = trusted_executables(BWRAP_PATHS.map(Path::new)).peekable();
     if candidates.peek().is_none() {
@@ -536,7 +547,7 @@ fn tool() -> io::Result<SandboxTool> {
         command
             .args(policy::bwrap_args(&Plan::default(), &|_| false))
             .args(["--", "/bin/sh", "-c", ":"]);
-        if probe_sandbox(command) {
+        if probe_sandbox(command, deadline) {
             return Ok(bwrap);
         }
     }
@@ -629,16 +640,19 @@ fn terminal_env() -> Option<&'static Path> {
     *ENV.get_or_init(|| {
         PATHS.into_iter().map(Path::new).find(|path| {
             resolve_executable(path, &|_, metadata| metadata.uid()).is_some()
-                && probe_sandbox({
-                    let mut command = nexus_workbench::process::command(path);
-                    command.args([
-                        "--ignore-signal=INT,QUIT,TSTP",
-                        "--default-signal=INT,QUIT,TSTP",
-                        "--",
-                        "/bin/true",
-                    ]);
-                    command
-                })
+                && probe_sandbox(
+                    {
+                        let mut command = nexus_workbench::process::command(path);
+                        command.args([
+                            "--ignore-signal=INT,QUIT,TSTP",
+                            "--default-signal=INT,QUIT,TSTP",
+                            "--",
+                            "/bin/true",
+                        ]);
+                        command
+                    },
+                    None,
+                )
         })
     })
 }
@@ -672,7 +686,7 @@ fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Resu
 }
 
 #[cfg(windows)]
-fn tool() -> io::Result<SandboxTool> {
+fn tool(_deadline: Option<std::time::Instant>) -> io::Result<SandboxTool> {
     SERVES
         .get()
         .and_then(|()| std::env::current_exe().ok())
@@ -726,7 +740,7 @@ fn windows_launcher(
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn tool() -> io::Result<SandboxTool> {
+fn tool(_deadline: Option<std::time::Instant>) -> io::Result<SandboxTool> {
     Err(sandbox_start_error("The sandbox is unavailable on this system."))
 }
 

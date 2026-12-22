@@ -574,7 +574,12 @@ async fn attempt(
         Err(error) => return Attempt::Done(Exit::NotStarted(error)),
     };
     use nexus_workbench::agent_sandbox::{ProbeEnd, prepare_probe, spawn_prepared_probe};
-    let prepared = prepare_probe(&spawn, options.agent, deadline.into_std());
+    let prepared = prepare_probe(
+        &spawn,
+        options.agent,
+        deadline.into_std(),
+        nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+    );
     let prepared = match prepare_while_listening(prepared, commands, queued).await {
         Some(Ok(prepared)) => prepared,
         Some(Err(error)) => return Attempt::Done(Exit::NotStarted(error.to_string())),

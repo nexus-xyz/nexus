@@ -742,9 +742,14 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
             };
             runtime()?.block_on(async {
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                let logout = nexus_workbench::agent_sandbox::prepare_probe(&logout, agent, deadline.into_std())
-                    .await
-                    .map_err(|error| format!("Could not start sign-out: {error}"))?;
+                let logout = nexus_workbench::agent_sandbox::prepare_probe(
+                    &logout,
+                    agent,
+                    deadline.into_std(),
+                    nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+                )
+                .await
+                .map_err(|error| format!("Could not start sign-out: {error}"))?;
                 // A sign-out process that fails or hangs does not keep the folder.
                 match nexus_workbench::agent_sandbox::spawn_prepared_probe(
                     &logout,

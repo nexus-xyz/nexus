@@ -78,9 +78,9 @@ fn fixture_wrap(launch: &Spawn, agent: SessionAgent, thread: Option<&str>, purpo
         ..Plan::default()
     };
     #[cfg(target_os = "linux")]
-    return sandboxed_terminal(launch.clone(), &plan, tool()?).map(Some);
+    return sandboxed_terminal(launch.clone(), &plan, tool(None)?).map(Some);
     #[cfg(not(target_os = "linux"))]
-    Ok(Some(sandboxed_with(launch.clone(), &plan, tool()?)))
+    Ok(Some(sandboxed_with(launch.clone(), &plan, tool(None)?)))
 }
 
 /// Read through the exit or a line the fixture prints. The line is checked before the command echo can be mistaken
@@ -146,7 +146,7 @@ async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
         eprintln!("Sandbox test skipped. No bubblewrap at a trusted system path.");
         return;
     }
-    tool().expect("real sandbox launcher");
+    tool(None).expect("real sandbox launcher");
     nexus_workbench::agent_sandbox::install(fixture_wrap, |_, _| Policy::Desktop);
 
     let folder = tempfile::tempdir().expect("fixture folder");

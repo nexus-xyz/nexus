@@ -101,9 +101,14 @@ pub(crate) async fn check_http(agent: SessionAgent, spawn: &Spawn) -> Result<Opt
 /// This process never opens an ACP session. Only successful initialize replies are conclusive.
 async fn probe_http(agent: SessionAgent, spawn: &Spawn, deadline: Duration) -> Result<Option<AppHttpProbe>, String> {
     let deadline = tokio::time::Instant::now() + deadline;
-    let spawn = crate::agent_sandbox::prepare_probe(spawn, agent, deadline.into_std())
-        .await
-        .map_err(|error| error.to_string())?;
+    let spawn = crate::agent_sandbox::prepare_probe(
+        spawn,
+        agent,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::Immediate,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     let Ok(mut child) = crate::agent_sandbox::spawn_prepared_probe(
         &spawn,
         deadline.into_std(),

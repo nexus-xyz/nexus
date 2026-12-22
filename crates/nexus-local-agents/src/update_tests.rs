@@ -10,8 +10,8 @@ fn installation(method: InstallMethod) -> Installation {
     }
 }
 
-#[tokio::test]
-async fn runs_only_writable_matching_installations_and_never_runs_sudo() {
+#[test]
+fn runs_only_writable_matching_installations_and_never_runs_sudo() {
     use InstallMethod as Method;
     let methods = [
         (Method::Homebrew(BrewKind::Formula), &[][..]),
@@ -74,16 +74,12 @@ async fn runs_only_writable_matching_installations_and_never_runs_sudo() {
                 "{agent:?} {method:?}"
             );
             if let UpdatePlan::Run(command) = writable {
-                let check = |command: &tokio::process::Command| {
-                    let command = command.as_std();
+                let check = |command: &std::process::Command| {
                     assert!(!is_elevator(Path::new(command.get_program())));
                     assert!(command.get_args().all(|arg| !is_elevator(Path::new(arg))));
                 };
                 match command
-                    .commands("".as_ref(), std::time::Instant::now() + UPDATE_TIMEOUT, |name| {
-                        Some(Path::new("/tools").join(name))
-                    })
-                    .await
+                    .commands("".as_ref(), |name| Some(Path::new("/tools").join(name)))
                     .expect("the command builds without elevation")
                 {
                     Commands::Single(command) => check(&command),
@@ -312,19 +308,10 @@ fn rejects_a_changed_installation_even_when_the_binary_did_not_move() {
     );
 }
 
-#[tokio::test]
-async fn rejects_elevation_at_command_construction() {
+#[test]
+fn rejects_elevation_at_command_construction() {
     for tool in ["sudo", "doas", "pkexec", "sudo.exe"] {
-        assert!(
-            updater(
-                Agent::Claude,
-                &Path::new("/tools").join(tool),
-                "".as_ref(),
-                std::time::Instant::now() + UPDATE_TIMEOUT
-            )
-            .await
-            .is_err()
-        );
+        assert!(updater(&Path::new("/tools").join(tool), "".as_ref()).is_err());
     }
 }
 
@@ -350,21 +337,17 @@ fn npm_requires_the_prefix_bin_even_for_a_launcher_elsewhere() {
     ));
 }
 
-#[tokio::test]
-async fn opencode_installer_runs_upgrade_against_the_launcher() {
+#[test]
+fn opencode_installer_runs_upgrade_against_the_launcher() {
     let install = installation(InstallMethod::OpencodeInstaller);
     let UpdatePlan::Run(command) = plan(Agent::Opencode, &install, None, true) else {
         panic!("the writable OpenCode installer should run");
     };
-    let Commands::Single(command) = command
-        .commands("".as_ref(), std::time::Instant::now() + UPDATE_TIMEOUT, |_| None)
-        .await
-        .expect("the native command")
-    else {
+    let Commands::Single(command) = command.commands("".as_ref(), |_| None).expect("the native command") else {
         panic!("expected one command");
     };
-    assert_eq!(Path::new(command.as_std().get_program()), install.launcher);
-    assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), ["upgrade"]);
+    assert_eq!(Path::new(command.get_program()), install.launcher);
+    assert_eq!(command.get_args().collect::<Vec<_>>(), ["upgrade"]);
 }
 
 #[test]

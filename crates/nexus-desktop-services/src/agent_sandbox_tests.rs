@@ -206,14 +206,26 @@ fn can_sandbox() -> bool {
         eprintln!("Sandbox test skipped. No bubblewrap at a trusted system path.");
         return false;
     }
-    tool().expect("start the sandbox with the system tool");
+    tool(None).expect("start the sandbox with the system tool");
     true
+}
+
+#[cfg(unix)]
+#[test]
+fn the_availability_check_uses_the_probe_deadline() {
+    use std::time::{Duration, Instant};
+    let mut command = nexus_workbench::process::command("/bin/sleep");
+    command.arg("1");
+    assert!(!probe_sandbox(
+        command,
+        Some(Instant::now() + Duration::from_millis(50))
+    ));
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn seatbelt_tool_starts() {
-    tool().expect("sandbox-exec must run on macOS");
+    tool(None).expect("sandbox-exec must run on macOS");
 }
 
 #[cfg(unix)]
@@ -390,7 +402,7 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         SessionAgent::Antigravity,
         Some("own"),
         &tree.root,
-        Sandbox::Desktop(tool().expect("sandbox available")),
+        Sandbox::Desktop(tool(None).expect("sandbox available")),
         true,
     )
     .expect("prepare sandbox");
@@ -617,7 +629,7 @@ fn coding_probes_only_bypass_the_wrapper_for_platform_exceptions() {
         let decision = launch_decision(
             sandbox_policy(true, Os::this(), agent, || false),
             Some(&tree.root),
-            tool,
+            || tool(None),
         );
         assert_eq!(
             matches!(decision, Ok(None)),
@@ -674,7 +686,7 @@ fn a_probe_keeps_session_secrets_closed_and_returns_stdout_and_exit_status() {
         SessionAgent::Claude,
         None,
         &tree.root,
-        Sandbox::Desktop(tool().expect("sandbox available")),
+        Sandbox::Desktop(tool(None).expect("sandbox available")),
         true,
     )
     .expect("prepare sandbox");
@@ -711,7 +723,7 @@ fn a_sandboxed_probe_timeout_ends_its_descendant() {
         SessionAgent::Claude,
         None,
         &tree.root,
-        Sandbox::Desktop(tool().expect("sandbox available")),
+        Sandbox::Desktop(tool(None).expect("sandbox available")),
         true,
     )
     .expect("prepare sandbox");
@@ -755,6 +767,65 @@ fn a_sandboxed_probe_timeout_ends_its_descendant() {
             "the sandboxed descendant still runs after cancellation"
         );
     });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_nonrenewing_bubblewrap_probe_ends_with_its_parent() {
+    use nexus_workbench::agent_sandbox::ProbeEnd;
+    use std::time::{Duration, Instant};
+
+    const MARKER: &str = "NEXUS_PROBE_PARENT_TEST";
+    if let Some(root) = std::env::var_os(MARKER).map(PathBuf::from) {
+        let probe = Spawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "NEXUS_PROBE_PARENT_LEAF=$1 exec /bin/sleep 20".into(),
+                "sh".into(),
+                root.display().to_string(),
+            ],
+            env: Default::default(),
+            cwd: root,
+        };
+        let wrapped = sandboxed_with(probe, &Plan::default(), tool(None).expect("bubblewrap"));
+        command(&bwrap_probe_lifetime(wrapped, Some(ProbeEnd::Immediate)))
+            .status()
+            .expect("run probe");
+        return;
+    }
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("probe-parent-exit");
+    let (_, module) = module_path!().split_once("::").expect("test module");
+    let mut parent = nexus_workbench::process::command(std::env::current_exe().expect("fixture executable"))
+        .args([
+            "--exact",
+            &format!("{module}::a_nonrenewing_bubblewrap_probe_ends_with_its_parent"),
+        ])
+        .env(MARKER, &tree.root)
+        .spawn()
+        .expect("start probe parent");
+    let alive = || {
+        !nexus_process_tree::with_env("NEXUS_PROBE_PARENT_LEAF", |value| value == tree.root.to_string_lossy())
+            .is_empty()
+    };
+    let wait_until = |expected| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive() != expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        alive() == expected
+    };
+    let started = wait_until(true);
+    parent.kill().expect("end the probe parent");
+    parent.wait().expect("reap the probe parent");
+    assert!(started, "the probe started before its parent exited");
+    assert!(
+        wait_until(false),
+        "Bubblewrap left the probe running after its parent exited"
+    );
 }
 
 #[cfg(unix)]

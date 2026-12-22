@@ -491,11 +491,17 @@ pub(crate) mod tests {
     #[test]
     fn output_held_open_by_a_process_left_behind_does_not_hold_the_caller() {
         let mut shell = command("/bin/sh");
-        shell.args(["-c", "sleep 30 & printf 'first\\n__NEXUS_PATH__/x\\n'"]);
+        shell.args(["-c", r#"sleep 10 & printf '%s' "$!""#]);
         let started = std::time::Instant::now();
-        let (status, stdout) = stdout_within(shell, Duration::from_secs(3)).unwrap_or_else(|| panic!("ran over"));
+        let (status, stdout) = stdout_within(shell, Duration::from_millis(300)).expect("the leader exited");
+        let pid = nix::unistd::Pid::from_raw(stdout.parse().expect("descendant PID"));
+        let alive = command("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("descendant state");
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
         assert!(status.success());
-        assert_eq!(stdout, "first\n__NEXUS_PATH__/x\n");
+        assert!(alive.status.success() && !String::from_utf8_lossy(&alive.stdout).trim_start().starts_with('Z'));
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 

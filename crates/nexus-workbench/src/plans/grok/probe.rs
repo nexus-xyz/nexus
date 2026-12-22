@@ -424,7 +424,14 @@ async fn probe_live(probe: PlanProbe, binary: &Binary, deadline: Instant) -> Opt
             return None;
         }
     }
-    let spawn = match crate::agent_sandbox::prepare_probe(&spawn, SessionAgent::Grok, deadline.into_std()).await {
+    let spawn = match crate::agent_sandbox::prepare_probe(
+        &spawn,
+        SessionAgent::Grok,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::Immediate,
+    )
+    .await
+    {
         Ok(spawn) => spawn,
         Err(error) => return Some(ProbeReply::Refused(error.to_string())),
     };

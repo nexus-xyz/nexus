@@ -284,25 +284,25 @@ impl UpdateCommand {
         }
         let path = std::env::join_paths(dirs.iter().filter(|dir| dir.is_absolute()))
             .map_err(|error| format!("The update could not read PATH ({error})."))?;
-        let output = match self.commands(&path, deadline, |name| find_tool(dirs, name)).await? {
-            Commands::Single(mut command) => crate::probe::output(&mut command, true, deadline).await,
+        let output = match self.commands(&path, |name| find_tool(dirs, name))? {
+            Commands::Single(command) => {
+                let mut command = crate::output::async_probe(self.agent, command, true, deadline)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                crate::probe::output(command.stdin(Stdio::null()), true, deadline).await
+            }
             Commands::Installer { download, shell, root } => {
-                run_codex_installer(install, &root, download, *shell, deadline).await
+                run_codex_installer(self.agent, install, &root, download, *shell, deadline).await
             }
         }
         .map_err(|error| format!("The update could not run ({error})."))?;
         output_result(output)
     }
 
-    async fn commands(
-        &self,
-        path: &std::ffi::OsStr,
-        deadline: std::time::Instant,
-        tool: impl Fn(&str) -> Option<PathBuf>,
-    ) -> Result<Commands, String> {
+    fn commands(&self, path: &std::ffi::OsStr, tool: impl Fn(&str) -> Option<PathBuf>) -> Result<Commands, String> {
         Ok(match &self.action {
             Action::Native(argument) => {
-                let mut command = updater(self.agent, &self.installation.launcher, path, deadline).await?;
+                let mut command = updater(&self.installation.launcher, path)?;
                 command.arg(argument);
                 Commands::Single(command)
             }
@@ -310,16 +310,16 @@ impl UpdateCommand {
                 let npm = tool(NPM_PROGRAM).ok_or_else(|| {
                     "npm was not found. Update Codex in a terminal where npm is available.".to_owned()
                 })?;
-                let mut command = updater(self.agent, &npm, path, deadline).await?;
+                let mut command = updater(&npm, path)?;
                 command.args(NPM_ARGUMENTS).arg(prefix).arg(CODEX_NPM_PACKAGE);
                 Commands::Single(command)
             }
             Action::CodexInstaller(root) => {
                 let required =
                     |name| tool(name).ok_or_else(|| format!("The update could not run. {name} was not found on PATH."));
-                let mut download = updater(self.agent, &required("curl")?, path, deadline).await?;
+                let mut download = updater(&required("curl")?, path)?;
                 download.args(["-fsSL", CODEX_INSTALLER]);
-                let shell = updater(self.agent, &required("sh")?, path, deadline).await?;
+                let shell = updater(&required("sh")?, path)?;
                 Commands::Installer {
                     download,
                     shell: Box::new(shell),
@@ -331,10 +331,10 @@ impl UpdateCommand {
 }
 
 enum Commands {
-    Single(tokio::process::Command),
+    Single(std::process::Command),
     Installer {
-        download: tokio::process::Command,
-        shell: Box<tokio::process::Command>,
+        download: std::process::Command,
+        shell: Box<std::process::Command>,
         root: PathBuf,
     },
 }
@@ -354,33 +354,26 @@ fn is_elevator(program: &Path) -> bool {
     })
 }
 
-async fn updater(
-    agent: Agent,
-    program: &Path,
-    path: &std::ffi::OsStr,
-    deadline: std::time::Instant,
-) -> Result<tokio::process::Command, String> {
+fn updater(program: &Path, path: &std::ffi::OsStr) -> Result<std::process::Command, String> {
     if is_elevator(program) {
         return Err("Update the agent in your terminal.".into());
     }
-    let mut raw = crate::command(program);
-    raw.env("PATH", path);
-    let protected = crate::probe::command_async(agent, raw, true, deadline)
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut command = crate::output::hide_console(protected.into());
-    command.stdin(Stdio::null()).kill_on_drop(true);
+    let mut command = crate::command(program);
+    command.env("PATH", path);
     Ok(command)
 }
 
 async fn run_codex_installer(
+    agent: Agent,
     install: &Installation,
     root: &Path,
-    mut download: tokio::process::Command,
-    mut shell: tokio::process::Command,
+    download: std::process::Command,
+    shell: std::process::Command,
     deadline: std::time::Instant,
 ) -> std::io::Result<Output> {
-    let download = crate::probe::output(&mut download, true, deadline).await?;
+    let mut download = crate::output::async_probe(agent, download, true, deadline).await?;
+    let download = crate::probe::output(download.stdin(Stdio::null()), true, deadline).await?;
+    let mut shell = crate::output::async_probe(agent, shell, true, deadline).await?;
     if !download.status.success() {
         return Ok(download);
     }

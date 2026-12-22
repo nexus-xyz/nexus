@@ -153,7 +153,7 @@ pub(crate) async fn output(
 /// Replaces a probe command. The boolean says whether the command inherits its parent's environment.
 /// The caller configures stdin, stdout, stderr and the deadline on the returned command.
 /// `Ok(None)` means the host's policy permits this agent to run without wrapping.
-pub type Wrap = fn(Agent, &Command, bool, Instant) -> io::Result<Option<Command>>;
+pub type Wrap = fn(Agent, &Command, bool, Instant, End) -> io::Result<Option<Command>>;
 
 static WRAP: OnceLock<Wrap> = OnceLock::new();
 
@@ -174,11 +174,21 @@ pub fn remaining(deadline: Instant) -> io::Result<Duration> {
 
 /// Returns the protected command or the original command when the host has no wrapper.
 pub fn command(agent: Agent, command: Command, inherit_env: bool, deadline: Instant) -> io::Result<Command> {
+    command_with_end(agent, command, inherit_env, deadline, End::Immediate)
+}
+
+pub(crate) fn command_with_end(
+    agent: Agent,
+    command: Command,
+    inherit_env: bool,
+    deadline: Instant,
+    end: End,
+) -> io::Result<Command> {
     let Some(wrap) = WRAP.get() else { return Ok(command) };
     remaining(deadline)?;
     let (answer, receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new().spawn(move || {
-        let _ = answer.send(wrap_command(wrap, agent, command, inherit_env, deadline));
+        let _ = answer.send(wrap_command(wrap, agent, command, inherit_env, deadline, end));
     })?;
     receiver
         .recv_timeout(remaining(deadline)?)
@@ -195,10 +205,11 @@ pub(crate) async fn command_async(
     command: Command,
     inherit_env: bool,
     deadline: Instant,
+    end: End,
 ) -> io::Result<Command> {
     let Some(wrap) = WRAP.get() else { return Ok(command) };
     prepare_async(deadline, move || {
-        wrap_command(wrap, agent, command, inherit_env, deadline)
+        wrap_command(wrap, agent, command, inherit_env, deadline, end)
     })
     .await
 }
@@ -227,9 +238,10 @@ fn wrap_command(
     command: Command,
     inherit_env: bool,
     deadline: Instant,
+    end: End,
 ) -> io::Result<Command> {
     remaining(deadline)?;
-    match wrap(agent, &command, inherit_env, deadline) {
+    match wrap(agent, &command, inherit_env, deadline, end) {
         Ok(Some(protected)) => return remaining(deadline).map(|_| protected),
         Ok(None) => {}
         Err(error) => {
