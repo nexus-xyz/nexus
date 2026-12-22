@@ -14,24 +14,30 @@ pub async fn initialize<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     requested_capabilities: &[&str],
 ) -> Result<(), String> {
     let info = connection
-        .call(
-            "initialize",
-            Some(json!({
-                "clientInfo": {"name": "nexus", "version": env!("CARGO_PKG_VERSION")},
-                "capabilities": {"experimentalApi": true, "requestedCapabilities": requested_capabilities},
-            })),
-        )
+        .call("initialize", Some(params(requested_capabilities)))
         .await?;
-    check_version(&info["serverInfo"]["version"])?;
+    check(&info)?;
+    connection
+        .notify("initialized", None)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn params(requested_capabilities: &[&str]) -> Value {
+    json!({
+        "clientInfo": {"name": "nexus", "version": env!("CARGO_PKG_VERSION")},
+        "capabilities": {"experimentalApi": true, "requestedCapabilities": requested_capabilities},
+    })
+}
+
+pub(super) fn check(info: &Value) -> Result<&str, String> {
+    let version = check_version(&info["serverInfo"]["version"])?;
     let schema = &info["schema"];
     check_schema("schema version", SCHEMA_VERSION, schema.get("version"))?;
     if let Some(epoch) = schema.get("compatibilityEpoch").filter(|epoch| !epoch.is_null()) {
         check_schema("compatibility epoch", COMPATIBILITY_EPOCH, Some(epoch))?;
     }
-    connection
-        .notify("initialized", None)
-        .await
-        .map_err(|error| error.to_string())
+    Ok(version)
 }
 
 fn check_schema(field: &str, expected: u64, value: Option<&Value>) -> Result<(), String> {
@@ -48,7 +54,7 @@ fn check_schema(field: &str, expected: u64, value: Option<&Value>) -> Result<(),
     ))
 }
 
-fn check_version(value: &Value) -> Result<(), String> {
+fn check_version(value: &Value) -> Result<&str, String> {
     static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
             r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$",
@@ -84,5 +90,5 @@ fn check_version(value: &Value) -> Result<(), String> {
             Agent::Muse.copy_install_command()
         ));
     }
-    Ok(())
+    Ok(version)
 }

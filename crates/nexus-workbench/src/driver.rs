@@ -416,6 +416,14 @@ pub enum Out {
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
+    /// The agent started a turn on its own.
+    OwnTurnStarted,
+    /// Settle the automatic turn if Workbench opened a row for it.
+    OwnTurnResult {
+        duration_ms: u64,
+        error: Option<String>,
+        interrupted: bool,
+    },
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,
