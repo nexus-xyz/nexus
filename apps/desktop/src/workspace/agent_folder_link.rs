@@ -113,7 +113,7 @@ pub(super) fn link(
         ));
     }
     let shown = workspace.groups.groups.gateway_link(local).map(str::to_string);
-    let was = on_disk.unwrap_or_else(|| shown.clone());
+    let mut was = on_disk.unwrap_or_else(|| shown.clone());
     let differs = shown.as_deref() != gateway;
     // An undo whose save fails leaves nothing behind: a pick kept unsaved would save with a later change, over a newer
     // pick another window made meanwhile, with no revision check then.
@@ -121,12 +121,17 @@ pub(super) fn link(
     // A pick whose save failed, or one made before a failed first read, is still here unsaved (`GroupsState::reread`):
     // this call saves it, a retry of it included. What changed is the file's: a retry that writes this folder's pick
     // changed it, and an unlink of a pick that never saved changed nothing, so it has no undo (#2089).
-    let changed = was.as_deref() != gateway;
+    let mut changed = was.as_deref() != gateway;
     if differs || changed || workspace.groups.unsaved || workspace.groups.groups.has_changed_picks() {
         match (differs, gateway) {
             (false, _) => {}
             (true, Some(gateway)) => workspace.groups.groups.set_gateway_link(local, gateway),
             (true, None) => drop(workspace.groups.groups.remove_gateway_link(local)),
+        }
+        // The check above read the file before this save took its lock: the save checks again under the lock, so a
+        // pick another window saved in between stays (#2099).
+        if let Some(expected) = if_rev {
+            workspace.groups.groups.expect_pick_rev(local, expected);
         }
         // A save that fails answers the failure: the agent must not report a link that is gone at the next launch.
         let saved = workspace
@@ -140,6 +145,12 @@ pub(super) fn link(
             }
             workspace.notice = Some(notice.clone().into());
             return Err(OrchError::new(OrchCode::Failed, notice));
+        }
+        // The folder's project as the file had it when the save took its lock, not when this call read it: another
+        // window's save in between is what an undo goes back to (#2099).
+        if let Some(before) = workspace.groups.groups.pick_before_save(local) {
+            was = before.map(str::to_string);
+            changed = was.as_deref() != gateway;
         }
         workspace.link_project_folders(cx);
     }
