@@ -2612,6 +2612,7 @@ impl Inner {
     /// A step failed: said on `cloud:progress`, kept for a call waiting on it.
     fn fail(&self, id: &str, step: CloudStep, failure: impl Into<Failure>) -> String {
         let Failure { message, code } = failure.into();
+        let lasts = code.as_deref().is_some_and(crate::lasts);
         self.say(CloudProgress {
             machine: id.to_string(),
             step,
@@ -2623,6 +2624,10 @@ impl Inner {
         });
         if let Some(live) = self.live_get(id) {
             live.set_failed(Some(message.clone()));
+            // A spent budget or a used-up limit stands until the person acts: no call wakes the machine again.
+            if lasts {
+                live.retries.spend();
+            }
         }
         message
     }
