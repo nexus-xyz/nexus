@@ -536,6 +536,18 @@ impl CloudSessions for AppCloudSessions {
                 {
                     Ended::Gone => {}
                     Ended::Unpushed(worktrees) => return Ok(CloudArchive::Unpushed(worktrees)),
+                    // Archive never wakes the machine, so its work could not be checked: only the person may archive
+                    // it anyway, from the sidebar.
+                    Ended::Unchecked(why) => {
+                        let reason = match why {
+                            Unchecked::NotRunning => "its machine is not running",
+                            Unchecked::NoAnswer => "its machine did not answer",
+                        };
+                        return Err(refusal(format!(
+                            "This cloud session was not archived: {reason}, so it could not be checked for commits \
+                             that are on no remote. Ask the person to archive it from the sidebar."
+                        )));
+                    }
                 }
             }
             // `end_session` stops only a session its machine names; a stop of an ended session changes nothing.
