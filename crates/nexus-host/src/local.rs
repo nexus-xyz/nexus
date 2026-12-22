@@ -107,6 +107,19 @@ pub(crate) fn desktop_credentials(
     }
 }
 
+static DESKTOP_INPUTS: std::sync::OnceLock<crate::gateway::DesktopInputs> = std::sync::OnceLock::new();
+
+/// Sets what only the app has ([`crate::gateway::DesktopInputs`]), once, before [`main`] or [`crate::serve_as`]. None
+/// set: the service runs without them.
+pub fn set_desktop_inputs(inputs: crate::gateway::DesktopInputs) {
+    let _ = DESKTOP_INPUTS.set(inputs);
+}
+
+pub(crate) fn desktop_inputs() -> Option<crate::gateway::DesktopInputs> {
+    // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+    std::sync::OnceLock::get(&DESKTOP_INPUTS).cloned()
+}
+
 /// How long the service waits with no app and nothing busy before it stops, unless the app says otherwise.
 pub const IDLE_EXIT: Duration = Duration::from_secs(15 * 60);
 
