@@ -204,10 +204,10 @@ fn first_run(facts: &StartFacts) -> SessionAgent {
     let others = SessionAgent::ALL
         .into_iter()
         .filter(|agent| *agent != SessionAgent::Nexus);
-    let installed = others.filter(|agent| facts.installed(*agent) && agent.supported_on_current_platform());
-    Some(installed)
-        .filter(|_| missing)
-        .and_then(|mut installed| installed.next())
+    let mut installed = others.filter(|agent| facts.installed(*agent) && agent.supported_on_current_platform());
+    missing
+        .then(|| installed.next())
+        .flatten()
         .unwrap_or(SessionAgent::Claude)
 }
 
