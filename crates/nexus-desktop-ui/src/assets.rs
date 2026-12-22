@@ -275,6 +275,18 @@ fn colored_or_stand_in((path, bytes): MarkFile, inset: bool) -> Mark {
     }
 }
 
+/// The interface's own drawings: the status marks' parts, the drag grip.
+fn drawing(path: &str) -> Option<&'static [u8]> {
+    Some(match path {
+        PANEL_GRIP => include_bytes!("../../../apps/desktop/assets/panel/grip.svg"),
+        STOP_ARC => include_bytes!("../../../apps/desktop/assets/composer/stop-arc.svg"),
+        ORBIT_RING => include_bytes!("../../../apps/desktop/assets/sidebar/orbit-ring.svg"),
+        ORBIT_DOT => include_bytes!("../../../apps/desktop/assets/sidebar/orbit-dot.svg"),
+        WAKE_HANDS => include_bytes!("../../../apps/desktop/assets/sidebar/wake-hands.svg"),
+        _ => return None,
+    })
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == MARK_STAND_IN {
@@ -296,30 +308,8 @@ impl AssetSource for Assets {
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        if path == PANEL_GRIP {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/panel/grip.svg"
-            ))));
-        }
-        if path == STOP_ARC {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/composer/stop-arc.svg"
-            ))));
-        }
-        if path == ORBIT_RING {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/orbit-ring.svg"
-            ))));
-        }
-        if path == ORBIT_DOT {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/orbit-dot.svg"
-            ))));
-        }
-        if path == WAKE_HANDS {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/wake-hands.svg"
-            ))));
+        if let Some(bytes) = drawing(path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(index) = path
             .strip_prefix(MARK_LAYER)
@@ -369,7 +359,7 @@ fn kit() -> &'static web_icons::WebIcons {
 
 /// The icons GPUI Kit's components draw by default (its `default-icons.txt`), embedded: about 6 KB of the bundle once
 /// compressed, where the whole catalog would add about 64 KB. The app's own widgets use icons from this set. The web
-/// app registers [`web_icons::WebIcons`] alone: [`Assets`] would also bring the marks and logos, about 1 MB.
+/// app registers [`web_icons::WebAssets`]: [`Assets`] would also bring the marks and logos, about 1 MB.
 #[cfg(any(target_family = "wasm", test))]
 pub mod web_icons {
     gpui_kit::assets::icon_assets!(pub WebIcons, [
@@ -383,8 +373,57 @@ pub mod web_icons {
         PanelLeftOpen, PanelLeft, PanelRightClose, PanelRightOpen, PanelRight, Pause, Play, Plus, Redo2, Redo,
         RefreshCw, Replace, ResizeCorner, RotateCw, Search, Settings2, Settings, SortAscending, SortDescending,
         SquareTerminal, Square, StarFill, StarOff, Star, Sun, ThumbsDown, ThumbsUp, TriangleAlert, Undo2, Undo, User,
-        WindowClose, WindowMaximize, WindowMinimize, WindowRestore,
+        WholeWord, WindowClose, WindowMaximize, WindowMinimize, WindowRestore,
     ]);
+
+    // What Desktop's sidebar and window head draw besides the kit's defaults.
+    gpui_kit::assets::icon_assets!(
+        SidebarIcons,
+        [
+            CloudOff,
+            Gauge,
+            GripVertical,
+            House,
+            Kanban,
+            Laptop,
+            ListFilter,
+            ListPlus,
+            LogOut,
+            MessageCircle,
+            Pencil,
+            Pin,
+            PinOff,
+            Rows3,
+            SquarePen,
+            Trash,
+            X,
+        ]
+    );
+
+    /// Every picture the browser app draws: the icons above and the interface's own drawings.
+    pub struct WebAssets;
+
+    impl gpui_kit::AssetSource for WebAssets {
+        fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+            if let Some(bytes) = super::drawing(path) {
+                return Ok(Some(bytes.into()));
+            }
+            let found = match WebIcons.load(path)? {
+                Some(icon) => Some(icon),
+                None => SidebarIcons.load(path)?,
+            };
+            if found.is_none() {
+                log::warn!("the browser app has no picture at {path}");
+            }
+            Ok(found)
+        }
+
+        fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
+            let mut icons = WebIcons.list(path)?;
+            icons.extend(SidebarIcons.list(path)?);
+            Ok(icons)
+        }
+    }
 }
 
 #[cfg(test)]

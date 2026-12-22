@@ -56,7 +56,7 @@ pub fn start() {
     );
     // The icons GPUI Kit's components draw, built into the bundle. The app shows none of Desktop's marks or logos.
     gpui_kit::Application::with_platform(std::rc::Rc::new(platform))
-        .with_assets(nexus_desktop_ui::assets::web_icons::WebIcons)
+        .with_assets(nexus_desktop_ui::assets::web_icons::WebAssets)
         .run(run);
 }
 
