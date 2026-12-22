@@ -19,6 +19,7 @@ use nexus_session_types::reply_reveal::ReplyStreaming;
 use nexus_view_models::session::{Input, SessionView, Status};
 
 use crate::lines::{Kind, Line, Lines};
+pub use crate::outbox::Waiting;
 use crate::outbox::{Outbox, Sent};
 use crate::{notice, samples};
 
@@ -43,16 +44,6 @@ enum Source {
 pub enum Told {
     /// This text did not go out: the composer gets it back.
     Unsent(String),
-}
-
-/// A message that waits for the answer before it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Waiting {
-    /// Names it in [`Conversation::change_waiting`].
-    pub key: String,
-    pub text: SharedString,
-    /// Nexus has it, so it can change it.
-    pub taken: bool,
 }
 
 /// Whether the chat can be read.
@@ -298,15 +289,10 @@ impl Conversation {
         self.say_refused(answer, cx);
     }
 
-    /// The messages that wait for the answer that runs, in order. Only the ones this page sent: the protocol gives
-    /// other apps their number, not their words.
+    /// The messages that wait for the answer that runs, in order. A server that says no words of them leaves the ones
+    /// this page sent.
     pub fn waiting(&self) -> Vec<Waiting> {
-        let waiting = |sent: &Sent| Waiting {
-            key: sent.key.clone(),
-            text: sent.text.clone(),
-            taken: sent.turn.is_some(),
-        };
-        self.outbox.waiting().map(waiting).collect()
+        self.outbox.waiting()
     }
 
     /// Sends a message that waits now, or takes it back.
@@ -314,37 +300,48 @@ impl Conversation {
         let Source::Live { client, feed, .. } = &self.source else {
             return;
         };
-        let Some(message) = self.outbox.get(key).and_then(|sent| sent.turn.clone()) else {
+        let Some(message) = self.outbox.turn(key) else {
             return;
         };
         let back = what == QueueChange::Cancel;
         let args = ChangeQueuedMessageArgs {
             session: feed.read(cx).store().session().to_owned(),
-            message,
+            message: message.clone(),
             change: what,
             idempotency_key: Client::new_key(),
         };
         let answer = change::<ChangeQueuedMessage>(client, args);
         if back {
             // Its turn may have started a moment before: then its event brings it back.
-            self.outbox.take(key);
+            self.outbox.take_back(&message, true);
             cx.notify();
         }
-        self.say_refused(answer, cx);
+        cx.spawn(async move |this, cx| {
+            let Err(error) = answer.await else { return };
+            this.update(cx, |this, cx| {
+                if back {
+                    this.outbox.take_back(&message, false);
+                }
+                this.refused(&error, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    /// Shows why a change was refused. One that came too late is no trouble: what it was about is over.
+    /// Why a change was refused. One that came too late is no trouble: what it was about is over.
+    fn refused(&mut self, error: &CallError, cx: &mut Context<Self>) {
+        if !matches!(error, CallError::Refused(error) if error.code == "invalid_request") {
+            self.trouble = Some(notice::refused(error).into());
+        }
+        cx.notify();
+    }
+
+    /// Shows why a change was refused.
     fn say_refused<T: 'static>(&self, answer: LocalBoxFuture<'static, Result<T, CallError>>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let Err(error) = answer.await else { return };
-            if matches!(&error, CallError::Refused(error) if error.code == "invalid_request") {
-                return;
-            }
-            this.update(cx, |this, cx| {
-                this.trouble = Some(notice::refused(&error).into());
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.refused(&error, cx)).ok();
         })
         .detach();
     }
@@ -360,6 +357,7 @@ impl Conversation {
         self.view.update(&Input::from(store), ReplyStreaming::default(), now);
         self.lines.read(store.events());
         self.outbox.settle(store.events());
+        self.outbox.queued(store.queue());
         self.wait_for_more(cx);
         cx.notify();
     }

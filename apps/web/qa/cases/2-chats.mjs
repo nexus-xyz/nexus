@@ -105,6 +105,25 @@ export default {
     t.check(text.messages[14]?.text === "second" && text.messages[15]?.text.startsWith("Here is"), "the second message goes when the first answer ends");
   },
 
+  async "a message that waits keeps its words after a reload"(t) {
+    // The box over the composer that lists what waits.
+    const tray = { x: 420, y: 560, width: 500, height: 120 };
+    const app = await t.open("/acme/sessions/cs_1");
+    const empty = (await app.lines(tray)).length;
+    Object.assign(t.gateway.stream, { words: Array(400).fill("word"), gapMs: 100 });
+    await app.send("first"); await app.until((x) => x.messages.length === 14);
+    await app.page.keyboard.type("second"); await app.page.keyboard.press("Enter");
+    await app.wait(500); await t.shot("before");
+    await app.page.reload(); await app.drawn();
+    await app.until((x) => x.messages.length === 14 && x.messages[13].text.length > 20); await app.wait(300);
+    await t.shot("after");
+    t.note({ empty, listed: await app.lines(tray) });
+    Object.assign(t.gateway.stream, { words: ["Short", "answer."], gapMs: 25 });
+    await app.page.keyboard.press("Escape");
+    const text = await app.until(answered(16), 10_000);
+    t.check(text.messages[14]?.text === "second", "it goes once the answer ends");
+  },
+
   async "an answer goes on after switching away and back"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("keep going"); await app.wait(400);

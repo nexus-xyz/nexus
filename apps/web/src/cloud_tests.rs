@@ -420,3 +420,29 @@ fn a_waiting_message_is_taken_back_or_sent_now(cx: &mut TestAppContext) {
     server.emit(end("tu_102", "completed", None), cx);
     assert_eq!(shown(&app, cx)[2..], ["First", "Third"]);
 }
+
+#[gpui_kit::test]
+fn what_waits_has_its_words_again_after_a_reload(cx: &mut TestAppContext) {
+    let (app, mut server, _, cx) = signed_in(None, cx);
+    server.emit(json!({"kind": "turnStart", "turnId": "tu_9"}), cx);
+    // Sent by a page that is gone: this one never had the words. Their answers name calls it did not make.
+    for (id, text) in [(9001, "Second"), (9002, "Third")] {
+        let args = json!({"session": "cs_1", "text": text, "idempotencyKey": text});
+        server
+            .fake
+            .send(json!({"id": id, "call": "sendSessionMessage", "args": args}));
+    }
+    app.update(cx, |app, cx| app.open_chat("cs_1".into(), cx));
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), ["Second", "Third"]);
+    app.update(cx, |app, cx| {
+        let key = app.open().waiting[0].key.clone();
+        app.chat()
+            .update(cx, |chat, cx| chat.change_waiting(&key, QueueChange::Cancel, cx));
+    });
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), ["Third"]);
+    server.emit(end("tu_9", "completed", None), cx);
+    assert_eq!(waiting(&app, cx), Vec::<String>::new());
+    assert_eq!(shown(&app, cx)[2..], ["Third", "… "]);
+}

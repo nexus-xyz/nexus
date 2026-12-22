@@ -88,6 +88,16 @@ Object.assign(cases, {
   },
 });
 
+cases["machine: a machine's own error is said in plain words"] = async (t) => {
+  t.gateway.stream.end = "machine";
+  const app = await t.open("/acme/sessions/cs_1");
+  await app.send("hi");
+  const text = await app.until((x) => x.messages.at(-1)?.text.length > 200, 15_000); await app.quiet(); await t.shot("said");
+  const words = text.messages.map((one) => one.text);
+  t.check(words.includes("Nexus couldn't finish this answer."), `a plain sentence, got ${JSON.stringify(words.slice(12))}`);
+  t.check(!words.some((one) => RAW.test(one)), "none of the machine's text");
+};
+
 for (const [end, what] of [["error", "the model fails"], ["early", "it ends early"]]) {
   cases[`${end}: ${what} in mid-answer`] = async (t) => {
     t.gateway.stream.end = end;
