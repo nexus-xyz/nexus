@@ -201,14 +201,14 @@ fn first_run(facts: &StartFacts) -> SessionAgent {
     let missing = facts
         .agent(SessionAgent::Claude)
         .is_some_and(|claude| !claude.installed);
-    let others = SessionAgent::ALL
+    let mut others = SessionAgent::ALL
         .into_iter()
         .filter(|agent| *agent != SessionAgent::Nexus);
-    let mut installed = others.filter(|agent| facts.installed(*agent) && agent.supported_on_current_platform());
-    missing
-        .then(|| installed.next())
-        .flatten()
-        .unwrap_or(SessionAgent::Claude)
+    let installed = others.find(|agent| facts.installed(*agent) && agent.supported_on_current_platform());
+    match installed {
+        Some(agent) if missing => agent,
+        _ => SessionAgent::Claude,
+    }
 }
 
 fn mode(intent: &StartIntent, facts: &StartFacts, agent: SessionAgent) -> Result<StartText, ErrorObject> {
