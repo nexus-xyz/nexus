@@ -1167,7 +1167,7 @@
         "id",
         "call"
       ],
-      "description": "One call. Missing `args` means `{}`. `Debug` leaves out the arguments of `refreshAuth`: they hold a token."
+      "description": "One call. Missing `args` means `{}`."
     },
     "ChangeQueuedMessageArgs": {
       "type": "object",
