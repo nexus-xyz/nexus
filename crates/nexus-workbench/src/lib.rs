@@ -5408,10 +5408,16 @@ impl Workbench {
         let queued = queued || gateway;
         let first_input = creating.then(|| self.take_first_input(thread_id)).flatten();
         let message_id = message_id.or(first_input.as_deref());
-        // Nexus's notices since the last input go to the agent with this one, not as the person's words.
-        let with_notices = gateway
-            .then(|| self.take_held_notices(thread_id))
-            .flatten()
+        // A halt or a spend trip since the last input cancels this one before it is logged (bot_turns.rs).
+        if gateway && let Some(id) = message_id {
+            self.cancel_if_stopped(thread_id, id)?;
+        }
+        // Nexus's notices since the last input go to the agent with this one, not as the person's words. They stay
+        // held unless this input's row is logged.
+        let taken = gateway.then(|| self.take_notices_for_input(thread_id));
+        let with_notices = taken
+            .as_ref()
+            .and_then(|taken| taken.text.clone())
             .map(|notices| match context {
                 "" => notices,
                 context => format!("{context}\n\n{notices}"),
@@ -5566,7 +5572,12 @@ impl Workbench {
             None => match &mut inbox_delivery {
                 Some(admission) => admission.log(user)?.seq,
                 None if owed => match self.log_person(thread_id, message_id, user)? {
-                    Some(user) => user.seq,
+                    Some(user) => {
+                        if let Some(taken) = &taken {
+                            taken.logged();
+                        }
+                        user.seq
+                    }
                     // A send with this id, made at the same time, logged it first.
                     None => return Ok(None),
                 },

@@ -239,6 +239,18 @@ impl Workbench {
             .push(text.to_string());
     }
 
+    /// The notices held for session `thread_id`'s next input, as one text: back where they were unless that input's
+    /// row is logged ([`TakenNotices::logged`]). A repeat of an input that is already in the log, or a send that ends
+    /// before its row, takes none of them.
+    pub(crate) fn take_notices_for_input<'a>(&'a self, thread_id: &'a str) -> TakenNotices<'a> {
+        TakenNotices {
+            workbench: self,
+            thread_id,
+            text: self.take_held_notices(thread_id),
+            logged: std::cell::Cell::new(false),
+        }
+    }
+
     /// The notices held for session `thread_id`'s next input, once, as one text.
     pub(crate) fn take_held_notices(&self, thread_id: &str) -> Option<String> {
         self.inner
@@ -249,7 +261,43 @@ impl Workbench {
             .remove(thread_id)
             .map(|notices| notices.join("\n\n"))
     }
+}
 
+/// Notices taken for one input ([`Workbench::take_notices_for_input`]).
+pub(crate) struct TakenNotices<'a> {
+    workbench: &'a Workbench,
+    thread_id: &'a str,
+    pub(crate) text: Option<String>,
+    logged: std::cell::Cell<bool>,
+}
+
+impl TakenNotices<'_> {
+    /// The input's row is in the log: the notices went with it.
+    pub(crate) fn logged(&self) {
+        self.logged.set(true);
+    }
+}
+
+impl Drop for TakenNotices<'_> {
+    fn drop(&mut self) {
+        if self.logged.get() {
+            return;
+        }
+        if let Some(text) = self.text.take() {
+            self.workbench
+                .inner
+                .gateway
+                .notices
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .entry(self.thread_id.to_string())
+                .or_default()
+                .insert(0, text);
+        }
+    }
+}
+
+impl Workbench {
     /// The first input's id of Gateway-owned session `thread_id`, once.
     pub(crate) fn take_first_input(&self, thread_id: &str) -> Option<String> {
         self.inner

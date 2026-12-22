@@ -156,6 +156,25 @@ impl Workbench {
         self.trees().get(&root).is_some_and(|tree| tree.trip.is_some())
     }
 
+    /// An input Gateway sends to its session `thread_id` meets the spend trip of its tree: the tree's counters start
+    /// again, since that input is cancelled in its place (`bot_turns`), as the person's own message starts them.
+    /// Returns whether it was tripped.
+    pub(crate) fn take_trip(&self, thread_id: &str) -> bool {
+        if !self.tripped(thread_id) {
+            return false;
+        }
+        let root = self
+            .reader()
+            .thread(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|record| self.root_of(&record).ok());
+        if let Some(root) = root {
+            self.trees().remove(&root);
+        }
+        true
+    }
+
     /// What the tree of `root` may still spend before it trips.
     pub(crate) fn spend_left(&self, root: &str) -> Option<f64> {
         let cap = self.config().orchestration.crew_spend_usd?;

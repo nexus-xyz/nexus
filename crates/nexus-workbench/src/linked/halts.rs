@@ -305,6 +305,18 @@ impl Workbench {
         error
     }
 
+    /// An input Gateway sends to its session `thread_id` meets the session's halt: the halt goes, since that input is
+    /// cancelled in its place (`bot_turns`). Under the run's state lock, where Interrupt writes its halt. Returns
+    /// whether there was one.
+    pub(crate) fn take_halt(&self, thread_id: &str) -> crate::Result<bool> {
+        let live = self.live(thread_id);
+        let _state = live.as_ref().map(|live| live.state());
+        match self.reader().thread(thread_id)? {
+            Some(record) if record.halt.is_some() => self.put_halt(&record, None).map(|()| true),
+            _ => Ok(false),
+        }
+    }
+
     /// The turn of the person's own message begins, under its run's state lock: the session's halt goes, so an
     /// Interrupt after the message was sent holds only until then. The halts below it
     /// went when the message was logged ([`Workbench::person_wrote`]). Returns whether a halt was cleared.

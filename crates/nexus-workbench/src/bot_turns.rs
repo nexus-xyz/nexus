@@ -31,6 +31,10 @@ pub const NOT_OWNED_REFUSAL: &str = "not_gateway_owned: Only a session Gateway o
 /// Why an input ended without a turn end of its own.
 pub(crate) const DROPPED: &str = "dropped";
 pub(crate) const NOT_RESUMED: &str = "not_resumed";
+/// Why an input was cancelled before it was logged: a halt (an Interrupt or a Stop that named no input), or the
+/// session's spend trip.
+const HALTED: &str = "halted";
+const SPEND: &str = "spend";
 const UNKNOWN: &str = "unknown";
 
 /// What a turn event says about its input, beyond the event.
@@ -205,6 +209,47 @@ impl Workbench {
     /// Refuses a send of input `message_id` to session `thread_id` when the host cancelled that input.
     pub(crate) fn refuse_cancelled(&self, thread_id: &str, message_id: &str) -> Result<()> {
         refuse_cancelled(&self.store(), thread_id, message_id)
+    }
+
+    /// Cancels input `message_id` of Gateway-owned session `thread_id` before it is logged when a halt or a spend trip
+    /// came since the last input: its receipt is `cancelled` with the reason, beside a settling `TurnEnd`, and the send
+    /// is refused. The halt or trip goes with it, so only this input is cancelled. A repeat of an input the host
+    /// already has is left to the dedupe and changes nothing.
+    pub(crate) fn cancel_if_stopped(&self, thread_id: &str, message_id: &str) -> Result<()> {
+        let store = self.store();
+        if store.receipt(thread_id, message_id)?.is_some() || store.sent_seq(thread_id, message_id)?.is_some() {
+            return Ok(());
+        }
+        drop(store);
+        let reason = if self.take_halt(thread_id)? {
+            HALTED
+        } else if self.take_trip(thread_id) {
+            SPEND
+        } else {
+            return Ok(());
+        };
+        self.append_atomic(|store| {
+            let at = now_ms();
+            store.receipt_cancelled(thread_id, message_id, reason, at)?;
+            let end = WbEvent::TurnEnd {
+                turn_id: String::new(),
+                status: TurnStatus::Interrupted,
+                cost_usd: None,
+                duration_ms: 0,
+                error: None,
+                cursor: None,
+            };
+            let row = store.append_marked(thread_id, at, &end, &end_marks(message_id, false, Some(reason)))?;
+            Ok(((), vec![row]))
+        })?;
+        Err(format!(
+            "cancelled: This message came after the bot was {reason_text}, so it did not run.",
+            reason_text = if reason == HALTED {
+                "stopped"
+            } else {
+                "over its spend cap"
+            }
+        ))
     }
 
     /// The cut turn of session `thread_id` does not resume: its input gets its last end, for `reason`.
