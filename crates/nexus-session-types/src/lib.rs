@@ -1,6 +1,6 @@
 //! The plain data of Code sessions: what the workbench reports ([`event`]), how linked sessions nest
 //! ([`session_tree`]), the rule for a session's name ([`session_name`]), what a session asks of the person
-//! ([`attention`], [`limit_stop`]), its crew line ([`crew_chips`], [`crew`]), a Code session and its project as the
+//! ([`attention`], [`limit_stop`]), how a streamed reply shows ([`reply_reveal`]), its crew line ([`crew_chips`], [`crew`]), a Code session and its project as the
 //! sidebar reads them ([`code_sessions`]), a custom agent's artwork ([`profile_image`]), and the small types those
 //! name.
 //!
@@ -20,6 +20,8 @@ pub mod picker_values;
 pub mod placement;
 pub mod plain_project;
 pub mod profile_image;
+pub mod reply_paragraphs;
+pub mod reply_reveal;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_tree;

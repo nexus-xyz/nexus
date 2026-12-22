@@ -1,8 +1,10 @@
 //! An in-memory core protocol server with a fake clock and a fake engine, for tests.
 //!
 //! It implements [`Target`], so it plays the conformance scenarios directly, with no socket. It offers the session
-//! reads, `watchSession`, `getTurn`, `sendSessionMessage`, `answerSessionPrompt` and `deleteSession`; other operations
-//! get `unknown_call`. It also offers the workspace and terminal operations, over files and output it keeps in memory.
+//! reads, `watchSession`, `getTurn`, `sendSessionMessage`, `answerSessionPrompt`, `configureSession`, `updateSession`
+//! and `deleteSession`; other operations get `unknown_call`. A session whose first row has no `listing` stands for an
+//! older server's: `updateSession` ignores its pin, snooze and settle.
+//! It also offers the workspace and terminal operations, over files and output it keeps in memory.
 //! It lists a session's tools, asks an app for one, and starts sessions by the settings of the scenario.
 //! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
 //! app of the owner. Any other token is the owner's Nexus app.
@@ -391,6 +393,7 @@ impl Target for FakeServer {
     fn advance(&mut self, ms: u64) {
         self.clock += ms;
         self.end_waits();
+        self.continue_at_resets();
         if self.closing.is_some() {
             return;
         }
