@@ -16,15 +16,14 @@ gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre
 nexus-protocol.workspace = true
 nexus-protocol-client.workspace = true
 nexus-session-store.workspace = true
+nexus-session-types.workspace = true
+serde_json.workspace = true
 # The clock behind GPUI's executors, on every target.
 web-time = "=1.1.0"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 nexus-task = { path = "../nexus-task" }
 tokio.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # GPUI's test platform and its clock, which the tests move.

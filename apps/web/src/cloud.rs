@@ -17,7 +17,7 @@ use nexus_protocol::ops::{DeleteSession, Operation, UpdateSession};
 use nexus_protocol::rows::{PlaceKind, SessionKind, SessionRow};
 use nexus_protocol_client::{CallError, Client, Status};
 
-use crate::conversation::{self, Conversation, Told};
+use crate::conversation::{Conversation, Told};
 use crate::gateway::Failure;
 use crate::health::Health;
 use crate::{notice, samples};
@@ -348,7 +348,7 @@ impl Cloud {
     {
         self.trouble = None;
         let Some(client) = &self.client else { return };
-        let answer = conversation::change::<O>(client, args);
+        let answer = nexus_desktop_protocol::change::<O>(client, args);
         cx.spawn(async move |this, cx| {
             let Err(error) = answer.await else { return };
             this.update(cx, |this, cx| {

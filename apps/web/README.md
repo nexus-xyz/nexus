@@ -145,7 +145,6 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/cloud.rs` | The connection, the chat list, and the chats opened last. |
 | `src/conversation.rs` | One live chat: its stored events, the answer that streams, what the person sent. |
 | `src/lines.rs` | A chat's events as the lines the transcript shows. |
-| `src/outbox.rs` | Messages on their way to Nexus. |
 | `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
 | `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |

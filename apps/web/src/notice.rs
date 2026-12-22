@@ -1,7 +1,7 @@
 //! What the app says when something fails: one plain sentence, never a raw browser error or a page of HTML.
 
-use nexus_protocol::error::ErrorObject;
-use nexus_protocol_client::CallError;
+use nexus_desktop_protocol::words::{BROKE, UNREACHED, readable};
+pub use nexus_desktop_protocol::words::{failed_answer, refused, said};
 
 use crate::gateway::Failure;
 
@@ -25,56 +25,9 @@ pub fn cause(failure: &Failure) -> String {
     message.unwrap_or_else(|| "Couldn't reach Nexus.".to_string())
 }
 
-/// The sentence for a call that did not go through.
-pub fn refused(error: &CallError) -> String {
-    match error {
-        CallError::Refused(error) => said(error),
-        CallError::TooLarge { .. } => "This message is too long to send.".to_string(),
-        CallError::Lost | CallError::TimedOut | CallError::NotConnected => network(true).to_string(),
-        CallError::Unreadable(_) => BROKE.to_string(),
-    }
-}
-
-/// The server's own words for `error`, when a person can read them.
-pub fn said(error: &ErrorObject) -> String {
-    readable(&error.message).unwrap_or_else(|| BROKE.to_string())
-}
-
-/// Why an answer failed, from the reason its turn ended with.
-pub fn failed_answer(why: Option<&str>) -> String {
-    why.and_then(readable)
-        .unwrap_or_else(|| "Nexus couldn't finish this answer.".to_string())
-}
-
-const BROKE: &str = "Something went wrong at Nexus. Try again in a moment.";
-
-/// The longest message shown as it is. A longer one is a trace or a page.
-const LONGEST: usize = 300;
-
-/// `message` as a sentence. None: it is no sentence for a person, such as a page of HTML or JSON.
-fn readable(message: &str) -> Option<String> {
-    let message = message.trim();
-    let raw = message.is_empty()
-        || message.len() > LONGEST
-        || message.starts_with('[')
-        || message.contains('{')
-        || message.contains("</")
-        || message.contains("<!")
-        || message.contains('\n');
-    if raw {
-        return None;
-    }
-    let ends = message.ends_with(['.', '!', '?', '…']);
-    Some(if ends {
-        message.to_string()
-    } else {
-        format!("{message}.")
-    })
-}
-
 fn network(online: bool) -> &'static str {
     if online {
-        "Couldn't reach Nexus. Check your connection, then try again."
+        UNREACHED
     } else {
         "You're offline. Reconnect, then try again."
     }
@@ -106,23 +59,5 @@ mod tests {
         // Firefox and Safari word it differently.
         let firefox = Failure::Other("TypeError: NetworkError when attempting to fetch resource.".into());
         assert_eq!(explain(&firefox, true), network(true));
-    }
-
-    #[test]
-    fn the_servers_sentences_pass_and_its_raw_text_does_not() {
-        let said = |message: &str| said(&ErrorObject::new("server_error", message));
-        assert_eq!(
-            said("You have reached your plan's limit"),
-            "You have reached your plan's limit."
-        );
-        for raw in [
-            "<!doctype html><html><body>502 Bad Gateway</body></html>",
-            r#"{"error":"upstream"}"#,
-            "thread panicked\nat main.rs:3",
-            "",
-        ] {
-            assert_eq!(said(raw), BROKE, "{raw}");
-        }
-        assert_eq!(said(&"long ".repeat(100)), BROKE);
     }
 }

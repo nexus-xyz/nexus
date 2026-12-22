@@ -6,25 +6,21 @@
 
 use std::time::Duration;
 
-use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, BackgroundExecutor, Context, Entity, EventEmitter, SharedString, Subscription, Task};
-use nexus_desktop_protocol::SessionFeed;
+pub use nexus_desktop_protocol::outbox::Waiting;
+use nexus_desktop_protocol::outbox::{Outbox, Sent};
+use nexus_desktop_protocol::{SessionFeed, change};
 use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs};
-use nexus_protocol::ops::{ChangeQueuedMessage, InterruptSession, Operation, SendSessionMessage};
+use nexus_protocol::ops::{ChangeQueuedMessage, InterruptSession, SendSessionMessage};
 use nexus_protocol_client::{CallError, Client};
 use nexus_session_store::{Phase, SessionStore};
 use nexus_session_types::reply_reveal::ReplyStreaming;
 use nexus_view_models::session::{Input, SessionView, Status};
 
 use crate::lines::{Kind, Line, Lines};
-pub use crate::outbox::Waiting;
-use crate::outbox::{Outbox, Sent};
 use crate::{notice, samples};
-
-/// How many times a message goes out when the server does not answer. Each has the same key, so it is taken once.
-const TRIES: usize = 3;
 
 /// Where the chat's events come from.
 enum Source {
@@ -410,33 +406,6 @@ impl Conversation {
         }
         self.read(cx);
     }
-}
-
-/// Makes a change, again when its answer is lost: the key makes it count once. The first call takes its place in the
-/// order now, before this returns.
-pub(crate) fn change<O: Operation + 'static>(
-    client: &Client,
-    args: O::Args,
-) -> LocalBoxFuture<'static, Result<O::Answer, CallError>>
-where
-    O::Args: 'static,
-    O::Answer: 'static,
-{
-    let client = client.clone();
-    let mut answer = Box::pin(client.call::<O>(&args));
-    async move {
-        let mut tries = 1;
-        loop {
-            match answer.await {
-                Err(CallError::Lost | CallError::TimedOut) if tries < TRIES => {
-                    tries += 1;
-                    answer = Box::pin(client.call::<O>(&args));
-                }
-                answer => return answer,
-            }
-        }
-    }
-    .boxed_local()
 }
 
 /// The codes of a chat that is not there for this person.

@@ -272,7 +272,7 @@ mod browser {
         // `ws` to `http`, and `wss` to `https`.
         let url = socket.replacen("ws", "http", 1);
         let answer = Fetch::default().exchange(Method::GET, &url, &[], None).await;
-        answer.is_ok_and(|answer| crate::health::is_unsupported(answer.status, &answer.body))
+        answer.is_ok_and(|answer| nexus_desktop_protocol::is_unsupported(answer.status, &answer.body))
     }
 
     /// The person's nexus.inc sign-in as the protocol client's tokens. It keeps the last token, and asks nexus.inc for

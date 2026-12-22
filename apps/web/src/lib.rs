@@ -24,7 +24,6 @@ pub mod health;
 pub mod lines;
 mod mac_keys;
 pub mod notice;
-pub mod outbox;
 mod paste;
 #[cfg(target_family = "wasm")]
 mod platform;
