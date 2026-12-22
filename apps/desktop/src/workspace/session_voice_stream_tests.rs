@@ -59,6 +59,7 @@ fn call_in(workspace: &Entity<Workspace>, place: Place, cx: &mut VisualTestConte
             relay,
             chat,
             launching: None,
+            away: None,
             _subscription: cx.observe(&pane, |_, _, _| {}),
         });
         (pane, voice)
