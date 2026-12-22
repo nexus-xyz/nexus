@@ -120,7 +120,7 @@ pub(crate) fn acp_commands(update: &Value) -> Option<Vec<String>> {
 
 /// A probe uses the same executable, account folder and work directory as the launch. It sends only initialization
 /// and inventory requests, and never creates a turn. An ACP inventory needs a session and is handled by the driver.
-async fn probe(kind: SkillProbe, mut spawn: Spawn) -> Result<Inventory> {
+pub(crate) async fn probe(kind: SkillProbe, mut spawn: Spawn) -> Result<Inventory> {
     let _slot = PROBES
         .acquire()
         .await
@@ -131,7 +131,7 @@ async fn probe(kind: SkillProbe, mut spawn: Spawn) -> Result<Inventory> {
             let request = json!({"id": 2, "method": "skills/list", "params": codex_params(&cwd)});
             let (mut server, input) = plans::codex_server(spawn.program, spawn.env, None, &[request]);
             server.cwd = spawn.cwd.clone();
-            let answer = plans::ask(&server, &input, &["2"], plans::codex_answer).await?;
+            let answer = plans::ask(SessionAgent::Codex, &server, &input, &["2"], plans::codex_answer).await?;
             let skills = answer
                 .get("2")
                 .and_then(|answer| codex_names(answer, &cwd))
@@ -151,7 +151,14 @@ async fn probe(kind: SkillProbe, mut spawn: Spawn) -> Result<Inventory> {
             args.append(&mut spawn.args);
             spawn.args = args;
             let init = json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}});
-            let answer = plans::ask(&spawn, &[init.to_string()], &["init"], plans::claude_answer).await?;
+            let answer = plans::ask(
+                SessionAgent::Claude,
+                &spawn,
+                &[init.to_string()],
+                &["init"],
+                plans::claude_answer,
+            )
+            .await?;
             let commands = answer.get("init").and_then(|body| command_names(&body["commands"]));
             Ok(Inventory {
                 commands,
