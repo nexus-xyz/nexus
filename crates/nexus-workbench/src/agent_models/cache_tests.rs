@@ -41,9 +41,9 @@ impl Machine for Lists {
         Box::pin(async { false })
     }
 
-    fn discover_models(&self, info: &AgentInfo, _: &str) -> BoxFuture<'static, Option<Vec<Model>>> {
+    fn discover_models(&self, info: &AgentInfo, _: &str) -> BoxFuture<'static, Result<Option<Vec<Model>>>> {
         if info.agent != SessionAgent::Antigravity {
-            return Box::pin(async { None });
+            return Box::pin(async { Ok(None) });
         }
         let models = self
             .answers
@@ -56,7 +56,7 @@ impl Machine for Lists {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            models
+            Ok(models)
         })
     }
 }

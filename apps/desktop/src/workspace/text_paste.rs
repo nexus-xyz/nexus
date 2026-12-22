@@ -33,7 +33,7 @@ impl Workspace {
             || !self.composer_shown()
             || self.overlay.image_viewer().is_some()
             || self.open_secret_request().is_some()
-            || matches!(&self.view, View::Code(view) if crate::code::pending_approval(&view.blocks).is_some())
+            || matches!(&self.view, View::Code(view) if view.dock.permissions.waiting(&view.blocks).is_some())
             || !self.composer.text.focus_handle(cx).is_focused(window)
         {
             return false;

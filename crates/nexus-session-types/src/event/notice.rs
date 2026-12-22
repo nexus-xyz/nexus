@@ -25,6 +25,8 @@ pub enum NoticeKind {
     Resumed { after: Resumed },
     /// The person restarted the agent: its next message starts a new process.
     AgentRestarted,
+    /// The Nexus agent starts without the model context from its earlier run.
+    AgentContextReset,
     /// The agent stopped between turns, and what it left running in the background stopped with it.
     BackgroundEnded,
     /// The session moved into a new worktree (`moving`): its agent is told at its next start.

@@ -128,7 +128,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         id: "new-design",
-        summary: "Show the new sidebar: a rail of tabs (Work, Chat, Inbox, Board, Artifacts) beside the picked tab's list.",
+        summary: "Show the new sidebar: a rail of tabs (Work, Chat, Inbox, Artifacts) beside the picked tab's list. Channels and direct messages are in Chat, and organizations in the profile picture's menu.",
         scope: Scope::Device,
         kind: Kind::Bool,
         custom: &[],

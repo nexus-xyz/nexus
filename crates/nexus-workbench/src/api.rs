@@ -58,7 +58,7 @@ pub trait Machine: Send + Sync + 'static {
         &self,
         agent: &AgentInfo,
         path: &str,
-    ) -> BoxFuture<'static, Option<Vec<crate::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<crate::agent_models::Model>>>> {
         let (agent, path) = (agent.clone(), path.to_string());
         Box::pin(async move { crate::agent_models::discover(&agent, &path).await })
     }

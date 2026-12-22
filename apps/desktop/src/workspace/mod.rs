@@ -57,6 +57,7 @@ mod cloud_questions;
 mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
+mod cloud_slept;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -305,6 +306,9 @@ mod project_clone_here_tests;
 mod project_clone_server;
 mod project_delete;
 mod project_files;
+mod project_settings_servers;
+#[cfg(test)]
+mod project_settings_servers_tests;
 use nexus_desktop_sidebar::project_list;
 mod project_match;
 mod project_memory_menu;
@@ -1916,6 +1920,7 @@ impl Workspace {
                 self.drop_kept_pages();
                 self.chat_skills = Default::default();
                 self.chat_share = None;
+                self.accounts.orgs.clear();
                 let before = std::mem::replace(&mut self.auth, Auth::SignedOut { error: None });
                 self.refresh_local_choice();
                 if !self.local_mode.remembered {
@@ -2573,9 +2578,13 @@ impl Workspace {
     }
 
     /// ⌃⌘O (Ctrl+Alt+O): open the account switcher, or close it, as the sidebar's header does.
-    fn on_switch_account(&mut self, _: &SwitchAccount, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_switch_account(&mut self, _: &SwitchAccount, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !matches!(self.auth, Auth::SignedIn) {
             cx.propagate();
+            return;
+        }
+        if crate::paths::new_design() {
+            sidebar::rail_account::switch(self, window, cx);
             return;
         }
         self.toggle_org_menu(cx);
@@ -3811,12 +3820,15 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
     if theme.popover != palette.menu
         || theme.border != palette.border
         || theme.popover_foreground != palette.foreground
+        || theme.table_head_foreground != palette.muted
         || editor_changed
     {
         Theme::update(cx, |theme| {
             theme.popover = palette.menu;
             theme.popover_foreground = palette.foreground;
             theme.border = palette.border;
+            // The kit's own dark header text is about 2:1 on the header's fill, too faint to read.
+            theme.table_head_foreground = palette.muted;
             if editor_changed {
                 let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
                 style.editor_gutter_background = gutter;
@@ -3852,6 +3864,8 @@ fn initials(name: &str) -> SharedString {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Hsla;
+
     use super::navigation::history_step;
     use super::{FONT, Theme, ThemeMode, initials, kit_theme_is};
 
@@ -4005,6 +4019,34 @@ mod tests {
                 let palette = crate::palette::Palette::solid_for(dark);
                 let pane = crate::frost::Look::now(&palette).veil.alpha(1.);
                 assert_eq!(gpui_kit::base::Theme::global(cx).tokens.colors.background, pane);
+            }
+        });
+    }
+
+    /// WCAG's contrast of `text` on `fill`, itself over `page`.
+    fn contrast(text: Hsla, fill: Hsla, page: Hsla) -> f64 {
+        let opaque = |color: Hsla| {
+            let color = color.to_rgb();
+            let [r, g, b, a] = [color.r, color.g, color.b, color.a].map(f64::from);
+            nexus_theme_rules::Rgba { r, g, b, a }
+        };
+        let fill = page.blend(fill);
+        nexus_theme_rules::colour::contrast(opaque(fill.blend(text)), opaque(fill))
+    }
+
+    #[gpui_kit::test]
+    fn table_header_text_is_readable_in_light_and_dark(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.add_empty_window().update(|window, cx| {
+            for dark in [true, false] {
+                super::apply_kit_theme(dark, window, cx);
+                let page = gpui_kit::base::Theme::global(cx).tokens.colors.background;
+                let theme = Theme::global(cx);
+                let ratio = contrast(theme.table_head_foreground, theme.table_head, page);
+                assert!(
+                    ratio >= nexus_theme_rules::colour::MIN_CONTRAST,
+                    "dark {dark}: {ratio:.2}"
+                );
             }
         });
     }

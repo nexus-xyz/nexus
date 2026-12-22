@@ -50,17 +50,85 @@ impl FolderArrival {
     }
 }
 
-/// The Clone it here row's line: how many repositories it clones, or why it can't.
-pub(super) fn clone_line(repos: usize) -> &'static str {
-    match repos {
-        0 => "This project has no repositories yet. Add one in General.",
-        1 => "Clones its repository into a new folder",
-        _ => "Clones its repositories into a new folder",
+/// Where the project's copy would be: this computer, or a server by its name (design `pag_CAq2QUD3PExg`, board S1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Place<'a> {
+    Here,
+    Server(&'a str),
+}
+
+/// The Folder section's words before a folder is linked, for one place.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ChoiceWords {
+    pub head: String,
+    pub setting_up: String,
+    pub clone_name: String,
+    pub clone_line: String,
+    pub existing_name: String,
+    pub existing_line: String,
+    pub note: String,
+}
+
+/// The Clone it row's line: how many repositories it clones, or why it can't.
+pub(super) fn clone_line(place: Place, repos: usize) -> String {
+    match (place, repos) {
+        (_, 0) => "This project has no repositories yet. Add one in General.".into(),
+        (Place::Here, 1) => "Clones its repository into a new folder".into(),
+        (Place::Here, _) => "Clones its repositories into a new folder".into(),
+        (Place::Server(_), 1) => "Clones its repository into a folder there, then runs its setup".into(),
+        (Place::Server(_), n) => format!("Clones its {n} repositories into one folder there, then runs its setup"),
     }
 }
 
+/// What the Folder section says before a folder is linked at `place`.
+pub(super) fn choice_words(place: Place, repos: usize) -> ChoiceWords {
+    let existing_line = if repos > 0 {
+        "Pick the folder that holds these repositories. Nothing is copied.".to_string()
+    } else {
+        match place {
+            Place::Here => "Any folder can be this project's copy here.".into(),
+            Place::Server(_) => "Any folder can be this project's copy there.".into(),
+        }
+    };
+    let clone_line = clone_line(place, repos);
+    match place {
+        Place::Here => ChoiceWords {
+            head: "Not on this computer yet".into(),
+            setting_up: "Setting up on this computer".into(),
+            clone_name: "Clone it here".into(),
+            clone_line,
+            existing_name: "Use a folder you already have".into(),
+            existing_line,
+            note: "Once a folder is linked, you pick where new sessions run and whether agents trust it.".into(),
+        },
+        Place::Server(server) => ChoiceWords {
+            head: format!("Not on {server} yet"),
+            setting_up: format!("Setting up on {server}"),
+            clone_name: format!("Clone it on {server}"),
+            clone_line,
+            existing_name: format!("Use a folder already on {server}"),
+            existing_line,
+            note: format!("Once a folder is linked, sessions in this project can run on {server}."),
+        },
+    }
+}
+
+/// A button's click on the page.
+pub(super) type PageClick = Box<dyn Fn(&mut ProjectPage, &mut Window, &mut Context<ProjectPage>)>;
+
+/// The two ways in at one place: its words, where Set up clones (shown), and what each button does.
+pub(super) struct Choices {
+    /// Element ids start with it: `project-here` or `project-server`.
+    pub key: &'static str,
+    pub words: ChoiceWords,
+    pub repos: usize,
+    pub clone_to: Option<String>,
+    pub set_up: PageClick,
+    pub choose: PageClick,
+}
+
 impl ProjectPage {
-    /// The Folder section with no folder here: Set up (clone) or Choose… (an existing folder).
+    /// This computer's Folder section with no folder here: Set up (clone) or Choose… (an existing folder).
     pub(super) fn render_folder_choices(
         &self,
         here: &Here,
@@ -70,43 +138,55 @@ impl ProjectPage {
     ) -> Div {
         let repos = here.repos.len();
         let existing_id = id.clone();
-        let set_up =
-            primary_small("project-here-set-up", None, "Set up", repos > 0, palette).when(repos > 0, |button| {
-                button.on_click(cx.listener(move |this, _, window, cx| {
-                    let id = id.clone();
-                    this.here_do(window, cx, move |workspace, row, _, window, cx| {
-                        Here::clone_from_page(workspace, row, &id, window, cx)
-                    });
-                }))
-            });
-        let existing = small_button("project-here-existing", None, "Choose…", false, true, palette).on_click(
-            cx.listener(move |this, _, window, cx| {
+        let choices = Choices {
+            key: "project-here",
+            words: choice_words(Place::Here, repos),
+            repos,
+            clone_to: here.clone_to.as_deref().map(crate::paths::shown),
+            set_up: Box::new(move |this, window, cx| {
+                let id = id.clone();
+                this.here_do(window, cx, move |workspace, row, _, window, cx| {
+                    Here::clone_from_page(workspace, row, &id, window, cx)
+                });
+            }),
+            choose: Box::new(move |this, window, cx| {
                 let id = existing_id.clone();
                 this.here_do(window, cx, move |_, _, _, _, cx| Here::change_folder(&id, cx));
             }),
-        );
-        let path = (repos > 0)
-            .then(|| here.clone_to.as_deref().map(crate::paths::shown))
-            .flatten();
+        };
+        self.render_choices(choices, palette, cx)
+    }
+
+    /// The Folder section with no folder at a place: Set up (clone) or Choose… (an existing folder).
+    pub(super) fn render_choices(&self, choices: Choices, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let Choices {
+            key,
+            words,
+            repos,
+            clone_to,
+            set_up,
+            choose,
+        } = choices;
+        let set_up = primary_small(format!("{key}-set-up"), None, "Set up", repos > 0, palette)
+            .when(repos > 0, |button| {
+                button.on_click(cx.listener(move |this, _, window, cx| set_up(this, window, cx)))
+            });
+        let existing = small_button(format!("{key}-existing"), None, "Choose…", false, true, palette)
+            .on_click(cx.listener(move |this, _, window, cx| choose(this, window, cx)));
         let clone = choice_row(
-            "project-here-clone-row",
+            format!("{key}-clone-row").into(),
             Lucide::Download,
-            "Clone it here",
-            clone_line(repos),
-            path,
+            words.clone_name,
+            words.clone_line,
+            clone_to.filter(|_| repos > 0),
             set_up.into_any_element(),
             palette,
         );
-        let existing_line = if repos > 0 {
-            "Pick the folder that holds these repositories. Nothing is copied."
-        } else {
-            "Any folder can be this project's copy here."
-        };
         let choose = choice_row(
-            "project-here-existing-row",
+            format!("{key}-existing-row").into(),
             Lucide::FolderOpen,
-            "Use a folder you already have",
-            existing_line,
+            words.existing_name,
+            words.existing_line,
             None,
             existing.into_any_element(),
             palette,
@@ -115,29 +195,33 @@ impl ProjectPage {
         // A set-up cancelled from this tab: the choices fade back in (board M2).
         let now = std::time::Instant::now();
         let choices = if self.choices_back.rising(now) {
-            let id = ElementId::NamedInteger("project-here-choices-back".into(), self.choices_back.seq);
+            let id = ElementId::NamedInteger(format!("{key}-choices-back").into(), self.choices_back.seq);
             crate::motion::fade_in(choices, id).into_any_element()
         } else {
             choices.into_any_element()
         };
+        let none = SharedString::from(format!("{key}-none"));
         section(
-            section_head("Folder", Some("Not on this computer yet".into()), None, palette),
+            section_head("Folder", Some(words.head), None, palette),
             None,
             v_flex()
-                .id("project-here-none")
-                .debug_selector(|| "project-here-none".into())
+                .id(none.clone())
+                .debug_selector(move || none.to_string())
                 .child(choices)
-                .child(div().mt(px(8.)).child(note(
-                    Lucide::Info,
-                    "Once a folder is linked, you pick where new sessions run and whether agents trust it.",
-                    palette,
-                ))),
+                .child(div().mt(px(8.)).child(note(Lucide::Info, words.note, palette))),
             palette,
         )
     }
 
     /// The Folder section while the set-up dialog is minimized (board C3): one row with its progress, Cancel and Open.
-    pub(super) fn render_setting_up(&self, setting_up: &SettingUp, palette: Palette, cx: &mut Context<Self>) -> Div {
+    /// `head` names the place.
+    pub(super) fn render_setting_up(
+        &self,
+        setting_up: &SettingUp,
+        head: String,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let open = primary_small("project-here-setting-up-open", None, "Open", true, palette).on_click(cx.listener(
             |this, _, window, cx| {
                 this.here_do(window, cx, |workspace, _, _, window, cx| {
@@ -198,7 +282,7 @@ impl ProjectPage {
             )
             .child(h_flex().flex_none().pt(px(2.)).gap(px(8.)).child(cancel).child(open));
         section(
-            section_head("Folder", Some("Setting up on this computer".into()), None, palette),
+            section_head("Folder", Some(head), None, palette),
             None,
             v_flex()
                 .child(crate::motion::fade_in(
@@ -217,10 +301,10 @@ impl ProjectPage {
 
 /// One way in: a tile, a name over its line (and the folder it uses, in mono), and its button at the right.
 fn choice_row(
-    id: &'static str,
+    id: SharedString,
     icon: Lucide,
-    name: &'static str,
-    line: &'static str,
+    name: String,
+    line: String,
     path: Option<String>,
     action: AnyElement,
     palette: Palette,
@@ -235,8 +319,8 @@ fn choice_row(
         .bg(palette.selected)
         .child(glyph(icon, palette.icon).size(px(14.)));
     h_flex()
-        .id(id)
-        .debug_selector(move || id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .items_start()
         .min_h(px(60.))
         .p(px(12.))
@@ -272,7 +356,7 @@ fn choice_row(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{FolderArrival, clone_line};
+    use super::{FolderArrival, Place, choice_words, clone_line};
 
     #[test]
     fn only_a_folder_linked_while_the_tab_shows_rises() {
@@ -301,8 +385,25 @@ mod tests {
 
     #[test]
     fn the_clone_line_counts_the_repositories_or_says_why_it_cant() {
-        assert!(clone_line(0).contains("no repositories"));
-        assert_eq!(clone_line(1), "Clones its repository into a new folder");
-        assert_eq!(clone_line(3), "Clones its repositories into a new folder");
+        assert!(clone_line(Place::Server("devbox"), 0).contains("no repositories"));
+        assert_eq!(clone_line(Place::Here, 1), "Clones its repository into a new folder");
+        assert_eq!(clone_line(Place::Here, 3), "Clones its repositories into a new folder");
+        assert_eq!(
+            clone_line(Place::Server("devbox"), 2),
+            "Clones its 2 repositories into one folder there, then runs its setup"
+        );
+    }
+
+    #[test]
+    fn on_a_server_every_line_names_it() {
+        let words = choice_words(Place::Server("devbox"), 2);
+        assert_eq!(words.head, "Not on devbox yet");
+        assert_eq!(words.clone_name, "Clone it on devbox");
+        assert_eq!(words.existing_name, "Use a folder already on devbox");
+        assert_eq!(words.setting_up, "Setting up on devbox");
+        assert!(words.note.ends_with("can run on devbox."));
+        let here = choice_words(Place::Here, 0);
+        assert_eq!(here.existing_line, "Any folder can be this project's copy here.");
+        assert!(!format!("{here:?}").contains("devbox"));
     }
 }

@@ -18,6 +18,11 @@ pub const ROOT_ENV: &str = "NEXUS_MEMORY_ROOT";
 /// If unset, the session follows the repository's CLI choice.
 pub const SHARING_ENV: &str = "NEXUS_MEMORY_SHARING";
 pub const PROJECT_OFF: &str = "Shared memory is off for this project. Turn it on from the project menu.";
+/// The person turned shared memory off on this computer, on the Memory page.
+pub const MEMORY_OFF: &str = "Shared memory is off on this computer. Turn it on from the Memory page.";
+/// The person's switch was off when the session started and is on now: the session keeps no local notes.
+pub const MEMORY_OFF_AT_LAUNCH: &str =
+    "Shared memory was off on this computer when this session started. A new session will have local notes.";
 pub const PERSONAL_REFUSAL: &str = "Only the person can save personal memory. They can add it in Desktop Shared memory settings or run nexus memory add.";
 /// Set to `1` on a cloud machine: [`ROOT_ENV`] is a read-only copy of the person's notes ([`Store::install_copy`]).
 pub const COPY_ENV: &str = "NEXUS_MEMORY_COPY";
@@ -231,6 +236,12 @@ pub(crate) fn check_recall(id: Option<&str>, query: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs in [`Session::call`] right after it reads whether local notes are on: a test changes the switch there.
+    pub(crate) static AFTER_LOCAL_READ: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub store: Store,
@@ -242,6 +253,9 @@ pub struct Session {
     pub copy: bool,
     /// The project's synced notes, when the project turned project memory on ([`crate::project_tools`]).
     pub project: Option<ProjectMemory>,
+    /// The person's shared memory switch was off when the session started ([`Self::from_mcp_env`]): it has no local
+    /// notes until a new session, even once the switch is on again.
+    pub launched_off: bool,
 }
 
 impl Session {
@@ -290,13 +304,22 @@ impl Session {
         ) {
             Some(local) => Some(Self { project, ..local }),
             // Local memory is off: the session still has the project's notes, and no local ones.
-            None => project.map(|project| Self {
-                store,
-                repository: Repository::discover(cwd),
-                source: Source::Session { agent, session },
-                sharing: Sharing::Off,
-                copy: false,
-                project: Some(project),
+            None => project.map(|project| {
+                let repository = Repository::discover(cwd);
+                // The switch alone kept local notes off only when the session's own choice would have had them.
+                let chosen = match sharing.as_deref() {
+                    Some(value) => Sharing::from_env_value(value),
+                    None => store.sharing_or_repository(repository.as_ref()),
+                };
+                Self {
+                    store,
+                    repository,
+                    source: Source::Session { agent, session },
+                    sharing: Sharing::Off,
+                    copy: false,
+                    project: Some(project),
+                    launched_off: chosen != Sharing::Off,
+                }
             }),
         }
     }
@@ -312,6 +335,7 @@ impl Session {
             sharing: Sharing::Shared,
             copy: true,
             project: None,
+            launched_off: false,
         }
     }
 
@@ -335,6 +359,7 @@ impl Session {
             sharing,
             copy: false,
             project: None,
+            launched_off: false,
         })
     }
 
@@ -366,6 +391,7 @@ impl Session {
             sharing,
             copy,
             project: None,
+            launched_off: false,
         })
     }
 
@@ -373,10 +399,37 @@ impl Session {
         // One cache for the whole call. Memory going off commits the off mark and the lost access together, so a
         // call that found its notes hidden or its write refused finds the mark after it, on the same connection.
         let mut cache = self.project.as_ref().and_then(|project| project.open(&self.store));
-        let notice = |cache: Option<&ProjectCache>| self.project.as_ref().and_then(|project| project.notice(cache));
-        let before = notice(cache.as_ref());
-        let answer = self.call_here(name, args, before.as_deref(), cache.as_mut());
-        let Some(notice) = before.or_else(|| notice(cache.as_ref())) else {
+        // Local notes as this call finds them: the session's choice, and the person's switch, which may have turned
+        // off since the session started.
+        let local = self.sharing != Sharing::Off && self.store.enabled().unwrap_or(true);
+        #[cfg(test)]
+        AFTER_LOCAL_READ.with(|hook| hook.borrow().as_ref().map(|hook| hook()));
+        let notice = |cache: Option<&ProjectCache>, local: bool| {
+            self.project.as_ref().and_then(|project| project.notice(cache, local))
+        };
+        let before = notice(cache.as_ref(), local);
+        #[cfg(test)]
+        between_steps();
+        // A project operation's refusal is made with `local` as read above: such a call never reaches the store, so
+        // the store's refusal below never changes it.
+        let seen = crate::project_tools::SeenOff::new(local);
+        let answer = self.call_here(name, args, before.as_deref(), cache.as_mut(), &seen);
+        #[cfg(test)]
+        between_steps();
+        // The switch may have turned off after the read above: the store's refusal says it did, and the notice is
+        // written again for no local notes. Otherwise the notice the call was given stays, so a refusal that is that
+        // notice is still recognized as it.
+        let turned_off = local && matches!(&answer, Err(error) if error == crate::STORE_OFF);
+        let local = local && !turned_off;
+        // A project operation read the off mark in the transaction that decided it: the answer says what that one
+        // saw, whatever changed since. Otherwise the notice read before the call, or the mark as it is now.
+        let notice = match (before, seen.get(), self.project.as_ref()) {
+            (before, ..) if turned_off => notice(cache.as_ref(), local).or(before),
+            (Some(before), ..) => Some(before),
+            (None, Some(off), Some(project)) => off.then(|| project.off_text(local)),
+            (None, ..) => notice(cache.as_ref(), local),
+        };
+        let Some(notice) = notice else {
             return answer;
         };
         // A session that can't reach the project's notes says why, rather than seem to have none.
@@ -391,6 +444,11 @@ impl Session {
             }
             Ok(other) => Ok(other),
             Err(error) if error == notice => Err(error),
+            // The store's own refusal names no switch: the answer names the person's.
+            Err(error) if !local && error == crate::STORE_OFF => {
+                Err(crate::project_tools::with_local_off(MEMORY_OFF, &notice))
+            }
+            Err(error) if !local => Err(crate::project_tools::with_local_off(&error, &notice)),
             Err(error) => Err(format!("{error} {notice}")),
         }
     }
@@ -401,12 +459,18 @@ impl Session {
         args: &Value,
         notice: Option<&str>,
         cache: Option<&mut ProjectCache>,
+        seen: &crate::project_tools::SeenOff,
     ) -> Result<Value, String> {
-        if let Some(answer) = self.call_project(name, args, notice, cache) {
+        if let Some(answer) = self.call_project(name, args, notice, cache, seen) {
             return answer;
         }
         if self.sharing == Sharing::Off {
-            return Err(PROJECT_OFF.into());
+            // The person's switch, else this project's choice.
+            return Err(match self.store.enabled() {
+                Ok(false) => MEMORY_OFF.into(),
+                _ if self.launched_off => MEMORY_OFF_AT_LAUNCH.into(),
+                _ => PROJECT_OFF.into(),
+            });
         }
         if self.copy {
             return self.call_on_copy(name, args);
@@ -611,6 +675,21 @@ pub(crate) fn optional_string<'a>(args: &'a Value, key: &str) -> Result<Option<&
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => Ok(Some(value)),
         Some(_) => Err(format!("Enter {key} as text.")),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: steps [`Session::call`] runs on this thread, in turn, after it reads the notice and after the
+    /// operation, such as a sync turning memory off between the two.
+    pub(crate) static BETWEEN_STEPS: std::cell::RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
+        Default::default();
+}
+
+#[cfg(test)]
+fn between_steps() {
+    if let Some(step) = BETWEEN_STEPS.with(|steps| steps.borrow_mut().pop_front()) {
+        step();
     }
 }
 
