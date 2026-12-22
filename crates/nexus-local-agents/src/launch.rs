@@ -9,6 +9,7 @@ use nexus_agents::Agent;
 use nexus_providers::{Credential, Secret, UsageSink};
 
 use crate::agents::local;
+use crate::remove_env_var;
 
 /// The session header the gateway attributes spend to (`SESSION_HEADER` in the gateway).
 pub const SESSION_HEADER: &str = "x-nexus-session";
@@ -206,9 +207,11 @@ impl CredentialEnv<'_> {
     /// Removes, then sets, in `env`, and gives the arguments to put first.
     pub(crate) fn apply(self, env: &mut HashMap<String, String>) -> Vec<String> {
         for name in self.remove {
-            env.remove(name);
+            remove_env_var(env, name);
         }
         for (name, value) in self.set {
+            // On Windows the child sees one name even when the map holds several spellings.
+            remove_env_var(env, name);
             env.insert(name.to_string(), value.into_owned());
         }
         self.args
