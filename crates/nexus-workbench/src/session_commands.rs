@@ -263,6 +263,10 @@ impl Api {
 
     /// `configureSession`: another agent first, then what changes with the session's own.
     pub async fn configure_session(&self, args: ConfigureSessionArgs) -> Done {
+        if args.fast == Some(true) {
+            // No row of this host has `fast` yet.
+            return Err(Refusal::Argument("fast", "This session cannot have fast mode.".into()));
+        }
         let now = self.wb.record(&args.session)?.summary;
         let (mut model, mut effort) = (args.model, args.effort);
         if let Some(agent) = args.agent.filter(|agent| *agent != now.agent.as_str()) {
@@ -294,6 +298,11 @@ impl Api {
 
     /// `updateSession`.
     pub async fn update_session(&self, args: UpdateSessionArgs) -> Done {
+        if args.continue_at_reset == Some(true) {
+            // No row of this host has `limited` yet.
+            let reason = "The session does not wait for a usage limit's reset.";
+            return Err(Refusal::Argument("continueAtReset", reason.into()));
+        }
         let changes = UpdateArgs {
             thread_id: args.session,
             title: args.title,

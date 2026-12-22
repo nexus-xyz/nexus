@@ -5,7 +5,6 @@ use nexus_workbench::attention;
 use nexus_workbench::event::{AgentCapabilities, BackgroundKind, BackgroundWork, PermissionMode, ThreadSummary};
 use nexus_workbench::store::{Store, ThreadRecord};
 
-use super::seen::status_of;
 use super::session_peek_background::lines;
 use super::sidebar::state_text;
 use crate::code::{CodeSession, CodeStore, Status};
@@ -61,7 +60,7 @@ fn row(data: &std::path::Path, id: &str) -> (CodeSession, Status) {
         "one row reads as the list does"
     );
     let mark = attention::mark_of(Some(session.activity.status), None);
-    let status = status_of(attention::with_background(mark, None, session.background_busy));
+    let status = Status::from(attention::with_background(mark, None, session.background_busy));
     (session, status)
 }
 

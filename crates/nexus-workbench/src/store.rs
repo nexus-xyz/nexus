@@ -35,6 +35,9 @@ mod device_link;
 #[path = "device_link/consent_storage.rs"]
 mod remote_consent;
 
+#[path = "device_link/turn_on_storage.rs"]
+pub(crate) mod turn_on;
+
 #[path = "device_link/serve_storage.rs"]
 mod session_server;
 pub(crate) use session_server::{Kept, Served};
@@ -905,6 +908,7 @@ impl Store {
         db.execute_batch(control_asks::SCHEMA).map_err(sql)?;
         control_asks::migrate(&db, crate::now_ms())?;
         db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
+        db.execute_batch(turn_on::SCHEMA).map_err(sql)?;
         db.execute_batch(session_server::SCHEMA).map_err(sql)?;
         db.execute_batch(desktop_sessions::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
