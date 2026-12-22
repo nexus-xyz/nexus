@@ -222,7 +222,7 @@ async fn terminal_mcp_reads_stay_in_the_callers_session_and_hide_private_output(
     assert!(ids.contains(&&json!(public)) && ids.contains(&&json!(private)));
     let private_entry = list
         .as_array()
-        .unwrap()
+        .expect("terminal history")
         .iter()
         .find(|entry| entry["id"] == private)
         .expect("private history entry");

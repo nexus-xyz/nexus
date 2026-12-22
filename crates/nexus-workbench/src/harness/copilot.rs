@@ -124,8 +124,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: Duration::ZERO,
 };
 
-// Copilot uses read and execute for MCP calls too. This split supplies display names only.
-// The terminal exclusions remove native shell calls, and grants use Copilot's actual server and tool.
+// The card names a server only when exactly one fits. Otherwise it shows Copilot's own title.
 fn split_mcp_title<'a>(title: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a str)> {
     let mut matches = servers.iter().filter_map(|server| {
         let tool = title.strip_prefix(server.as_str())?.strip_prefix('-')?;
