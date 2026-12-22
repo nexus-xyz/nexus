@@ -218,14 +218,22 @@ fn local_and_project_memory_both_off_answer_in_two_paragraphs() {
         both
     );
 
+    // The switch was off at the start, and is on now: still no local notes, and the answer says why.
+    store.set_enabled(true).expect("on since");
+    assert_eq!(
+        tools.call("recall", &json!({})).expect_err("nothing to read"),
+        format!(
+            "Shared memory was off on this computer when this session started. A new session will have local notes.\n\n{project_off}"
+        )
+    );
+
     // The switch was on at the start, and turned off since.
-    store.set_enabled(true).expect("on");
     let started_on = session(&store, tmp.path(), Some(&cache)).expect("tools");
     store.set_enabled(false).expect("off since");
-    let recalled = started_on.call("recall", &json!({})).expect_err("nothing to read");
-    let (first, second) = recalled.split_once("\n\n").expect("two paragraphs");
-    assert!(first.starts_with("Shared memory is off"), "{first}");
-    assert_eq!(second, project_off);
+    assert_eq!(
+        started_on.call("recall", &json!({})).expect_err("nothing to read"),
+        both
+    );
 
     // This project's choice turned local notes off, with the person's switch on.
     store.set_enabled(true).expect("on");

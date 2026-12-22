@@ -20,6 +20,9 @@ pub const SHARING_ENV: &str = "NEXUS_MEMORY_SHARING";
 pub const PROJECT_OFF: &str = "Shared memory is off for this project. Turn it on from the project menu.";
 /// The person turned shared memory off on this computer, on the Memory page.
 pub const MEMORY_OFF: &str = "Shared memory is off on this computer. Turn it on from the Memory page.";
+/// The person's switch was off when the session started and is on now: the session keeps no local notes.
+pub const MEMORY_OFF_AT_LAUNCH: &str =
+    "Shared memory was off on this computer when this session started. A new session will have local notes.";
 pub const PERSONAL_REFUSAL: &str = "Only the person can save personal memory. They can add it in Desktop Shared memory settings or run nexus memory add.";
 /// Set to `1` on a cloud machine: [`ROOT_ENV`] is a read-only copy of the person's notes ([`Store::install_copy`]).
 pub const COPY_ENV: &str = "NEXUS_MEMORY_COPY";
@@ -244,6 +247,9 @@ pub struct Session {
     pub copy: bool,
     /// The project's synced notes, when the project turned project memory on ([`crate::project_tools`]).
     pub project: Option<ProjectMemory>,
+    /// The person's shared memory switch was off when the session started ([`Self::from_mcp_env`]): it has no local
+    /// notes until a new session, even once the switch is on again.
+    pub launched_off: bool,
 }
 
 impl Session {
@@ -299,6 +305,7 @@ impl Session {
                 sharing: Sharing::Off,
                 copy: false,
                 project: Some(project),
+                launched_off: true,
             }),
         }
     }
@@ -314,6 +321,7 @@ impl Session {
             sharing: Sharing::Shared,
             copy: true,
             project: None,
+            launched_off: false,
         }
     }
 
@@ -337,6 +345,7 @@ impl Session {
             sharing,
             copy: false,
             project: None,
+            launched_off: false,
         })
     }
 
@@ -368,6 +377,7 @@ impl Session {
             sharing,
             copy,
             project: None,
+            launched_off: false,
         })
     }
 
@@ -397,6 +407,10 @@ impl Session {
             }
             Ok(other) => Ok(other),
             Err(error) if error == notice => Err(error),
+            // The store's own refusal names no switch: the answer names the person's.
+            Err(error) if !local && error == crate::STORE_OFF => {
+                Err(crate::project_tools::with_local_off(MEMORY_OFF, &notice))
+            }
             Err(error) if !local => Err(crate::project_tools::with_local_off(&error, &notice)),
             Err(error) => Err(format!("{error} {notice}")),
         }
@@ -416,6 +430,7 @@ impl Session {
             // The person's switch, else this project's choice.
             return Err(match self.store.enabled() {
                 Ok(false) => MEMORY_OFF.into(),
+                _ if self.launched_off => MEMORY_OFF_AT_LAUNCH.into(),
                 _ => PROJECT_OFF.into(),
             });
         }
