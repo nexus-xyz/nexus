@@ -576,7 +576,7 @@ pub(super) fn primary_small(
         .children(icon.map(|icon| glyph(icon, palette.primary_foreground).size(px(14.))))
         .child(text);
     if enabled {
-        crate::pages::ui::focusable(button, palette)
+        crate::pages::ui::focusable_filled(button, palette)
             .cursor_pointer()
             .hover(|style| style.opacity(0.9))
     } else {

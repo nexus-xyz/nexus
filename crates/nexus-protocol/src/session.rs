@@ -9,6 +9,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 
+use crate::envelope::Push;
 use crate::error::ErrorObject;
 use crate::rows::{Org, Project, SessionRow};
 use crate::turns::{OpenPrompt, Turn};
@@ -154,6 +155,31 @@ pub struct Lagged {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionEnded {
     pub error: ErrorObject,
+}
+
+/// Everything a `watchSession` subscription pushes, read into its type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionPush {
+    Events(SessionEvents),
+    Live(SessionLive),
+    Delta(SessionDelta),
+    Lagged(Lagged),
+    Ended(SubscriptionEnded),
+}
+
+impl SessionPush {
+    /// Reads a push. `None`: a push this version does not know, which an app ignores.
+    pub fn read(push: Push) -> Result<Option<Self>, serde_json::Error> {
+        let payload = push.payload;
+        Ok(Some(match push.event.as_str() {
+            "sessionEvents" => SessionPush::Events(serde_json::from_value(payload)?),
+            "sessionLive" => SessionPush::Live(serde_json::from_value(payload)?),
+            "sessionDelta" => SessionPush::Delta(serde_json::from_value(payload)?),
+            "lagged" => SessionPush::Lagged(serde_json::from_value(payload)?),
+            "subscriptionEnded" => SessionPush::Ended(serde_json::from_value(payload)?),
+            _ => return Ok(None),
+        }))
+    }
 }
 
 /// `sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.
