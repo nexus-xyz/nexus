@@ -71,7 +71,7 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession` and `updateSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession` and `deleteSession` |
 | A session's workspace changes | `writeSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
@@ -95,7 +95,7 @@ The server answers:
   "protocol": 2,
   "server": {"kind": "gateway", "version": "2026.12.21", "connection": "co_8f2a…"},
   "features": ["sessions", "account", "actions"],
-  "limits": {"frameBytes": 1048576, "pingIntervalMs": 20000, "quietTimeoutMs": 45000},
+  "limits": {"frameBytes": 1048576, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1000, "reconnectMaxMs": 30000},
   "auth": {"person": "…", "org": "…", "expiresAt": "2026-12-21T08:00:00Z"},
   "now": "2026-12-21T07:00:00Z"
 }}
@@ -358,7 +358,10 @@ Access:
 - So `writeSessionFile`, `runSessionGit` and every terminal operation are internal, and owner-only, in this version.
 - A person the owner shares the session with may read files, changes and git state.
 - For that person, the workspace operations skip git-ignored files.
+  In a folder without a git repository, they skip every file.
   Lists and searches leave them out. A read gets `path_private`. The owner sees every file.
+- Untracked files that git does not ignore stay readable for that person.
+  They are usually the agent's new files, and they show in the session's changes.
 
 ## App actions
 
@@ -412,7 +415,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `session_deleted` | The session was deleted. It ends a subscription. |
 | `path_outside_session` | The path leaves the session's folder. |
 | `path_protected` | The path is inside `.git`. |
-| `path_private` | The file is git-ignored, and only the owner reads such files. |
+| `path_private` | The file is git-ignored, or the folder has no git repository. Only the owner reads such files. |
 | `file_changed` | The file changed after the app read it. |
 | `file_too_large` | The write is over the limit. |
 | `diff_too_large` | The diff is over the limit. The answer still carries its line counts. |
@@ -443,12 +446,15 @@ An error is the object that Gateway's REST API returns under `error`:
 | 1013 | Try again later. | Reconnect after a wait. |
 | 4001 | The token expired. | Get a new token, then reconnect. |
 
-- Reconnect with exponential backoff and jitter.
+- Reconnect with exponential backoff and full jitter.
+  The first wait is a random time up to `limits.reconnectBaseMs`. Each later wait doubles, up to `limits.reconnectMaxMs`.
+  Use the limits from the last hello. Reset the wait after a connection stays up for `limits.reconnectMaxMs`.
+  So clients spread out after a server restart, and do not reconnect at the same time.
 - After a reconnect, watch each subscription again: sessions from their last `seq`, lists from the start.
 - The server sends a WebSocket ping every `limits.pingIntervalMs`.
 - The server closes a connection that reads nothing, or answers no ping, for `limits.quietTimeoutMs`.
 - A browser cannot see pings. An app that receives nothing for longer than the ping interval calls `ping`.
-  With no answer, it reconnects.
+  With no answer within `limits.pingIntervalMs`, it reconnects.
 
 ## Compatibility
 
@@ -487,7 +493,8 @@ An error is the object that Gateway's REST API returns under `error`:
 - The engine keeps workspace paths inside the session's folder, even for calls that Gateway forwards.
 - File writes, git actions and terminals can run code. Only a session's owner may use them in this version.
 - A person a session is shared with reads its events, so they see anything the agent read or printed.
-  They also read its tracked files, and any secret committed in them. They never read git-ignored files.
+  They also read its tracked files and its untracked files that git does not ignore, and any secret in them.
+  They never read git-ignored files, or any file in a folder without a git repository.
   Share a session only with people who may see its repository.
 
 ## Not in version 2
