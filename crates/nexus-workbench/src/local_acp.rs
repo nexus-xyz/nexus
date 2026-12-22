@@ -13,7 +13,7 @@ use uuid::Uuid;
 pub struct Acp;
 
 pub const PROFILE_APPROVAL_REQUIRED: &str = "Approve this local ACP profile before starting a session.";
-pub const LOCAL_ONLY: &str = "Custom ACP sessions require an approved local profile in Nexus Desktop.";
+pub use nexus_session_types::event::LOCAL_ONLY;
 pub const UNAVAILABLE: &str = "Custom ACP sessions are unavailable in this build.";
 const SELECTION_OWNER_CHANGED: &str = "The active account changed after selecting the local ACP profile.";
 

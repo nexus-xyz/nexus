@@ -1,0 +1,146 @@
+//! The first frame each way. The app sends [`ClientHello`] within 10 seconds; the server answers [`ServerHello`], or
+//! an error with code `protocol_unsupported` that carries its own hello under `nexus.hello`, then closes.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::open_enum;
+use crate::wire::{Time, Token};
+
+/// The version of the message format this crate describes. Version 1 is the engine's older format.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// The app's hello.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientHello {
+    /// The message format the app speaks: 2.
+    pub protocol: u32,
+    /// A Gateway token, or the engine's token from its token file. Never in the URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<Token>,
+    /// Who the app is, for the server's logs and for consent on an engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<ClientInfo>,
+    /// The optional parts the app takes, including the screen work it can do for the engine.
+    #[serde(default)]
+    pub features: Vec<Feature>,
+}
+
+/// An app's name and version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientInfo {
+    pub name: String,
+    pub version: String,
+}
+
+/// The server's hello.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerHello {
+    /// The message format the server speaks on this connection.
+    pub protocol: u32,
+    pub server: ServerInfo,
+    /// The optional parts the server offers. An app uses a feature only when the server lists it.
+    #[serde(default)]
+    pub features: Vec<Feature>,
+    pub limits: Limits,
+    /// Who the connection acts for. Absent on an engine that signs nobody in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Auth>,
+    /// The server's clock, for relative times.
+    pub now: Time,
+}
+
+/// Which server answered, and the name of this connection in its logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerInfo {
+    pub kind: ServerKind,
+    pub version: String,
+    /// Names this connection in the server's logs. Show it in an app's diagnostics.
+    pub connection: String,
+    /// An engine names its machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+}
+
+open_enum! {
+    /// Which kind of server speaks.
+    pub enum ServerKind {
+        Gateway = "gateway",
+        Engine = "engine",
+    }
+}
+
+open_enum! {
+    /// An optional part of the protocol. Servers offer `sessions`, `account` and `actions`.
+    /// Apps offer the screen work they can do for the engine: `browser`, `secret`, `window` and `consent`.
+    pub enum Feature {
+        Sessions = "sessions",
+        Account = "account",
+        Actions = "actions",
+        Browser = "browser",
+        Secret = "secret",
+        Window = "window",
+        Consent = "consent",
+        Workspace = "workspace",
+        Terminals = "terminals",
+    }
+}
+
+/// The limits and timings the server applies to this connection. Each server picks its own values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    /// A larger frame closes the connection with code 1009.
+    pub frame_bytes: u32,
+    /// The server sends a WebSocket ping this often.
+    pub ping_interval_ms: u32,
+    /// The server closes a connection that reads nothing, or answers no ping, for this long.
+    pub quiet_timeout_ms: u32,
+    /// The first reconnect waits a random time up to this. Each later wait may be twice as long.
+    pub reconnect_base_ms: u32,
+    /// No reconnect waits longer than this. A connection that stays up this long starts the waits over.
+    pub reconnect_max_ms: u32,
+    /// More calls in a minute get `rate_limited`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_per_minute: Option<u32>,
+    /// More subscriptions on the connection get `subscription_limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscriptions: Option<u32>,
+    /// The longest `waitMs` that `getTurn` honours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_wait_ms: Option<u32>,
+    /// The most UTF-16 units of `result.text` in one `getTurn` answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_text_units: Option<u32>,
+}
+
+impl Default for Limits {
+    /// Example values, as in the spec's hello. A server states its own.
+    fn default() -> Self {
+        Limits {
+            frame_bytes: 1 << 20,
+            ping_interval_ms: 20_000,
+            quiet_timeout_ms: 45_000,
+            reconnect_base_ms: 1_000,
+            reconnect_max_ms: 30_000,
+            calls_per_minute: Some(300),
+            subscriptions: Some(200),
+            turn_wait_ms: Some(60_000),
+            turn_text_units: Some(100_000),
+        }
+    }
+}
+
+/// Who the connection acts for, and when its token ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Auth {
+    pub person: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+    /// Call `refreshAuth` before then. At expiry, Gateway closes with code 4001.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Time>,
+}

@@ -55,7 +55,9 @@ use nexus_workbench::machine_awake::running::{self, Running};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::UnixListener;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Sleep;
 use tokio_tungstenite::tungstenite::Message;
@@ -849,7 +851,7 @@ impl Server {
         let workbench = self.api.workbench();
         let awake = crate::keep_awake::of(workbench)?;
         if call == crate::keep_awake::SET_CALL {
-            crate::keep_awake::apply(&awake, args, now_ms())?;
+            crate::keep_awake::apply(&awake, args, now_ms(), |session| workbench.session_open(session))?;
             // Gateway hears the change at once, not up to a minute later.
             self.hub.ask_beat();
         }
@@ -988,6 +990,7 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 }
 
 /// Accepts connections on `listener` until `stop` turns true.
+#[cfg(unix)]
 pub async fn serve_unix(listener: UnixListener, server: Arc<Server>, mut stop: watch::Receiver<bool>) {
     loop {
         tokio::select! {
