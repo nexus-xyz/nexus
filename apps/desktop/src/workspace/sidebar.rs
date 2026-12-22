@@ -6,7 +6,6 @@
 //! the groups are scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
 
 use crate::workspace::MenuTrigger;
-use crate::workspace::glass::FloatingGround;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -1947,21 +1946,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_theme(choice, cx)))
                 .child(label)
         };
-        // `occlude`: the backdrop under the menu closes it on mouse down, so a press on a row must not reach it, or the
-        // menu goes before the row's click lands.
-        v_flex()
-            .id("person-menu")
-            .occlude()
-            .w(px(self.sidebar_width() - 16.))
-            .p(px(4.))
-            .gap(px(1.))
-            .rounded(px(crate::tokens::radius::CARD))
-            .floating_ground(crate::tokens::radius::CARD, palette.pop, true, &palette)
-            .border_1()
-            .border_color(palette.border)
-            .shadow_lg()
-            .text_size(px(13.))
-            .text_color(palette.foreground)
+        nexus_desktop_sidebar::panel::person_menu(self.sidebar_width(), palette)
             .when(!email.is_empty(), |menu| {
                 menu.child(
                     div()

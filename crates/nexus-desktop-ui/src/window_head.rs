@@ -66,6 +66,17 @@ pub fn content() -> Stateful<Div> {
         .flex_grow(1.)
 }
 
+/// The open chat's row in the bar: its title, and what the host puts after it.
+pub fn chat_title() -> Div {
+    h_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .pl(px(16.))
+        .pr(px(4.))
+        .gap(px(4.))
+        .text_size(px(13.))
+}
+
 /// A 28px icon button in the title bar.
 pub fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div> {
     div()

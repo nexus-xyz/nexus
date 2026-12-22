@@ -29,6 +29,11 @@ pub struct Session {
     pub workspace: Workspace,
     pub terminals: Vec<Terminal>,
     pub tools: Vec<SetupTool>,
+    /// The messages that Gateway holds while the session's computer is offline: each turn and its text. Their turns are
+    /// in `queue` too.
+    pub held: Vec<(String, String)>,
+    /// Remote control does not include it: it stays on its computer.
+    pub not_included: bool,
 }
 
 impl Session {
@@ -45,7 +50,14 @@ impl Session {
             workspace,
             terminals: Vec::new(),
             tools: Vec::new(),
+            held: Vec::new(),
+            not_included: false,
         }
+    }
+
+    /// The session's computer is not connected to Gateway.
+    pub fn offline(&self) -> bool {
+        self.row["where"]["online"] == false
     }
 
     pub fn head(&self) -> u64 {

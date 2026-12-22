@@ -1,3 +1,5 @@
+// The command and workbench tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use std::sync::Mutex;
 use std::time::Instant;
 

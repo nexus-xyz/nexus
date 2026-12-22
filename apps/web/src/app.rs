@@ -1,5 +1,5 @@
-//! The app's one window: Desktop's frame, head and sidebar (`shell.rs`), the open chat beside them, the composer under
-//! it.
+//! The app's one window: Desktop's frame, head and sidebar (`shell.rs`), and the open chat with its composer beside
+//! them (`chat.rs`).
 //!
 //! Each chat has its own address (`route`): opening one adds it to the tab's history, Back and Forward reopen it,
 //! and a reload or a copied link opens it again.
@@ -8,27 +8,30 @@
 //! nexus.inc's sign-in, and its boot data says where Sign out goes (`route::Links`). Served anywhere else (a static
 //! preview), the app has no sign-in and offers a preview with sample chats instead.
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Theme, ThemeMode};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TaskExt as _,
-    Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TaskExt as _, Window, div, px,
 };
 
 #[cfg(target_family = "wasm")]
 use crate::browser;
+use crate::chat::{ASK, hold_focus};
+use crate::composer::Drafts;
+use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
-use crate::gateway::{ChatSummary, Failure, Message, Session};
+use crate::gateway::{Account, ChatSummary, Failure, Message, Session};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
-use crate::{direction, fonts};
+use crate::transcript::Transcript;
 #[cfg(target_family = "wasm")]
 use nexus_client_core::sse;
+use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
-use nexus_desktop_ui::tokens;
-use nexus_desktop_ui::{buttons, chat_message, external_link};
-use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
+use nexus_desktop_ui::{buttons, kit_theme, tokens};
 
 /// Where the app stands with the person's sign-in.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +57,21 @@ pub struct OpenChat {
     pub streaming: Option<String>,
     /// Gateway has no chat with this id (deleted, or a wrong link).
     pub missing: bool,
+    /// Its messages are on their way.
+    pub loading: bool,
+}
+
+impl OpenChat {
+    /// A new chat with nothing sent yet: the page draws its question and the composer in the middle. A chat that did not
+    /// load is not one.
+    pub fn is_empty(&self) -> bool {
+        self.id.is_none() && self.rows() == 0
+    }
+
+    /// The rows of the transcript: the messages, and the answer that streams.
+    pub fn rows(&self) -> usize {
+        self.messages.len() + usize::from(self.streaming.is_some())
+    }
 }
 
 pub struct NexusWeb {
@@ -83,25 +101,62 @@ pub struct NexusWeb {
     /// The window's text for screen readers and the browser's find.
     #[cfg(target_family = "wasm")]
     mirror: Option<crate::a11y::Mirror>,
-    error: Option<SharedString>,
-    composer: Entity<InputState>,
-    transcript: ScrollHandle,
+    pub(crate) error: Option<SharedString>,
+    /// Why the menu's Paste gave nothing (`paste.rs`).
+    pub(crate) paste_note: Option<SharedString>,
+    pub(crate) composer: Entity<TextareaState>,
+    /// The composer's placeholder as last set.
+    pub(crate) placeholder: &'static str,
+    /// Whether the composer's text has wrapped, so its button has a row of its own.
+    pub(crate) composer_stacked: Rc<Cell<bool>>,
+    /// The unsent text of the other chats.
+    pub(crate) drafts: Drafts,
+    pub(crate) transcript: Transcript,
+    /// The next frame puts the caret in the composer: a chat opened, so typing goes to it with no click first. Not in
+    /// a narrow window, where it would raise a phone's keyboard over the chat.
+    wants_caret: bool,
+    /// The height of the composer floating over the transcript's foot.
+    pub(crate) dock: DockHeight,
+    /// The message just copied: its button shows a check until the reset runs.
+    pub(crate) copied: Option<usize>,
+    pub(crate) _copied_reset: Option<Task<()>>,
     /// Desktop's frame and sidebar (`shell.rs`).
     pub(crate) shell: crate::shell::Shell,
     /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
-    transcript_focus: FocusHandle,
+    pub(crate) transcript_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl NexusWeb {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Ask Nexus anything"));
-        let subscription = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.submit(window, cx);
-            }
+        // As Desktop's: it grows with its text up to ten lines, Enter sends and Shift + Enter starts a line.
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(ASK)
+                .submit_on_enter(true)
+                .auto_grow(1, 10)
         });
+        let subscription = cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                // Send follows the text, and the ring follows the focus.
+                InputEvent::Change => {
+                    this.paste_note = None;
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
+            },
+        );
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
+        let transcript = Transcript::new();
+        let transcript_focus = cx.focus_handle();
+        let focus = transcript_focus.clone();
+        transcript
+            .list
+            .set_scroll_handler(move |_, window, cx| hold_focus(&focus, window, cx));
         let (base, route, links) = address();
         let list_open = route.chat.is_none();
         let mut this = NexusWeb {
@@ -120,10 +175,18 @@ impl NexusWeb {
             #[cfg(target_family = "wasm")]
             mirror: Self::mirror(cx),
             error: None,
+            paste_note: None,
             composer,
-            transcript: ScrollHandle::new(),
-            transcript_focus: cx.focus_handle(),
+            placeholder: ASK,
+            composer_stacked: Rc::default(),
+            drafts: Drafts::default(),
+            transcript,
+            wants_caret: false,
+            dock: DockHeight::from_room(crate::chat::RESTING_DOCK),
+            copied: None,
+            _copied_reset: None,
             shell,
+            transcript_focus,
             _subscriptions: vec![subscription, sidebar_events],
         };
         this.follow_history(cx);
@@ -137,10 +200,9 @@ impl NexusWeb {
         let view = cx.entity().downgrade();
         let cx = cx.to_async();
         crate::a11y::Mirror::new(move |href| {
-            view.update(&mut cx.clone(), |this, cx| {
-                if let Some(id) = Route::parse(&this.base, &href).chat {
-                    this.open_chat(id, cx);
-                }
+            view.update(&mut cx.clone(), |this, cx| match Route::parse(&this.base, &href).chat {
+                Some(id) => this.open_chat(id, cx),
+                None => this.start_chat(cx),
             })
             .ok();
         })
@@ -201,19 +263,10 @@ impl NexusWeb {
         }
     }
 
-    /// The address of the open chat. None while nexus.inc has not named the org.
+    /// The address of the open chat.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     fn route_path(&self) -> Option<String> {
-        let org = if self.preview {
-            PREVIEW_ORG.to_string()
-        } else {
-            self.org.clone()?
-        };
-        let route = Route {
-            org: Some(org),
-            chat: self.open.id.clone(),
-        };
-        Some(route.path(&self.base))
+        self.path(self.open.id.clone())
     }
 
     /// The window's text for the accessibility copy (`a11y`).
@@ -224,13 +277,18 @@ impl NexusWeb {
         if self.phase != Phase::Ready {
             return Snapshot {
                 title: self.no_access_title().unwrap_or_else(|| "Nexus".into()),
+                pages: self.pages(),
                 error,
                 ..Snapshot::default()
             };
         }
-        let error = error.or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
+        let error = error
+            .or_else(|| self.paste_note.as_ref().map(|note| note.to_string()))
+            .or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
         Snapshot {
             title: self.open.title.clone(),
+            new_chat: self.path(None),
+            pages: self.pages(),
             chats: self
                 .chats
                 .iter()
@@ -247,30 +305,51 @@ impl NexusWeb {
                 .iter()
                 .map(|message| {
                     let mine = message.role == "user";
-                    // Answers are Markdown; a person's own text stays as they typed it.
-                    let text = if mine {
-                        message.content.clone()
-                    } else {
-                        crate::a11y::plain(&message.content)
-                    };
-                    Line { mine, text }
+                    Line {
+                        mine,
+                        text: message.content.clone(),
+                    }
                 })
                 .collect(),
             error,
         }
     }
 
+    /// nexus.inc's pages this window's buttons lead to, for the accessibility copy.
+    #[cfg(target_family = "wasm")]
+    fn pages(&self) -> Vec<crate::a11y::Link> {
+        let pages = match self.phase {
+            Phase::Starting => vec![],
+            _ if self.preview => vec![],
+            Phase::SignedOut => vec![("Sign in", self.links.sign_in(&browser::here()))],
+            Phase::NoAccess => vec![
+                ("Go to your workspace", self.links.app()),
+                ("Choose an account", self.links.choose_account()),
+                ("Sign out", self.links.sign_out()),
+            ],
+            Phase::Ready => vec![("Sign out", self.links.sign_out())],
+        };
+        let link = |(title, href): (&str, String)| crate::a11y::Link {
+            href,
+            title: title.into(),
+            current: false,
+        };
+        pages.into_iter().map(link).collect()
+    }
+
     /// The address of chat `id`.
     fn chat_path(&self, id: &str) -> Option<String> {
+        self.path(Some(id.to_string()))
+    }
+
+    /// The address of a chat, or of a new one. None while nexus.inc has not named the org.
+    fn path(&self, chat: Option<String>) -> Option<String> {
         let org = if self.preview {
-            Some(PREVIEW_ORG.to_string())
+            PREVIEW_ORG.to_string()
         } else {
-            self.org.clone()
+            self.org.clone()?
         };
-        let route = Route {
-            org: Some(org?),
-            chat: Some(id.to_string()),
-        };
+        let route = Route { org: Some(org), chat };
         Some(route.path(&self.base))
     }
 
@@ -308,6 +387,7 @@ impl NexusWeb {
                         this.session = Some(session);
                         this.phase = Phase::Ready;
                         this.new_chat_draft();
+                        this.load_account(cx);
                         this.load_chats(cx);
                         let same_org = route.org.is_none() || route.org == this.org;
                         match route.chat.filter(|_| same_org) {
@@ -358,11 +438,35 @@ impl NexusWeb {
     /// An empty chat on the right, made on Gateway with its first message.
     fn new_chat_draft(&mut self) {
         self.turn += 1;
+        self.paste_note = None;
         self.open = OpenChat {
             id: None,
             title: "New chat".into(),
             ..OpenChat::default()
         };
+        self.transcript.show(0);
+        self.wants_caret = true;
+    }
+
+    /// Reads who is signed in, for the sidebar. A failed read only keeps the stand-in names: the chats' own read says
+    /// what is wrong with the sign-in or the connection.
+    #[cfg(target_family = "wasm")]
+    fn load_account(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.token() else { return };
+        cx.spawn(async move |this, cx| match gateway::account(&token).await {
+            Ok(account) => _ = this.update(cx, |this, cx| this.set_account(&token, account, cx)),
+            Err(error) => log::warn!("account: {error}"),
+        })
+        .detach();
+    }
+
+    /// Shows who `token` is signed in as, unless that sign-in has ended.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn set_account(&mut self, token: &str, account: Account, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.as_mut().filter(|session| session.token == token) {
+            session.account = Some(account);
+            cx.notify();
+        }
     }
 
     #[cfg(target_family = "wasm")]
@@ -393,11 +497,15 @@ impl NexusWeb {
     }
 
     pub(crate) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_chat(cx);
+        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    fn start_chat(&mut self, cx: &mut Context<Self>) {
         self.new_chat_draft();
         self.set_address(true);
         self.list_open = false;
         self.error = None;
-        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         cx.notify();
     }
 
@@ -424,6 +532,7 @@ impl NexusWeb {
     /// keeps it.
     fn show_chat(&mut self, id: String, cx: &mut Context<Self>) {
         self.turn += 1;
+        self.wants_caret = true;
         self.list_open = false;
         let title = self
             .chats
@@ -432,24 +541,27 @@ impl NexusWeb {
             .map(|chat| chat.title.clone())
             .unwrap_or_default();
         self.error = None;
+        self.paste_note = None;
         if self.preview {
             let missing = !self.chats.iter().any(|chat| chat.id == id);
             self.open = OpenChat {
                 id: Some(id.clone()),
                 title: if missing { NOT_FOUND.into() } else { title },
                 messages: crate::preview::messages(&id),
-                streaming: None,
                 missing,
+                ..OpenChat::default()
             };
-            self.transcript.scroll_to_bottom();
+            self.transcript.show(self.open.rows());
             cx.notify();
             return;
         }
         self.open = OpenChat {
             id: Some(id.clone()),
             title,
+            loading: true,
             ..OpenChat::default()
         };
+        self.transcript.show(0);
         cx.notify();
         self.fetch_chat(id, cx);
     }
@@ -463,11 +575,12 @@ impl NexusWeb {
                 if this.open.id.as_deref() != Some(id.as_str()) {
                     return;
                 }
+                this.open.loading = false;
                 match chat {
                     Ok(chat) => {
                         this.open.title = chat.summary.title;
                         this.open.messages = chat.messages;
-                        this.transcript.scroll_to_bottom();
+                        this.transcript.show(this.open.rows());
                     }
                     // A page of its own, at the same address, as a missing page on the web keeps its URL.
                     Err(Failure::Missing) => {
@@ -486,9 +599,14 @@ impl NexusWeb {
     #[cfg(not(target_family = "wasm"))]
     fn fetch_chat(&mut self, _: String, _: &mut Context<Self>) {}
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() || self.open.streaming.is_some() || self.open.missing || self.phase != Phase::Ready {
+        if text.is_empty()
+            || self.open.loading
+            || self.open.streaming.is_some()
+            || self.open.missing
+            || self.phase != Phase::Ready
+        {
             return;
         }
         self.composer
@@ -499,7 +617,7 @@ impl NexusWeb {
             content: text.clone(),
         });
         self.open.streaming = Some(String::new());
-        self.transcript.scroll_to_bottom();
+        self.transcript.sent(self.open.rows());
         cx.notify();
         if self.preview {
             self.write_preview_answer(cx);
@@ -524,7 +642,7 @@ impl NexusWeb {
                         if let Some(answer) = this.open.streaming.as_mut() {
                             answer.push_str(&word);
                         }
-                        this.transcript.scroll_to_bottom();
+                        this.transcript.changed(this.open.rows());
                         cx.notify();
                         true
                     })
@@ -548,6 +666,7 @@ impl NexusWeb {
                 content: answer,
             });
         }
+        self.transcript.changed(self.open.rows());
         cx.notify();
     }
 
@@ -567,6 +686,7 @@ impl NexusWeb {
                             if this.turn == turn {
                                 // The new chat's address takes the place of the empty chat's.
                                 this.open.id = Some(id.clone());
+                                this.drafts.started(&id);
                                 this.set_address(false);
                             }
                             cx.notify();
@@ -580,6 +700,7 @@ impl NexusWeb {
                         this.update(cx, |this, cx| {
                             if this.turn == turn {
                                 this.open.streaming = None;
+                                this.transcript.changed(this.open.rows());
                                 this.fail(error);
                             }
                             cx.notify();
@@ -612,7 +733,7 @@ impl NexusWeb {
                         }
                     }
                     if here {
-                        this.transcript.scroll_to_bottom();
+                        this.transcript.changed(this.open.rows());
                     }
                     cx.notify();
                 })
@@ -694,6 +815,13 @@ impl NexusWeb {
 
 impl Render for NexusWeb {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.phase == Phase::Ready {
+            self.drafts.open(&self.open.id, &self.composer, window, cx);
+            if std::mem::take(&mut self.wants_caret) && !narrow(window) && !self.open.missing {
+                self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
+        }
+        self.transcript.settle(fonts::loaded(), self.open.loading, &self.error);
         let title = match self.phase {
             Phase::Ready => route::title(Some(self.open.title.as_str())),
             _ => route::title(self.no_access_title().as_deref()),
@@ -709,8 +837,10 @@ impl Render for NexusWeb {
                 mirror.sync(snapshot);
             }
         }
-        apply_kit_theme(crate::shell::is_dark(window), window, cx);
         let palette = crate::shell::palette(window);
+        // The kit draws Markdown, inputs and scrollbars from its own theme.
+        kit_theme::apply(crate::shell::is_dark(window), window, cx);
+        self.sync_placeholder(window, cx);
         let root = div()
             .size_full()
             .flex()
@@ -729,7 +859,7 @@ impl Render for NexusWeb {
             Phase::NoAccess => root.items_center().justify_center().child(self.no_access(palette, cx)),
             Phase::Ready => {
                 // A narrow window shows one column: the sidebar, or the open chat.
-                let main = (!narrow(window) || !self.list_open).then(|| self.main(palette, cx).into_any_element());
+                let main = (!narrow(window) || !self.list_open).then(|| self.render_chat(palette, window, cx));
                 root.child(self.render_frame(palette, main, window, cx))
             }
         }
@@ -790,96 +920,8 @@ impl NexusWeb {
             )
     }
 
-    fn main(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<gpui_kit::AnyElement> = self
-            .open
-            .messages
-            .iter()
-            .enumerate()
-            .map(|(index, message)| message_row(index, message.role == "user", message.content.clone(), palette))
-            .collect();
-        if let Some(answer) = &self.open.streaming {
-            let text = if answer.is_empty() {
-                "…".to_string()
-            } else {
-                answer.clone()
-            };
-            rows.push(message_row(rows.len(), false, text, palette));
-        }
-        let empty = rows.is_empty() && !self.open.missing;
-        let missing = self.open.missing;
-        div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .child(
-                div()
-                    .id("transcript")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.transcript)
-                    // A press on an answer focuses its text view. A press between messages focuses the transcript:
-                    // with the composer focused, Ctrl or Cmd + C would copy the composer's empty selection instead.
-                    // The window's Copy then copies what the drag selected.
-                    .track_focus(&self.transcript_focus)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            if !this.transcript_focus.contains_focused(window, cx) {
-                                this.transcript_focus.focus(window, cx);
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .mx_auto()
-                            .max_w(px(CHAT_WIDTH))
-                            .w_full()
-                            .px_4()
-                            .py_6()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .children(empty.then(|| {
-                                div()
-                                    .pt_24()
-                                    .text_center()
-                                    .text_lg()
-                                    .text_color(palette.muted)
-                                    .child("What can I help with?")
-                            }))
-                            .children(missing.then(|| self.not_found(palette, cx)))
-                            .children(rows),
-                    ),
-            )
-            .children(self.error.clone().map(|error| {
-                div()
-                    .mx_auto()
-                    .max_w(px(CHAT_WIDTH))
-                    .w_full()
-                    .px_4()
-                    .pb_2()
-                    .text_color(palette.destructive)
-                    .child(error)
-            }))
-            // A chat that is not there takes no message.
-            .children((!missing).then(|| {
-                div().mx_auto().max_w(px(CHAT_WIDTH)).w_full().px_4().pb_4().child(
-                    div()
-                        .p_2()
-                        .rounded(px(tokens::radius::COMPOSER))
-                        .bg(palette.raised)
-                        .border_1()
-                        .border_color(palette.border)
-                        .child(Input::new(&self.composer).appearance(false)),
-                )
-            }))
-    }
-
     /// The open chat's address names a chat Gateway does not have.
-    fn not_found(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn not_found(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .pt_24()
             .flex()
@@ -949,46 +991,6 @@ pub(crate) fn narrow(window: &Window) -> bool {
     window.viewport_size().width < px(NARROW)
 }
 
-/// One message as Desktop's chat draws it (`nexus_desktop_ui::chat_message`): the person's in its bubble on the
-/// right, an answer as Markdown.
-fn message_row(index: usize, mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
-    // Right-to-left text (Arabic, Hebrew, ...) aligns right, as a browser's `dir="auto"` does (`direction`).
-    let right = direction::right_to_left(&text);
-    if mine {
-        let bubble = chat_message::question_bubble(palette).child(text);
-        div()
-            .flex()
-            .justify_end()
-            .child(if right { bubble.text_right() } else { bubble })
-            .into_any_element()
-    } else {
-        // A new fallback font changes the id, so the answer shapes again with it (fonts::loaded).
-        let id = gpui_kit::ElementId::NamedInteger(format!("message-{}", fonts::loaded()).into(), index as u64);
-        let view = external_link::message_markdown(id, text.into()).selectable(true);
-        let answer = chat_message::answer(view, palette);
-        if right { answer.text_right() } else { answer }.into_any_element()
-    }
-}
-
-/// Set the kit's global theme (which every Markdown view, input and scrollbar reads) to the page's light or dark, with
-/// Desktop's fonts, as Desktop's workspace does. Without it, answers drew in the light theme's ink on the dark page.
-/// It asks the kit what it holds now, so a system switch between light and dark follows on the next frame.
-fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
-    if !kit_theme_is(Theme::global(cx), dark) {
-        Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
-        Theme::update(cx, |theme| {
-            theme.font_family = tokens::UI_FONT.into();
-            theme.mono_font_family = tokens::CODE_FONT.into();
-        });
-    }
-}
-
-fn kit_theme_is(theme: &Theme, dark: bool) -> bool {
-    theme.mode.is_dark() == dark
-        && theme.font_family.as_ref() == tokens::UI_FONT
-        && theme.mono_font_family.as_ref() == tokens::CODE_FONT
-}
-
 /// Desktop's text buttons (`nexus_desktop_ui::buttons`).
 fn button(id: &'static str, label: &'static str, primary: bool, palette: Palette) -> gpui_kit::Stateful<gpui_kit::Div> {
     if primary {
@@ -1011,3 +1013,7 @@ pub fn open(cx: &mut App) {
     })
     .detach_and_log_err(cx);
 }
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;
