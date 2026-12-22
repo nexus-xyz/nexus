@@ -11,23 +11,19 @@ use std::time::Duration;
 
 use futures::{Stream, StreamExt};
 use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, Step, bundled};
+use nexus_protocol::error::ErrorObject;
 use nexus_protocol::session::{SessionPush, SubscriptionEnded};
-use nexus_protocol::wire::Seq;
+use nexus_protocol::terminals::TerminalPush;
+use nexus_protocol::wire::{Bytes, Seq};
 use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, Socket, Transport, pair};
 use nexus_protocol_client::{BoxFuture, CallError, Client, Config, Runtime, Status, Watch, WatchItem};
 use serde_json::{Map, Value, json};
 
 /// The scenarios the client cannot play yet: they need a subscription it does not offer, or work that an app does for
 /// the agent. Take a name out when it does.
-const NOT_YET: [&str; 16] = [
+const NOT_YET: [&str; 10] = [
     "session-list",
     "computer-offline",
-    "terminal-shell",
-    "terminal-resume",
-    "terminal-kept-bytes",
-    "terminal-lagged",
-    "terminal-exit",
-    "terminal-shared-command",
     "tools-list",
     "ui-prompt",
     "ui-ends",
@@ -52,7 +48,7 @@ pub fn scenarios() -> Vec<Scenario> {
 fn opens_unknown_subscription(step: &Step) -> bool {
     let Step::Send(frame) = step else { return false };
     let call = frame["call"].as_str().unwrap_or_default();
-    call.starts_with("watch") && call != "watchSession"
+    call.starts_with("watch") && !["watchSession", "watchTerminal"].contains(&call)
 }
 
 /// A clock that stands still: a scenario moves only the server's.
@@ -72,16 +68,79 @@ impl Runtime for Still {
     }
 }
 
+/// The client's own subscription.
+enum Following {
+    Session(Watch<SessionPush>),
+    Terminal(Watch<TerminalPush>),
+}
+
+/// An item of either, with a push as the frame's event and payload.
+enum Item {
+    Started(Seq),
+    Push(&'static str, Value),
+    Lagged(Value),
+    Restarted(Box<ErrorObject>),
+    Ended(Box<ErrorObject>),
+}
+
+impl Following {
+    fn next(&mut self, cx: &mut Context<'_>) -> Option<Item> {
+        match self {
+            Following::Session(watch) => match watch.poll_next_unpin(cx) {
+                Poll::Ready(Some(item)) => Some(Item::of(item, session_push)),
+                _ => None,
+            },
+            Following::Terminal(watch) => match watch.poll_next_unpin(cx) {
+                Poll::Ready(Some(item)) => Some(Item::of(item, terminal_push)),
+                _ => None,
+            },
+        }
+    }
+}
+
+impl Item {
+    fn of<P>(item: WatchItem<P>, push: fn(P) -> Item) -> Item {
+        match item {
+            WatchItem::Started { head, .. } => Item::Started(head),
+            WatchItem::Push(item) => push(item),
+            WatchItem::Restarted(error) => Item::Restarted(error),
+            WatchItem::Ended(error) => Item::Ended(error),
+        }
+    }
+}
+
+fn session_push(push: SessionPush) -> Item {
+    match push {
+        SessionPush::Events(page) => Item::Push("sessionEvents", json!(page)),
+        SessionPush::Live(live) => Item::Push("sessionLive", json!(live)),
+        SessionPush::Delta(delta) => Item::Push("sessionDelta", json!(delta)),
+        SessionPush::Queue(queue) => Item::Push("sessionQueue", json!(queue)),
+        SessionPush::Lagged(lagged) => Item::Lagged(json!(lagged)),
+        // The client gives an end as `Ended`, never as a push.
+        SessionPush::Ended(ended) => panic!("an end came as a push: {ended:?}"),
+    }
+}
+
+fn terminal_push(push: TerminalPush) -> Item {
+    match push {
+        TerminalPush::Output(output) => Item::Push("terminalOutput", json!(output)),
+        TerminalPush::Exit(exit) => Item::Push("terminalExit", json!(exit)),
+        TerminalPush::Lagged(lagged) => Item::Lagged(json!(lagged)),
+        TerminalPush::Ended(ended) => panic!("an end came as a push: {ended:?}"),
+    }
+}
+
 struct Subscription {
-    session: String,
-    /// The id of the scenario's `watchSession` call.
+    /// What it watches: the call and its arguments, without the place to go on from.
+    of: (String, Map<String, Value>),
+    /// The id of the scenario's `watch…` call.
     id: Value,
     /// The number the scenario knows it by. A new one each time it starts.
     sub: u32,
     started: bool,
     /// The client watches again by itself, and the scenario did not ask for that yet.
     ahead: bool,
-    watch: Watch<SessionPush>,
+    watch: Following,
 }
 
 type Answer = Result<Map<String, Value>, CallError>;
@@ -170,7 +229,7 @@ impl<T: Transport> ClientTarget<T> {
                 });
             for subscription in &mut running.subscriptions {
                 if !subscription.ahead
-                    && let Poll::Ready(Some(item)) = subscription.watch.poll_next_unpin(&mut cx)
+                    && let Some(item) = subscription.watch.next(&mut cx)
                 {
                     out.push_back(Received::Frame(subscription.frame(item, &mut self.subs)));
                 }
@@ -245,21 +304,29 @@ impl<T: Transport> ClientTarget<T> {
         let running = self.running.as_mut().expect("a hello comes first");
         let mut real = Value::Object(args.clone());
         match call {
-            "watchSession" => {
-                let session = args["session"].as_str().expect("a session").to_owned();
+            "watchSession" | "watchTerminal" => {
+                let after = args["after"].as_u64().unwrap_or_default();
+                let text = |name: &str| args[name].as_str().expect("a name").to_owned();
+                let mut of = (call.to_owned(), args.clone());
+                of.1.remove("after");
                 let ahead = running
                     .subscriptions
                     .iter_mut()
-                    .find(|subscription| subscription.ahead && subscription.session == session);
+                    .find(|subscription| subscription.ahead && subscription.of == of);
                 if let Some(subscription) = ahead {
                     subscription.ahead = false;
                     subscription.started = false;
                     subscription.id = id;
                 } else {
-                    let after = Seq(args["after"].as_u64().unwrap_or_default());
+                    let client = &running.client;
+                    let watch = if call == "watchSession" {
+                        Following::Session(client.watch_session(text("session"), Seq(after)))
+                    } else {
+                        Following::Terminal(client.watch_terminal(text("session"), text("terminal"), Bytes(after)))
+                    };
                     running.subscriptions.push(Subscription {
-                        watch: running.client.watch_session(session.clone(), after),
-                        session,
+                        of,
+                        watch,
                         id,
                         sub: 0,
                         started: false,
@@ -289,34 +356,27 @@ impl<T: Transport> ClientTarget<T> {
 }
 
 impl Subscription {
-    fn frame(&mut self, item: WatchItem<SessionPush>, subs: &mut u32) -> Value {
+    fn frame(&mut self, item: Item, subs: &mut u32) -> Value {
         let push = |event: &str, payload: Value| json!({"event": event, "sub": self.sub, "payload": payload});
         match item {
-            WatchItem::Started { head, .. } => {
+            Item::Started(head) => {
                 *subs += 1;
                 self.sub = *subs;
                 self.started = true;
                 json!({"id": self.id, "ok": {"sub": self.sub, "head": head}})
             }
-            WatchItem::Push(SessionPush::Events(page)) => push("sessionEvents", json!(page)),
-            WatchItem::Push(SessionPush::Live(live)) => push("sessionLive", json!(live)),
-            WatchItem::Push(SessionPush::Delta(delta)) => push("sessionDelta", json!(delta)),
-            WatchItem::Push(SessionPush::Queue(queue)) => push("sessionQueue", json!(queue)),
-            WatchItem::Push(SessionPush::Lagged(lagged)) => {
-                let frame = push("lagged", json!(lagged));
+            Item::Push(event, payload) => push(event, payload),
+            Item::Lagged(lagged) => {
+                let frame = push("lagged", lagged);
                 self.ahead = true;
                 frame
             }
-            WatchItem::Restarted(error) => {
+            Item::Restarted(error) => {
                 self.ahead = true;
                 json!({"id": self.id, "error": error})
             }
-            WatchItem::Ended(error) if self.started => {
-                push("subscriptionEnded", json!(SubscriptionEnded { error: *error }))
-            }
-            WatchItem::Ended(error) => json!({"id": self.id, "error": error}),
-            // The client gives an end as `Ended`, never as a push.
-            WatchItem::Push(SessionPush::Ended(ended)) => panic!("an end came as a push: {ended:?}"),
+            Item::Ended(error) if self.started => push("subscriptionEnded", json!(SubscriptionEnded { error: *error })),
+            Item::Ended(error) => json!({"id": self.id, "error": error}),
         }
     }
 }

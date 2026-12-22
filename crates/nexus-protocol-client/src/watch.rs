@@ -15,7 +15,7 @@ use crate::connection::{Command, WatchKey};
 #[derive(Debug, Clone, PartialEq)]
 pub enum WatchItem<P> {
     /// The server took the watch, the first time or again after a drop. A session goes on after `after`, up to `head`
-    /// for its stored events. A list starts from its first page.
+    /// for its stored events. A terminal counts bytes in the same way. A list starts from its first page.
     Started {
         after: Seq,
         head: Seq,
