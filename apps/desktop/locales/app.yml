@@ -1513,6 +1513,33 @@ _version: 2
 "Sign in to chat.":
   es: "Inicia sesión para chatear."
   pt-BR: "Entre para conversar."
+"Chats with Nexus":
+  es: "Chats con Nexus"
+  pt-BR: "Chats com o Nexus"
+"Loading channels…":
+  es: "Cargando canales…"
+  pt-BR: "Carregando canais…"
+"Couldn't load.":
+  es: "No se pudo cargar."
+  pt-BR: "Falha ao carregar."
+"No channels yet.":
+  es: "Aún no hay canales."
+  pt-BR: "Ainda não há canais."
+"No direct messages yet.":
+  es: "Aún no hay mensajes directos."
+  pt-BR: "Ainda não há mensagens diretas."
+"Loading chats…":
+  es: "Cargando chats…"
+  pt-BR: "Carregando chats…"
+"Couldn't load chats.":
+  es: "No se pudieron cargar los chats."
+  pt-BR: "Não foi possível carregar os chats."
+"Loading organizations…":
+  es: "Cargando organizaciones…"
+  pt-BR: "Carregando organizações…"
+"Add an organization":
+  es: "Agregar una organización"
+  pt-BR: "Adicionar uma organização"
 "New bot":
   es: "Nuevo bot"
   pt-BR: "Novo bot"
