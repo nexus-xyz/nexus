@@ -3154,9 +3154,7 @@ impl Host for GpuiHost {
         };
         Box::pin(async move {
             let mut launch = launched.await?;
-            // With the switch on, an agent's `nexus` does not use the person's CLI sign-in; Nexus's own agent takes its
-            // conversation along, a file copy, so off the async workers.
-            if nexus_desktop_core::agent_cli_config::enabled() {
+            if agent_kind != SessionAgent::Nexus && nexus_desktop_core::agent_cli_config::enabled() {
                 launch = nexus_task::spawn_blocking(move || {
                     let dir = crate::paths::agent_cli_config_dir();
                     let spawn = &mut launch.spawn;
@@ -3172,6 +3170,25 @@ impl Host for GpuiHost {
                 .map_err(|e| e.to_string())?;
             }
             Ok(launch)
+        })
+    }
+
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let data = self.data.clone();
+        Box::pin(async move {
+            if !nexus_desktop_core::agent_cli_config::enabled() {
+                return Ok(None);
+            }
+            nexus_desktop_core::agent_cli_config::desktop::prepare_launch(
+                spawn,
+                home(),
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
+            .await
         })
     }
 
@@ -3914,8 +3931,9 @@ fn version_of(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io
     version
         .arg("--version")
         .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let version = nexus_client::local_agents::probe::command(agent, version, true)?;
-    let Some((status, stdout)) = process::stdout_within(version, Duration::from_secs(5)) else {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let version = nexus_client::local_agents::probe::command(agent, version, true, deadline)?;
+    let Some((status, stdout)) = process::stdout_before(version, deadline) else {
         return Ok(None);
     };
     if !status.success() {

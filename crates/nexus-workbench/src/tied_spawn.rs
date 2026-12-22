@@ -7,7 +7,7 @@
 //! ends with this process ([`crate::run_job`]). On macOS [`spawn_tied`] is [`crate::process::spawn`]: the launch sweep
 //! ([`crate::run_mark::end_orphaned_runs`]) ends what a killed host left.
 //!
-//! Plan probes are not tied: they must outlive an app that quits ([`crate::process::retire`]).
+//! Plan probes can outlive an app that quits while they save a renewed sign-in.
 
 use tokio::process::Child;
 

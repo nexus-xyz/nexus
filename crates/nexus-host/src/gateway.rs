@@ -320,9 +320,8 @@ pub struct HeadlessHost {
     on_server: bool,
     local_providers_opt_in: LocalProvidersOptIn,
     program_override: OnceLock<PathBuf>,
-    /// The agents' own empty CLI config, in `data`: on a server with [`agent_cli_config::HOST_FLAG`] on, on the app's
-    /// service with the app's [`agent_cli_config::FLAG`]. Never on a cloud machine, whose agents' `NEXUS_CONFIG`
-    /// already names a config of the session's own ([`AgentFiles::nexus_cli`]).
+    /// A server uses [`agent_cli_config::HOST_FLAG`]. The Desktop service uses [`agent_cli_config::FLAG`].
+    /// A cloud machine keeps the session's own config ([`AgentFiles::nexus_cli`]).
     empty_cli_config: bool,
     /// How long a plan launch on a cloud machine waits for the person's sign-in ([`PLAN_SIGN_IN_WAIT`]); shorter in
     /// tests.
@@ -457,6 +456,26 @@ impl HeadlessHost {
             device_sign_in_wait: nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT,
             plan_sign_in_env: None,
         }
+    }
+
+    fn is_cloud_machine(&self) -> bool {
+        self.cloud_tools.get().is_some() || self.runners.get().is_some_and(|runners| runners.is_cloud_machine())
+    }
+
+    fn uses_desktop_nexus_state(&self) -> bool {
+        self.empty_cli_config && !self.on_server && !self.is_cloud_machine()
+    }
+
+    async fn prepare_desktop_nexus_state(
+        &self,
+        spawn: &mut process::Spawn,
+        home: PathBuf,
+        sandbox: bool,
+    ) -> Result<Option<agent_cli_config::desktop::ContextReset>, String> {
+        if !self.uses_desktop_nexus_state() {
+            return Ok(None);
+        }
+        agent_cli_config::desktop::prepare_launch(spawn, home, self.data.clone(), sandbox).await
     }
 
     /// The environment a launch reads the machine's own sign-ins in: a test's, else the agents'.
@@ -883,9 +902,11 @@ impl Host for HeadlessHost {
         let program_override = self.program_override.get().cloned();
         let owner_sign_in = self.sign_in.clone();
         let local_providers_opt_in = self.local_providers_opt_in.clone();
-        let cloud_machine = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
-        let empty_cli_config = (self.empty_cli_config && !cloud_machine).then(|| self.data.join(agent_cli_config::DIR));
+        let cloud_machine = self.is_cloud_machine();
         let agent_kind = request.agent;
+        let desktop_nexus = agent_kind == SessionAgent::Nexus && self.uses_desktop_nexus_state();
+        let empty_cli_config =
+            (self.empty_cli_config && !cloud_machine && !desktop_nexus).then(|| self.data.join(agent_cli_config::DIR));
         let plan_sign_in_wait = self.plan_sign_in_wait;
         let device_sign_in_wait = self.device_sign_in_wait;
         let plan_sign_in_env = self.plan_sign_in_env.clone();
@@ -1315,6 +1336,20 @@ impl Host for HeadlessHost {
                 .map_err(|e| e.to_string())?;
             }
             Ok(launch)
+        })
+    }
+
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        Box::pin(async move {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            self.prepare_desktop_nexus_state(spawn, home, nexus_desktop_core::agent_sandbox::enabled())
+                .await
         })
     }
 
