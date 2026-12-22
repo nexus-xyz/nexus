@@ -339,6 +339,19 @@ fn the_agent_lists_come_from_the_catalog() {
 }
 
 #[test]
+fn copilot_guidance_needs_both_the_feature_and_the_launcher() {
+    assert_eq!(copilot_plan(false, false), "");
+    assert_eq!(copilot_plan(false, true), "");
+    let registered = copilot_plan(true, false);
+    assert!(registered.contains("GitHub Copilot CLI"));
+    assert!(!registered.contains("`copilot login`"));
+    assert!(!registered.contains("`nexus copilot`"));
+    let launchable = copilot_plan(true, true);
+    assert!(launchable.contains("`copilot login`"));
+    assert!(launchable.contains("`nexus copilot`"));
+}
+
+#[test]
 fn a_topic_is_found_by_its_name_however_it_is_written_and_by_other_words_for_it() {
     let pages = read("pages", &offline).1;
     assert!(pages.starts_with("# Pages"));

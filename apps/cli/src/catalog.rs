@@ -3382,9 +3382,15 @@ pub fn command_catalog(version: &str) -> Value {
         "usage": "nexus <command> [options]",
         "globalFlags": GLOBAL_FLAGS.iter().map(|(name, description)| json!({ "name": name, "description": description })).collect::<Vec<_>>(),
         "exitCodes": exit_codes(EXIT_CODES),
-        "environment": ENVIRONMENT.iter().map(|(name, description)| json!({ "name": name, "description": description })).collect::<Vec<_>>(),
+        "environment": published_environment().map(|(name, description)| json!({ "name": name, "description": description })).collect::<Vec<_>>(),
         "commands": commands,
     })
+}
+
+fn published_environment() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    ENVIRONMENT
+        .iter()
+        .filter(|(name, _)| *name != "NEXUS_COPILOT_AUTH" || Agent::Copilot.entry().session.has_cli_launcher())
 }
 
 /// `[{ command: "nexus <parent> <verb>", description }]`, the per-group `help --json` of the TypeScript CLI.
@@ -3411,7 +3417,7 @@ mod tests {
         {
             let variable = nexus_client::agents::route_variable(agent);
             assert!(
-                ENVIRONMENT.iter().any(|(name, _)| *name == variable),
+                published_environment().any(|(name, _)| *name == variable),
                 "{variable} is not in ENVIRONMENT"
             );
         }
@@ -3424,8 +3430,8 @@ mod tests {
         assert_eq!(catalog.iter().any(|row| row["agent"] == "copilot"), enabled);
         let help = command_catalog("test");
         let env = help["environment"].as_array().expect("help environment");
-        assert_eq!(env.iter().any(|row| row["name"] == "NEXUS_COPILOT_AUTH"), enabled);
         let launches = enabled && Agent::Copilot.entry().session.has_cli_launcher();
+        assert_eq!(env.iter().any(|row| row["name"] == "NEXUS_COPILOT_AUTH"), launches);
         assert_eq!(
             find_command(help["commands"].as_array().expect("help commands"), &["copilot".into()]).is_some(),
             launches
