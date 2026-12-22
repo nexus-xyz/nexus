@@ -32,6 +32,7 @@ pub mod gateway_project_delete;
 pub mod gateway_projects;
 pub mod inbox;
 pub mod inbox_message;
+pub mod link_retry;
 pub mod local_clone;
 pub mod mention_text;
 pub mod page_id;

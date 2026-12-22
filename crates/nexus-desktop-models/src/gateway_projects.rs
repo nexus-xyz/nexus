@@ -78,9 +78,11 @@ pub struct ProjectStore {
     sent: Option<(String, Vec<AutoLink>)>,
     /// `sent` changed while nothing could write the store (no runner yet): the next chance writes it.
     unwritten: bool,
-    /// The store refused `sent`: it stays pending but isn't sent again until the links change. Each refusal refreshes
-    /// the window, which would otherwise send it again at once, in a loop.
+    /// The store refused `sent`: it stays pending but isn't sent again until the links change, or a paced retry
+    /// releases it (`retry`). Each refusal refreshes the window, which would otherwise send it again at once, in a loop.
     held: bool,
+    /// The held links' retries after refusals that can clear by themselves (`link_retry.rs`).
+    retry: crate::link_retry::Retry,
     /// The next refresh.
     next: Option<Task<()>>,
     /// Each linked local project's folder, read once.
@@ -94,9 +96,15 @@ pub struct ProjectStore {
 }
 
 impl ProjectStore {
-    /// Another account, organization or Gateway: nothing of this one shows there.
+    /// Another account, organization or Gateway: nothing of this one shows there. The retry generation goes on, so a
+    /// timer armed before never releases a hold made after.
     pub fn forget(&mut self) {
-        *self = Self::default();
+        let mut retry = std::mem::take(&mut self.retry);
+        retry.reset();
+        *self = Self {
+            retry,
+            ..Self::default()
+        };
     }
 
     /// Take a good read of the list, made at `at`. One that does not parse changes nothing.
@@ -374,6 +382,7 @@ impl ProjectsMode {
         self.store.sent = Some((scope.clone(), links.clone()));
         self.store.unwritten = false;
         self.store.held = false;
+        self.store.retry.reset();
         Some((scope, links))
     }
 
@@ -395,7 +404,33 @@ impl ProjectsMode {
         if last {
             self.store.unwritten = true;
             self.store.held = true;
+            self.store.retry.hold();
         }
+    }
+
+    /// Take a retry of the links held now, after a refusal that can clear by itself: the timer's generation and wait.
+    /// None when nothing is held, or every retry of these links was taken.
+    pub fn arm_retry(&mut self, jitter: f64) -> Option<(u64, Duration)> {
+        if !self.store.held {
+            return None;
+        }
+        self.store.retry.arm(jitter)
+    }
+
+    /// A retry's timer, armed with `generation`, ran out. When its hold is still the current one, in Gateway mode and
+    /// the same account, the held links are released: the next [`Self::take_unwritten`] gives them. Answers whether
+    /// it released them.
+    pub fn release_retry(&mut self, generation: u64) -> bool {
+        let same_account = self
+            .store
+            .sent
+            .as_ref()
+            .is_some_and(|(scope, _)| self.scope.as_deref() == Some(scope.as_str()));
+        let release = self.store.held && self.store.retry.current(generation) && self.mode().gateway() && same_account;
+        if release {
+            self.store.held = false;
+        }
+        release
     }
 
     /// The write of `links` for `scope` was dropped because the window left that account or visit. When they are still
@@ -410,6 +445,7 @@ impl ProjectsMode {
             self.store.sent = None;
             self.store.unwritten = false;
             self.store.held = false;
+            self.store.retry.reset();
         }
     }
 
@@ -424,6 +460,7 @@ impl ProjectsMode {
         if !self.mode().gateway() || self.scope.as_deref() != Some(scope.as_str()) {
             self.store.unwritten = false;
             self.store.sent = None;
+            self.store.retry.reset();
             return None;
         }
         if self.store.held {

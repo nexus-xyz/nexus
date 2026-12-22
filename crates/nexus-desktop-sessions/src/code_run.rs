@@ -2050,16 +2050,13 @@ impl CodeRunner {
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<(), nexus_remote::engine::LinkRefusal>> {
         let (done, answer) = futures::channel::oneshot::channel();
         let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
-            let written = api
-                .project_links_set(gateway, links, still)
-                .await
-                .map_err(|error| error.to_string());
+            let written = api.project_links_set(gateway, links, still).await;
             let _ = done.send(written.clone());
-            written?;
+            written.map_err(String::from)?;
             Ok(None)
         });
         answer

@@ -38,6 +38,7 @@ nexus-desktop-updates = { path = "../nexus-desktop-updates" }
 nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
+rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints.rust]
