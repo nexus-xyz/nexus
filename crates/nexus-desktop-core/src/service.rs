@@ -22,7 +22,7 @@ pub fn wanted(keep_agents_running: Option<bool>, allow_local_cache: bool) -> boo
 /// The service's socket: in the person's runtime folder when the system has one (`runtime`, Linux's
 /// `XDG_RUNTIME_DIR`), else in the app's data folder `data`. Both are private to the person. `identifier` is the
 /// app's (`xyz.nexus.desktop`), so a development build's service stays apart from the released app's. On Windows
-/// the service listens on a loopback port instead (`run/host.port` in `data`), and this path goes unused.
+/// the service listens on a named pipe instead (named in `run/host.pipe` in `data`), and this path goes unused.
 pub fn socket(identifier: &str, data: &Path, runtime: Option<PathBuf>) -> PathBuf {
     match runtime.filter(|dir| dir.is_absolute() && dir.is_dir()) {
         Some(dir) => dir.join(identifier).join("service.sock"),

@@ -1136,6 +1136,52 @@ pub async fn serve_tcp(listener: TcpListener, server: Arc<Server>, mut stop: wat
     }
 }
 
+/// One instance of the host's named pipe (Windows). Remote clients are refused; the first instance fails when the name
+/// is already taken, so a pipe someone else made first is an error, not a host they can listen in on.
+#[cfg(windows)]
+pub fn pipe_instance(name: &str, first: bool) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(first)
+        .reject_remote_clients(true)
+        .create(name)
+}
+
+/// [`serve_unix`] on the named pipe `name` (Windows): `pending` is its first instance. A new instance waits before each
+/// connected one is handed over, so a client always finds one.
+#[cfg(windows)]
+pub async fn serve_pipe(
+    mut pending: tokio::net::windows::named_pipe::NamedPipeServer,
+    name: String,
+    server: Arc<Server>,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        let connected = tokio::select! {
+            _ = stopped(&mut stop) => return,
+            connected = pending.connect() => connected,
+        };
+        let next = loop {
+            match pipe_instance(&name, false) {
+                Ok(next) => break next,
+                Err(error) => {
+                    eprintln!("nexus-host: pipe: {error}");
+                    tokio::select! {
+                        _ = stopped(&mut stop) => return,
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    }
+                }
+            }
+        };
+        let done = std::mem::replace(&mut pending, next);
+        match connected {
+            Ok(()) => {
+                nexus_task::spawn(connection(done, server.clone(), stop.clone()));
+            }
+            Err(error) => eprintln!("nexus-host: accept: {error}"),
+        }
+    }
+}
+
 /// Refuses an upgrade from a browser (it carries `Origin`; the app's own client never does).
 #[allow(clippy::result_large_err)]
 fn refuse_browsers(request: &Upgrade, response: Response) -> Result<Response, ErrorResponse> {
