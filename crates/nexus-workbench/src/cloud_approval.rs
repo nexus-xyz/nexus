@@ -4,8 +4,8 @@
 //!
 //! Nexus runs `claude setup-token` itself, so the person does not open a terminal or paste anything. It needs a
 //! terminal: with none it never starts its sign-in. So it runs in a pseudo-terminal, wide enough that the token is
-//! never wrapped. It opens the browser itself and serves a callback on localhost, so the person only approves there.
-//! It then prints the token, which [`scan`] finds. The token goes to the caller once and is never logged.
+//! never wrapped. Claude Code serves a localhost callback. For approvals in the Linux sandbox, Nexus opens the
+//! browser outside the sandbox. Claude Code then prints the token, which [`scan`] finds. Only the caller gets it.
 //!
 //! Checked on 2026-12-16 against Claude Code 2.1.347, with a temporary `CLAUDE_CONFIG_DIR` and a fake browser: with
 //! stdin closed and no terminal it hangs; in a pseudo-terminal it prints "Opening browser to sign in…", opens
@@ -22,6 +22,17 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use nexus_credentials::plan_sign_in::looks_like_setup_token;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+
+use crate::agent_sandbox::{self, ProbeEnd};
+use crate::event::SessionAgent;
+use crate::process::{self, Spawn};
+
+#[cfg(target_os = "linux")]
+#[path = "cloud_approval_browser.rs"]
+mod browser;
+
+#[cfg(windows)]
+const SANDBOX_UNAVAILABLE: &str = "Cloud approval is unavailable on Windows while the agent sandbox is on.";
 
 /// How long the approval may wait for the person.
 pub const DEADLINE: Duration = Duration::from_secs(10 * 60);
@@ -40,6 +51,8 @@ const HOSTS: [&str; 2] = ["claude.com", "claude.ai"];
 pub enum Event {
     /// The page to approve on, for a browser that did not open.
     Link(String),
+    /// Open the approval page in Desktop's browser, and keep the link available to reopen.
+    OpenBrowser(String),
     /// Approved: the token. It is the only copy; the caller saves it.
     Approved(String),
     /// It ended without a token.
@@ -47,10 +60,11 @@ pub enum Event {
 }
 
 impl std::fmt::Debug for Event {
-    /// Never prints a token.
+    /// Hides the token and the approval URLs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Event::Link(link) => f.debug_tuple("Link").field(link).finish(),
+            Event::Link(_) => f.write_str("Link(…)"),
+            Event::OpenBrowser(_) => f.write_str("OpenBrowser(…)"),
             Event::Approved(_) => f.write_str("Approved(…)"),
             Event::Ended(end) => f.debug_tuple("Ended").field(end).finish(),
         }
@@ -130,6 +144,41 @@ fn run(request: Request, cancelled: &AtomicBool, events: &UnboundedSender<Event>
 /// Runs the approval until it prints a token (`Some`), ends without one (`None`), or stops early (`Err`).
 fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<Event>) -> Result<Option<String>, End> {
     let not_started = |error: &dyn std::fmt::Display| End::NotStarted(error.to_string());
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let mut spawn = Spawn {
+        program: request.program.clone(),
+        args: request.program_args.clone(),
+        env: request.env.clone(),
+        cwd: request.cwd.clone(),
+    };
+    spawn.args.push("setup-token".into());
+    spawn.env.insert("TERM".into(), "xterm-256color".into());
+    let policy = agent_sandbox::policy(SessionAgent::Claude);
+    #[cfg(windows)]
+    if policy != agent_sandbox::Policy::Exempt {
+        return Err(End::NotStarted(SANDBOX_UNAVAILABLE.into()));
+    }
+    let deadline = Instant::now() + request.deadline;
+    let wrapped = agent_sandbox::wrap_probe(&spawn, SessionAgent::Claude, policy, deadline, ProbeEnd::Immediate)
+        .map_err(|error| not_started(&error))?;
+    let sandboxed = wrapped.is_some();
+    if sandboxed && Instant::now() >= deadline {
+        return Err(End::TimedOut);
+    }
+    let spawn = wrapped.unwrap_or(spawn);
+    #[cfg(target_os = "linux")]
+    let (spawn, mut browser) = if sandboxed {
+        let mut spawn = spawn;
+        let browser = browser::Request::new(&mut spawn.env).map_err(|_| {
+            End::NotStarted("Nexus could not prepare the browser for cloud approval. Try the approval again.".into())
+        })?;
+        (spawn, Some(browser))
+    } else {
+        (spawn, None)
+    };
+
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 50,
@@ -138,18 +187,19 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
             pixel_height: 0,
         })
         .map_err(|error| not_started(&error))?;
-    let mut command = CommandBuilder::new(&request.program);
-    command.args(&request.program_args);
-    command.arg("setup-token");
+    let mut reader = pair.master.try_clone_reader().map_err(|error| not_started(&error))?;
+    let mut command = CommandBuilder::new(&spawn.program);
+    command.args(&spawn.args);
     command.env_clear();
-    for (key, value) in &request.env {
+    for (key, value) in spawn.env {
         command.env(key, value);
     }
-    command.env("TERM", "xterm-256color");
-    command.cwd(&request.cwd);
+    command.cwd(&spawn.cwd);
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     let mut child = pair.slave.spawn_command(command).map_err(|error| not_started(&error))?;
     drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().map_err(|error| not_started(&error))?;
     // The reader blocks; it runs on its own thread and hands each read over.
     let (chunks, read) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -160,17 +210,26 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
             }
         }
     });
-    let started = Instant::now();
+    let deadline = if sandboxed {
+        deadline
+    } else {
+        Instant::now() + request.deadline
+    };
     let mut seen = Vec::new();
     let mut link_sent = false;
     let outcome = loop {
         if cancelled.load(Ordering::SeqCst) {
             break Ok(None);
         }
-        if started.elapsed() >= request.deadline {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             break Err(End::TimedOut);
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(link) = browser.as_mut().and_then(browser::Request::take_link) {
+            link_sent = true;
+            let _ = events.unbounded_send(Event::OpenBrowser(link));
         }
-        match read.recv_timeout(Duration::from_millis(200)) {
+        match read.recv_timeout(remaining.min(Duration::from_millis(200))) {
             Ok(chunk) => {
                 seen.extend_from_slice(&chunk);
                 let found = scan(&String::from_utf8_lossy(&seen));
@@ -183,7 +242,7 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if matches!(child.try_wait(), Ok(Some(_))) {
+                if !sandboxed && matches!(child.try_wait(), Ok(Some(_))) {
                     // Ended: read what is left, then look once more.
                     while let Ok(chunk) = read.recv_timeout(Duration::from_millis(300)) {
                         seen.extend_from_slice(&chunk);
@@ -192,12 +251,18 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = child.wait();
+                if !sandboxed {
+                    let _ = child.wait();
+                }
                 break Ok(scan(&String::from_utf8_lossy(&seen)).token);
             }
         }
     };
-    if matches!(child.try_wait(), Ok(None)) {
+    if sandboxed {
+        // The Unix PTY creates a process group. Signal it before reaping its leader.
+        process::kill(child.process_id());
+        let _ = child.wait();
+    } else if matches!(child.try_wait(), Ok(None)) {
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -240,10 +305,13 @@ fn vetted(link: &str) -> bool {
         return false;
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    approval_host(host) && rest.contains("oauth")
+}
+
+fn approval_host(host: &str) -> bool {
     HOSTS
         .iter()
         .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
-        && rest.contains("oauth")
 }
 
 /// `text` with each terminal escape (CSI, OSC, and the two-byte ones) replaced by a space, and control characters by

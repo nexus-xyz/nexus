@@ -119,7 +119,7 @@ impl FakeServer {
     /// Starts the first message that waits and is not held, when no turn runs.
     pub(crate) fn run_queue(&mut self, id: &str) {
         let Ok(session) = self.session_mut(id) else { return };
-        if session.running.is_some() {
+        if session.running.is_some() || session.offline() {
             return;
         }
         let Some(at) = session.queue.iter().position(|message| !message.held) else {
