@@ -1,0 +1,25 @@
+{
+  "name": "turn-wait",
+  "about": "A waitMs above limits.turnWaitMs waits that limit, then answers the turn as it is. A call that waits holds back no other call. When the turn ends, the answer comes at once, with the page that the call asked for.",
+  "covers": ["turns"],
+  "needs": ["limits", "engine", "clock"],
+  "setup": {"limits": {"turnTextUnits": 3, "turnWaitMs": 5000}, "sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": "cs_lead", "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [{"kind": "user", "text": "Go"}, {"kind": "turnStart", "turnId": "tu_1"}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1", "waitMs": 600000}}},
+    {"advance": 4999},
+    {"expectQuiet": null},
+    {"send": {"id": 2, "call": "ping", "args": {}}},
+    {"expect": {"id": 2, "ok": {"now": "$time"}}},
+    {"advance": 1},
+    {"expect": {"id": 1, "ok": {"id": "tu_1", "state": "running", "result": "$absent"}}},
+    {"send": {"id": 3, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1", "waitMs": 5000, "offset": 2}}},
+    {"emit": {"session": "cs_a", "turn": "tu_1", "event": {"kind": "text", "id": "m_1", "text": "ab😀cd😀", "parent": null}}},
+    {"expectQuiet": null},
+    {"emit": {"session": "cs_a", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "interrupted", "costUsd": null, "durationMs": 1000, "error": null}}},
+    {"expect": {"id": 3, "ok": {"state": "interrupted", "result": {"text": "😀c", "textLength": 8, "nextOffset": 5}}}},
+    {"send": {"id": 4, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1", "waitMs": 5000}}},
+    {"expect": {"id": 4, "ok": {"state": "interrupted", "result": {"text": "ab", "nextOffset": 2}}}}
+  ]
+}

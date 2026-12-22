@@ -180,6 +180,7 @@ import type {
   OrgBudgetChange,
   BillingResponse,
   ReferralList,
+  MissionList,
   BillingStatementResponse,
   BuyCreditsResponse,
   BillingOperation,
@@ -1205,6 +1206,8 @@ export function createCoreClient(options: CoreClientOptions) {
     plansCatalog: (signal?: AbortSignal) => call<unknown>("GET", "/v1/plans/catalog", undefined, undefined, signal),
     /** Rust gateway, everyone: your referral code and the people who joined through it, a page at a time (a Gateway without it answers 404). */
     referrals: (cursor?: string) => call<ReferralList>("GET", `/v1/referrals${search({ cursor })}`),
+    /** Rust gateway, everyone: your missions, and the discount they unlock when you joined through a person's link (a Gateway without it answers 404). */
+    missions: () => call<MissionList>("GET", "/v1/missions"),
     /** Rust gateway, owners: a Stripe Checkout link that saves a card; open `url` before `expiresAt`. */
     startPaymentMethodSetup: () => call<PaymentMethodSetupResponse>("POST", "/v1/billing/payment-method"),
     /** The same card setup as a form inside Nexus UI's billing page; Stripe's own page when Gateway can't. */

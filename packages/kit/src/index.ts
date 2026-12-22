@@ -30,6 +30,7 @@ export * from "./invite-seats";
 export * from "./page-bridge";
 export * from "./pages";
 export * from "./plan";
+export * from "./referral-program";
 export * from "./referrals";
 export * from "./search";
 export * from "./session-share";

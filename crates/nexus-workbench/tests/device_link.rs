@@ -1048,6 +1048,18 @@ async fn a_vouched_run_hosts_the_desktops_computer_while_the_desktop_app_is_away
         "the run's device signed for the desktop's computer"
     );
     desktop.hub.vouched(id, "c_desk".into(), None);
+    let store = rusqlite::Connection::open(m.cli.join("computer.sqlite3")).expect("computer store");
+    until("the run saves the vouch", || {
+        store
+            .query_row(
+                "select exists(select 1 from link_settings where key = 'desktop_computer' and value != '')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .expect("read the vouch")
+    })
+    .await;
+    drop(store);
     desktop.quit().await;
 
     until("the run hosts the desktop's computer", || {
@@ -1059,9 +1071,15 @@ async fn a_vouched_run_hosts_the_desktops_computer_while_the_desktop_app_is_away
 
     // The desktop app starts: the run hands the lock over and attaches to it.
     let desktop = Desktop::take(&m.desktop).await;
-    until("the run attaches to the desktop's host", || desktop.hub.owns(&m.sync)).await;
+    let mut carried = desktop.carry("gw|org\nperson-a");
+    // A local attachment can exist before the desktop carries this account.
+    // The run only sends its vouch request after it sees the account on the socket.
+    let _ = vouch_of(&mut carried).await;
     let dialled = gateway.dials_of("c_desk");
-    tokio::time::sleep(Duration::from_secs(7)).await;
+    // Let the earlier yield's 30-second grace expire while the Desktop still owns the lock.
+    // The next takeover must then wait for the attachment's retry delay.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(30)).await;
     assert!(
         desktop.hub.owns(&m.sync) && !held(&m.cli),
         "no flapping while the desktop app runs"
@@ -1070,7 +1088,7 @@ async fn a_vouched_run_hosts_the_desktops_computer_while_the_desktop_app_is_away
     assert_eq!(gateway.other_dials("c_desk"), 0);
 
     // The desktop app quits: the run hosts its computer again.
-    let quit = std::time::Instant::now();
+    let quit = tokio::time::Instant::now();
     desktop.quit().await;
     until_within(
         "the run hosts the desktop's computer again",
@@ -1079,6 +1097,7 @@ async fn a_vouched_run_hosts_the_desktops_computer_while_the_desktop_app_is_away
     )
     .await;
     assert!(quit.elapsed() >= Duration::from_secs(5), "waits at least 5 s");
+    tokio::time::resume();
 
     let _ = stop.send(true);
     let _ = run.await;

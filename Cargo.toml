@@ -9,7 +9,7 @@ edition = "2024"
 homepage = "https://nexus.inc"
 publish = false
 repository = "https://github.com/nexus-xyz/nexus"
-rust-version = "1.97"
+rust-version = "1.100"
 version = "0.1.0"
 
 [workspace.dependencies]
@@ -32,6 +32,7 @@ nexus-credentials = { path = "crates/nexus-credentials", version = "0.1.0" }
 nexus-local-agents = { path = "crates/nexus-local-agents", version = "0.1.0" }
 nexus-providers = { path = "crates/nexus-providers", version = "0.1.0" }
 nexus-protocol = { path = "crates/nexus-protocol", version = "0.1.0" }
+nexus-protocol-client = { path = "crates/nexus-protocol-client", version = "0.1.0" }
 nexus-session-store = { path = "crates/nexus-session-store", version = "0.1.0" }
 nexus-session-types = { path = "crates/nexus-session-types" }
 nexus-view-models = { path = "crates/nexus-view-models" }
@@ -69,28 +70,29 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
-# GPUI's crates with a surface primitive on Linux: a wgpu texture made outside the renderer, drawn like an image.
-# Upstream has one on macOS only (video frames). The changes are marked "Nexus" and listed in `vendor/README.md`.
-# Drop these when gpui-kit's GPUI has it, or move them to a fork.
+# GPUI's crates (the official `gpui` 0.3.0 set that GPUI Kit 1.0.0 pins), with Nexus changes: surfaces from
+# textures made outside the renderer, backdrop blur, window zoom, smooth wheel scrolling, idle X11 loops and more.
+# The changes are marked "Nexus" and listed in `vendor/README.md`. Drop these when GPUI has them, or move them to a
+# fork.
 [patch.crates-io]
-gpui-pre = { path = "vendor/gpui-pre" }
-gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+gpui = { path = "vendor/gpui" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 # Stops the X11 refresh timer while a window has nothing to draw: upstream wakes the main thread every vsync
 # (vendor/README.md).
-gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # Its X11 thread sleeps until there's an event instead of waking every 50 ms (vendor/README.md).
 global-hotkey = { path = "vendor/global-hotkey" }
 # Builds on the pinned Rust: upstream calls Option::map_or_default, unstable there (vendor/README.md).
-gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 # GPUI's Metal renderer (macOS): draws IOSurface-backed BGRA surfaces, a web page's frames, and keeps each surface's
 # owner until the GPU has finished the frame (vendor/README.md).
-gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
-# GPUI's Windows platform: its D3D11 renderer draws a D3D11 texture made outside it as a surface (vendor/README.md).
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
-# GPUI's browser platform and the crate that picks a platform: single-threaded by default, so the web build
-# (`apps/web`) compiles on stable Rust and needs no cross-origin isolation (vendor/README.md).
-gpui-pre-web = { path = "vendor/gpui-pre-web" }
-gpui-pre-platform = { path = "vendor/gpui-pre-platform" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+# GPUI's Windows platform and its D3D11 renderer: draws a D3D11 texture made outside it as a surface
+# (vendor/README.md).
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+# GPUI's browser platform (`apps/web`): takes the `unicode-properties` the theme rules need (vendor/README.md).
+gpui_platform_web = { path = "vendor/gpui_platform_web" }
 
 # The theme rules for JavaScript (`packages/kit/scripts/build-theme-rules.mjs`): as small as the WebAssembly can be.
 [profile.wasm]
@@ -133,9 +135,11 @@ strip = "none"
 # The web app's build (`apps/web/scripts/build.sh`): optimized for size, since the browser downloads it. No debug info.
 [profile.web]
 inherits = "release"
+# "s", not "z": "z" saves 11% more download but costs about 45% more CPU per frame (apps/web/README.md, Loading).
 opt-level = "s"
-lto = "thin"
-codegen-units = 16
+# Fat LTO with one codegen unit: 3% less download than thin with 16 units, at a longer link.
+lto = "fat"
+codegen-units = 1
 debug = false
 strip = "debuginfo"
 panic = "abort"

@@ -65,7 +65,9 @@ impl Workspace {
                 .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
-        let selected = matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&session.id);
+        // The new design lists chats beside the channels: a channel on screen is the one row selected.
+        let covered = crate::paths::new_design() && self.org_scope.active_board().is_some();
+        let selected = !covered && matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&session.id);
         let menu_open = self.overlay.row_menu().is_some_and(|menu| menu.id == session.id);
         let open_menu = {
             let id = session.id.clone();

@@ -2,7 +2,8 @@
 //! `CEF_PATH` (`.cargo/config.toml`), and the binary needs `libcef` and its resources from there at run time. This
 //! finds the folder that holds `libcef` (`build/cef.rs`) and adds it to the binary's library path (rpath); the
 //! `nexus-desktop-web` crate's build script tells the web code where its resources are. A shipped build copies CEF next to the binary instead, and finds it there through `$ORIGIN` on
-//! Linux and the DLL search order on Windows (`packaging/`). On macOS CEF is a framework the app loads at run time from
+//! Linux and the DLL search order on Windows (`packaging/`). A Windows development build gets the same: the script
+//! puts CEF's files beside the binary (`copy_to_profile`). On macOS CEF is a framework the app loads at run time from
 //! its bundle (`src/web/mac.rs`), so there is nothing to link or point at here.
 //!
 //! The Nexus host version this build installs on a server (`NEXUS_HOST_VERSION`) comes from the
@@ -38,4 +39,6 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo::rustc-link-arg-bins=-Wl,-rpath,{}", dir.display());
     }
+    // Windows finds `libcef.dll` beside the binary only: no rpath.
+    copy_to_profile(&dir);
 }
