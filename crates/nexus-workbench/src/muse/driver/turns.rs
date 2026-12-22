@@ -270,6 +270,7 @@ impl Driver {
         let Some(turn) = self.turn.take() else { return vec![] };
         self.receipts.remove(&turn.id);
         let mut out = self.items.clear();
+        out.extend(self.cards.end_turn(&turn.id));
         // Muse folds multiple unconsumed steers into one turn named by the first command.
         // Reserve before releasing Workbench's ordinary queued messages.
         if self.submitted.is_none()

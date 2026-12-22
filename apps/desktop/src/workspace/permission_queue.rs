@@ -298,7 +298,8 @@ impl Workspace {
                     let allow = request_id.clone();
                     let session = request_id.clone();
                     let deny = request_id.clone();
-                    let rules = if simple { Vec::new() } else { describe_all(suggestions) };
+                    let mut rules = if simple { Vec::new() } else { describe_all(suggestions) };
+                    rules.retain(|rule| suggestions[rule.index].raw.as_str() != Some("acceptForSession"));
                     let for_session = (!simple).then(|| session_suggestion(suggestions)).flatten();
                     let noting = !simple && view.dock.permissions.noting;
                     row = row
