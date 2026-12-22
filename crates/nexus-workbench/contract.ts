@@ -89,6 +89,12 @@ export interface LimitStop {
   scheduled: boolean;
 }
 
+/** A folder the person took out of a Gateway project, at its revision in the desktop's groups file. */
+export interface LinkDrop {
+  localProjectId: string;
+  rev: number;
+}
+
 /** A Gateway project's repository in a local project (project_links.rs): where its sessions show in the sidebar. */
 export interface ProjectLink {
   gatewayProjectId: string;
@@ -1482,7 +1488,7 @@ export interface Commands {
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
   wb_project_rename: { args: { projectId: string; name: string }; result: Project };
   /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
-  wb_project_links_set: { args: { gateway: string; links: ProjectLink[] }; result: null };
+  wb_project_links_set: { args: { gateway: string; links: ProjectLink[]; drops?: LinkDrop[] }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */
   wb_project_setup: { args: { projectId: string }; result: string | null };
   /** Sets it (trimmed; blank or null takes it away) and answers with what was saved. Applies to worktrees made from now on. */

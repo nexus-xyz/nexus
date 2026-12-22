@@ -523,6 +523,9 @@ struct ProjectRenameArgs {
 struct ProjectLinksSetArgs {
     gateway: String,
     links: Vec<crate::project_links::ProjectLink>,
+    /// The folders taken out of a project, at their revisions. An older caller sends none.
+    #[serde(default)]
+    drops: Vec<crate::project_links::LinkDrop>,
 }
 
 #[derive(Deserialize)]
@@ -1135,7 +1138,7 @@ impl Api {
             }
             "wb_project_links_set" => {
                 let a: ProjectLinksSetArgs = args_of(name, args)?;
-                json(self.project_links_set(a.gateway, a.links).await)
+                json(self.project_links_set(a.gateway, a.links, a.drops).await)
             }
             "wb_project_setup" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -2203,14 +2206,16 @@ impl Api {
         blocking(move || wb.rename_project(&project_id, &name)).await
     }
 
-    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay.
+    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay, and `drops`
+    /// apply by revision.
     pub async fn project_links_set(
         &self,
         gateway: String,
         links: Vec<crate::project_links::ProjectLink>,
+        drops: Vec<crate::project_links::LinkDrop>,
     ) -> Result<()> {
         let wb = self.wb.clone();
-        blocking(move || wb.set_project_links(&gateway, &links)).await
+        blocking(move || wb.set_project_links(&gateway, &links, &drops)).await
     }
 
     /// The command run in each new worktree of the project before its first turn ([`crate::setup`]), if any.

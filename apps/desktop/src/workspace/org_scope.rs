@@ -738,10 +738,12 @@ impl Workspace {
         // A folder the person put in a project (Import) is linked as their own pick.
         let groups = &self.groups.groups;
         let picks = |local: &str| groups.gateway_link(local).map(str::to_string);
+        let rev = |local: &str| groups.gateway_link_rev(local).unwrap_or(0);
+        let drops = groups.gateway_drops();
         let changed = self
             .org_scope
             .projects_mode
-            .update(cx, |mode, _| mode.link(&self.projects, &picks, folder));
+            .update(cx, |mode, _| mode.link(&self.projects, &picks, &rev, drops, folder));
         // Every call, not only on a change: a sign-in again to the same account restarts the syncs. The syncs run
         // under this sign-in's account handle, and only for links read in the account recorded for it.
         let sign_in = self
@@ -807,9 +809,10 @@ impl Workspace {
             return;
         };
         let rows = link_rows(links.clone(), &self.groups.groups, crate::code::now_ms());
+        let drops = drop_rows(&self.groups.groups);
         let still = self.org_scope.still_writes_for(scope.clone());
         let stayed = self.org_scope.still_writes_for(scope.clone());
-        let answer = runner.set_project_links(scope.clone(), rows, still);
+        let answer = runner.set_project_links(scope.clone(), rows, drops, still);
         cx.spawn(async move |this, cx| {
             if matches!(answer.await, Ok(Ok(()))) {
                 return;
@@ -988,14 +991,29 @@ fn link_rows(
         .collect()
 }
 
+/// The drops the store gets with the window's links: each folder the groups file took out of its Gateway project, at
+/// its revision (`project_links::replace_automatic`). A drop another window made, or a rename's move brought, reaches
+/// the store this way, not only through the action that made it.
+fn drop_rows(groups: &crate::project_groups::Groups) -> Vec<nexus_workbench::project_links::LinkDrop> {
+    groups
+        .gateway_drops()
+        .into_iter()
+        .map(|(local, rev)| nexus_workbench::project_links::LinkDrop {
+            local_project_id: local,
+            rev: i64::try_from(rev).unwrap_or(i64::MAX),
+        })
+        .collect()
+}
+
 /// Where the window's links go: the runner, which writes them to the store (`project_links`).
 pub(super) trait LinkSink {
-    /// Write `rows` for `scope`, unless `still` says no when the write runs. The answer says whether the store took
-    /// them; a dropped answer is a failure.
+    /// Write `rows` and `drops` for `scope`, unless `still` says no when the write runs. The answer says whether the
+    /// store took them; a dropped answer is a failure.
     fn set_project_links(
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>>;
 }
@@ -1005,9 +1023,10 @@ impl LinkSink for crate::code_run::CodeRunner {
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
-        crate::code_run::CodeRunner::set_project_links(self, scope, rows, still)
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows, drops, still)
     }
 }
 

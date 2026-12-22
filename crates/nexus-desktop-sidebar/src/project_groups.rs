@@ -452,6 +452,18 @@ impl Groups {
             .flatten()
     }
 
+    /// The saved drops (folder, revision): folders taken out of their Gateway project and not put in one since, with a
+    /// revision the file gave them. The window sends them with its links, so the store drops the pick too. A folder
+    /// changed here since the save is left out: its saved drop is out of date. (A save that puts a folder back in a
+    /// project removes its drop, so a saved drop never sits beside a saved pick.)
+    pub fn gateway_drops(&self) -> Vec<(String, u64)> {
+        self.gateway_drops
+            .iter()
+            .filter(|(local, _)| !self.changed_picks.contains(*local))
+            .map(|(local, rev)| (local.clone(), *rev))
+            .collect()
+    }
+
     /// The revision of local project `local`'s saved pick or drop. None before its first save.
     pub fn gateway_link_rev(&self, local: &str) -> Option<u64> {
         if self.changed_picks.contains(local) {
@@ -742,6 +754,27 @@ mod tests {
         assert!(waited < Duration::from_secs(1), "the save waited {waited:?}");
         assert!(!file.exists(), "the failed save wrote nothing");
         assert!(save_at(&file, "org", &groups).is_ok(), "the next save goes through");
+    }
+
+    /// #2099: the window sends a folder's saved drop only while nothing changed it since; a folder put back in a
+    /// project and not saved yet sends no drop that would take its new pick away.
+    #[test]
+    fn a_saved_drop_is_sent_until_the_folder_changes_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("groups.json");
+        let mut groups = Groups::default();
+        groups.set_gateway_link("a", "g");
+        let mut groups = save_at(&file, "org", &groups).unwrap();
+        groups.remove_gateway_link("a");
+        let mut groups = save_at(&file, "org", &groups).unwrap();
+        let rev = groups.gateway_link_rev("a").expect("a revision");
+        assert_eq!(groups.gateway_drops(), vec![("a".to_string(), rev)]);
+        groups.set_gateway_link("a", "g");
+        assert_eq!(
+            groups.gateway_drops(),
+            Vec::new(),
+            "the folder is back in a project, unsaved"
+        );
     }
 
     #[test]
