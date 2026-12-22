@@ -325,11 +325,20 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - Send an intent. Only `project` and `text` are required.
   Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
 - `resolveSessionStart` answers `start` and `choices`, and changes nothing.
-- In `start`, each field says where its value came from: `asked`, `project`, `person`, `policy` or `default`.
-- `choices` lists the values that this caller may pick for each field.
-- `createSession` takes the same intent and the same rules. It answers the row and the `start` it used.
-- Upload attachments first with `uploadAttachment`. Name them by id in `attachments`.
+  `text` may be empty there, while the person still types.
+- In `start`, each field is `{value, from}`. `from` says where the value came from:
+  `asked`, `project`, `person`, `policy` or `default`.
+  `start` leaves out `project`, `text` and `attachments`: they are always the caller's own.
+- `choices` lists the values that this caller may pick for each field, for the start beside it.
+  An empty list means: leave the field out. `branch` and `review` take any text, so they have no list.
+  `moreBases` says that the repository has more branches than `base` lists. The caller may name those too.
+- `base` and `branch` need a worktree. `review` is the URL of a pull request.
+- `createSession` takes the same intent and the same rules.
+  It answers the row, the `start` it used and the first message's `turn`.
+- Upload attachments first with `uploadAttachment`, with no `session`. Name them by id in `attachments`.
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
+  The server never puts another value in the place of one that was asked for.
+- When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.
 
 ## Turns and prompts
 
@@ -340,10 +349,13 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `getTurn` works on any turn the token may read. It needs no parent session.
 - Long `result.text` comes in pages. The answer carries `textLength` and `nextOffset`.
   Call again with `offset` until `nextOffset` is `null`.
-- `waitMs` makes `getTurn` answer when the turn ends or the wait passes.
+  `offset` counts UTF-16 units. A page never cuts a character in two.
+  Any other `offset` inside a character, or past the end, gets `invalid_request`.
+- `waitMs` makes `getTurn` answer when the turn ends or the wait passes. It waits `limits.turnWaitMs` at most.
 - A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
+  Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
 
@@ -396,12 +408,16 @@ Some tools need a screen and a person. An app offers that work in its hello `fea
 `browser`, `secret`, `window` and `consent`.
 
 - `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
-  `available` is false while no connected app offers a required feature.
-- The engine sends a `uiRequest` push, `{id, feature, command, args}`, to one app that listed the feature.
+  `available` is false while no connected app offers a required feature. A long list comes in pages.
+- The engine sends a `uiRequest` push, `{id, session, feature, command, args}`, to one app that listed the feature.
+  `id` is the prompt's `requestId`.
+- Only the owner's Nexus apps take requests. A third-party app, or a person the session is shared with, gets none.
 - The app answers with `answerUiRequest`. A secret goes only to the engine. No event stores it.
+- To say no, the app answers the prompt with `deny`, in `answerSessionPrompt`. That is its only option.
 - While the request waits, it is an open prompt of kind `ui`. An app with the feature that connects meanwhile gets it.
 - For a cloud session, Gateway sends the request to the person's Nexus apps, and returns the answer.
 - With no app for the feature after the tool's wait, the caller gets `ui_unavailable`.
+  The prompt closes with `deny`, and `ui_unavailable` as its message.
 
 ## Errors
 
@@ -428,6 +444,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `prompt_not_open` | The prompt already has an answer, or it closed. |
 | `turn_not_found` | No such turn in the session. |
 | `ui_unavailable` | No app can take the request. |
+| `feature_required` | Only the owner's Nexus app that offers the prompt's feature may answer it. |
 | `start_refused` | The caller may not use this value for a new session. `param` names the field. |
 | `engine_signed_out` | The local engine has no sign-in. |
 | `access_revoked` | The person lost access to the session. It ends a subscription. |

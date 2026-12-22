@@ -7,6 +7,7 @@ use nexus_protocol::args::{
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
+use nexus_protocol::turns::Decision;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -24,6 +25,11 @@ const OFFERED: &[&str] = &[
     "sendSessionMessage",
     "answerSessionPrompt",
     "deleteSession",
+    "listSessionTools",
+    "uploadAttachment",
+    "resolveSessionStart",
+    "createSession",
+    "answerUiRequest",
     "listSessionFiles",
     "searchSessionFiles",
     "readSessionFile",
@@ -88,6 +94,12 @@ impl FakeServer {
         // Before any other check: a guest learns nothing from which check fails, and never gets the owner's answer.
         if self.guest && entry.info.level == Level::Internal {
             return Err(ErrorObject::new("owner_only", "Only the session's owner may do this."));
+        }
+        if self.third_party && entry.info.level == Level::Internal {
+            return Err(ErrorObject::new(
+                "client_scope",
+                format!("{name} is for Nexus apps only."),
+            ));
         }
         if !entry.info.changes_state {
             return self.read(name, args, after);
@@ -162,6 +174,9 @@ impl FakeServer {
                 let args: GetTurnArgs = parse(args)?;
                 self.turn_page(&args.session, &args.turn, args.offset.unwrap_or(0))
             }
+            "listSessionTools" => self.list_tools(args),
+            "resolveSessionStart" => self.resolve_start(args),
+            "answerUiRequest" => self.answer_request(args, after),
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -194,12 +209,21 @@ impl FakeServer {
             }
             "answerSessionPrompt" => {
                 let args: AnswerSessionPromptArgs = parse(args)?;
-                let session = self.session_mut(&args.session)?;
+                let session = self.session(&args.session)?;
                 let Some(at) = session.prompts.iter().position(|(id, _)| *id == args.request_id) else {
                     let message = format!("Prompt {} is not open.", args.request_id);
                     return Err(ErrorObject::new("prompt_not_open", message).with_param("requestId"));
                 };
-                session.prompts.remove(at);
+                if let Some(feature) = session.prompts[at].1["feature"].as_str() {
+                    self.must_offer(feature)?;
+                    if args.decision != Decision::Deny {
+                        let error =
+                            ErrorObject::new("invalid_request", "Answer this prompt with answerUiRequest, or deny.");
+                        return Err(error.with_param("decision"));
+                    }
+                    self.forget_requests(|_, id| id == args.request_id);
+                }
+                self.session_mut(&args.session)?.prompts.remove(at);
                 let event = json!({
                     "kind": "approvalResolved",
                     "requestId": args.request_id,
@@ -219,6 +243,8 @@ impl FakeServer {
                 after.push(Effect::Delete { session: args.session });
                 Ok(json!({}))
             }
+            "uploadAttachment" => self.upload(args),
+            "createSession" => self.create_session(args, after),
             _ => self.change_workspace(name, args, after),
         }
     }
@@ -239,9 +265,19 @@ impl FakeServer {
         })?;
         if let Some(text) = turn.pointer("/result/text").and_then(Value::as_str) {
             let units: Vec<u16> = text.encode_utf16().collect();
+            // The second half of a surrogate pair: a page neither starts nor ends before it.
+            let inside = |at: usize| units.get(at).is_some_and(|unit| (0xDC00..0xE000).contains(unit));
             let page = self.limits.turn_text_units.unwrap_or(u32::MAX) as usize;
-            let start = (offset as usize).min(units.len());
-            let end = start.saturating_add(page).min(units.len());
+            let start = offset as usize;
+            if start > units.len() || inside(start) {
+                let error = ErrorObject::new("invalid_request", "offset is not a nextOffset of this text.");
+                return Err(error.with_param("offset"));
+            }
+            let mut end = start.saturating_add(page).min(units.len());
+            if inside(end) {
+                // Never an empty page: a limit of one unit still gives the whole character.
+                end = if end - start > 1 { end - 1 } else { end + 1 };
+            }
             let next = (end < units.len()).then_some(end);
             turn["result"]["text"] = String::from_utf16_lossy(&units[start..end]).into();
             turn["result"]["textLength"] = units.len().into();
@@ -313,6 +349,7 @@ impl FakeServer {
             }
             Effect::Delete { session } => {
                 self.sessions.remove(&session);
+                self.forget_requests(|of, _| of == session);
                 let subs: Vec<u32> = self
                     .watches
                     .iter()
