@@ -266,6 +266,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_schedules",
     "wb_schedule_save",
     "wb_schedule_delete",
+    "wb_schedule_pause",
     "wb_schedule_run",
     "wb_schedule_webhook",
     "wb_setup_stop",
@@ -411,7 +412,7 @@ impl<'a> Push<'a> {
 /// The workbench and its machine, answering the `wb_*` commands.
 #[derive(Clone)]
 pub struct Api {
-    wb: Workbench,
+    pub(crate) wb: Workbench,
     machine: Arc<dyn Machine>,
     models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
@@ -1223,6 +1224,10 @@ impl Api {
             "wb_schedule_delete" => {
                 let a: ScheduleArg = args_of(name, args)?;
                 json(self.schedule_delete(a.schedule_id).await)
+            }
+            "wb_schedule_pause" => {
+                let a: ScheduleArg = args_of(name, args)?;
+                json(self.schedule_pause(a.schedule_id).await)
             }
             "wb_schedule_run" => {
                 let a: ScheduleArg = args_of(name, args)?;
@@ -2346,6 +2351,17 @@ impl Api {
         blocking(move || wb.delete_schedule(&schedule_id)).await
     }
 
+    /// Turns the schedule off, whatever its project's state: only `enabled` changes, and never to on. Answers the
+    /// schedule as it is now.
+    pub async fn schedule_pause(&self, schedule_id: String) -> Result<ScheduleView> {
+        let wb = self.wb.clone();
+        blocking(move || {
+            wb.pause_schedule(&schedule_id)?;
+            wb.schedule_view_of(&schedule_id)
+        })
+        .await
+    }
+
     /// Run now: the schedule's session starts at once, counted against its daily cap.
     pub async fn schedule_run(&self, schedule_id: &str) -> Result<ThreadSummary> {
         self.wb.run_schedule_now(schedule_id).await
@@ -2893,7 +2909,7 @@ impl Api {
     }
 
     /// Where attached files are kept: the workbench's folder for them, else `~/.nexus/attachments` on this machine.
-    fn attachments_root(&self) -> Result<PathBuf> {
+    pub(crate) fn attachments_root(&self) -> Result<PathBuf> {
         match self.wb.attachments_root() {
             Some(root) => Ok(root),
             None => Ok(self.machine.home()?.join(".nexus/attachments")),
@@ -2977,7 +2993,7 @@ impl Api {
     }
 
     /// [`Api::send_files_as`], logged once per `message_id` ([`Workbench::send_message_once`]).
-    async fn send_files_once(
+    pub(crate) async fn send_files_once(
         &self,
         thread_id: &str,
         text: &str,

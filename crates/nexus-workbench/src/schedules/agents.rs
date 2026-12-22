@@ -111,6 +111,22 @@ impl Workbench {
             .collect())
     }
 
+    /// `list_schedules`' answer: every schedule on the caller's project, the person's too, each with who added it
+    /// (`addedBy`) and whether it waits for the person to turn it on (`waitsForPerson`).
+    pub fn listed_for(&self, caller: &str) -> Result<serde_json::Value, OrchError> {
+        let rows = self
+            .schedules_for(caller)?
+            .iter()
+            .map(|view| {
+                let mut row = serde_json::to_value(view).map_err(|e| OrchError::from(e.to_string()))?;
+                row["addedBy"] = crate::app_actions::schedules::added_by(&view.schedule).into();
+                row["waitsForPerson"] = view.schedule.waits_for_person().into();
+                Ok(row)
+            })
+            .collect::<Result<Vec<_>, OrchError>>()?;
+        Ok(serde_json::Value::Array(rows))
+    }
+
     /// Deletes a schedule an agent added on the caller's project.
     pub fn unschedule_for(&self, caller: &str, id: &str) -> Result<(), OrchError> {
         let caller = self.schedule_caller(caller)?;

@@ -1,0 +1,127 @@
+use chrono::Utc;
+use nexus_workbench::event::{PermissionMode, SessionAgent, Via};
+use nexus_workbench::schedules::{Run, RunStatus, ScheduleInput, Trigger, When};
+
+use super::*;
+
+/// Thursday 2026-10-29 00:00 UTC.
+const THURSDAY: i64 = 1_793_232_000_000;
+
+fn schedule(id: &str, project: &str, enabled: bool, by: Option<&str>) -> Schedule {
+    let input = ScheduleInput {
+        project_id: project.into(),
+        title: Some(id.into()),
+        prompt: "Check the build.".into(),
+        agent: SessionAgent::Claude,
+        model: None,
+        permission_mode: PermissionMode::Plan,
+        effort: None,
+        via: Via::Subscription,
+        worktree: true,
+        when: When::Interval { minutes: 60 },
+        enabled,
+        max_runs_per_day: None,
+        catch_up: true,
+    };
+    Schedule::build(input, id.into(), None, by.map(String::from), THURSDAY, &Utc).expect("valid")
+}
+
+fn view(schedule: Schedule) -> ScheduleView {
+    ScheduleView {
+        schedule,
+        webhook_url: None,
+    }
+}
+
+#[test]
+fn a_row_says_when_who_its_state_with_the_zone_and_the_last_run() {
+    let next = |ms| at_in(ms, &Utc, "Europe/Lisbon");
+    let mut on = schedule("s_on", "p", true, None);
+    assert_eq!(
+        detail(&on, next),
+        format!(
+            "Every hour · {} · {} · On · next Thu, Oct 29, 01:00 (Europe/Lisbon) · Added by you · Never ran",
+            agent_label(SessionAgent::Claude),
+            mode_label(PermissionMode::Plan)
+        )
+    );
+    on.record(Run {
+        at: THURSDAY,
+        trigger: Trigger::Now,
+        status: RunStatus::Failed,
+        thread_id: None,
+        note: Some("no key".into()),
+    });
+    assert!(detail(&on, next).ends_with("Last run: Failed with Run now: no key"));
+    // An agent's schedule that is off waits for the person; the person's own is only off.
+    let agents = schedule("s_agent", "p", false, Some("t_1"));
+    assert_eq!(state(&agents, next), "Off · waiting for you");
+    assert!(detail(&agents, next).contains("Added by an agent"));
+    assert_eq!(state(&schedule("s_off", "p", false, None), next), "Off");
+}
+
+#[test]
+fn a_schedule_that_moved_to_a_local_bot_says_where_it_runs() {
+    let mut moved = schedule("s_moved", "p", false, Some("t_1"));
+    moved.moved = Some(nexus_workbench::schedules::to_bots::Moved {
+        bot_id: "bot_1".into(),
+        trigger_id: "tr_1".into(),
+        at: THURSDAY,
+    });
+    assert_eq!(state(&moved, |_| String::new()), "Off here · runs as a local bot");
+    assert!(!moved.waits_for_person());
+}
+
+/// The invariant: whichever app runs it, the person can turn a running schedule off and delete any schedule.
+#[test]
+fn the_read_only_page_still_offers_turn_off_and_delete() {
+    use Control::*;
+    let on = schedule("s_on", "p", true, Some("t_1"));
+    let off = schedule("s_off", "p", false, Some("t_1"));
+    // Another app runs them: Turn off and Delete only.
+    assert_eq!(controls(&on, false, true), vec![TurnOff, Delete]);
+    assert_eq!(controls(&off, false, true), vec![Delete]);
+    // This build runs them: everything, and Turn on only for the person.
+    assert_eq!(controls(&on, true, true), vec![TurnOff, RunNow, Edit, Webhook, Delete]);
+    assert_eq!(controls(&off, true, true), vec![TurnOn, RunNow, Edit, Webhook, Delete]);
+    let mut hooked = on.clone();
+    hooked.webhook = true;
+    assert_eq!(controls(&hooked, false, true), vec![TurnOff, Delete]);
+    assert!(controls(&hooked, true, true).contains(&NewToken));
+    // A schedule that moved to a local bot runs as the bot's trigger: only Open where it runs, where the person turns
+    // the trigger off or deletes it. No Delete here, which would leave the bot running unlisted, and no Turn on.
+    let mut moved = off.clone();
+    moved.moved = Some(nexus_workbench::schedules::to_bots::Moved {
+        bot_id: "bot_1".into(),
+        trigger_id: "tr_1".into(),
+        at: THURSDAY,
+    });
+    assert_eq!(controls(&moved, true, true), vec![OpenBot]);
+    assert_eq!(controls(&moved, false, true), vec![OpenBot]);
+}
+
+#[test]
+fn schedules_group_by_project_name_with_closed_projects_last() {
+    let list = vec![
+        view(schedule("s_1", "p_web", true, None)),
+        view(schedule("s_2", "p_gone", true, None)),
+        view(schedule("s_3", "p_api", true, None)),
+        view(schedule("s_4", "p_web", false, Some("t_1"))),
+    ];
+    let projects = vec![
+        ("p_web".to_string(), "web".to_string()),
+        ("p_api".to_string(), "API".to_string()),
+    ];
+    let groups: Vec<(String, Vec<&str>)> = by_project(&list, &projects)
+        .into_iter()
+        .map(|(name, views)| (name, views.iter().map(|view| view.schedule.id.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            ("API".to_string(), vec!["s_3"]),
+            ("web".to_string(), vec!["s_1", "s_4"]),
+            (CLOSED.to_string(), vec!["s_2"]),
+        ]
+    );
+}

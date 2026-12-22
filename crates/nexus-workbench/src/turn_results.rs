@@ -69,7 +69,7 @@ pub fn message_turn_id(thread_id: &str, seq: i64) -> String {
 /// A stored time (milliseconds since 1970) as the protocol writes it.
 pub(crate) fn wire_time(at: i64) -> Time {
     let at = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default();
-    Time(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    Time(at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
 }
 
 fn is_final(turn: &Turn) -> bool {
