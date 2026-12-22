@@ -41,6 +41,8 @@ use crate::paths::home;
 mod claude_settings;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+mod cloud_approval_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod local_acp_tests;
 #[cfg(all(test, target_os = "macos"))]

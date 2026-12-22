@@ -23,6 +23,13 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use nexus_credentials::plan_sign_in::looks_like_setup_token;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
+use crate::agent_sandbox::{self, Policy, ProbeEnd};
+use crate::event::SessionAgent;
+use crate::process::{self, Spawn};
+
+#[cfg(windows)]
+const SANDBOX_UNAVAILABLE: &str = "Cloud approval is unavailable on Windows while the agent sandbox is on. Unset NEXUS_DESKTOP_AGENT_SANDBOX, restart Nexus, and approve the account again.";
+
 /// How long the approval may wait for the person.
 pub const DEADLINE: Duration = Duration::from_secs(10 * 60);
 
@@ -130,6 +137,31 @@ fn run(request: Request, cancelled: &AtomicBool, events: &UnboundedSender<Event>
 /// Runs the approval until it prints a token (`Some`), ends without one (`None`), or stops early (`Err`).
 fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<Event>) -> Result<Option<String>, End> {
     let not_started = |error: &dyn std::fmt::Display| End::NotStarted(error.to_string());
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let mut spawn = Spawn {
+        program: request.program.clone(),
+        args: request.program_args.clone(),
+        env: request.env.clone(),
+        cwd: request.cwd.clone(),
+    };
+    spawn.args.push("setup-token".into());
+    spawn.env.insert("TERM".into(), "xterm-256color".into());
+    let policy = agent_sandbox::policy(SessionAgent::Claude);
+    #[cfg(windows)]
+    if policy != Policy::Exempt {
+        return Err(End::NotStarted(SANDBOX_UNAVAILABLE.into()));
+    }
+    let deadline = Instant::now() + request.deadline;
+    let wrapped = agent_sandbox::wrap_probe(&spawn, SessionAgent::Claude, policy, deadline, ProbeEnd::Immediate)
+        .map_err(|error| not_started(&error))?;
+    let sandboxed = wrapped.is_some();
+    if sandboxed && Instant::now() >= deadline {
+        return Err(End::TimedOut);
+    }
+    let spawn = wrapped.unwrap_or(spawn);
+
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 50,
@@ -138,18 +170,19 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
             pixel_height: 0,
         })
         .map_err(|error| not_started(&error))?;
-    let mut command = CommandBuilder::new(&request.program);
-    command.args(&request.program_args);
-    command.arg("setup-token");
+    let mut reader = pair.master.try_clone_reader().map_err(|error| not_started(&error))?;
+    let mut command = CommandBuilder::new(&spawn.program);
+    command.args(&spawn.args);
     command.env_clear();
-    for (key, value) in &request.env {
+    for (key, value) in spawn.env {
         command.env(key, value);
     }
-    command.env("TERM", "xterm-256color");
-    command.cwd(&request.cwd);
+    command.cwd(&spawn.cwd);
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     let mut child = pair.slave.spawn_command(command).map_err(|error| not_started(&error))?;
     drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().map_err(|error| not_started(&error))?;
     // The reader blocks; it runs on its own thread and hands each read over.
     let (chunks, read) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -160,17 +193,21 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
             }
         }
     });
-    let started = Instant::now();
+    let deadline = if sandboxed {
+        deadline
+    } else {
+        Instant::now() + request.deadline
+    };
     let mut seen = Vec::new();
     let mut link_sent = false;
     let outcome = loop {
         if cancelled.load(Ordering::SeqCst) {
             break Ok(None);
         }
-        if started.elapsed() >= request.deadline {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             break Err(End::TimedOut);
-        }
-        match read.recv_timeout(Duration::from_millis(200)) {
+        };
+        match read.recv_timeout(remaining.min(Duration::from_millis(200))) {
             Ok(chunk) => {
                 seen.extend_from_slice(&chunk);
                 let found = scan(&String::from_utf8_lossy(&seen));
@@ -183,7 +220,7 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if matches!(child.try_wait(), Ok(Some(_))) {
+                if !sandboxed && matches!(child.try_wait(), Ok(Some(_))) {
                     // Ended: read what is left, then look once more.
                     while let Ok(chunk) = read.recv_timeout(Duration::from_millis(300)) {
                         seen.extend_from_slice(&chunk);
@@ -192,12 +229,18 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = child.wait();
+                if !sandboxed {
+                    let _ = child.wait();
+                }
                 break Ok(scan(&String::from_utf8_lossy(&seen)).token);
             }
         }
     };
-    if matches!(child.try_wait(), Ok(None)) {
+    if sandboxed {
+        // The Unix PTY creates a process group. Signal it before reaping its leader.
+        process::kill(child.process_id());
+        let _ = child.wait();
+    } else if matches!(child.try_wait(), Ok(None)) {
         let _ = child.kill();
         let _ = child.wait();
     }
