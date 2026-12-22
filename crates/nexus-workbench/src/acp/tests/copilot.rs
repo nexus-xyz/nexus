@@ -16,13 +16,14 @@ fn copilot_modes_cross_plan_only_at_start() {
 }
 
 #[test]
-fn the_permission_card_uses_the_tool_call_id_to_keep_the_server_name() {
+fn approval_cards_keep_the_names_of_unambiguous_mounted_servers() {
     let mut driver = Driver::new(&start(), ACP_PROFILE);
     driver.session_mcp(SessionMcp {
         servers: vec![
-            json!({"name":"team"}),
-            json!({"name":"team-tools_read"}),
             json!({"name":"nexus_app"}),
+            json!({"name":"nexus"}),
+            json!({"name":"nexus_browser"}),
+            json!({"name":"team-tools_read"}),
         ],
         ..SessionMcp::default()
     });
@@ -38,6 +39,8 @@ fn the_permission_card_uses_the_tool_call_id_to_keep_the_server_name() {
 
     for (id, server, name) in [
         ("app", "nexus_app", "terminal_run"),
+        ("docs", "nexus", "search_nexus_docs"),
+        ("browser", "nexus_browser", "browser_read"),
         ("external", "team-tools_read", "task-name_read"),
     ] {
         let wire_name = format!("{server}-{name}");

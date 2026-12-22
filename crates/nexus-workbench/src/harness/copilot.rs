@@ -126,13 +126,14 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
 
 fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
     let title = update["title"].as_str()?;
-    let (server, tool) = servers
-        .iter()
-        .filter_map(|server| {
-            let tool = title.strip_prefix(server.as_str())?.strip_prefix('-')?;
-            crate::acp::mcp_name_segment(tool).then_some((server, tool))
-        })
-        .max_by_key(|(server, _)| server.len())?;
+    let mut matches = servers.iter().filter_map(|server| {
+        let tool = title.strip_prefix(server.as_str())?.strip_prefix('-')?;
+        crate::acp::mcp_name_segment(tool).then_some((server, tool))
+    });
+    let (server, tool) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
     Some(McpTool {
         name: format!("mcp__{server}__{tool}"),
         input: update.get("rawInput").map(Cow::Borrowed),
