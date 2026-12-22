@@ -53,6 +53,7 @@ mod linked_steer;
 mod linked_unlimited;
 #[cfg(unix)]
 mod linked_watch_results;
+mod local_bot_runs;
 mod local_children;
 mod message_rewind;
 mod move_to_worktree;
