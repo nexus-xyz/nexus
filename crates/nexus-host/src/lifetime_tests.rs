@@ -11,6 +11,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::*;
+use crate::own_account::{self, Org, Saved, Source};
+use crate::server::SignInBody;
 use crate::server::tests::local_service;
 
 const IDLE_EXIT: Duration = Duration::from_secs(15 * 60);
@@ -163,4 +165,43 @@ async fn with_sync_on_it_keeps_the_longer_wait() {
     assert_eq!(stops_after(&server).await, Some(IDLE_EXIT));
     sync.set_device(None);
     assert_eq!(stops_after(&server).await, Some(LEFT_ALONE));
+}
+
+/// What the app saved, for a Gateway nothing answers at.
+struct Offline;
+
+impl Source for Offline {
+    fn saved(&self) -> Option<Saved> {
+        Some(Saved {
+            gateway: "http://127.0.0.1:1".into(),
+            token: "nxc_saved".to_string().into(),
+        })
+    }
+
+    fn sign_in(&self, _: &Saved, _: &Org) -> Option<SignInBody> {
+        None
+    }
+}
+
+/// It knows its schedules only once it is signed in. An app's sign-in ends its own tries.
+#[tokio::test(start_paused = true)]
+async fn started_offline_it_stays_up_while_its_own_sign_in_tries() {
+    let server = service(true);
+    let signs_in = nexus_task::spawn(own_account::sign_in(server.clone(), Arc::new(Offline)));
+    assert_eq!(stops_after(&server).await, None);
+
+    let app = serde_json::from_value(serde_json::json!({
+        "gateway": "http://127.0.0.1:1", "token": "nxc_the_apps", "scope": "http://127.0.0.1:1|acme",
+    }));
+    server.sign_in(&app.expect("a sign-in")).expect("the app's");
+    signs_in.await.expect("its own sign-in ends");
+    assert_eq!(stops_after(&server).await, Some(IDLE_EXIT));
+}
+
+#[tokio::test(start_paused = true)]
+async fn started_offline_with_the_switch_off_it_still_stops_soon() {
+    let server = service(false);
+    let signs_in = nexus_task::spawn(own_account::sign_in(server.clone(), Arc::new(Offline)));
+    assert_eq!(stops_after(&server).await, Some(LEFT_ALONE));
+    signs_in.abort();
 }

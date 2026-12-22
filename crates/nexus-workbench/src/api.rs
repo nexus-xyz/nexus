@@ -273,6 +273,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_thread_create",
     "wb_pull_requests",
     "wb_worktree_bases",
+    "wb_start_resolve",
     "wb_files",
     "wb_file_read",
     "wb_file_preview",
@@ -426,7 +427,7 @@ fn parse<T>(value: &str, parse: fn(&str) -> Option<T>, what: &str) -> Result<T> 
 }
 
 /// Store work (SQLite) and other blocking work off the async runtime's workers.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     nexus_task::spawn_blocking(work)
         .await
         .map_err(|error| error.to_string())?
@@ -894,6 +895,10 @@ impl Api {
         }
     }
 
+    pub(crate) fn machine(&self) -> &Arc<dyn Machine> {
+        &self.machine
+    }
+
     pub fn workbench(&self) -> &Workbench {
         &self.wb
     }
@@ -1262,6 +1267,7 @@ impl Api {
                 let a: ProjectArg = args_of(name, args)?;
                 json(self.worktree_bases(&a.project_id).await)
             }
+            "wb_start_resolve" => json(self.start_resolve(args_of(name, args)?).await),
             "wb_files" => {
                 let a: FilesArgs = args_of(name, args)?;
                 json(self.files(a.thread_id, a.project_id).await)
@@ -1831,10 +1837,18 @@ impl Api {
         self.models.each(landed).await
     }
 
+    /// Whether the organization allows an agent's own plan, false when Gateway does not say within
+    /// [`OVERVIEW_ORG_TIMEOUT`].
+    pub(crate) async fn subscriptions_in_time(&self) -> bool {
+        tokio::time::timeout(OVERVIEW_ORG_TIMEOUT, self.machine.subscriptions_allowed())
+            .await
+            .unwrap_or(false)
+    }
+
     pub async fn overview(&self) -> Result<Overview> {
         // The organization's setting is a network call: a slow Gateway must not leave the Code page loading. Not heard
         // from in time reads as "not allowed" (the same as a failed call); the next load asks again.
-        let allowed = tokio::time::timeout(OVERVIEW_ORG_TIMEOUT, self.machine.subscriptions_allowed());
+        let allowed = self.subscriptions_in_time();
         let stored = blocking({
             let wb = self.wb.clone();
             move || Ok((wb.projects()?, wb.threads()?, wb.persistent()))
@@ -1850,7 +1864,7 @@ impl Api {
             threads,
             agents,
             persistent,
-            agent_subscriptions: allowed.unwrap_or(false),
+            agent_subscriptions: allowed,
             execution_identities,
             features: self.wb.features(),
             run_facts: self.wb.run_facts(),

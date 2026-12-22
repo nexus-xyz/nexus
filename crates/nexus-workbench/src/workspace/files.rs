@@ -45,6 +45,7 @@ fn unreadable(path: &str, error: &std::io::Error) -> Problem {
         ErrorKind::PermissionDenied => {
             Problem::argument("path", format!("This computer does not let Nexus open {path}."))
         }
+        ErrorKind::InvalidFilename => Problem::no_such_name(),
         _ => Problem::failed(format!("Could not open {path}: {error}")),
     }
 }
@@ -408,6 +409,7 @@ pub(super) fn write(root: &Path, args: &WriteSessionFileArgs, most: u32) -> Foun
         ErrorKind::NotADirectory | ErrorKind::AlreadyExists | ErrorKind::PermissionDenied => {
             Problem::argument("path", format!("Could not write {path}: {error}"))
         }
+        ErrorKind::InvalidFilename => Problem::no_such_name(),
         _ => Problem::failed(format!("Could not write {path}: {error}")),
     };
     let (Some(folder), false) = (place.full.parent(), place.relative.is_empty()) else {

@@ -170,6 +170,22 @@ fn every_agents_mode_settings() {
                 );
             }
         }
+        for agent in [
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot,
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe,
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse,
+        ] {
+            for mode in EVERY_MODE {
+                assert_eq!(
+                    harness(agent).mode_settings(mode, &run),
+                    settings(&[]),
+                    "{agent:?} {mode:?}"
+                );
+            }
+        }
         for mode in EVERY_MODE {
             let (mode_id, permission, forced) = agy(mode, run.auto_offered);
             let sandboxed = forced || run.sandbox;
@@ -247,6 +263,12 @@ fn every_agent_has_a_supported_default_mode() {
                 PermissionMode::BypassPermissions,
                 PermissionMode::Plan,
             ],
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => &[M::Default],
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => &[M::Default],
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => &[M::Default],
             _ => &EVERY_MODE,
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");
@@ -257,6 +279,12 @@ fn every_agent_has_a_supported_default_mode() {
             }
             #[cfg(feature = "grok")]
             SessionAgent::Grok => None,
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => Some("GitHub Copilot has no Auto mode in this build."),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => Some("Mistral Vibe has no Auto mode in this build."),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => Some("Muse Code has no Auto mode in this build."),
             SessionAgent::Claude
             | SessionAgent::Codex
             | SessionAgent::Antigravity
@@ -277,6 +305,12 @@ fn restart_policy_matches_every_acp_mode_mapping() {
             SessionAgent::Opencode => opencode::ACP_PROFILE,
             #[cfg(feature = "grok")]
             SessionAgent::Grok => grok::ACP_PROFILE,
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => continue,
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => continue,
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => continue,
             SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => continue,
         };
         let mapping = profile.modes.expect("ACP mode mapping");

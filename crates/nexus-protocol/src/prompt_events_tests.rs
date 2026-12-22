@@ -133,3 +133,15 @@ fn always_allow_names_the_rule_the_agent_saves() {
         "nothing to show"
     );
 }
+
+#[test]
+fn a_prompt_for_an_app_offers_only_a_no() {
+    let event = json!({"kind": "approval", "requestId": "r", "toolUseId": null, "tool": "request_secret",
+        "input": {"name": "API key"}, "description": "Give the agent the API key", "feature": "secret",
+        "suggestions": [{"type": "acceptForSession", "label": "Allow", "raw": "acceptForSession"}]});
+    let prompt = OpenPrompt::from_event(&serde_json::from_value(event).expect("a stored event")).expect("a prompt");
+    assert_eq!(prompt.kind, PromptKind::Ui);
+    assert_eq!(prompt.feature, Some(crate::hello::Feature::Secret));
+    assert_eq!(prompt.summary, "Give the agent the API key");
+    assert_eq!(decisions(&prompt), [Decision::Deny]);
+}

@@ -117,6 +117,8 @@ pub mod memory;
 pub mod memory_sharing;
 pub mod mentions;
 pub mod moving;
+#[cfg(feature = "muse")]
+pub mod muse;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
@@ -191,6 +193,7 @@ pub mod session_rows;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
+pub mod session_tools;
 pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
@@ -201,6 +204,7 @@ pub mod shell_pty;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
+pub mod start_resolver;
 mod start_timing;
 mod startup_memory;
 mod steered_notices;
@@ -217,6 +221,7 @@ pub mod tool_rows;
 pub mod turn_files;
 pub mod turn_results;
 mod turn_stop;
+pub mod ui_prompts;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
@@ -506,6 +511,10 @@ pub trait Host: Send + Sync + 'static {
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
         None
+    }
+    /// Whether this computer is a cloud machine that Gateway started.
+    fn on_cloud_machine(&self) -> bool {
+        false
     }
     /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
     /// session this computer started.
@@ -944,6 +953,11 @@ pub struct ThreadPatch {
     pub account: Option<Option<String>>,
 }
 
+struct UpdatedThread {
+    summary: ThreadSummary,
+    expired_message_ids: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopReason {
     /// The person stopped the agent.
@@ -1232,6 +1246,8 @@ struct Asked {
     tool_use_id: Option<String>,
     /// When the agent asked, epoch ms: a cloud machine's question counts as work for the person's answer wait.
     at: i64,
+    /// A tool that waits for an app ([`ui_prompts`]): where its answer goes. None: the agent itself asks.
+    ui: Option<tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
 }
 
 struct LiveState {
@@ -1465,6 +1481,7 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
+    context_from_usage_update: bool,
     idle_result_seq: Option<i64>,
     started_mode: PermissionMode,
     antigravity_launch: Option<harness::antigravity::LaunchSettings>,
@@ -4512,7 +4529,7 @@ impl Workbench {
         // Under its message gate no new message lands: each waiting one bounces, then its rows go with the session.
         let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
         let _gate = gate.lock().await;
-        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
+        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted, None);
         self.store().delete_thread(thread_id)?;
         self.inner
             .host
@@ -6795,6 +6812,7 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
+            context_from_usage_update: protocol.context_from_usage_update(),
             idle_result_seq: idle_result.then_some(seq),
             started_mode: run.mode,
             antigravity_launch,
@@ -7567,6 +7585,11 @@ impl Workbench {
             loop {
                 let quiet = live.protocol().quiet_after();
                 tokio::select! {
+                    saved = this.flush_context_when_due(&thread_id, &live) => {
+                        if let Err(error) = saved {
+                            eprintln!("nexus-workbench: {thread_id}: {error}");
+                        }
+                    }
                     () = billing.tick(&live) => {}
                     // Raw lines, decoded leniently: one bad byte must not stop the reading, or the agent blocks on a
                     // full pipe. A line cut off by another branch stays in `buffer`, and the next read goes on with it.
@@ -7707,6 +7730,38 @@ impl Workbench {
         Ok(false)
     }
 
+    async fn flush_context_when_due(&self, thread_id: &str, live: &Live) -> Result<()> {
+        let deadline = if live.context_from_usage_update {
+            let state = live.state();
+            state
+                .unwritten
+                .and(state.usage_written)
+                .map(|written| written + USAGE_EVERY)
+        } else {
+            None
+        };
+        let Some(deadline) = deadline else {
+            return std::future::pending().await;
+        };
+        tokio::time::sleep_until(deadline.into()).await;
+        self.flush_usage(thread_id, live)
+    }
+
+    fn flush_usage(&self, thread_id: &str, live: &Live) -> Result<()> {
+        let (due, touch) = {
+            let state = &mut *live.state();
+            let touch = !live.context_from_usage_update || state.has_open_turn();
+            (
+                usage_due(&mut state.unwritten, &mut state.usage_written, None, Instant::now()),
+                touch,
+            )
+        };
+        if let Some(due) = due {
+            self.change_at(thread_id, touch, |record| due.apply(record))?;
+        }
+        Ok(())
+    }
+
     fn handle(&self, thread_id: &str, live: &Live, out: Out) -> Result<()> {
         if self
             .live(thread_id)
@@ -7717,7 +7772,7 @@ impl Workbench {
 
         // An answer to our own request about a task is not the agent at work: an output view that keeps reading must
         // not keep an idle agent alive.
-        if !matches!(out, Out::Answered { .. } | Out::Observe(_)) {
+        if !matches!(out, Out::Answered { .. } | Out::Observe(_) | Out::ContextUsage { .. }) {
             live.state().last_activity = Instant::now();
         }
         match out {
@@ -7762,13 +7817,7 @@ impl Workbench {
                     self.change(thread_id, |_| {})?;
                 }
                 // Calls' cost and context held back (`usage_due`) go out with the next event a second on.
-                let due = {
-                    let state = &mut *live.state();
-                    usage_due(&mut state.unwritten, &mut state.usage_written, None, Instant::now())
-                };
-                if let Some(due) = due {
-                    self.change(thread_id, |record| due.apply(record))?;
-                }
+                self.flush_usage(thread_id, live)?;
                 // A task's report goes through the book, which may hold it or drop it; tool rows tell it whose work
                 // shows in the log. Held progress now due goes first.
                 let (held, event, agent_ended) = {
@@ -7850,6 +7899,7 @@ impl Workbench {
                         owner: parent.clone(),
                         tool_use_id: tool_use_id.clone(),
                         at: now_ms(),
+                        ui: None,
                     };
                     // A one-time answer carries no permission rules.
                     let unasked = self.record(thread_id).is_ok_and(|record| {
@@ -8024,6 +8074,20 @@ impl Workbench {
                     self.quiet_if_tripped(thread_id);
                 }
             }
+            Out::ContextUsage { used, size } => {
+                {
+                    let mut state = live.state();
+                    let total = state.base_cost + state.confirmed + state.estimate;
+                    let held = state.unwritten.get_or_insert(Unwritten {
+                        total,
+                        context: None,
+                        window: None,
+                    });
+                    held.context = used.or(held.context);
+                    held.window = size.or(held.window);
+                }
+                self.flush_usage(thread_id, live)?;
+            }
             Out::Call { model, usage, parent } => {
                 if parent.is_none() && live.state().connection.model.as_ref() != Some(&model) {
                     live.state().connection.model = Some(model.clone());
@@ -8040,7 +8104,7 @@ impl Workbench {
                 } else {
                     self.inner.host.price(&model, &usage).unwrap_or(0.0)
                 };
-                let context = parent.is_none().then_some(
+                let context = (parent.is_none() && !live.context_from_usage_update).then_some(
                     usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,
                 );
                 let due = {
@@ -9009,6 +9073,9 @@ impl Workbench {
         mut remember: Option<Value>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
+        if let Some(answered) = self.answer_as_permission(thread_id, request_id, decision) {
+            return answered;
+        }
         // The agent stopped before the answer came: its request ended with it, and the next message resumes the
         // session. An answer to nothing is not the person's mistake, so it does nothing and says nothing.
         let Some(live) = self.live(thread_id) else {
@@ -9518,9 +9585,19 @@ impl Workbench {
     }
 
     pub fn update(&self, thread_id: &str, patch: ThreadPatch) -> Result<ThreadSummary> {
+        self.update_with_archiver(thread_id, patch, None)
+            .map(|updated| updated.summary)
+    }
+
+    fn update_with_archiver(
+        &self,
+        thread_id: &str,
+        patch: ThreadPatch,
+        archiver: Option<&str>,
+    ) -> Result<UpdatedThread> {
         let gate = self.settings_gate(thread_id);
         let _guard = gate.lock().unwrap_or_else(|p| p.into_inner());
-        self.update_inner(thread_id, patch)
+        self.update_inner(thread_id, patch, archiver)
     }
 
     fn settings_gate(&self, id: &str) -> Arc<Mutex<()>> {
@@ -9531,7 +9608,7 @@ impl Workbench {
         gate
     }
 
-    fn update_inner(&self, thread_id: &str, patch: ThreadPatch) -> Result<ThreadSummary> {
+    fn update_inner(&self, thread_id: &str, patch: ThreadPatch, archiver: Option<&str>) -> Result<UpdatedThread> {
         let mut patch = patch;
         let before = self.record(thread_id)?.summary;
         if let Some(model) = &patch.model
@@ -9728,9 +9805,11 @@ impl Workbench {
         drop(status);
         // A running agent's mode is marked when it accepts it (`accepted`); this one was saved at once.
         self.mark_mode(thread_id, mode_was, &summary)?;
-        if archiving {
-            self.on_archived(&summary);
-        }
+        let expired_message_ids = if archiving {
+            self.on_archived(&summary, archiver)
+        } else {
+            Vec::new()
+        };
         // Dormant now: nothing of it runs on (`rest`).
         if (archiving || settling) && summary.dormant() {
             self.put_to_rest(&summary);
@@ -9747,7 +9826,10 @@ impl Workbench {
             self.lower_descendants(thread_id, mode);
         }
         self.forward_name(thread_id, renamed);
-        Ok(summary)
+        Ok(UpdatedThread {
+            summary,
+            expired_message_ids,
+        })
     }
 
     /// A name the store accepted reaches a running Claude Code as its own `/rename` (`Say::Rename`): no turn, no cost.
@@ -9796,13 +9878,13 @@ impl Workbench {
         }
     }
 
-    fn on_archived(&self, summary: &ThreadSummary) {
-        // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
-        self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived);
+    fn on_archived(&self, summary: &ThreadSummary, archiver: Option<&str>) -> Vec<i64> {
+        let expired_message_ids = self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived, archiver);
         self.forget_held_end(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::archived(summary));
+        expired_message_ids
     }
 
     /// Deletes an archived session's checkpoint refs from its project's repository (a worktree shares them), so they
@@ -10016,6 +10098,7 @@ struct Unwritten {
     total: f64,
     /// The latest main-agent call's context (a sub-agent's calls leave it as it was).
     context: Option<u64>,
+    window: Option<u64>,
 }
 
 impl Unwritten {
@@ -10023,6 +10106,9 @@ impl Unwritten {
         record.summary.cost_usd = self.total;
         if let Some(context) = self.context {
             record.summary.context_tokens = Some(context);
+        }
+        if let Some(window) = self.window {
+            record.summary.context_window = Some(window);
         }
     }
 }
@@ -10080,7 +10166,11 @@ fn usage_due(
     now: Instant,
 ) -> Option<Unwritten> {
     if let Some((total, context)) = call {
-        let held = unwritten.get_or_insert(Unwritten { total, context: None });
+        let held = unwritten.get_or_insert(Unwritten {
+            total,
+            context: None,
+            window: None,
+        });
         held.total = total;
         if context.is_some() {
             held.context = context;
@@ -10275,7 +10365,8 @@ mod tests {
             first,
             Some(Unwritten {
                 total: 1.0,
-                context: Some(10)
+                context: Some(10),
+                window: None,
             })
         );
         // Held back within the second; a sub-agent's call keeps the main context.
@@ -10294,7 +10385,8 @@ mod tests {
             due,
             Some(Unwritten {
                 total: 3.0,
-                context: Some(20)
+                context: Some(20),
+                window: None,
             })
         );
         // Nothing held: nothing due, and the clock does not move.

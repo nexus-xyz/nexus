@@ -43,6 +43,7 @@ async fn heard(host: &mut Host, call: Option<u64>) -> Vec<Received> {
 
 #[test]
 fn broken_frames_break_nothing() {
+    let mut broken = Vec::new();
     for seed in 0..8 {
         on_a_still_clock(async {
             let mut host = watch_tests::host(&SESSIONS, json!({})).await;
@@ -56,7 +57,9 @@ fn broken_frames_break_nothing() {
                 host.send(json!({"id": PROBE, "call": "ping"})).await;
                 let heard = heard(&mut host, sent.call()).await;
                 if let Err(error) = sent.judge(&heard, PROBE) {
-                    panic!("seed {seed}, frame {index}: {error}\n{:.2000}", format!("{sent:?}"));
+                    let sent = format!("{sent:?}");
+                    broken.push(format!("seed {seed}, frame {index}: {error:.600}\n{sent:.600}"));
+                    return;
                 }
                 if heard.iter().any(|received| matches!(received, Received::Closed(_))) {
                     hello(&mut host).await;
@@ -64,4 +67,5 @@ fn broken_frames_break_nothing() {
             }
         });
     }
+    assert!(broken.is_empty(), "{}", broken.join("\n\n"));
 }

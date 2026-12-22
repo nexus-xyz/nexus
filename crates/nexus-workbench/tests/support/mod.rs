@@ -131,7 +131,7 @@ impl Host for TestHost {
 
     fn computer_choices(
         &self,
-        _agents: Vec<SessionAgent>,
+        agents: Vec<SessionAgent>,
         _claude_account: Option<PathBuf>,
     ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
         let answers = self.computer_choices.load(Ordering::SeqCst);
@@ -142,6 +142,7 @@ impl Host for TestHost {
             Ok(nexus_workbench::computer::settings::NativeChoices {
                 agents: vec![],
                 logins: vec![],
+                installed: agents,
             })
         })
     }
@@ -208,6 +209,12 @@ impl Host for TestHost {
             ),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => return Box::pin(async { Err("agent has no test process".into()) }),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => return Box::pin(async { Err("agent has no test process".into()) }),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => return Box::pin(async { Err("agent has no test process".into()) }),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),

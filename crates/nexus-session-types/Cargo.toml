@@ -26,6 +26,9 @@ sha2 = "0.11"
 # where it is in the build: on their own they add `SessionAgent` variants that workbench's matches do not cover.
 opencode = []
 grok = ["nexus-agents/grok"]
+copilot = ["nexus-agents/copilot"]
+vibe = ["nexus-agents/vibe"]
+muse = ["nexus-agents/muse"]
 
 [lints]
 workspace = true

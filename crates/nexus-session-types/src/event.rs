@@ -24,6 +24,12 @@ pub enum SessionAgent {
     Opencode,
     #[cfg(feature = "grok")]
     Grok,
+    #[cfg(feature = "copilot")]
+    Copilot,
+    #[cfg(feature = "vibe")]
+    Vibe,
+    #[cfg(feature = "muse")]
+    Muse,
     /// Local profile dispatch tag. A bare tag cannot identify a session on the legacy wire.
     #[serde(skip)]
     Acp,
@@ -31,7 +37,12 @@ pub enum SessionAgent {
 
 impl SessionAgent {
     /// Built-in session agents, in the order the app lists them.
-    pub const ALL: [SessionAgent; 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
+    pub const ALL: [SessionAgent;
+        4 + cfg!(feature = "opencode") as usize
+            + cfg!(feature = "grok") as usize
+            + cfg!(feature = "copilot") as usize
+            + cfg!(feature = "vibe") as usize
+            + cfg!(feature = "muse") as usize] = [
         SessionAgent::Claude,
         SessionAgent::Codex,
         SessionAgent::Nexus,
@@ -40,6 +51,12 @@ impl SessionAgent {
         SessionAgent::Opencode,
         #[cfg(feature = "grok")]
         SessionAgent::Grok,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -53,6 +70,12 @@ impl SessionAgent {
             SessionAgent::Opencode => "opencode",
             #[cfg(feature = "grok")]
             SessionAgent::Grok => "grok",
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => "copilot",
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => "vibe",
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => "muse",
         }
     }
 
@@ -67,6 +90,12 @@ impl SessionAgent {
             "opencode" => Some(SessionAgent::Opencode),
             #[cfg(feature = "grok")]
             "grok" => Some(SessionAgent::Grok),
+            #[cfg(feature = "copilot")]
+            "copilot" => Some(SessionAgent::Copilot),
+            #[cfg(feature = "vibe")]
+            "vibe" => Some(SessionAgent::Vibe),
+            #[cfg(feature = "muse")]
+            "muse" => Some(SessionAgent::Muse),
             _ => None,
         }
     }
@@ -83,6 +112,12 @@ impl SessionAgent {
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => SessionKind::Coding(nexus_agents::Agent::Grok),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => SessionKind::Coding(nexus_agents::Agent::Copilot),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => SessionKind::Coding(nexus_agents::Agent::Vibe),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => SessionKind::Coding(nexus_agents::Agent::Muse),
         }
     }
 
@@ -150,11 +185,22 @@ impl TryFrom<nexus_agents::Agent> for SessionAgent {
             nexus_agents::Agent::Opencode => Ok(SessionAgent::Opencode),
             #[cfg(feature = "grok")]
             nexus_agents::Agent::Grok => Ok(SessionAgent::Grok),
+            #[cfg(feature = "copilot")]
+            nexus_agents::Agent::Copilot => Ok(SessionAgent::Copilot),
+            #[cfg(feature = "vibe")]
+            nexus_agents::Agent::Vibe => Ok(SessionAgent::Vibe),
+            #[cfg(feature = "muse")]
+            nexus_agents::Agent::Muse => Ok(SessionAgent::Muse),
             #[cfg(not(feature = "opencode"))]
             nexus_agents::Agent::Opencode => Err(agent),
             #[cfg(not(feature = "grok"))]
             nexus_agents::Agent::Grok => Err(agent),
-            nexus_agents::Agent::Copilot | nexus_agents::Agent::Vibe | nexus_agents::Agent::Muse => Err(agent),
+            #[cfg(not(feature = "copilot"))]
+            nexus_agents::Agent::Copilot => Err(agent),
+            #[cfg(not(feature = "vibe"))]
+            nexus_agents::Agent::Vibe => Err(agent),
+            #[cfg(not(feature = "muse"))]
+            nexus_agents::Agent::Muse => Err(agent),
         }
     }
 }
@@ -1177,6 +1223,10 @@ pub enum WbEvent {
         /// session's own agent, or not said.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        /// A tool that waits for an app with this feature, such as `secret` (docs/protocol, "Requests to an app"). Only
+        /// that app can answer it; anyone else can only say no. Absent: the agent asks for a permission or an answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
     },
     ApprovalResolved {
         request_id: String,
@@ -1589,6 +1639,12 @@ mod tests {
                 "opencode",
                 #[cfg(feature = "grok")]
                 "grok",
+                #[cfg(feature = "copilot")]
+                "copilot",
+                #[cfg(feature = "vibe")]
+                "vibe",
+                #[cfg(feature = "muse")]
+                "muse",
             ]
         );
     }
@@ -1605,10 +1661,30 @@ mod tests {
             SessionAgent::Opencode => 4,
             #[cfg(feature = "grok")]
             SessionAgent::Grok => 4 + cfg!(feature = "opencode") as usize,
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize,
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => {
+                4 + cfg!(feature = "opencode") as usize
+                    + cfg!(feature = "grok") as usize
+                    + cfg!(feature = "copilot") as usize
+            }
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => {
+                4 + cfg!(feature = "opencode") as usize
+                    + cfg!(feature = "grok") as usize
+                    + cfg!(feature = "copilot") as usize
+                    + cfg!(feature = "vibe") as usize
+            }
             SessionAgent::Acp => return None,
         })
     }
-    const PLACES: usize = 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
+    const PLACES: usize = 4
+        + cfg!(feature = "opencode") as usize
+        + cfg!(feature = "grok") as usize
+        + cfg!(feature = "copilot") as usize
+        + cfg!(feature = "vibe") as usize
+        + cfg!(feature = "muse") as usize;
 
     /// `ALL` is written by hand: every variant is in it once, at its place.
     #[test]
@@ -1626,27 +1702,19 @@ mod tests {
         use nexus_agents::Agent::{Copilot, Grok, Muse, Opencode, Vibe};
 
         assert_eq!(SessionAgent::parse("cursor"), None);
-        for agent in [Copilot, Vibe, Muse] {
-            assert_eq!(SessionAgent::try_from(agent), Err(agent));
-            assert_eq!(SessionAgent::parse(agent.as_str()), None);
-        }
-
-        #[cfg(not(feature = "opencode"))]
-        {
-            assert_eq!(SessionAgent::try_from(Opencode), Err(Opencode));
-            assert_eq!(SessionAgent::parse(Opencode.as_str()), None);
-        }
-        #[cfg(not(feature = "grok"))]
-        {
-            assert_eq!(SessionAgent::try_from(Grok), Err(Grok));
-            assert_eq!(SessionAgent::parse(Grok.as_str()), None);
-        }
         for coding in nexus_agents::Agent::ALL
             .into_iter()
-            .filter(|&agent| cfg!(feature = "opencode") || agent != Opencode)
-            .filter(|&agent| cfg!(feature = "grok") || agent != Grok)
+            .chain([Opencode, Grok, Copilot, Vibe, Muse])
         {
-            if coding.entry().session.platforms.is_empty() {
+            let enabled = match coding {
+                Opencode => cfg!(feature = "opencode"),
+                Grok => cfg!(feature = "grok"),
+                Copilot => cfg!(feature = "copilot"),
+                Vibe => cfg!(feature = "vibe"),
+                Muse => cfg!(feature = "muse"),
+                _ => true,
+            };
+            if !enabled {
                 assert_eq!(SessionAgent::try_from(coding), Err(coding));
                 assert_eq!(SessionAgent::parse(coding.as_str()), None);
                 continue;
@@ -1654,6 +1722,7 @@ mod tests {
             let agent = SessionAgent::try_from(coding).expect("local session agent");
             assert_eq!(agent.coding(), Some(coding));
             assert_eq!(agent.as_str(), coding.as_str());
+            assert_eq!(SessionAgent::parse(coding.as_str()), Some(agent));
         }
         for agent in SessionAgent::ALL {
             if let Some(coding) = agent.coding() {
@@ -1676,6 +1745,12 @@ mod tests {
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => SessionKind::Coding(nexus_agents::Agent::Grok),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => SessionKind::Coding(nexus_agents::Agent::Copilot),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => SessionKind::Coding(nexus_agents::Agent::Vibe),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => SessionKind::Coding(nexus_agents::Agent::Muse),
         };
         for agent in SessionAgent::ALL {
             assert_eq!(agent.kind(), expected(agent), "{agent:?}");
@@ -1850,6 +1925,7 @@ mod tests {
             description: None,
             suggestions: vec![],
             parent: Some("agent-a1".into()),
+            feature: None,
         };
         assert_eq!(
             serde_json::to_value(&event).ok(),
