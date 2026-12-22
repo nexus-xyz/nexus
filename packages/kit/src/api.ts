@@ -4414,7 +4414,7 @@ export interface ReferredPerson {
 
 /**
  * The referral program for the signed-in person (`program` of `GET /v1/referrals`). The tier sets every amount. Absent
- * on older Gateways: then the apps show no offer.
+ * on older Gateways: then the apps show no offer. `plan` is an id (`pro`, `v4_plus`); show `planName`, never the id.
  */
 export interface ReferralProgram {
   tier: number;
@@ -4422,12 +4422,12 @@ export interface ReferralProgram {
   /** How many missions a new person finishes to unlock their discount. */
   missions: number;
   /** What a new person gets: `discountPercent` off their first `interval` of `plan`. */
-  invitee: { plan: string; interval: string; discountPercent: number };
+  invitee: { plan: string; planName?: string; interval: string; discountPercent: number };
   /**
    * What you get: `creditUsdPerInvitee` of promotional credit for each person who finishes every mission, which
    * expires after `creditExpiresDays`; and a free month of `plan` for each `freeMonthEvery` confirmed paying people.
    */
-  referrer: { creditUsdPerInvitee: number; creditExpiresDays: number; plan: string; freeMonthEvery: number };
+  referrer: { creditUsdPerInvitee: number; creditExpiresDays: number; plan: string; planName?: string; freeMonthEvery: number };
   /** The credit you earned from missions, in dollars. */
   creditEarnedUsd: number;
   /** People who paid, not yet confirmed. */
@@ -4457,7 +4457,7 @@ export interface MissionList {
    * The discount the missions unlock. Present only when the person signed up through a person's referral link.
    * `unlocked`: every mission is done. `used`: their first plan subscription started.
    */
-  referral?: { discountPercent: number; unlocked: boolean; used: boolean };
+  referral?: { discountPercent: number; plan?: string; planName?: string; interval?: string; unlocked: boolean; used: boolean };
 }
 
 /** `GET /v1/referrals` (Rust gateway): your referral code and a page of the people who joined through it. */

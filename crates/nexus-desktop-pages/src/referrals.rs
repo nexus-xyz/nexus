@@ -993,8 +993,11 @@ mod tests {
         json!({
             "tier": 2,
             "missions": 5,
-            "invitee": {"plan": "plus", "interval": "month", "discountPercent": 30},
-            "referrer": {"creditUsdPerInvitee": 1.0, "creditExpiresDays": 60, "plan": "plus", "freeMonthEvery": 4},
+            "invitee": {"plan": "pro", "planName": "Pro", "interval": "month", "discountPercent": 30},
+            "referrer": {
+                "creditUsdPerInvitee": 1.0, "creditExpiresDays": 60, "plan": "pro", "planName": "Pro",
+                "freeMonthEvery": 4
+            },
             "creditEarnedUsd": 3.0,
             "pendingPayers": 0,
             "confirmedPayers": 6,
@@ -1176,9 +1179,9 @@ mod tests {
         assert_eq!(
             offer.foot,
             format!(
-                "They get 30% off their first month of Plus after they finish 5 missions. You get $1 of promotional \
+                "They get 30% off their first month of Pro after they finish 5 missions. You get $1 of promotional \
                  credit for each person who finishes the missions. It expires after 60 days. You get a free month of \
-                 Plus for every 4 people who become paying customers. {PROGRAM_CHANGES}"
+                 Pro for every 4 people who become paying customers. {PROGRAM_CHANGES}"
             )
         );
 

@@ -6,8 +6,8 @@ const tier1: ReferralProgram = {
   tier: 1,
   foundingUser: true,
   missions: 5,
-  invitee: { plan: "plus", interval: "month", discountPercent: 50 },
-  referrer: { creditUsdPerInvitee: 1.5, creditExpiresDays: 60, plan: "plus", freeMonthEvery: 3 },
+  invitee: { plan: "v4_plus", planName: "Plus", interval: "month", discountPercent: 50 },
+  referrer: { creditUsdPerInvitee: 1.5, creditExpiresDays: 60, plan: "v4_plus", planName: "Plus", freeMonthEvery: 3 },
   creditEarnedUsd: 4.5,
   pendingPayers: 1,
   confirmedPayers: 2,
@@ -38,6 +38,18 @@ describe("programTerms", () => {
     expect(terms.freeMonth).toBe("You get a free month of Plus for every 3 people who become paying customers.");
     const tier3 = programTerms({ ...tier1, tier: 3, foundingUser: false, invitee: { ...tier1.invitee, discountPercent: 15 }, referrer: { ...tier1.referrer, creditUsdPerInvitee: 0.5, freeMonthEvery: 5 } });
     expect([tier3.tier, tier3.invitee, tier3.credit, tier3.freeMonth].join(" ")).toMatch(/^Tier 3 .*15% off.*\$0\.50 .*every 5 people/);
+  });
+
+  it("names the Gateway's plan, never the plan id, and keeps each sentence true without a name", () => {
+    const pro = programTerms({ ...tier1, invitee: { ...tier1.invitee, plan: "pro", planName: "Pro" }, referrer: { ...tier1.referrer, plan: "pro", planName: "Pro" } });
+    expect(pro.invitee).toBe("They get 50% off their first month of Pro after they finish 5 missions.");
+    expect(pro.freeMonth).toBe("You get a free month of Pro for every 3 people who become paying customers.");
+    expect(pro.title).toBe("Invite people, earn credit and free months of Pro");
+    const unnamed = programTerms({ ...tier1, invitee: { plan: "v4_plus", interval: "month", discountPercent: 50 }, referrer: { ...tier1.referrer, planName: undefined } });
+    expect(unnamed.invitee).toBe("They get 50% off their first paid month after they finish 5 missions.");
+    expect(unnamed.freeMonth).toBe("You get a free month of a paid plan for every 3 people who become paying customers.");
+    expect(unnamed.title).toBe("Invite people, earn credit and free months");
+    expect(JSON.stringify(unnamed)).not.toMatch(/plus|Plus|v4/);
   });
 
   it("on the phone, names no payment condition", () => {
@@ -73,7 +85,7 @@ describe("missions", () => {
     ],
     done: 1,
     total: 5,
-    referral: { discountPercent: 50, unlocked: false, used: false },
+    referral: { discountPercent: 50, plan: "v4_plus", planName: "Plus", interval: "month", unlocked: false, used: false },
   };
 
   it("names the missions it knows and leaves out a newer Gateway's", () => {
@@ -86,8 +98,10 @@ describe("missions", () => {
 
   it("says what the missions unlock only for a person who joined through a person's link", () => {
     expect(missionsDiscountText(list)).toBe("Finish all 5 missions to unlock 50% off your first month of Plus.");
-    expect(missionsDiscountText({ ...list, referral: { discountPercent: 50, unlocked: true, used: false } })).toBe("You unlocked 50% off your first month of Plus.");
-    expect(missionsDiscountText({ ...list, referral: { discountPercent: 50, unlocked: true, used: true } })).toBe("You used your 50% off your first month of Plus.");
+    expect(missionsDiscountText({ ...list, referral: { ...list.referral, unlocked: true } })).toBe("You unlocked 50% off your first month of Plus.");
+    expect(missionsDiscountText({ ...list, referral: { ...list.referral, unlocked: true, used: true } })).toBe("You used your 50% off your first month of Plus.");
+    expect(missionsDiscountText({ ...list, referral: { ...list.referral, plan: "pro", planName: "Pro" } })).toBe("Finish all 5 missions to unlock 50% off your first month of Pro.");
+    expect(missionsDiscountText({ ...list, referral: { discountPercent: 50, unlocked: false, used: false } }), "no planName").toBe("Finish all 5 missions to unlock 50% off your first paid month.");
     expect(missionsDiscountText({ total: 5 })).toBeNull();
   });
 });

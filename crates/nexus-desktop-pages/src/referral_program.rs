@@ -14,12 +14,14 @@ pub(crate) struct Program {
     pub founding_user: bool,
     /// How many missions a new person finishes to unlock their discount.
     pub missions: u64,
-    pub invitee_plan: String,
+    /// The Gateway's `planName` ("Plus", "Pro"); never the plan id. None when the Gateway does not send one.
+    pub invitee_plan_name: Option<String>,
+    /// "month" when the Gateway does not say.
     pub invitee_interval: String,
     pub discount_percent: u64,
     pub credit_usd_per_invitee: f64,
     pub credit_expires_days: u64,
-    pub referrer_plan: String,
+    pub referrer_plan_name: Option<String>,
     pub free_month_every: u64,
     pub credit_earned_usd: f64,
     pub toward_next_free_month: u64,
@@ -53,25 +55,33 @@ pub(crate) fn read_program(list: &Value) -> Option<Program> {
         tier: count(program, "tier")?,
         founding_user: program.get("foundingUser").and_then(Value::as_bool) == Some(true),
         missions: count(program, "missions").filter(|&n| n > 0)?,
-        invitee_plan: name(invitee.get("plan"))?,
-        invitee_interval: name(invitee.get("interval"))?,
+        invitee_plan_name: name(invitee.get("planName")),
+        invitee_interval: name(invitee.get("interval")).unwrap_or_else(|| "month".into()),
         discount_percent: count(invitee, "discountPercent").filter(|&n| (1..=100).contains(&n))?,
         credit_usd_per_invitee: amount(referrer.get("creditUsdPerInvitee"))?,
         credit_expires_days: count(referrer, "creditExpiresDays")?,
-        referrer_plan: name(referrer.get("plan"))?,
+        referrer_plan_name: name(referrer.get("planName")),
         free_month_every: count(referrer, "freeMonthEvery").filter(|&n| n > 0)?,
         credit_earned_usd: amount(program.get("creditEarnedUsd")).unwrap_or(0.),
         toward_next_free_month: count(program, "towardNextFreeMonth").unwrap_or(0),
     })
 }
 
-/// A plan's name as the app shows it: `plus` is "Plus".
-pub(crate) fn plan_name(plan: &str) -> String {
-    let mut chars = plan.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
+/// "first month of Plus" with the Gateway's `planName`, else "first paid month" (`firstPeriodText` in the kit). The plan
+/// id never names the plan: its display name depends on the prices in force.
+pub(crate) fn first_period(plan_name: Option<&str>, interval: &str) -> String {
+    match plan_name {
+        Some(plan) => format!("first {interval} of {plan}"),
+        None => format!("first paid {interval}"),
+    }
+}
+
+/// "a free month of Plus" with the Gateway's `planName`, else "a free month of a paid plan".
+fn free_month(plan_name: Option<&str>) -> String {
+    match plan_name {
+        Some(plan) => format!("a free month of {plan}"),
+        None => "a free month of a paid plan".into(),
+    }
 }
 
 /// Dollars as the kit's `budgetText` says them: "$1", "$1.50".
@@ -96,19 +106,21 @@ pub(crate) struct ProgramTerms {
 }
 
 pub(crate) fn program_terms(program: &Program) -> ProgramTerms {
-    let plan = plan_name(&program.referrer_plan);
+    let plan = program.referrer_plan_name.as_deref();
     ProgramTerms {
-        title: format!("Invite people, earn credit and free months of {plan}"),
+        title: match plan {
+            Some(plan) => format!("Invite people, earn credit and free months of {plan}"),
+            None => "Invite people, earn credit and free months".into(),
+        },
         tier: if program.founding_user {
             format!("Founding User · tier {}", program.tier)
         } else {
             format!("Tier {}", program.tier)
         },
         invitee: format!(
-            "They get {}% off their first {} of {} after they finish {} missions.",
+            "They get {}% off their {} after they finish {} missions.",
             program.discount_percent,
-            program.invitee_interval,
-            plan_name(&program.invitee_plan),
+            first_period(program.invitee_plan_name.as_deref(), &program.invitee_interval),
             program.missions
         ),
         credit: format!(
@@ -117,7 +129,8 @@ pub(crate) fn program_terms(program: &Program) -> ProgramTerms {
             program.credit_expires_days
         ),
         free_month: format!(
-            "You get a free month of {plan} for every {} people who become paying customers.",
+            "You get {} for every {} people who become paying customers.",
+            free_month(plan),
             program.free_month_every
         ),
     }
@@ -203,13 +216,18 @@ pub(crate) fn read_missions(value: &Value) -> Option<Missions> {
     })
 }
 
-/// What the missions unlock (`missionsDiscountText` in the kit). The discount applies to the first month of Plus only.
+/// What the missions unlock (`missionsDiscountText` in the kit). The discount applies to the first period of the
+/// Gateway's plan only.
 fn discount_text(referral: &Value, total: u64) -> Option<String> {
     let percent = referral
         .get("discountPercent")
         .and_then(Value::as_u64)
         .filter(|&n| n > 0)?;
-    let off = format!("{percent}% off your first month of Plus");
+    let interval = name(referral.get("interval")).unwrap_or_else(|| "month".into());
+    let off = format!(
+        "{percent}% off your {}",
+        first_period(name(referral.get("planName")).as_deref(), &interval)
+    );
     let flag = |key: &str| referral.get(key).and_then(Value::as_bool) == Some(true);
     Some(if flag("used") {
         format!("You used your {off}.")

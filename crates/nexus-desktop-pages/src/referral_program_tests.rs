@@ -8,8 +8,11 @@ fn tier1() -> Value {
             "tier": 1,
             "foundingUser": true,
             "missions": 5,
-            "invitee": { "plan": "plus", "interval": "month", "discountPercent": 50 },
-            "referrer": { "creditUsdPerInvitee": 1.5, "creditExpiresDays": 60, "plan": "plus", "freeMonthEvery": 3 },
+            "invitee": { "plan": "v4_plus", "planName": "Plus", "interval": "month", "discountPercent": 50 },
+            "referrer": {
+                "creditUsdPerInvitee": 1.5, "creditExpiresDays": 60, "plan": "v4_plus", "planName": "Plus",
+                "freeMonthEvery": 3
+            },
             "creditEarnedUsd": 4.5,
             "pendingPayers": 1,
             "confirmedPayers": 2,
@@ -50,6 +53,45 @@ fn states_the_offer_with_the_gateways_amounts() {
     assert!(terms.invitee.contains("15% off"), "{}", terms.invitee);
     assert!(terms.credit.starts_with("You get $0.50 "), "{}", terms.credit);
     assert!(terms.free_month.contains("every 5 people"), "{}", terms.free_month);
+}
+
+#[test]
+fn names_the_gateways_plan_never_its_id_and_stays_true_without_a_name() {
+    let mut pro = tier1();
+    for side in ["invitee", "referrer"] {
+        pro["program"][side]["plan"] = json!("pro");
+        pro["program"][side]["planName"] = json!("Pro");
+    }
+    let terms = program_terms(&read_program(&pro).expect("a program"));
+    assert_eq!(
+        terms.invitee,
+        "They get 50% off their first month of Pro after they finish 5 missions."
+    );
+    assert_eq!(
+        terms.free_month,
+        "You get a free month of Pro for every 3 people who become paying customers."
+    );
+    assert_eq!(terms.title, "Invite people, earn credit and free months of Pro");
+
+    let mut unnamed = tier1();
+    for side in ["invitee", "referrer"] {
+        unnamed["program"][side]
+            .as_object_mut()
+            .expect("object")
+            .remove("planName");
+    }
+    let terms = program_terms(&read_program(&unnamed).expect("a program without plan names"));
+    assert_eq!(
+        terms.invitee,
+        "They get 50% off their first paid month after they finish 5 missions."
+    );
+    assert_eq!(
+        terms.free_month,
+        "You get a free month of a paid plan for every 3 people who become paying customers."
+    );
+    assert_eq!(terms.title, "Invite people, earn credit and free months");
+    let all = format!("{} {} {}", terms.title, terms.invitee, terms.free_month);
+    assert!(!all.contains("Plus") && !all.contains("plus"), "{all}");
 }
 
 #[test]
@@ -102,7 +144,10 @@ fn reads_the_persons_own_missions() {
         ],
         "done": 1,
         "total": 5,
-        "referral": {"discountPercent": 50, "unlocked": false, "used": false}
+        "referral": {
+            "discountPercent": 50, "plan": "v4_plus", "planName": "Plus", "interval": "month",
+            "unlocked": false, "used": false
+        }
     });
     let missions = read_missions(&answer).expect("missions");
     assert_eq!(
@@ -129,6 +174,18 @@ fn reads_the_persons_own_missions() {
     assert_eq!(
         read_missions(&used).expect("missions").discount.as_deref(),
         Some("You used your 50% off your first month of Plus.")
+    );
+    let mut pro = answer.clone();
+    pro["referral"]["planName"] = json!("Pro");
+    assert_eq!(
+        read_missions(&pro).expect("missions").discount.as_deref(),
+        Some("Finish all 5 missions to unlock 50% off your first month of Pro.")
+    );
+    let mut unnamed = answer.clone();
+    unnamed["referral"].as_object_mut().expect("object").remove("planName");
+    assert_eq!(
+        read_missions(&unnamed).expect("missions").discount.as_deref(),
+        Some("Finish all 5 missions to unlock 50% off your first paid month.")
     );
     let mut not_referred = answer.clone();
     not_referred.as_object_mut().expect("object").remove("referral");

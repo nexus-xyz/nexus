@@ -64,8 +64,8 @@ describe("referral program state", () => {
   const program = {
     tier: 2,
     missions: 5,
-    invitee: { plan: "plus", interval: "month", discountPercent: 30 },
-    referrer: { creditUsdPerInvitee: 1, creditExpiresDays: 60, plan: "plus", freeMonthEvery: 4 },
+    invitee: { plan: "pro", planName: "Pro", interval: "month", discountPercent: 30 },
+    referrer: { creditUsdPerInvitee: 1, creditExpiresDays: 60, plan: "pro", planName: "Pro", freeMonthEvery: 4 },
     creditEarnedUsd: 3,
     pendingPayers: 0,
     confirmedPayers: 6,
@@ -81,12 +81,12 @@ describe("referral program state", () => {
   });
   it("states the Gateway's program as facts, with no purchase condition (App Review 3.1.1)", () => {
     const offer = referralOffer(list, "https://nexus.test");
-    expect(offer.body).toBe("They get 30% off their first month of Plus after they finish 5 missions.");
+    expect(offer.body).toBe("They get 30% off their first month of Pro after they finish 5 missions.");
     expect(offer.program).toEqual({
       tier: "Tier 2",
       facts: [
         "You get $1 of promotional credit for each person who finishes the missions. It expires after 60 days.",
-        "You get a free month of Plus for every 4 people who qualify.",
+        "You get a free month of Pro for every 4 people who qualify.",
       ],
       creditEarned: "$3",
       nextFreeMonth: "2 of 4",

@@ -15,8 +15,17 @@ const isCount = (value: unknown): value is number => typeof value === "number" &
 const isName = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 const countOr0 = (value: unknown) => (isCount(value) ? Math.floor(value) : 0);
 
-/** A plan's name as the apps show it: `plus` is "Plus". */
-export const programPlanName = (plan: string) => plan.charAt(0).toUpperCase() + plan.slice(1);
+/**
+ * "first month of Plus" with the Gateway's `planName`, else "first paid month". The plan id never names the plan: its
+ * display name depends on the prices in force. `interval` is "month" when the Gateway does not say.
+ */
+export function firstPeriodText(planName: unknown, interval: unknown): string {
+  const period = isName(interval) ? interval.trim() : "month";
+  return isName(planName) ? `first ${period} of ${planName.trim()}` : `first paid ${period}`;
+}
+
+/** "a free month of Plus" with the Gateway's `planName`, else "a free month of a paid plan". */
+const freeMonthText = (planName: unknown) => (isName(planName) ? `a free month of ${planName.trim()}` : "a free month of a paid plan");
 
 /** Dollars as the apps show them: "$1.50", "$1". */
 const usdText = (usd: number) => budgetText(Math.round(usd * 1_000_000));
@@ -33,9 +42,8 @@ export function referralProgram(list: Pick<ReferralList, "enabled" | "program">)
   const readable =
     isCount(program.missions) && program.missions > 0 &&
     isCount(invitee.discountPercent) && invitee.discountPercent > 0 && invitee.discountPercent <= 100 &&
-    isName(invitee.plan) && isName(invitee.interval) &&
     isCount(referrer.creditUsdPerInvitee) && isCount(referrer.creditExpiresDays) &&
-    isCount(referrer.freeMonthEvery) && referrer.freeMonthEvery > 0 && isName(referrer.plan);
+    isCount(referrer.freeMonthEvery) && referrer.freeMonthEvery > 0;
   return readable ? program : null;
 }
 
@@ -58,16 +66,16 @@ export interface ProgramTerms {
  */
 export function programTerms(program: ReferralProgram, phone = false): ProgramTerms {
   const { invitee, referrer, missions } = program;
-  const plan = programPlanName(referrer.plan);
   const every = referrer.freeMonthEvery;
+  const freeMonth = freeMonthText(referrer.planName);
   return {
-    title: `Invite people, earn credit and free months of ${plan}`,
+    title: isName(referrer.planName) ? `Invite people, earn credit and free months of ${referrer.planName.trim()}` : "Invite people, earn credit and free months",
     tier: program.foundingUser ? `Founding User · tier ${program.tier}` : `Tier ${program.tier}`,
-    invitee: `They get ${invitee.discountPercent}% off their first ${invitee.interval} of ${programPlanName(invitee.plan)} after they finish ${missions} missions.`,
+    invitee: `They get ${invitee.discountPercent}% off their ${firstPeriodText(invitee.planName, invitee.interval)} after they finish ${missions} missions.`,
     credit: `You get ${usdText(referrer.creditUsdPerInvitee)} of ${CREDIT_NAME} for each person who finishes the missions. It expires after ${referrer.creditExpiresDays} days.`,
     freeMonth: phone
-      ? `You get a free month of ${plan} for every ${every} people who qualify.`
-      : `You get a free month of ${plan} for every ${every} people who become paying customers.`,
+      ? `You get ${freeMonth} for every ${every} people who qualify.`
+      : `You get ${freeMonth} for every ${every} people who become paying customers.`,
   };
 }
 
@@ -116,12 +124,12 @@ export function missionsCount(list: Pick<MissionList, "missions" | "done" | "tot
 
 /**
  * What the missions unlock for a person who joined through a person's link, or null for anyone else. The discount
- * applies to the first month of Plus only.
+ * applies to the first period of the Gateway's plan only.
  */
 export function missionsDiscountText(list: Pick<MissionList, "referral" | "total">): string | null {
   const referral = list.referral;
   if (!referral || !isCount(referral.discountPercent) || referral.discountPercent <= 0) return null;
-  const off = `${referral.discountPercent}% off your first month of Plus`;
+  const off = `${referral.discountPercent}% off your ${firstPeriodText(referral.planName, referral.interval)}`;
   if (referral.used) return `You used your ${off}.`;
   if (referral.unlocked) return `You unlocked ${off}.`;
   const total = isCount(list.total) && list.total > 0 ? Math.floor(list.total) : null;
