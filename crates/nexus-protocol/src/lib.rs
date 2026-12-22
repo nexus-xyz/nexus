@@ -17,12 +17,14 @@
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
 //! - [`conformance`]: the scenario format and runner every server and client library must pass.
+//! - [`fuzz`]: broken frames, to test a server's reader with.
 
 pub mod args;
 pub mod compat;
 pub mod conformance;
 pub mod envelope;
 pub mod error;
+pub mod fuzz;
 pub mod hello;
 pub mod lint;
 pub mod ops;
