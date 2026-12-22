@@ -1,5 +1,6 @@
 import type { MemoryConflict, MemoryConflictChoice, ProjectNoteDraft, ProjectNoteRow } from "@nexus/kit";
-import { ScrollView, StyleSheet, Text } from "react-native";
+import { useEffect, useRef } from "react";
+import { Keyboard, ScrollView, StyleSheet, Text } from "react-native";
 import { TextInput } from "@/controls";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { CHOICE_LABELS, conflictLabel } from "@/project-memory-words";
@@ -34,6 +35,14 @@ export function NoteEditor(props: { heading: string; draft: ProjectNoteDraft | u
   const draft = props.draft;
   const input = [styles.input, { color: theme.foreground, backgroundColor: theme.screen, borderColor: theme.border }];
   const empty = !draft?.body.trim();
+  // A closing editor takes the keyboard with it, however it closes (Save, Cancel, a swipe, a scope that ended). Left
+  // up, Android hands it to the page's search field when the sheet's window goes (#2151).
+  const open = !!draft;
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (wasOpen.current && !open) Keyboard.dismiss();
+    wasOpen.current = open;
+  }, [open]);
   return (
     <Sheet visible={!!draft} onClose={props.onClose}>
       <SheetTitle>{props.heading}</SheetTitle>

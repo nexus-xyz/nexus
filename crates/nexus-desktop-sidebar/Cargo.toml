@@ -16,6 +16,8 @@ test-support = []
 [dependencies]
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The session rows over the core protocol (`client_host.rs`).
+nexus-desktop-protocol = { path = "../nexus-desktop-protocol" }
 # A session row's state mark (`rows.rs`).
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
 # A session's state and the Code sessions and projects the rows draw.
@@ -37,6 +39,10 @@ log = { version = "=0.4.35", features = ["std"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]
+# A client over a stand-in server for the protocol host's test (`client_host.rs`).
+futures.workspace = true
+nexus-protocol.workspace = true
+nexus-protocol-client.workspace = true
 # Stand-in folders for the session tree's tests (`paths.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 # GPUI's test platform for the session tree's drawing test.

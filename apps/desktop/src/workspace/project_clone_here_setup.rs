@@ -39,8 +39,8 @@ impl SetupStep {
     }
 }
 
-/// The step's row under the repositories: a mark, "Setting up", and its state's word.
-pub(super) fn setup_row(step: &SetupStep, palette: Palette) -> Stateful<Div> {
+/// The step's row under the repositories: a mark, `label` ("Setting up"), and its state's word.
+pub(super) fn setup_row(step: &SetupStep, label: SharedString, palette: Palette) -> Stateful<Div> {
     let (mark, word): (AnyElement, &str) = match step {
         SetupStep::Waiting => (
             glyph(Lucide::Circle, palette.faint).size(px(14.)).into_any_element(),
@@ -81,7 +81,7 @@ pub(super) fn setup_row(step: &SetupStep, palette: Palette) -> Stateful<Div> {
                 .min_w(px(0.))
                 .truncate()
                 .when(waiting, |name| name.text_color(palette.faint))
-                .child("Setting up"),
+                .child(label),
         )
         .child(div().text_size(px(12.)).text_color(palette.faint).child(word))
 }
