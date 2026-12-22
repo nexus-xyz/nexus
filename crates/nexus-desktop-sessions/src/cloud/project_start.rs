@@ -677,13 +677,14 @@ where
     log::warn!(
         "cloud start: the app could not reach its machine ({failure}); waiting for Gateway to start the session"
     );
-    let answered = std::cell::Cell::new(true);
+    // An atomic, not a `Cell`: the start's future moves between threads.
+    let answered = std::sync::atomic::AtomicBool::new(true);
     let read = || {
         let reading = read();
         let answered = &answered;
         async move {
             let session = reading.await;
-            answered.set(session.is_ok());
+            answered.store(session.is_ok(), std::sync::atomic::Ordering::Relaxed);
             session
         }
     };
@@ -693,7 +694,7 @@ where
     match waited {
         Ok(thread) => Ok(thread),
         Err(error) if error == ENDED || error.starts_with(ENDED_BEFORE) => Err(error),
-        Err(_) if !answered.get() => Err(UNCONFIRMED.into()),
+        Err(_) if !answered.load(std::sync::atomic::Ordering::Relaxed) => Err(UNCONFIRMED.into()),
         Err(_) => Err(failure),
     }
 }
