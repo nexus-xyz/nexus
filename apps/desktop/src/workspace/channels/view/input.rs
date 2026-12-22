@@ -310,7 +310,7 @@ impl Channels {
             );
         }
         bar.child(
-            crate::ui::buttons::focusable(h_flex().id("send"), p)
+            crate::ui::buttons::focusable_filled(h_flex().id("send"), p)
                 .aria_label(send)
                 .debug_selector(move || {
                     if pane == Pane::Thread {

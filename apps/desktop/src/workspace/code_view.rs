@@ -2400,7 +2400,7 @@ impl Workspace {
             tool,
             input,
             ..
-        }) = code::pending_approval(&view.blocks)
+        }) = view.dock.permissions.waiting(&view.blocks)
         else {
             return;
         };
@@ -2681,7 +2681,7 @@ impl Workspace {
             .pending
             .as_ref()
             .map(|pending| start_words(&pending.new, pending.cloud.is_some()));
-        let waiting = matches!(code::pending_approval(&view.blocks), Some(_));
+        let waiting = matches!(view.dock.permissions.waiting(&view.blocks), Some(_));
         // A message on its way starts the line before its turn does (`pending_sends.rs`).
         let sending = self.sending_here(view);
         if pending.is_none() && !waiting && !sending && !self.code_running() {
@@ -2766,7 +2766,8 @@ impl Workspace {
         let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
             .or_else(|| self.render_start_line(view, palette, cx));
         let asleep = match start {
-            None => super::cloud_asleep::row(self, view, palette, cx),
+            None => super::cloud_slept::row(self, view, palette, cx)
+                .or_else(|| super::cloud_asleep::row(self, view, palette, cx)),
             Some(_) => None,
         };
         let notices: Vec<_> = [start, asleep, self.render_browser_permission(&view.id, palette, cx)]
@@ -2785,7 +2786,7 @@ impl Workspace {
                 .into_any_element()
         });
         let priority = self.open_secret_request().is_some()
-            || matches!(code::pending_approval(&view.blocks), Some(Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL);
+            || matches!(view.dock.permissions.waiting(&view.blocks), Some(Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL);
         let activity = self.side.command_activity(cx);
         let permissions =
             !priority && !view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty();
@@ -2892,7 +2893,7 @@ impl Workspace {
         if let Some(request) = self.open_secret_request() {
             return self.render_secret_card(view, &request, palette, cx);
         }
-        match code::pending_approval(&view.blocks) {
+        match view.dock.permissions.waiting(&view.blocks) {
             Some(Block::Approval { tool, input, .. }) if tool == QUESTION_TOOL => {
                 self.render_question(view, input, palette, cx)
             }

@@ -2530,6 +2530,7 @@ impl Workbench {
     /// A message to a direct child's checks before its text: the child in this organization, the parent's
     /// orchestration on and not in Plan only, and neither halted.
     pub(super) fn child_reach(&self, parent: &ThreadRecord, child: &ThreadRecord) -> Result<(), OrchError> {
+        self.allow_nexus(parent, child.summary.agent)?;
         if !self.in_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2578,6 +2579,7 @@ impl Workbench {
         origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> Result<SentMessage, OrchError> {
         let (parent, child) = self.child_pair(parent_id, child_id)?;
+        self.allow_nexus(&parent, child.summary.agent)?;
         // A retry is answered before the checks: the first send passed them.
         if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
             return Ok(SentMessage::repeat(&row));
@@ -2731,6 +2733,7 @@ impl Workbench {
                 "That session is not in the organization Nexus is signed in to.",
             );
         }
+        self.allow_nexus(&parent, child.summary.agent)?;
         let running = self.is_live(child_id);
         self.stop_tree(child_id, None)?;
         Ok(running)

@@ -240,6 +240,7 @@
         "sessionEvents",
         "sessionLive",
         "sessionDelta",
+        "sessionQueue",
         "lagged",
         "subscriptionEnded"
       ],
@@ -954,6 +955,12 @@
       "name": "sessionDelta",
       "payload": {
         "$ref": "#/$defs/SessionDelta"
+      }
+    },
+    {
+      "name": "sessionQueue",
+      "payload": {
+        "$ref": "#/$defs/SessionQueue"
       }
     },
     {
@@ -3402,6 +3409,39 @@
       ],
       "description": "What to do to a queued message."
     },
+    "QueuedMessage": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The id its turn will have. `changeQueuedMessage` takes it as `message`."
+        },
+        "text": {
+          "type": "string"
+        },
+        "held": {
+          "type": "boolean",
+          "description": "It waits until a person lets it go: a person held it, or in a chat the answer before it was\nstopped or failed."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the server could not start it, such as a limit that was reached. It is `held` then."
+        }
+      },
+      "required": [
+        "turn",
+        "text",
+        "held"
+      ],
+      "description": "A message that waits for its turn. Whoever may read the session may read it."
+    },
     "ReadSessionFileAnswer": {
       "type": "object",
       "properties": {
@@ -4120,6 +4160,16 @@
               "type": "null"
             }
           ]
+        },
+        "queue": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/QueuedMessage"
+          },
+          "description": "The messages that wait for their turn, the next one first. A server that sends it also sends `sessionQueue` when\nit changes. Absent: the server does not say, and the row's `queued` only counts them."
         }
       },
       "required": [
@@ -4129,6 +4179,25 @@
         "prompts"
       ],
       "description": "`sessionLive`: the catch-up has ended. Live events and deltas follow."
+    },
+    "SessionQueue": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "queue": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QueuedMessage"
+          }
+        }
+      },
+      "required": [
+        "session",
+        "queue"
+      ],
+      "description": "`sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`."
     },
     "SessionRow": {
       "type": "object",
