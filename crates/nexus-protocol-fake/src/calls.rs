@@ -221,6 +221,7 @@ impl FakeServer {
                         id: id.clone(),
                         text: args.text,
                         held: false,
+                        by_end: false,
                     });
                     return Ok(json!({"turn": id, "queued": true, "position": session.queue.len()}));
                 }
