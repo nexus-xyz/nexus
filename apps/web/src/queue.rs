@@ -8,7 +8,7 @@ use gpui_kit::*;
 use nexus_desktop_ui::buttons::{focusable, small_icon_button};
 use nexus_desktop_ui::card_buttons::text_button;
 use nexus_desktop_ui::composer_parts::{composer_tray, stop_ring};
-use nexus_desktop_ui::dock_pieces::{QUEUED_CHIP_LINE, held_header, queue_actions, queued_chip_led, queued_header};
+use nexus_desktop_ui::dock_pieces::{QUEUED_CHIP_LINE, queue_actions, queued_chip_led, queued_header};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
@@ -51,8 +51,7 @@ impl NexusWeb {
         self.chat().update(cx, |chat, cx| chat.stop(cx));
     }
 
-    /// The messages that wait, over the composer's box: Send now, or take back. After an answer that did not finish
-    /// they wait for the person, who lets them go with Resume.
+    /// The messages that wait for this answer to end, over the composer's box: Send now, or take back.
     pub(crate) fn render_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let waiting = &self.open().waiting;
         let rows = waiting.iter().enumerate().map(|(ix, message)| {
@@ -77,14 +76,6 @@ impl NexusWeb {
                 // Nexus knows a message by its turn, which it gives when it takes the message.
                 .when(message.taken, |chip| chip.child(actions))
         });
-        let header = if waiting.iter().any(|message| message.held) {
-            let resume = focusable(text_button("resume", tr("Resume"), true, palette), palette)
-                .on_click(cx.listener(|this, _, _, cx| this.chat().update(cx, |chat, cx| chat.resume_waiting(cx))));
-            let error = waiting.iter().find_map(|message| message.error.clone());
-            held_header(waiting.len(), error, palette).child(resume)
-        } else {
-            queued_header(waiting.len(), "sent in order when this answer ends", palette)
-        };
         let tray = (!waiting.is_empty()).then(|| {
             composer_tray(false, palette)
                 .debug_selector(|| "queue".into())
@@ -95,7 +86,11 @@ impl NexusWeb {
                         .px(px(6.))
                         .pt(px(6.))
                         .gap(px(4.))
-                        .child(header)
+                        .child(queued_header(
+                            waiting.len(),
+                            "sent in order when this answer ends",
+                            palette,
+                        ))
                         .children(rows),
                 )
                 .into_any_element()

@@ -113,14 +113,6 @@ addEventListener("gpui-graphics-unavailable", (event) => {
   fatal("This browser can't draw Nexus", "Nexus needs WebGPU or WebGL2. Turn on hardware acceleration in your browser's settings, or try a current Chrome, Edge, Firefox or Safari.");
 });
 
-// The browser took the graphics device away: a driver reset, a computer that slept, too many tabs. GPUI cannot draw
-// into its canvas again. The first event is WebGPU's (vendor/gpui_renderer_wgpu, wgpu_context.rs), the second WebGL2's.
-function graphicsLost() {
-  fatal("Nexus lost its connection to the graphics card", "This can happen after your computer sleeps. Reload to keep going; your chats are saved.");
-}
-addEventListener("gpui-graphics-lost", graphicsLost);
-document.addEventListener("webglcontextlost", graphicsLost, true);
-
 const loading = shell();
 // The shell goes once GPUI has drawn its first frame into its canvas.
 new MutationObserver((_, observer) => {

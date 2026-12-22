@@ -179,7 +179,6 @@ export class Core {
         if (end === "stall") return;
         if (end === "drop") { this.drop(); await sleep(300); }
         if (end === "unknown") emit({ kind: "hologram", beam: 3 });
-        if (end === "machine") emit({ kind: "error", text: 'API Error: 502 {"type":"error","message":"upstream"}', detail: "exit 1" });
         if (end === "error" || end === "early") {
           emit({ kind: "text", id: answer, text: said, parent: null });
           return emit(ended(turn, "error", end === "error" ? "The model stopped answering" : null));

@@ -36,7 +36,7 @@ export class Gateway {
     this.dist = path.resolve(dist);
     this.log = []; this.files = [];
     this.faults = [];
-    /** How the next answers stream: `end` is finish, drop, stall, unknown, machine, error or early. */
+    /** How the next answers stream: `end` is finish, drop, stall, unknown, error or early. */
     this.stream = { words: WORDS, gapMs: 25, end: "finish", at: 10 };
     this.session = { status: 200, body: null, delayMs: 0 };
     this.token = 1;

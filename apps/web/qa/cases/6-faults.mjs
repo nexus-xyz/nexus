@@ -88,16 +88,6 @@ Object.assign(cases, {
   },
 });
 
-cases["machine: a machine's own error is said in plain words"] = async (t) => {
-  t.gateway.stream.end = "machine";
-  const app = await t.open("/acme/sessions/cs_1");
-  await app.send("hi");
-  const text = await app.until((x) => x.messages.at(-1)?.text.length > 200, 15_000); await app.quiet(); await t.shot("said");
-  const words = text.messages.map((one) => one.text);
-  t.check(words.includes("Nexus couldn't finish this answer."), `a plain sentence, got ${JSON.stringify(words.slice(12))}`);
-  t.check(!words.some((one) => RAW.test(one)), "none of the machine's text");
-};
-
 for (const [end, what] of [["error", "the model fails"], ["early", "it ends early"]]) {
   cases[`${end}: ${what} in mid-answer`] = async (t) => {
     t.gateway.stream.end = end;
@@ -163,14 +153,12 @@ Object.assign(cases, {
   },
 
   async "slow network"(t) {
-    t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 8000 });
+    t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 3000 });
     const app = await t.open("/acme");
-    await app.openChat("cs_1"); await app.wait(900);
-    // One column of pixels across the loading lines. They are too faint for `lines`, and far from as dark as text.
-    const depth = await app.look({ x: 600, y: 130, width: 1, height: 200 }, ({ data }) => { const reds = data.filter((_, i) => i % 4 === 0); return Math.max(...reds) - Math.min(...reds); });
-    t.check(depth > 2 && depth < 60, `something says the chat is loading, got a depth of ${depth}`);
-    await t.shot("waiting");
-    t.check((await app.until(answered(12), 12_000)).messages.length === 12, "the chat comes");
+    await app.openChat("cs_1"); await app.wait(900); await t.shot("waiting");
+    const empty = await app.lines({ x: 300, y: 70, width: 940, height: 600 });
+    t.check(empty.length > 0, "something says the chat is loading; the pane is blank");
+    t.check((await app.until(answered(12), 6000)).messages.length === 12, "the chat comes");
   },
 
   "a huge answer": { seconds: 90, async run(t) {
