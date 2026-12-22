@@ -144,8 +144,15 @@ pub(super) fn woke(workspace: &mut Workspace, machines: &[String], cx: &mut Cont
     let View::Code(view) = &workspace.view else {
         return;
     };
-    let open = workspace.cloud_machine_of_session(&view.id);
-    if open.is_some_and(|machine| machines.contains(&machine.id)) {
+    let Some(machine) = workspace.cloud_machine_of_session(&view.id) else {
+        return;
+    };
+    let machine_id = machine.id.clone();
+    if words::is_asleep(&machine.info) {
+        // Why it slept, for the notice that stands in for the row (`cloud_slept.rs`).
+        super::cloud_slept::refresh(workspace, &machine_id, cx);
+    } else if machines.contains(&machine_id) {
+        super::cloud_slept::forget(&machine_id);
         workspace.refresh_side(cx);
     }
 }
