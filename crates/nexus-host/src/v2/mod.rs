@@ -17,6 +17,8 @@ mod commands;
 mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
+#[cfg(test)]
+mod independence_tests;
 mod watch;
 #[cfg(test)]
 mod watch_tests;
