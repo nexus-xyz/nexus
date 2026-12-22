@@ -95,3 +95,7 @@ impl Forward {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_bot_turn_tests.rs"]
+mod tests;
