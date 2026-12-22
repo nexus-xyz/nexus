@@ -38,7 +38,7 @@ Default features are empty and enable the async `Client` over `reqwest` and `tok
 - `sse`: server-sent events decoder for streaming chat responses.
 - `device`: device-code sign-in flow (`start`, `poll`).
 - `config`: saved client config (`~/.nexus/factory/config.json`) and enterprise managed config.
-- `e2e`: end-to-end encryption for synced sessions (AES-256-GCM, HPKE, Ed25519).
+- `e2e`: this device's keys for sign-in (X25519, Ed25519), its fingerprint and the text it signs.
 - `fence`: session runner leases and fencing tokens.
 - `agent_entries`, `agents`, `agent_setup`, `local_agents`, `local_sessions`, `auto_route`: coding agent catalog, local detection, launch configuration, and local session discovery.
 - `commit_trailer`: the git hook that adds `Co-authored-by: Nexus CLI` or `Co-authored-by: Nexus Desktop` to commits made in a Nexus session, and its on/off switch (see below).

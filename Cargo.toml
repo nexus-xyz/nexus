@@ -13,17 +13,15 @@ rust-version = "1.97"
 version = "0.1.0"
 
 [workspace.dependencies]
-aes-gcm = "=0.11.1"
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "matched-path", "original-uri", "ws"] }
 base64 = "=0.23.1"
 bytes = "=1.12.1"
 crossterm = { version = "=0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"] }
 curve25519-dalek = { version = "=5.1.0", default-features = false, features = ["precomputed-tables"] }
 futures = "=0.3.34"
-getrandom = { version = "=0.4.3", features = ["sys_rng"] }
+getrandom = "=0.4.3"
 hex = "=0.4.3"
 http = "=1.5.0"
-hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x25519", "aes"] }
 nexus-agent-memory = { path = "crates/nexus-agent-memory", version = "0.1.0" }
 nexus-agents = { path = "crates/nexus-agents", version = "0.1.0" }
 nexus-client = { path = "crates/nexus-client" }
