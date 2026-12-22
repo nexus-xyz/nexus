@@ -126,14 +126,13 @@ someone's computer never shows (`Cloud::listed`).
 
 Left out, because what each one needs is not in the browser. A control that could not work is not drawn:
 
-- **The side pane:** it has Changes, against the base branch or the last commit, Files, to read, and Terminal, one
-  shell on the session's machine. Not in Changes: one
-  turn's or one commit's changes, the commit box, the path filter, find and comments on lines. It reads the diffs of 100
-  files, then says that it is cut short. Not in Files: editing, more than one open file, pictures and documents, each
-  file type's own icon, and files that were deleted. Not in Terminal: more than one shell, a way to close one other
-  than `exit`, the agent's shared commands, and Add to Chat. The browser keeps some keys for itself, such as Ctrl+W. Not here: dragging the pane's edge, Git, "Open in
-  Changes", opening a file from its name, a sub-agent's own page, a click on a watched command, and Run on a shell
-  block.
+- **The side pane:** it has Changes, against the base branch or the last commit, Files, to read, and Terminal, one shell
+  on the session's machine. Not in Changes: one turn's or one commit's changes, the commit box, the path filter, find
+  and comments on lines. It reads the diffs of 100 files, then says that it is cut short. Not in Files: editing, more
+  than one open file, pictures and documents, each file type's own icon, and files that were deleted. Not in Terminal:
+  more than one shell, a way to close one other than `exit`, the agent's shared commands, and Add to Chat. The browser
+  keeps some keys for itself, such as Ctrl+W. Not here: dragging the pane's edge, Git, "Open in Changes", opening a file
+  from its name, a sub-agent's own page, a click on a watched command, and Run on a shell block.
 - **Starting work:** a new Code session, a project's "+" and menu, "Implement in a new session", fork, compare and
   handoff.
 - **Changing a session:** the model, effort and mode pickers, Restore, Rewind and Edit, End, and Wake.
