@@ -14,6 +14,9 @@ use serde_json::Value;
 
 use super::run_blocks::{ChatBlocks, Segment, answer, answered_at, base, chat_blocks, message, ms, push_run};
 
+/// The faint line of an event the person skipped while it waited (B40).
+pub const SKIPPED: &str = "Skipped";
+
 /// The most of an event's payload its row opens to.
 const PAYLOAD_ROWS: usize = 8;
 
@@ -156,7 +159,8 @@ fn push_turn(
     let base = base(n);
     let first = chat.blocks.len();
     let by_person = turn.kind == TurnKind::Message && card.message.is_some();
-    let quiet = turn.quiet && !turn.kind.by_person();
+    // A skipped event never reached the bot: like a quiet one, it keeps its event and one faint line.
+    let quiet = (turn.quiet && !turn.kind.by_person()) || turn.skipped;
     match (by_person, turn.kind, &turn.worker) {
         (true, ..) => chat
             .blocks
@@ -202,7 +206,10 @@ fn push_turn(
         live: live(card.run.status),
         message: by_person.then_some(base),
         receipt: turn_receipt(turn, events),
-        quiet: quiet.then(|| turn.quiet_reason.clone().unwrap_or_default()),
+        quiet: quiet.then(|| match turn.skipped {
+            true => SKIPPED.to_string(),
+            false => turn.quiet_reason.clone().unwrap_or_default(),
+        }),
         posted: turn.posted.iter().map(|posted| posted.target.clone()).collect(),
     });
 }

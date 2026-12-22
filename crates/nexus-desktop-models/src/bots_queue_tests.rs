@@ -1,4 +1,4 @@
-//! Taking back a message that waits for its bot. Shares `bots_tests.rs`'s fake Gateway.
+//! Taking back a message that waits for its bot, and skipping a trigger's waiting events. Shares `bots_tests.rs`'s fake Gateway.
 
 use gpui_kit::TestAppContext;
 use nexus_client::bots::BotRunStatus;
@@ -6,6 +6,7 @@ use nexus_client::error::CoreError;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::bots::queue::{SKIP_TRIES, SKIP_WAIT};
 
 const SESSIONS: &str = "/v1/bots/bot_a/sessions";
 const SESSION: &str = "/v1/bots/bot_a/sessions/bss_1";
@@ -97,6 +98,53 @@ fn a_run_that_started_meanwhile_goes_on_and_the_box_says_so(cx: &mut TestAppCont
     f.bots.read_with(cx, |bots, _| {
         assert!(matches!(bots.sending("bot_a"), WriteState::Failed(line) if line.contains("already started")));
         assert!(bots.takes_back(), "another message can still be taken back");
+    });
+}
+
+const SKIP: &str = "/v1/bots/bot_a/runs/brun_2/skip";
+
+fn busy() -> nexus_client::Result<Value> {
+    Err(CoreError {
+        status: 409,
+        message: "busy".into(),
+        code: Some("bot_busy".into()),
+        interval: None,
+        details: None,
+    }
+    .into())
+}
+
+/// Skip, then answer each try with `answers` in turn, waiting out the pause between tries. Returns how many skips
+/// Gateway was sent.
+fn skip(f: &Fixture, cx: &mut TestAppContext, answers: Vec<nexus_client::Result<Value>>) -> usize {
+    f.bots.update(cx, |bots, cx| bots.skip("bot_a", "brun_2", cx));
+    for answer in answers {
+        assert!(f.bots.read_with(cx, |bots, _| bots.skipping("brun_2")));
+        f.gateway.answer(SKIP, answer);
+        cx.run_until_parked();
+        cx.executor().advance_clock(SKIP_WAIT);
+        cx.run_until_parked();
+    }
+    assert!(!f.bots.read_with(cx, |bots, _| bots.skipping("brun_2")));
+    f.gateway.paths().iter().filter(|path| *path == SKIP).count()
+}
+
+#[gpui_kit::test]
+fn a_skip_gateway_finds_the_bot_busy_for_is_sent_again_and_goes_through(cx: &mut TestAppContext) {
+    let f = waiting(cx);
+    assert_eq!(skip(&f, cx, vec![busy(), busy(), Ok(json!({}))]), 3);
+    f.bots.read_with(cx, |bots, _| {
+        assert!(!matches!(bots.sending("bot_a"), WriteState::Failed(_)))
+    });
+}
+
+#[gpui_kit::test]
+fn a_bot_busy_through_every_try_leaves_the_events_and_the_box_says_why(cx: &mut TestAppContext) {
+    let f = waiting(cx);
+    let tries = SKIP_TRIES as usize;
+    assert_eq!(skip(&f, cx, (0..tries).map(|_| busy()).collect()), tries);
+    f.bots.read_with(cx, |bots, _| {
+        assert!(matches!(bots.sending("bot_a"), WriteState::Failed(line) if line.contains("busy")));
     });
 }
 

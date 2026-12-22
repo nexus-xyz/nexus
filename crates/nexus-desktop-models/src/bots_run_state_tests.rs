@@ -237,3 +237,14 @@ fn a_turn_that_ended_in_doubt_says_so_and_offers_a_message_again_only_when_it_ma
     let plain = card(json!({ "status": "failed", "reason": reason("delivery_uncertain") }));
     assert_ne!(note_of(&plain).title, DELIVERY_UNCERTAIN);
 }
+
+#[test]
+fn a_skipped_event_stays_in_the_chat_where_a_run_taken_back_leaves() {
+    let ended = json!({ "status": "cancelled", "message": null });
+    let mut skipped = ended.clone();
+    skipped["turn"] = json!({ "kind": "event", "state": "cancelled", "skipped": true });
+    let bot = Bot::default();
+    assert_eq!(alone(&bot, &card(ended), after(1)).place, Place::Gone);
+    let standing = alone(&bot, &card(skipped), after(1));
+    assert_eq!((standing.place, standing.line), (Place::Chat, Line::None));
+}

@@ -192,6 +192,8 @@ enum Call {
     Stop(String),
     /// Run `id`, taken back.
     TakeBack(String),
+    /// The waiting group of run `id`, skipped.
+    Skip(String),
     Triggers(String),
     TriggerWrite(String),
     SlackChannels,

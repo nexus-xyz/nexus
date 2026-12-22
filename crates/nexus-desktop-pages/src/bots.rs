@@ -38,6 +38,7 @@ pub(crate) mod model_words;
 pub(crate) mod pay_strip;
 mod plan_claim;
 mod queue;
+mod queue_rows;
 mod run_blocks;
 mod stash;
 mod strip;

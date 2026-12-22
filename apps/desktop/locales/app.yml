@@ -1645,3 +1645,12 @@ _version: 2
 "Trigger":
   es: "Disparador"
   pt-BR: "Gatilho"
+"Skipped":
+  es: "Omitido"
+  pt-BR: "Ignorado"
+"The bot is paused. These start when you resume it.":
+  es: "El bot está en pausa. Estos empiezan cuando lo reanudes."
+  pt-BR: "O bot está pausado. Estes começam quando você retomá-lo."
+"The bot is paused. These start when the pause ends.":
+  es: "El bot está en pausa. Estos empiezan cuando termine la pausa."
+  pt-BR: "O bot está pausado. Estes começam quando a pausa terminar."

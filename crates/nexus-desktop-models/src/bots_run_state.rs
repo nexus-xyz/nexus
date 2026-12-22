@@ -78,6 +78,10 @@ pub fn stand(bot: &Bot, card: &RunCard, cards: &[RunCard], read: bool, now_ms: i
     if let Some(note) = turn_doubt(card) {
         return chat(Line::Note(note));
     }
+    // An event the person skipped while it waited: the chat keeps it, with a faint line and nothing to do.
+    if card.turn.as_ref().is_some_and(|turn| turn.skipped) {
+        return chat(Line::None);
+    }
     match run.status {
         BotRunStatus::Queued if held(bot) || !next(run, cards) => Standing {
             place: Place::Queue,

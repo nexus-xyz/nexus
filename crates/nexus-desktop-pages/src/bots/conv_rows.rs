@@ -14,7 +14,7 @@ use nexus_desktop_ui::motion;
 use nexus_desktop_ui::tokens::{GROUP_RADIUS, ROW_RADIUS};
 
 use super::BotPage;
-use super::conv_blocks::{EventHead, Fold, Head, WorkerCard};
+use super::conv_blocks::{EventHead, Fold, Head, SKIPPED, WorkerCard};
 use super::conv_words::{clock, fold_title, kind_words, source_name};
 use crate::palette::Palette;
 use crate::ui;
@@ -211,10 +211,11 @@ impl BotPage {
     /// The faint lines under a turn: why the bot said nothing, and where else its answer went.
     pub(super) fn turn_lines(quiet: Option<&str>, posted: &[String], p: Palette, cx: &App) -> Vec<AnyElement> {
         let quiet = quiet.map(|reason| {
-            let words = if reason.is_empty() {
-                tr("Nothing to report.").to_string()
-            } else {
-                reason.to_string()
+            let words = match reason {
+                "" => tr("Nothing to report.").to_string(),
+                SKIPPED => tr("Skipped").to_string(),
+                // The bot's own words, in the language it wrote them.
+                reason => reason.to_string(),
             };
             ("bot-quiet-line", words)
         });
@@ -370,7 +371,7 @@ fn label_words(label: &str) -> SharedString {
 }
 
 /// The kind tile's icon for what woke the bot.
-fn source_icon(source: &str) -> Lucide {
+pub(super) fn source_icon(source: &str) -> Lucide {
     match source {
         "time" => Lucide::Clock,
         "github" => Lucide::Github,

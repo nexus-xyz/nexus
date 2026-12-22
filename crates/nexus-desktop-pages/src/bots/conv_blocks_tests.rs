@@ -207,3 +207,24 @@ fn a_turn_shows_only_its_own_events_and_its_slack_answer_says_where_else_it_went
     assert!(matches!(&chat.blocks[1], Block::Text(text) if text == "Yes, at 9:02."));
     assert_eq!(chat.segments[0].posted, ["#nexus-bots"]);
 }
+
+#[test]
+fn a_skipped_event_keeps_its_row_and_a_faint_skipped_line_and_never_folds_with_quiet_ones() {
+    let turn = json!({
+        "kind": "event", "generation": 1, "state": "cancelled", "skipped": true,
+        "members": [{ "eventId": "ev_s", "event": { "source": "time", "kind": "tick", "title": "Check" } }]
+    });
+    let cards = vec![
+        quiet("brun_3", "11:00", "time"),
+        card("brun_2", "10:00", None, Some(turn), json!([])),
+        quiet("brun_1", "09:00", "time"),
+    ];
+    let chat = draw(&cards, true, &[]);
+    assert_eq!(heads(&chat), ["event brun_1", "event brun_2", "event brun_3"]);
+    let skipped = chat
+        .segments
+        .iter()
+        .find(|segment| segment.run == "brun_2")
+        .expect("its segment");
+    assert_eq!(skipped.quiet.as_deref(), Some(super::SKIPPED));
+}
