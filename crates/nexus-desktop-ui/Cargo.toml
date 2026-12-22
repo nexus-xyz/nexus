@@ -15,8 +15,14 @@ unicode-segmentation = "1.13"
 # Logos and maker marks shrunk once to device pixels (`logo.rs`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 smallvec = "1"
-gpui-kit = "=0.9.0"
+# The error `open_window.rs` returns, as GPUI's own.
+anyhow = "=1.0.104"
+# Without `web-threads` (on by default), as in `apps/web`: `wasm_thread` needs nightly Rust.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-desktop-values = { path = "../nexus-desktop-values" }
+# The session states a status mark draws (`status_marks.rs`) and a custom agent's artwork (`profile_mark.rs`):
+# plain data, no I/O.
+nexus-session-types = { workspace = true }
 # The colour theme and layout rules every app shares (`colour_theme`, `theme_layout`).
 nexus-theme-rules = { path = "../nexus-theme-rules" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
@@ -25,7 +31,6 @@ regex = "=1.13.1"
 # The interface's translations (`i18n.rs`, `apps/desktop/locales/app.yml`): the version gpui-kit's components use.
 rust-i18n = "=4.2.4"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-sha2 = "=0.11.1"
 sys-locale = "=0.3.2"
 unicode-normalization = "=0.1.26"
 url = "=2.5.9"
@@ -35,7 +40,7 @@ web-time = "=1.1.0"
 # Native only. On WebAssembly (the browser app) the modules that read these are left out (`lib.rs`), and code blocks
 # have no highlighting: tree-sitter's grammars are C.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "tree-sitter-languages"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-remote = { path = "../nexus-remote" }
 nexus-workbench = { path = "../nexus-workbench" }
@@ -56,7 +61,7 @@ opener = { version = "=0.8.5", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "=0.18.2"
-gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
+gpui-linux = { package = "gpui_platform_linux", version = "=0.3.0", default-features = false }
 
 [features]
 # The app's tests: no reads of this machine's settings (`frost.rs`, `appearance.rs`). `cfg(test)` is set only for
@@ -64,5 +69,6 @@ gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features
 test-support = []
 
 [dev-dependencies]
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+sha2 = "=0.11.1"
+gpui = { version = "=0.3.0", features = ["test-support"] }
 

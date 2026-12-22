@@ -3,6 +3,8 @@
 //! Only direct children whose agent supports `steers_mid_turn` accept a steer mid-turn.
 //! Every other target in a turn, or starting or stopping, gets the message in its inbox, delivered at its next idle
 //! point (`linked::inbox`).
+// Most of these tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 #[cfg(feature = "opencode")]
 #[path = "linked_steer/acp.rs"]
@@ -480,24 +482,29 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
 
     // 6. Stopping child (`state.stop.is_some()` while live): the message waits in its inbox, never `busy`. It is taken
     // back below, so it spends no budget.
-    let deaf = s
+    let stubborn = s
         .workbench
         .start_child(
             &lead.id,
-            start_named(SessionAgent::Claude, "Stopping", "slow deaf Work"),
+            start_named(SessionAgent::Claude, "Stopping", "slow stubborn Work"),
         )
         .await
-        .expect("start deaf child");
-    wait_for(&s.workbench, &deaf.id, |events| !texts(events).is_empty()).await;
-    s.workbench.stop_child(&lead.id, &deaf.id).expect("begin stopping");
+        .expect("start stubborn child");
+    wait_for(&s.workbench, &stubborn.id, |events| !texts(events).is_empty()).await;
+    s.workbench.stop_child(&lead.id, &stubborn.id).expect("begin stopping");
     let sent = s
         .workbench
-        .message_session(&lead.id, &deaf.id, "Too late")
+        .message_session(&lead.id, &stubborn.id, "Too late")
         .await
         .expect("a stopping child's inbox takes it");
     assert_eq!(sent.status, MessageStatus::Queued);
     s.workbench
-        .edit_message(&lead.id, &deaf.id, sent.message_id.expect("id"), MessageEdit::Cancel)
+        .edit_message(
+            &lead.id,
+            &stubborn.id,
+            sent.message_id.expect("id"),
+            MessageEdit::Cancel,
+        )
         .expect("take it back while it waits");
 
     // 7. Halted parent refuses steering its running child and spends no budget.
@@ -525,7 +532,7 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
             .all(|row| row.starts_with("This session was archived, so Nexus stopped "))
     );
     assert!(notices(&s.workbench.events(&stopped.id, 0).expect("events")).is_empty());
-    assert!(notices(&s.workbench.events(&deaf.id, 0).expect("events")).is_empty());
+    assert!(notices(&s.workbench.events(&stubborn.id, 0).expect("events")).is_empty());
     assert!(notices(&s.workbench.events(&active.id, 0).expect("events")).is_empty());
 
     s.workbench.shutdown().await;

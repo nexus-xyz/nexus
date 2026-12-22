@@ -8,6 +8,7 @@
 //! per organization. Gateway has no project for a chat yet. When it gets one, this file is the import source.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "native")]
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ impl Home {
     }
 }
 
-pub use nexus_desktop_models::plain_project::PlainProject;
+pub use nexus_session_types::plain_project::PlainProject;
 
 /// A section the person made in the sidebar (Claude's "New section"): a name, over the projects, that holds the
 /// sessions they move in, from any project. It is this person's and this computer's alone: it is kept here with the
@@ -121,6 +122,14 @@ pub struct Groups {
     /// ([`Groups::replace_gateway_link`]). The save drops the other folders the file has in that project. Never saved.
     #[serde(skip)]
     replace_intents: BTreeMap<String, String>,
+    /// The revision a folder's pick or drop must still have in the file for the next save to go through, by the local
+    /// project's id ([`Groups::expect_pick_rev`]): an undo's check, made under the file's lock. Never saved.
+    #[serde(skip)]
+    expected_revs: BTreeMap<String, u64>,
+    /// Each folder whose pick the last save changed, with the Gateway project the file had it in just before that save,
+    /// read under the file's lock ([`Groups::pick_before_save`]). Never saved.
+    #[serde(skip)]
+    picks_before_save: BTreeMap<String, Option<String>>,
     /// Gateway projects whose new sessions the person set to run on this computer (or a server) instead of their
     /// cloud default, by id (`workspace/cloud_default.rs`). Only a pick the person made is kept.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -451,6 +460,18 @@ impl Groups {
             .flatten()
     }
 
+    /// The saved drops (folder, revision): folders taken out of their Gateway project and not put in one since, with a
+    /// revision the file gave them. The window sends them with its links, so the store drops the pick too. A folder
+    /// changed here since the save is left out: its saved drop is out of date. (A save that puts a folder back in a
+    /// project removes its drop, so a saved drop never sits beside a saved pick.)
+    pub fn gateway_drops(&self) -> Vec<(String, u64)> {
+        self.gateway_drops
+            .iter()
+            .filter(|(local, _)| !self.changed_picks.contains(*local))
+            .map(|(local, rev)| (local.clone(), *rev))
+            .collect()
+    }
+
     /// The revision of local project `local`'s saved pick or drop. None before its first save.
     pub fn gateway_link_rev(&self, local: &str) -> Option<u64> {
         if self.changed_picks.contains(local) {
@@ -487,6 +508,18 @@ impl Groups {
         drop_other_copies(&mut self.gateway_links, &mut self.gateway_linked_at, local, gateway);
         self.set_gateway_link(local, gateway);
         self.replace_intents.insert(gateway.to_string(), local.to_string());
+    }
+
+    /// The next save goes through only while local project `local`'s pick or drop in the file is still at revision
+    /// `rev`: no window changed it since. The save checks under the file's lock, so no other save falls between.
+    pub fn expect_pick_rev(&mut self, local: &str, rev: u64) {
+        self.expected_revs.insert(local.to_string(), rev);
+    }
+
+    /// The Gateway project the file had local project `local` in just before the last save, which changed its pick.
+    /// None when that save didn't change it.
+    pub fn pick_before_save(&self, local: &str) -> Option<Option<&str>> {
+        self.picks_before_save.get(local).map(Option::as_deref)
     }
 
     /// Whether a pick or drop changed here since the last save.
@@ -537,6 +570,7 @@ impl Groups {
     /// Merges these groups' picks with `file`'s, the organization's groups as saved now: each folder changed here
     /// takes the next revision and wins, and every other folder takes the file's pick, which another window may have
     /// changed since this one read it.
+    #[cfg(feature = "native")]
     fn merge_picks(&mut self, file: &Groups) {
         let mut merged = Groups {
             pick_rev: self.pick_rev.max(file.pick_rev),
@@ -647,10 +681,12 @@ pub fn section_key(id: &str) -> String {
     format!("section:{id}")
 }
 
+#[cfg(feature = "native")]
 fn file() -> Option<PathBuf> {
     nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join(nexus_desktop_services::groups_file::NAME))
 }
 
+#[cfg(feature = "native")]
 /// Every organization's groups in `file`. No file yet is none; a file that doesn't read or parse is an error, so a save
 /// never writes over it with one organization's groups alone.
 fn read_all(file: &Path) -> Result<BTreeMap<String, Groups>, String> {
@@ -670,15 +706,18 @@ fn read_all(file: &Path) -> Result<BTreeMap<String, Groups>, String> {
     })
 }
 
+#[cfg(feature = "native")]
 /// The organization's groups, or none yet. An error leaves the file as it is.
 pub fn load(org: &str) -> Result<Groups, String> {
     load_at(&file().ok_or("No data folder")?, org)
 }
 
+#[cfg(feature = "native")]
 pub fn load_at(file: &Path, org: &str) -> Result<Groups, String> {
     Ok(read_all(file)?.remove(org).unwrap_or_default())
 }
 
+#[cfg(feature = "native")]
 /// Saves the organization's groups, and answers them as saved: with the picks merged with the file's
 /// ([`Groups::merge_picks`]). A failure keeps the change on screen until the app closes, and a file that doesn't read
 /// stays untouched.
@@ -686,13 +725,31 @@ pub fn save(org: &str, groups: &Groups) -> Result<Groups, String> {
     save_at(&file().ok_or("No data folder")?, org, groups)
 }
 
+/// A save's error when a folder's pick is no longer at the revision the groups expect ([`Groups::expect_pick_rev`]).
+pub const PICK_CHANGED: &str = "a folder's project changed since that step";
+
+#[cfg(feature = "native")]
 /// One read, merge and write of the groups file at a time, for every window and an organization rename's move. It
 /// fails when a rename's move holds the file too long ([`nexus_desktop_services::groups_file::SAVE_WAIT`]).
 pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String> {
     let _one = nexus_desktop_services::groups_file::lock_for_save()?;
     let mut all = read_all(file)?;
+    let on_file = all.get(org).cloned().unwrap_or_default();
+    if groups
+        .expected_revs
+        .iter()
+        .any(|(local, rev)| on_file.gateway_link_rev(local) != Some(*rev))
+    {
+        return Err(PICK_CHANGED.into());
+    }
     let mut saved = groups.clone();
-    saved.merge_picks(&all.get(org).cloned().unwrap_or_default());
+    saved.expected_revs.clear();
+    saved.picks_before_save = groups
+        .changed_picks
+        .iter()
+        .map(|local| (local.clone(), on_file.gateway_link(local).map(str::to_string)))
+        .collect();
+    saved.merge_picks(&on_file);
     all.insert(org.to_string(), saved.clone());
     let bytes = serde_json::to_vec_pretty(&all).map_err(|error| error.to_string())?;
     if let Some(dir) = file.parent() {
@@ -716,6 +773,84 @@ fn is_zero(value: &u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2099: the window sends a folder's saved drop only while nothing changed it since; a folder put back in a
+    /// project and not saved yet sends no drop that would take its new pick away.
+    #[test]
+    fn a_saved_drop_is_sent_until_the_folder_changes_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("groups.json");
+        let mut groups = Groups::default();
+        groups.set_gateway_link("a", "g");
+        let mut groups = save_at(&file, "org", &groups).unwrap();
+        groups.remove_gateway_link("a");
+        let mut groups = save_at(&file, "org", &groups).unwrap();
+        let rev = groups.gateway_link_rev("a").expect("a revision");
+        assert_eq!(groups.gateway_drops(), vec![("a".to_string(), rev)]);
+        groups.set_gateway_link("a", "g");
+        assert_eq!(
+            groups.gateway_drops(),
+            Vec::new(),
+            "the folder is back in a project, unsaved"
+        );
+    }
+
+    /// #2099: an undo's revision check runs under the file's lock. A pick another window saved after this window read
+    /// the file makes the undo's save fail and stays; at the revision it expects, the undo saves.
+    #[test]
+    fn an_undo_saves_only_while_the_file_has_the_pick_at_its_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("groups.json");
+        let mut first = Groups::default();
+        first.set_gateway_link("a", "g1");
+        let mut window = save_at(&file, "org", &first).unwrap();
+        let undone_rev = window.gateway_link_rev("a").unwrap();
+        let mut other = load_at(&file, "org").unwrap();
+        other.set_gateway_link("a", "g2");
+        save_at(&file, "org", &other).unwrap();
+
+        window.remove_gateway_link("a");
+        window.expect_pick_rev("a", undone_rev);
+        assert!(
+            save_at(&file, "org", &window).is_err(),
+            "the other window's pick is newer"
+        );
+        assert_eq!(load_at(&file, "org").unwrap().gateway_link("a"), Some("g2"));
+
+        let mut window = load_at(&file, "org").unwrap();
+        let rev = window.gateway_link_rev("a").unwrap();
+        window.remove_gateway_link("a");
+        window.expect_pick_rev("a", rev);
+        let saved = save_at(&file, "org", &window).unwrap();
+        assert_eq!(saved.gateway_link("a"), None);
+        window = saved;
+        window.set_gateway_link("a", "g3");
+        assert!(
+            save_at(&file, "org", &window).is_ok(),
+            "a met check is not checked again"
+        );
+    }
+
+    /// #2099: a save answers each changed folder's project as the file had it under the lock, not as this window read
+    /// it: an agent's undo goes back to another window's pick saved in between.
+    #[test]
+    fn a_save_answers_the_files_pick_from_just_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("groups.json");
+        let mut first = Groups::default();
+        first.set_gateway_link("a", "g1");
+        first.set_gateway_link("b", "g1");
+        save_at(&file, "org", &first).unwrap();
+        let mut window = load_at(&file, "org").unwrap();
+        let mut other = load_at(&file, "org").unwrap();
+        other.set_gateway_link("a", "g2");
+        save_at(&file, "org", &other).unwrap();
+
+        window.set_gateway_link("a", "g3");
+        let saved = save_at(&file, "org", &window).unwrap();
+        assert_eq!(saved.pick_before_save("a"), Some(Some("g2")));
+        assert_eq!(saved.pick_before_save("b"), None, "the save didn't change b");
+    }
 
     /// #2099: a save runs on the UI thread, so it waits for an organization rename's move only briefly. Then it fails,
     /// writes nothing, and the next save goes through. It holds the process-wide lock as a move, so it needs nextest's

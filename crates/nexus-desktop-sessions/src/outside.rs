@@ -4,8 +4,9 @@
 //! their `Host` over the runner's workbench.
 //!
 //! - The socket is the Nexus app's: `$XDG_RUNTIME_DIR/xyz.nexus.desktop/sessions.sock` on Linux, `<app
-//!   data>/run/sessions.sock` on macOS, so the `nexus` CLI finds either app there. The grants are the Nexus app's
-//!   `outside-access.json`, kept only when the organization allows a local cache.
+//!   data>/run/sessions.sock` on macOS, so the `nexus` CLI finds either app there.
+//!   Desktop saves grants only when the organization allows local caching.
+//!   With the sandbox on, Desktop saves them in its protected service folder.
 //! - Only the store's owner listens: the runner makes [`OutsideAccess`] when it takes the store, and closes it when it
 //!   lets the store go. The switch is the Nexus app's `outsideAccess` setting (Settings, MCP servers). While the
 //!   background service runs the sessions (`service.rs`), this build listens too, and the tools reach the sessions

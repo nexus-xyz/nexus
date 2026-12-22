@@ -104,6 +104,8 @@ pub(super) struct CloudUi {
     pub github_all: bool,
     /// All Connect buttons in this window share the active attempt and its cancellation handle.
     pub github_wait: Option<(CloudRevision, Task<()>)>,
+    /// How the last GitHub sign-in ended without a connection, until the next one starts (`project_menu_github.rs`).
+    pub github_ended: Option<SharedString>,
     /// The person's cloud setup on this computer (`cloud_account`).
     pub account: Option<Result<CloudAccount, SharedString>>,
     /// The cloud approval a held start waits for (`cloud_start_account.rs`).
@@ -199,6 +201,7 @@ impl CloudUi {
         self.account_revision = CloudRevision::next();
         self.repos_revision = CloudRevision::next();
         self.github_wait = None;
+        self.github_ended = None;
         self.account = None;
         self.missing = None;
         self.project = None;
@@ -247,6 +250,7 @@ impl CloudUi {
             scope: Default::default(),
             github_all: false,
             github_wait: None,
+            github_ended: None,
             account: None,
             approval: None,
             account_asked: false,
@@ -779,6 +783,15 @@ impl Workspace {
                                     palette,
                                 )
                                 .debug_selector(|| format!("cloud-setup-steps-{}", names.join("-"))),
+                            )
+                            .children(
+                                self.cloud_ui
+                                    .github_ended
+                                    .clone()
+                                    .filter(|_| missing.contains(&Check::Github) && self.cloud_ui.github_wait.is_none())
+                                    .map(|ended| {
+                                        note_line(ended, palette).debug_selector(|| "github-sign-in-ended".into())
+                                    }),
                             ),
                     ),
             )
@@ -1987,6 +2000,12 @@ impl Workspace {
     /// The cloud machine holding session `session` (`machineForSession`), when one does.
     pub(super) fn cloud_machine_for(&self, session: &str) -> Option<String> {
         self.cloud_machine_of_session(session).map(|machine| machine.id.clone())
+    }
+
+    /// Whether session `session` is a cloud child whose machine is gone: Gateway's id, and no machine holds it. Its
+    /// row is only this computer's record of it (`code::cloud_children::adopt`): Delete and Archive forget that record.
+    pub(super) fn lost_cloud_child(&self, session: &str) -> bool {
+        nexus_client::sessions::valid_id(session) && self.cloud_machine_for(session).is_none()
     }
 
     /// The question about machines that may hold work on no remote, with its "anyway" action. The ones that end the

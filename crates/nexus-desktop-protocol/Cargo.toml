@@ -11,7 +11,8 @@ license = "MIT"
 
 [dependencies]
 futures.workspace = true
-gpui-kit = "=0.9.0"
+# Without `web-threads` (on by default), as nexus-desktop-ui: the browser build stays on stable Rust.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-protocol.workspace = true
 nexus-protocol-client.workspace = true
 nexus-session-store.workspace = true
@@ -27,7 +28,7 @@ serde_json.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # GPUI's test platform and its clock, which the tests move.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
 # Randomness in the browser. Each getrandom line the graph holds needs its flag, as in `apps/web`.

@@ -108,15 +108,10 @@ fn links(account: &AccountAccess) -> Vec<Link> {
     links.push(Link {
         icon: Lucide::Smartphone,
         label: "Trusted devices",
-        note: if nexus_workbench::session_sync::AVAILABLE {
-            "Devices that can read your synced sessions. Revoke one here."
-        } else {
-            "Devices signed in to your account. Revoke one here."
-        },
+        note: "Devices that can read your synced sessions. Revoke one here.",
         path: "/settings/devices",
     });
-    // Session sync is off in this build (`session_sync::AVAILABLE`): its rules have no page.
-    if nexus_workbench::session_sync::AVAILABLE && account.settings && !account.personal {
+    if account.settings && !account.personal {
         links.push(Link {
             icon: Lucide::RefreshCw,
             label: "Session sync",
@@ -236,11 +231,7 @@ mod tests {
         assert!(member.contains(&"/settings/preferences#show-online"));
         assert!(!member.contains(&"/settings/general#synced-sessions"));
         let admin = paths(json!({"tenant":{"kind":"organization"},"permissions":["org.settings"]}));
-        assert_eq!(
-            admin.contains(&"/settings/general#synced-sessions"),
-            nexus_workbench::session_sync::AVAILABLE,
-            "session sync's rules show only while the build has sync"
-        );
+        assert!(admin.contains(&"/settings/general#synced-sessions"));
         let personal = paths(json!({"tenant":{"kind":"personal"},"permissions":["org.settings"]}));
         assert!(!personal.contains(&"/settings/preferences#show-online"));
         assert!(!personal.contains(&"/settings/general#synced-sessions"));

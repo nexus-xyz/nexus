@@ -55,8 +55,8 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: |
-          rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
+          rustup default 1.100
       - name: Install Linux libraries
         # The native tests link GPUI's Linux platform.
         run: |

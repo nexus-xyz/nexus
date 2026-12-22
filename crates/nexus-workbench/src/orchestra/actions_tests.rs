@@ -553,7 +553,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("linked");
     let (failed, answer) = bench
         .call(
@@ -569,7 +569,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("written");
     assert!(links().is_empty(), "{:?}", links());
     let token = answer["undo"].as_str().expect("an undo token").to_string();
@@ -674,7 +674,7 @@ async fn a_link_write_carries_its_revision_so_a_retry_repairs_the_store_and_an_o
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("linked");
     let answer = |value: Value| *bench.host.next_answer.lock().expect("the next answer") = Some(value);
     let unlink = json!({"id": "project.unlink_folder", "args": {"project": project}});

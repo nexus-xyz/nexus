@@ -58,9 +58,16 @@ open_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Place {
     pub kind: PlaceKind,
-    /// The machine, for a cloud or server session.
+    /// The machine, for a cloud or server session, or the computer, for a local session that Gateway serves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// The computer's name, for people. Only on a local session that Gateway serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether the computer is connected to Gateway now. False: the rest of the row is what Gateway last stored.
+    /// Only on a local session that Gateway serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online: Option<bool>,
 }
 
 open_enum! {

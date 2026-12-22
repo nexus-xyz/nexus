@@ -75,6 +75,12 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 
 - Messages are Markdown, drawn with gpui-kit's `TextView`: select and copy (Ctrl or Cmd + C), links open in a new tab.
 - Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
+- Enter sends and Shift + Enter starts a line. Each chat keeps its own unsent text while the page is open
+  (`src/composer.rs`).
+- Tab moves between the composer and the sidebar's rows; Enter presses a row. Page Up, Page Down, Home and End scroll
+  the open chat.
+- A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
+  end shows.
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
   in the composer.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
@@ -100,9 +106,10 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
 
 - **Caching.** `vercel.json` caches `assets/*` for a year (`immutable`): a new build has new names. `index.html` and
   `boot.js` revalidate on every load, so a release reaches people on their next reload.
-- **Downloads at once.** `index.html` preloads both hashed files, and `boot.js` starts the WebAssembly download before
-  it imports the glue. The browser compiles the WebAssembly while it streams in (`instantiateStreaming`, which needs the
-  `application/wasm` content type).
+- **Downloads at once.** `index.html` preloads the glue and starts the WebAssembly download itself. A page without that
+  script leaves it to `boot.js`, before it imports the glue. The WebAssembly has no `rel="preload"`: Safari downloads a
+  preloaded file again when a script fetches it. The browser compiles the WebAssembly while it streams in
+  (`instantiateStreaming`, which needs the `application/wasm` content type).
 - **One steady frame.** The page draws the workspace's empty frame (`#nexus-shell`) before any script runs. The app's
   first frame is the same frame (`Phase::Starting` in `app.rs`), so nothing jumps or flashes. Under 640 px wide,
   `boot.js` shows the chat list's empty column on a home address (`data-list`), as the app's first frame does.
@@ -111,7 +118,7 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
 - **Size.** `profile.web` (root `Cargo.toml`) builds with fat LTO, one codegen unit and `opt-level = "s"`. Measured
   on this bundle: fat LTO saves 3% of the brotli download over thin LTO; `"z"` saves 11% more but costs about 45% more
   CPU per frame. `wasm-opt` shrinks the raw file but grows the brotli one by 4%, so the build skips it. GPUI's image
-  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui-pre/Cargo.toml`).
+  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui/Cargo.toml`).
 - **Fallback fonts.** Not part of the first load. `fonts/` holds Noto cut to a few Unicode blocks each (9 to 72 KB with
   brotli), named by content hash. `fonts/fonts.txt` lists what each covers. `scripts/subset-fonts.sh` makes both from
   a pinned Noto commit; `build.sh` copies them to `assets/fonts/`.
@@ -124,7 +131,12 @@ lints the WebAssembly build, runs them and builds the bundle.
 | File | What it is |
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
-| `src/app.rs` | The one view: signed-out card, sidebar, transcript, composer. Messages draw with Desktop's `nexus_desktop_ui::chat_message`. |
+| `src/app.rs` | The one view and its state: the sign-in, the chats, the open chat. |
+| `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
+| `src/composer.rs` | The message field, and each chat's unsent text. |
+| `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
+| `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
 | `src/direction.rs` | Which way a message reads: right-to-left messages align right. |
