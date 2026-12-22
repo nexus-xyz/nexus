@@ -82,3 +82,45 @@ fn opencode_gateway_launch_removes_ambient_config_in_any_windows_spelling() {
         (!cfg!(windows)).then_some("{}")
     );
 }
+
+#[tokio::test]
+async fn a_child_receives_the_selected_account_profile() {
+    for (agent, canonical, other_case) in [
+        (SessionAgent::Claude, "CLAUDE_CONFIG_DIR", "Claude_Config_Dir"),
+        (SessionAgent::Codex, "CODEX_HOME", "Codex_Home"),
+    ] {
+        let selected = "selected profile";
+        let ambient = "ambient profile";
+        let mut env = HashMap::from([(other_case.into(), ambient.into())]);
+        accounts::set_account_dir_env(&mut env, agent, Path::new(selected));
+        let expected_other = (!cfg!(windows)).then_some(ambient);
+        // Check the map before Windows collapses case variants in its environment block.
+        assert_eq!(env.get(other_case).map(String::as_str), expected_other, "{agent:?}");
+
+        let (program, args) = if cfg!(windows) {
+            let root = std::env::var("SystemRoot").expect("Windows system directory");
+            let program = Path::new(&root).join("System32").join("cmd.exe");
+            env.insert("SystemRoot".into(), root);
+            (program, vec!["/D".into(), "/C".into(), "set".into()])
+        } else {
+            (PathBuf::from("/usr/bin/env"), Vec::new())
+        };
+        let child = nexus_workbench::process::spawn(&nexus_workbench::process::Spawn {
+            program,
+            args,
+            env,
+            cwd: std::env::temp_dir(),
+        })
+        .expect("start environment probe");
+        let output = child.wait_with_output().await.expect("read child environment");
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let profiles: HashMap<_, _> = stdout
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| name.eq_ignore_ascii_case(canonical))
+            .collect();
+        assert_eq!(profiles.get(canonical).copied(), Some(selected), "{agent:?}");
+        assert_eq!(profiles.get(other_case).copied(), expected_other, "{agent:?}");
+    }
+}
