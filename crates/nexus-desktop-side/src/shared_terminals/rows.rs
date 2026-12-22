@@ -485,6 +485,7 @@ impl SharedTerminals {
         }
         if entry.status == "declined" && !self.busy && !self.read_only {
             let command = entry.command.clone();
+            let original = entry.id.clone();
             controls = controls.child(
                 ui::ghost_button(
                     SharedString::from(format!("review-again-{id}")),
@@ -494,7 +495,7 @@ impl SharedTerminals {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.perform(
                         "review_again",
-                        json!({"command":command,"request_id":uuid::Uuid::new_v4().to_string()}),
+                        json!({"review_of":original,"command":command,"request_id":uuid::Uuid::new_v4().to_string()}),
                         cx,
                     );
                 })),
