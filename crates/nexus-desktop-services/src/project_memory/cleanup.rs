@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use nexus_agent_memory::project::ProjectCache;
 
-use super::{gate, sweep};
+use super::{folder_lock, gate, sweep};
 
 /// Memory roots whose sign-out mark could be written nowhere: their cleanup is pending in this process until it ends.
 static UNMARKED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
@@ -122,15 +122,18 @@ pub(super) fn pending(root: &Path) -> bool {
     unmarked().contains(root) || ProjectCache::sign_out_pending_at(root)
 }
 
-/// Whether no sign-out's cleanup is left under `root`, so a cache may open. With the cleanup pending it asks for the
-/// sweep and answers false: the caller removes nothing, so the gate it holds never waits on a busy cache. Run under
-/// the gate.
-pub(super) fn cleared(root: &Path) -> bool {
+/// The cache folder's lock, held shared, when no sign-out's cleanup is left under `root`: a cache may open while the
+/// caller holds it, and no sweep in any process removes caches meanwhile ([`folder_lock`]). None while a sweep holds
+/// the lock, or with the cleanup pending: then it asks for the sweep. Either way the caller removes nothing and waits
+/// on nothing, so the gate it holds never waits on a busy cache. Run under the gate.
+pub(super) fn cleared(root: &Path) -> Option<folder_lock::Held> {
+    let held = folder_lock::try_shared(root)?;
     if !pending(root) {
-        return true;
+        return Some(held);
     }
+    drop(held);
     sweep::request(root);
-    false
+    None
 }
 
 /// The sweep's last step: when nothing is left under `root`, lift the mark. Whether the cleanup ended. It reads
@@ -335,7 +338,7 @@ mod tests {
         assert_eq!(remove_all(&root), 0);
         assert!(finish(&root), "it ends once the cache goes");
         assert!(!cache.exists());
-        assert!(cleared(&root), "and stays ended");
+        assert!(cleared(&root).is_some(), "and stays ended");
     }
 
     /// #2072 judge item 1: a mark that can't be looked up counts as there.

@@ -6,7 +6,8 @@
 //! Only the sweep removes. A sign-out, the app's start and each open while the mark holds only ask for one
 //! ([`request`]). A request while one runs makes it go round once more, so no request is lost between its last check
 //! and its end. The sweep is the only one that lifts the mark, so while it sees the mark no new cache can open, and
-//! nothing it removes is a newer sign-in's.
+//! nothing it removes is a newer sign-in's. Across processes on one folder, the folder lock ([`folder_lock`]) keeps
+//! this: one sweep at a time from its check to the lift, and no open meanwhile.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use super::cleanup;
 use super::engine::backoff;
+use super::folder_lock;
 use super::gate;
 
 /// How many times a sweep tries again after a removal that failed, before it ends; the next request starts another.
@@ -110,9 +112,15 @@ fn rounds(root: &Path) -> bool {
         if attempt > 0 {
             std::thread::sleep(retry_wait(attempt));
         }
+        // Alone on the cache folder, in every process, from the check of the mark until it is lifted: no cache opens
+        // meanwhile, and no other process's sweep lifts the mark while this one removes ([`folder_lock`]). Taken
+        // outside the gate, which an open holds while it only tries the lock.
+        let _alone = folder_lock::exclusive(root);
         if !gate::locked(|| cleanup::pending(root)) {
             return true;
         }
+        #[cfg(test)]
+        after_check(root);
         if remove_all(root) == 0 && gate::locked(|| cleanup::finish(root)) {
             return true;
         }
@@ -141,6 +149,24 @@ static REMOVING: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::co
 #[cfg(test)]
 fn removing_now() -> MutexGuard<'static, std::collections::BTreeSet<PathBuf>> {
     REMOVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+type Hook = Box<dyn FnOnce() + Send>;
+
+/// Test seam: what a sweep of a folder runs once, after it found the mark and before it removes.
+#[cfg(test)]
+static AFTER_CHECK: LazyLock<Mutex<HashMap<PathBuf, Hook>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn after_check(root: &Path) {
+    let hook = AFTER_CHECK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(root);
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 /// Whether a sweep of `root` is removing now, for a test.
@@ -192,7 +218,65 @@ pub(super) mod test_events {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
+    use nexus_agent_memory::project::ProjectCache;
+
     use super::*;
+
+    /// #2342: two Desktops share one cache folder. A sweep that found the mark never removes a cache that opened after
+    /// the other process's sweep lifted the mark: that sweep and the open wait for the folder lock.
+    #[test]
+    fn a_sweep_never_removes_a_cache_opened_after_another_process_lifted_the_mark() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let root = tmp.path().join("project-memory");
+        let old = ProjectCache::path(&root, "gw|person|org", "prj_1");
+        ProjectCache::open(&old).expect("open");
+        std::fs::write(ProjectCache::sign_out_mark(&root), b"").expect("mark");
+        // This process's sweep stops once it found the mark, until the test lets it go.
+        let (checked, on_check) = mpsc::channel();
+        let (go, wait_go) = mpsc::channel::<()>();
+        AFTER_CHECK.lock().expect("seam").insert(
+            root.clone(),
+            Box::new(move || {
+                let _ = checked.send(());
+                let _ = wait_go.recv();
+            }),
+        );
+        let this = {
+            let root = root.clone();
+            std::thread::spawn(move || rounds(&root))
+        };
+        on_check
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the sweep found the mark");
+        // The other process's sweep: unchecked, it removes the old cache and lifts the mark now.
+        let (done, other_done) = mpsc::channel();
+        let other = {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                let ended = rounds(&root);
+                let _ = done.send(());
+                ended
+            })
+        };
+        let _ = other_done.recv_timeout(Duration::from_secs(2));
+        // A new sign-in's sync opens its cache, as `Target::open` does.
+        let new = ProjectCache::path(&root, "gw|person|org-2", "prj_2");
+        let open = || gate::locked(|| cleanup::cleared(&root).map(|_held| ProjectCache::open(&new).expect("open")));
+        let opened = open().is_some();
+        go.send(()).expect("let the sweep go");
+        assert!(this.join().expect("this sweep"));
+        assert!(other.join().expect("the other sweep"));
+        assert!(!old.exists(), "the signed-out cache goes");
+        assert!(
+            !opened || new.exists(),
+            "a cache that opened after the mark was lifted stays"
+        );
+        // With both sweeps ended, the cache opens and stays.
+        assert!(open().is_some());
+        assert!(new.exists());
+    }
 
     /// Judge round 1: a sweep that ended its registration never removes the next sweep's, so a third request can't
     /// start a second sweep beside it.
