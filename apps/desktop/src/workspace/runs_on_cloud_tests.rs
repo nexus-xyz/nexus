@@ -1,7 +1,7 @@
 //! "Runs on" says when cloud machines are unavailable before Cloud is picked: the Cloud row greyed and inert, with
 //! the line Settings › Cloud shows, and a click on it picks nothing and opens no repository menu. Drawn against a
 //! scripted Backend, as New session is.
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use futures::channel::mpsc;

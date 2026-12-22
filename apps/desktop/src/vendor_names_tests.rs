@@ -9,24 +9,13 @@ fn vendor() -> String {
     ["cl", "erk"].concat()
 }
 
-/// Team sharing's end-to-end test (`gateway_e2e/team.rs`).
-const TEAM_E2E: &str = "crates/nexus-workbench/src/session_sync/gateway_e2e/team.rs";
-
 /// Wire names Gateway sends only under the vendor's name: the file that reads it and the quoted literal, with `{}` for
 /// the vendor. Each is a follow-up: Gateway sends a neutral name, the app reads it, the row goes.
-const WIRE_NAMES: [(&str, &str); 8] = [
+const WIRE_NAMES: [(&str, &str); 2] = [
     // `GET /v1/orgs`: the provider's organization id, Nexus UI's URL segment when the organization has no slug.
     ("src/workspace/org_menu.rs", "\"{}OrgId\""),
     // An audit event's actor key when the provider's webhook made the change.
     ("src/pages/audit.rs", "\"{}\""),
-    // Team sharing's end-to-end test signs people in the way Nexus UI's server does: its trusted identity headers and
-    // `POST /v1/ui/session` body, and the provider-style ids it makes up for them.
-    (TEAM_E2E, "\"x-nexus-{}-user-id\""),
-    (TEAM_E2E, "\"x-nexus-{}-org-id\""),
-    (TEAM_E2E, "\"{}OrgId\""),
-    (TEAM_E2E, "\"{}UserId\""),
-    (TEAM_E2E, "\"{}Role\""),
-    (TEAM_E2E, "\"{}_{person}\""),
 ];
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {

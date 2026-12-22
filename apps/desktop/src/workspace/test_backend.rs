@@ -1,4 +1,4 @@
-//! Deferred Gateway requests and SSE events for the production native viewer lifecycle tests.
+//! A fake Gateway for the workspace tests: every request waits until the test answers it.
 use crate::backend::{Backend, DetailedRequest, Request, TextRequest};
 use crate::dictation::Dictation;
 use crate::gateway::Verb;
@@ -26,7 +26,6 @@ pub(super) struct Pending {
 pub(super) struct BackendFixture {
     pub marker: Mutex<Option<String>>,
     pub pending: Mutex<Vec<Pending>>,
-    pub streams: Mutex<Vec<futures::channel::mpsc::UnboundedSender<crate::gateway::team_sessions::News>>>,
     /// Saved reads (`Backend::saved`), by marker then path: another account's are never answered.
     pub saved: Mutex<std::collections::HashMap<(String, String), (Value, i64)>>,
     /// Every request sent, answered or not, in order: what a test asserts was never sent.
@@ -37,7 +36,6 @@ impl BackendFixture {
         Arc::new(Self {
             marker: Mutex::new(Some("account-a".into())),
             pending: Mutex::default(),
-            streams: Mutex::default(),
             saved: Mutex::default(),
             sent: Mutex::default(),
         })
@@ -125,13 +123,6 @@ impl Backend for BackendFixture {
     fn request_detailed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
         self.request_typed(verb, path, body)
     }
-    fn session_stream(&self, _thread: &str) -> Option<crate::gateway::team_sessions::SessionStream> {
-        let (out, events) = futures::channel::mpsc::unbounded();
-        out.unbounded_send(crate::gateway::team_sessions::News::Open).unwrap();
-        self.streams.lock().unwrap().push(out);
-        Some(crate::gateway::team_sessions::SessionStream::fixture(events))
-    }
-
     fn url(&self) -> &str {
         "https://gateway.example.test"
     }

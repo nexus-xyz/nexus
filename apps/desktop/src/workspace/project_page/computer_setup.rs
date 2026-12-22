@@ -44,7 +44,7 @@ pub(super) fn run_line(last: Option<&FolderRun>, now_ms: i64) -> String {
     let Some(run) = last else {
         return "Not run yet".into();
     };
-    let when = nexus_workbench::session_sync::control::ago(run.at_ms, now_ms);
+    let when = nexus_workbench::elapsed::ago(run.at_ms, now_ms);
     match run.exit_code {
         Some(code) if run.failed() => format!("Last run {when} · {} · exit {code}", status_word(run)),
         _ => format!("Last run {when} · {}", status_word(run)),

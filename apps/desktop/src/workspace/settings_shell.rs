@@ -1621,15 +1621,6 @@ impl Workspace {
                         .unwrap_or_default()
                 }
             }),
-            watch: std::rc::Rc::new({
-                let this = this.clone();
-                move |person, window, cx| {
-                    this.update(cx, |workspace, cx| {
-                        workspace.open_team_sessions(Some(person), window, cx)
-                    })
-                    .ok();
-                }
-            }),
         })
     }
 
@@ -1714,8 +1705,6 @@ impl Workspace {
                         .is_some_and(|access| access.subscriptions),
                     outside: workspace.runner.as_ref().map(|runner| runner.outside()),
                     service: workspace.runner.as_ref().and_then(|runner| runner.service_status()),
-                    device_key_changed: workspace.runner.as_ref().map(|runner| runner.device_key_changed()),
-                    approval_keys: workspace.runner.as_ref().map(|runner| runner.approval_keys()),
                 }
             }),
         }

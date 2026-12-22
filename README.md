@@ -33,7 +33,7 @@
 
 Nexus is one place for all your coding agents. Run Claude Code, Codex, Grok, OpenCode and Antigravity side by side.
 Run each agent unmodified on your computer or on a cloud machine. Every session gets a workbench with a browser, a
-terminal, files and changes, and you can follow and answer your agents from your phone.
+terminal, files and changes, and you can follow and answer your cloud agents from your phone.
 
 This repository holds the native desktop app for macOS, Linux and Windows, the `nexus` command line, and the phone app.
 The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs), the UI framework behind the Zed editor.
@@ -113,7 +113,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 **Also in the box:**
 
 - **[Share secrets with coding agents](docs/guides/secrets.md).** Provide a credential outside chat and revoke access to its file.
-- **Follow from your phone.** The phone app lists the same sessions as the desktop, so you can answer an agent or allow a command from anywhere.
+- **Follow from your phone.** The phone app lists your cloud sessions, so you can answer an agent or allow a command from anywhere. A local session stays on its computer.
 - **Sign in once.** A browser-approved device flow, with the token kept in the operating system's credential store.
 - **Chat with models.** Answers stream as Markdown with code highlighting. Pick a model, or leave it on Auto.
 - **Always one shortcut away.** The app lives in the tray or menu bar, and opens a small ask window from a global shortcut.

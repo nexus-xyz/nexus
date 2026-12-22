@@ -271,22 +271,6 @@ The app logs to stderr. By default it prints warnings and one line for each step
 sign-in, the window and its first frame. `NEXUS_LOG` sets the level with the Gateway's filter syntax, such as
 `NEXUS_LOG=debug` or `NEXUS_LOG=warn,nexus_desktop_gpui=debug`. Without it, the app reads `RUST_LOG`.
 
-### Connect a phone
-
-Phone connection requires encrypted session sync.
-Sync is on by default and needs no environment variable.
-These gates still apply:
-
-- The organization's `AllowLocalCache` policy allows local storage.
-- You are signed in, and this computer has a device key on the same Gateway.
-- A trusted device approved this computer, and you confirmed its approver under This device.
-- The organization's `sessionContent` setting is `user` or `user_and_org_admins`.
-- This build owns the Code sessions store.
-
-Set up this computer in Settings › Devices.
-Connect phone appears when encrypted session sync is ready.
-Then turn on Phone control for this computer.
-
 ## Measure it
 
 With `NEXUS_DESKTOP_MEASURE` set, the app times itself (`nexus_desktop_core::metrics`, `../../crates/nexus-desktop-services/src/measure.rs`). It signs

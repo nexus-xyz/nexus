@@ -500,10 +500,6 @@ pub(super) struct Prompts {
     pub(super) crash_task: Option<Task<()>>,
     /// The first start's question about usage data, its own view (`usage_prompt.rs`).
     pub(super) usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
-    /// "Enable Remote control on this computer?", asked by the app itself (`remote_control_prompt.rs`).
-    pub(super) remote_control_prompt: Entity<super::remote_control_prompt::RemoteControlPrompt>,
-    /// "Allow this device to control this computer?", asked by the app itself (`control_ask_prompt.rs`).
-    pub(super) control_ask_prompt: Entity<super::control_ask_prompt::ControlAskPrompt>,
     /// The prompt for a client that asks for outside access, its own view (`outside_prompt.rs`).
     pub(super) outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
     /// Send Feedback… (`feedback_dialog.rs`).
@@ -520,8 +516,6 @@ impl Prompts {
         usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
         outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
         restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
-        remote_control_prompt: Entity<super::remote_control_prompt::RemoteControlPrompt>,
-        control_ask_prompt: Entity<super::control_ask_prompt::ControlAskPrompt>,
     ) -> Self {
         Self {
             update_toast,
@@ -533,8 +527,6 @@ impl Prompts {
             crash_task: None,
             usage_prompt,
             outside_prompt,
-            remote_control_prompt,
-            control_ask_prompt,
             feedback: Default::default(),
         }
     }

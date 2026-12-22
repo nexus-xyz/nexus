@@ -2,7 +2,7 @@
 //! answer waits for the made project, and nothing opens Setup after.
 #[path = "project_writes_harness.rs"]
 mod harness;
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use std::cell::RefCell;

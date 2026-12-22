@@ -162,9 +162,7 @@ impl Workspace {
         self.set_session_setup_target(&runner, &scope, cx);
         self.runner = Some(runner);
         self._take_over = None;
-        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
-        // waiting on the card takes the keys (`approval_keys.rs`).
-        self.probe_controlled_from(cx);
+        // A tool request waiting on the card takes the keys (`approval_keys.rs`).
         self.dock_request_changed(cx);
         // Cloud machines and organization notifications only run for an account.
         if let Some(account) = self.account_gateway() {
@@ -209,9 +207,7 @@ impl Workspace {
         self.owner = self.owner.tried(Ok(()), std::time::Instant::now());
         self.runner = Some(runner);
         self._take_over = None;
-        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
-        // waiting on the card takes the keys (`approval_keys.rs`).
-        self.probe_controlled_from(cx);
+        // A tool request waiting on the card takes the keys (`approval_keys.rs`).
         self.dock_request_changed(cx);
         if let Some(account) = self.account_gateway() {
             account.update_workspace_services(true);

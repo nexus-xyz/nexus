@@ -92,4 +92,3 @@ pub mod vault_device;
 pub mod wakeups;
 pub mod warm_cache;
 pub mod watchdog;
-pub mod will_sleep;

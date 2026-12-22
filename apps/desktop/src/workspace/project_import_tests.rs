@@ -2,7 +2,7 @@
 //! project, a row that stays and one that fails, and Retry.
 #[path = "project_writes_harness.rs"]
 mod harness;
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};

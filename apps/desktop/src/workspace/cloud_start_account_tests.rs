@@ -1,6 +1,6 @@
 //! A cloud start runs on the account new sessions here start on, and an account with no approval yet holds the message
 //! until the person approves it. Claude Code and the keychain are a fake's.
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use std::cell::RefCell;

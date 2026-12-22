@@ -63,7 +63,6 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<GeneralPage>, Arc<BackendFixture>
             new_cloud_session: Rc::new(|_, _| {}),
             codex_team_api: Rc::new(|_, _| {}),
             team: Rc::new(|_| Default::default()),
-            watch: Rc::new(|_, _, _| {}),
             fixer: crate::setup::Fixer::inert(),
         };
         let entity = cx.new(|cx| GeneralPage::new(ctx, window, cx));

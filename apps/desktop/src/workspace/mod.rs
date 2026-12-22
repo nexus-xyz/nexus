@@ -78,7 +78,6 @@ pub(crate) use crate::setup::compaction;
 mod agent_project_create;
 #[cfg(test)]
 mod agent_project_create_tests;
-mod controlled_from;
 mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
@@ -431,15 +430,11 @@ mod stash;
 mod subsession_card;
 mod subsession_merge;
 mod subsession_view;
-mod team_following;
 mod team_presence;
-mod team_sessions;
 mod text_paste;
 mod theme_layout;
 mod title_bar;
 use crate::ui::title_fade;
-mod control_ask_prompt;
-mod remote_control_prompt;
 mod tool_body;
 mod transcript;
 mod update_restart;
@@ -603,8 +598,6 @@ enum View {
     Library,
     /// The Inbox: notifications and the Code sessions that need the person.
     Inbox,
-    /// Read-only team-visible Code sessions, through the shared session-sync reader.
-    TeamSessions,
     /// Nexus UI's docs.
     Docs,
     /// The person's Linear issues, to triage one into a session (`issues_view.rs`).
@@ -1085,7 +1078,6 @@ impl Workspace {
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
-        let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1366,8 +1358,6 @@ impl Workspace {
                 usage_prompt,
                 outside_prompt,
                 restart_prompt,
-                remote_control_prompt,
-                cx.new(|_| control_ask_prompt::ControlAskPrompt::default()),
             ),
             groups: Default::default(),
             session_anchor: None,
@@ -1647,12 +1637,6 @@ impl Workspace {
                 // The last run's crash waits for a sign-in that can send it, in an app window.
                 if !self.panel {
                     self.take_crash(window, cx);
-                    let projects = self.runner.as_ref().map(|runner| runner.projects());
-                    let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
-                    let prompt = &self.prompts.remote_control_prompt;
-                    prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), signed_in_at, cx));
-                    let asks = &self.prompts.control_ask_prompt;
-                    asks.update(cx, |prompt, cx| prompt.watch(projects, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
@@ -1667,8 +1651,7 @@ impl Workspace {
                 if !self.panel
                     && let Some(account) = self.account_gateway()
                 {
-                    let key_changed = self.runner.as_ref().map(|runner| runner.device_key_changed());
-                    crate::pages::register_this_computer(account, key_changed, cx);
+                    crate::pages::register_this_computer(account, cx);
                 }
                 // A recent chat goes now; the other rows wait for the account.
                 self.tray_ready(window, cx);
@@ -3240,11 +3223,10 @@ impl Workspace {
     }
 
     /// The session's title, as the title bar's view draws it (`title_bar.rs`): the Code session's top bar, the
-    /// Assistant's title, "Team sessions", or the chat's title.
+    /// Assistant's title, or the chat's title.
     fn render_session_title(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         match &self.view {
             View::Code(view) => self.render_code_title(&view.id, palette, cx).into_any_element(),
-            View::TeamSessions => div().flex_1().child("Team sessions").into_any_element(),
             // The thread's empty title with ⋯ (`assistant_title.rs`).
             View::Page(id) if self.assistant_titled(*id) => self.render_assistant_title(palette, cx).into_any_element(),
             _ => self.render_chat_title(palette, cx).into_any_element(),
@@ -3568,8 +3550,6 @@ impl Render for Workspace {
             .children(self.render_file_picker())
             .child(self.prompts.crash_prompt.clone())
             .child(self.prompts.usage_prompt.clone())
-            .child(self.prompts.remote_control_prompt.clone())
-            .child(self.prompts.control_ask_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
             .children(self.render_new_bot())
@@ -3634,7 +3614,6 @@ impl Workspace {
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),
             View::Issues => self.render_issues(palette, cx).into_any_element(),
-            View::TeamSessions => self.render_team_sessions(palette, cx),
             View::Library => {
                 let sidebar = if self.sidebar.open { self.sidebar_room() } else { 0. };
                 // The Workbench beside it takes its own width; as a drawer it floats over the library instead.

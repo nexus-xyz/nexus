@@ -3,7 +3,7 @@
 //! drops the step. Removals show the step again, through the same announcement. Drawn against a scripted Backend.
 #[path = "github_connect_tests.rs"]
 mod github_connect;
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use futures::channel::mpsc;

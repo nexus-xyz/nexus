@@ -1,5 +1,5 @@
-//! Settings › Members' live data: who is online, what each person is doing, and whether their sessions can be
-//! watched. It reads the sidebar's presence poll (`workspace/team_presence.rs`), so the page opens no second timer.
+//! Settings › Members' live data: who is online, and what each person is doing. It
+//! reads the sidebar's presence poll (`workspace/team_presence.rs`), so the page opens no second timer.
 //!
 //! Gateway reports a teammate who hides their status as offline, so the page cannot tell the two apart for others.
 //! Only your own row says "Hidden from teammates".
@@ -19,8 +19,6 @@ pub struct Team {
     pub members: Vec<Member>,
     /// Your "Show when I'm online" preference; `None` while unknown.
     pub show_online: Option<bool>,
-    /// The organization's `multiplayerSessions`: members can watch each other's shared sessions.
-    pub sessions: bool,
 }
 
 /// The dot on a person's avatar.
@@ -43,8 +41,6 @@ pub struct Live {
     pub text: String,
     /// The person runs agents now.
     pub running: bool,
-    /// The row offers Watch: a teammate's running agents, with shared sessions on.
-    pub watch: bool,
 }
 
 /// The list's filters.
@@ -73,13 +69,12 @@ impl Team {
                     status: Status::Hidden,
                     text: "Hidden from teammates".into(),
                     running: false,
-                    watch: false,
                 });
             }
-            return Some(describe(self.own.as_ref(), false));
+            return Some(describe(self.own.as_ref()));
         }
         let member = self.members.iter().find(|member| member.user_id == user_id);
-        Some(describe(member, self.sessions))
+        Some(describe(member))
     }
 
     /// How many people are online, you included when teammates can see you.
@@ -102,12 +97,11 @@ impl Team {
     }
 }
 
-fn describe(member: Option<&Member>, sessions: bool) -> Live {
+fn describe(member: Option<&Member>) -> Live {
     let offline = Live {
         status: Status::Offline,
         text: "Offline".into(),
         running: false,
-        watch: false,
     };
     let Some(member) = member.filter(|member| member.online) else {
         return offline;
@@ -118,13 +112,11 @@ fn describe(member: Option<&Member>, sessions: bool) -> Live {
             status: Status::Active,
             text: capitalize(&label),
             running,
-            watch: running && sessions,
         },
         None => Live {
             status: Status::Idle,
             text: "Idle".into(),
             running: false,
-            watch: false,
         },
     }
 }
@@ -151,7 +143,7 @@ mod tests {
         }
     }
 
-    fn team(sessions: bool) -> Team {
+    fn team() -> Team {
         Team {
             loaded: true,
             unavailable: false,
@@ -163,17 +155,16 @@ mod tests {
                 member("d", false, Some(Activity::Chatting)),
             ],
             show_online: Some(true),
-            sessions,
         }
     }
 
     #[test]
     fn says_what_each_teammate_is_doing() {
-        let team = team(true);
+        let team = team();
         let running = team.live("a", false).unwrap();
         assert_eq!(running.status, Status::Active);
         assert_eq!(running.text, "Running 3 agents");
-        assert!(running.running && running.watch);
+        assert!(running.running);
         assert_eq!(team.live("b", false).unwrap().text, "Chatting");
         assert_eq!(team.live("c", false).unwrap().status, Status::Idle);
         let offline = team.live("d", false).unwrap();
@@ -183,17 +174,8 @@ mod tests {
     }
 
     #[test]
-    fn watch_needs_shared_sessions_and_is_never_on_your_own_row() {
-        assert!(!team(false).live("a", false).unwrap().watch);
-        let mut team = team(true);
-        team.own = Some(member("me", true, Some(Activity::Agents { count: 1 })));
-        let own = team.live("me", true).unwrap();
-        assert!(own.running && !own.watch);
-    }
-
-    #[test]
     fn your_hidden_status_says_so_and_leaves_the_count() {
-        let mut team = team(true);
+        let mut team = team();
         assert_eq!(team.online(), 4);
         team.show_online = Some(false);
         let own = team.live("me", true).unwrap();
@@ -206,7 +188,7 @@ mod tests {
 
     #[test]
     fn filters_and_the_first_poll() {
-        let team = team(true);
+        let team = team();
         assert!(team.passes(Filter::Online, "c", false));
         assert!(!team.passes(Filter::Online, "d", false));
         assert!(team.passes(Filter::Running, "a", false));

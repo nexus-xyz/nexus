@@ -2,7 +2,7 @@
 //! row, the row says where it opens, the pick opens there, and "New project" does not offer a name that is taken.
 #[path = "project_writes_harness.rs"]
 mod harness;
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};

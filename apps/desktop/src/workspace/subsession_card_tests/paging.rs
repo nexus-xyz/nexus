@@ -24,10 +24,6 @@ fn install(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (tempfi
             let pending = pending.clone();
             move |name, args| {
                 let (send, receive) = oneshot::channel();
-                if name == "wb_control_recent" {
-                    let _ = send.send(Ok(Value::Null));
-                    return receive;
-                }
                 assert_eq!(name, snapshot::CALL);
                 pending
                     .lock()

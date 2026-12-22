@@ -51,16 +51,8 @@ pub(super) struct TeamPresence {
     activity_change: Option<Task<()>>,
     /// The body's fade as the section opens and shuts (`.tp-body`).
     body: Transition,
-    /// The organization's `multiplayerSessions`: members watch each other's sessions.
-    pub(super) sessions: bool,
     /// The pointer is over the New session row's online stack, so its discs spread apart.
     stack_hovered: bool,
-    /// The team-visible sessions you follow, for the sidebar's Following.
-    pub(super) following: Vec<super::team_following::Followed>,
-    /// Polls since the scope began; the organization's settings are read on every [`SETTINGS_EVERY`]th.
-    polls: u64,
-    /// Memory-only native watch viewer; an account reset drops its tasks and decrypted data.
-    pub(super) viewer: super::team_sessions::Viewer,
     /// The head's info icon, so a click or Tab gives it the keys that open its popover. Made on the first sync.
     sharing_focus: Option<FocusHandle>,
 }
@@ -68,8 +60,6 @@ pub(super) struct TeamPresence {
 /// The most of the sidebar's height the Team section takes at its foot; past it, the section scrolls.
 const TEAM_MAX_SHARE: f32 = 0.4;
 
-/// The organization's settings change rarely: read them on the first poll, then every five minutes.
-const SETTINGS_EVERY: u64 = 10;
 impl Default for TeamPresence {
     fn default() -> Self {
         Self {
@@ -92,20 +82,13 @@ impl Default for TeamPresence {
             poll: None,
             activity_change: None,
             body: Transition::default(),
-            sessions: false,
             stack_hovered: false,
-            following: Vec::new(),
-            polls: 0,
-            viewer: Default::default(),
             sharing_focus: None,
         }
         .settled()
     }
 }
 impl TeamPresence {
-    pub(super) fn refresh_following(&mut self) {
-        self.poll = None;
-    }
     /// The body drawn as the remembered open state says, with no motion.
     fn settled(mut self) -> Self {
         self.body = Transition::settled(if self.open { 1. } else { 0. });
@@ -180,7 +163,7 @@ const SHARING: [&str; 2] = [
     "This does not grant access to chats, pages, or agent sessions. Check each item\u{2019}s sharing controls for access.",
 ];
 
-/// "Team sessions" and "View all": the groups' quiet link under their rows (`.wb-group-more`, "All sessions").
+/// "View all": the group's quiet link under their rows (`.wb-group-more`, "All sessions").
 fn more_link(id: &'static str, label: SharedString, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
@@ -253,7 +236,6 @@ impl Workspace {
             own: team.own.clone(),
             members: team.members.clone(),
             show_online: team.show_online,
-            sessions: team.sessions,
         }
     }
 
@@ -297,7 +279,6 @@ impl Workspace {
         if self.org_scope.team_presence.sharing_focus.is_none() {
             self.org_scope.team_presence.sharing_focus = Some(cx.focus_handle());
         }
-        self.sync_team_sessions(window, cx);
         if scope.is_none() || !window.is_visible() || self.org_scope.team_presence.disabled {
             self.org_scope.team_presence.poll = None;
             self.org_scope.team_presence.activity_change = None;
@@ -340,44 +321,30 @@ impl Workspace {
         let expected = scope;
         self.org_scope.team_presence.poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
-                let Ok(Some((list, setting, beat, preference_revision, org, following))) =
-                    this.update_in(cx, |this, window, cx| {
-                        if this.team_scope(cx) != expected
-                            || !window.is_visible()
-                            || this.org_scope.team_presence.disabled
-                        {
-                            return None;
-                        }
-                        let account = this.account_gateway()?;
-                        let polls = this.org_scope.team_presence.polls;
-                        this.org_scope.team_presence.polls = polls.wrapping_add(1);
-                        let org = (polls % SETTINGS_EVERY == 0)
-                            .then(|| account.request_detailed(Verb::Get, wire::ORG_SETTINGS.into(), None));
-                        // Asked with the settings too, so the first poll that turns sessions on also fills Following.
-                        let following = (this.org_scope.team_presence.sessions || org.is_some())
-                            .then(|| account.request_detailed(Verb::Get, wire::FOLLOWING.into(), None));
-                        Some((
-                            account.request_detailed(Verb::Get, wire::PRESENCE.into(), None),
-                            this.org_scope
-                                .team_presence
-                                .show_online
-                                .is_none()
-                                .then(|| account.request_detailed(Verb::Get, wire::PRESENCE_SETTINGS.into(), None)),
-                            account.request_detailed(
-                                Verb::Post,
-                                wire::PRESENCE.into(),
-                                Some(body(this.presence_activity())),
-                            ),
-                            this.org_scope.team_presence.preference_revision,
-                            org,
-                            following,
-                        ))
-                    })
-                else {
+                let Ok(Some((list, setting, beat, preference_revision))) = this.update_in(cx, |this, window, cx| {
+                    if this.team_scope(cx) != expected || !window.is_visible() || this.org_scope.team_presence.disabled
+                    {
+                        return None;
+                    }
+                    let account = this.account_gateway()?;
+                    Some((
+                        account.request_detailed(Verb::Get, wire::PRESENCE.into(), None),
+                        this.org_scope
+                            .team_presence
+                            .show_online
+                            .is_none()
+                            .then(|| account.request_detailed(Verb::Get, wire::PRESENCE_SETTINGS.into(), None)),
+                        account.request_detailed(
+                            Verb::Post,
+                            wire::PRESENCE.into(),
+                            Some(body(this.presence_activity())),
+                        ),
+                        this.org_scope.team_presence.preference_revision,
+                    ))
+                }) else {
                     break;
                 };
-                let (list, setting, beat, org, following) =
-                    futures::join!(list, optional(setting), beat, optional(org), optional(following));
+                let (list, setting, beat) = futures::join!(list, optional(setting), beat);
                 let stop = [
                     list.as_ref().err(),
                     setting.as_ref().and_then(|setting| setting.as_ref().err()),
@@ -425,20 +392,6 @@ impl Workspace {
                         } else {
                             this.org_scope.team_presence.read_failed = true;
                         }
-                        let team = &mut this.org_scope.team_presence;
-                        match org {
-                            Some(Ok(value)) => team.sessions = super::team_following::sessions_on(&value),
-                            // A member who cannot read the settings, or a Gateway without them: no team sessions.
-                            Some(Err(error)) if unsupported(&error) => team.sessions = false,
-                            _ => {}
-                        }
-                        if !team.sessions {
-                            team.following.clear();
-                        } else if let Some(Ok(value)) = following
-                            && let Some(threads) = super::team_following::parse(value)
-                        {
-                            team.following = threads;
-                        }
                         if let Some(Ok(value)) = setting
                             && let Ok(setting) = serde_json::from_value::<Settings>(value)
                             && preference_read_current(
@@ -450,7 +403,7 @@ impl Workspace {
                             this.org_scope.team_presence.show_online = Some(setting.show_online);
                         }
                     }
-                    // Turned off, or Team sessions turned on or off: the polls follow once this update ends.
+                    // Turned off: the polls follow once this update ends.
                     this.team_presence_changed(cx);
                     cx.notify();
                 });
@@ -666,14 +619,7 @@ impl Workspace {
             .chain(team.members.iter().map(|member| (member, false)))
             .take(presence::TEAM_SHOWN)
         {
-            let link = (team.sessions && !is_self).then(|| member.user_id.clone());
-            body = body.child(self.render_team_row(member, is_self, link, palette, cx));
-        }
-        if team.sessions {
-            body = body.child(
-                more_link("sidebar-team-sessions", "Team sessions".into(), palette)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_team_sessions(None, window, cx))),
-            );
+            body = body.child(self.render_team_row(member, is_self, palette));
         }
         if count > presence::TEAM_SHOWN {
             body = body.child(
@@ -779,16 +725,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// One row (`TeamRow`): the avatar, the name, and under it what they are doing while online. With `link`, the name
-    /// opens their sessions.
-    fn render_team_row(
-        &self,
-        member: &Member,
-        is_self: bool,
-        link: Option<String>,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// One row (`TeamRow`): the avatar, the name, and under it what they are doing while online.
+    fn render_team_row(&self, member: &Member, is_self: bool, palette: Palette) -> AnyElement {
         let doing = if is_self {
             Some(own_status(member, self.org_scope.team_presence.show_online))
         } else if member.online {
@@ -798,10 +736,8 @@ impl Workspace {
         };
         let label = presence::display_name(member).to_string();
         let online = member.online;
-        let linked = link.is_some();
         h_flex()
             .id(SharedString::from(format!("presence-member-{}", member.user_id)))
-            .group("team-row")
             .gap(px(8.))
             .pl(px(6.))
             .pr(px(8.))
@@ -823,7 +759,6 @@ impl Workspace {
                                     .line_height(px(18.))
                                     .truncate()
                                     .when(!online, |name| name.text_color(palette.faint))
-                                    .when(linked, |name| name.group_hover("team-row", |style| style.underline()))
                                     .child(crate::ui::tooltip::truncated(
                                         SharedString::from(format!("presence-name-{}", member.user_id)),
                                         label,
@@ -848,11 +783,6 @@ impl Workspace {
                             .child(doing)
                     })),
             )
-            .when_some(link, |row, person| {
-                row.cursor_pointer().on_click(
-                    cx.listener(move |this, _, window, cx| this.open_team_sessions(Some(person.clone()), window, cx)),
-                )
-            })
             .into_any_element()
     }
 

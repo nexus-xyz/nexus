@@ -2,7 +2,7 @@
 //! with Create and Import off and the reason. Local mode reads lists only, never `/v1/projects`, and never writes.
 #[path = "project_writes_harness.rs"]
 mod harness;
-#[path = "team_sessions/test_backend.rs"]
+#[path = "test_backend.rs"]
 mod test_backend;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};

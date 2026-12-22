@@ -1199,25 +1199,6 @@ impl Dest {
                         general,
                     ),
                 ]
-                .into_iter()
-                // Session sync is off in this build (`session_sync::AVAILABLE`): General does not show its rules.
-                .chain(nexus_workbench::session_sync::AVAILABLE.then(|| {
-                    field(
-                        "Synced coding sessions",
-                        "Choose what leaves a person's computer when coding sessions sync.",
-                        "synced-sessions",
-                        &[
-                            "sync",
-                            "encryption",
-                            "recovery key",
-                            "content policy",
-                            "privacy",
-                            "devices",
-                        ],
-                        general,
-                    )
-                }))
-                .collect()
             }
             Dest::Data => {
                 vec![

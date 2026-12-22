@@ -1236,7 +1236,6 @@ fn focus_for(view: &View) -> PageFocus {
         View::Chat | View::Code(_) | View::NewCode => PageFocus::Composer,
         View::Library | View::Models => PageFocus::Own,
         View::Inbox
-        | View::TeamSessions
         | View::Docs
         | View::Issues
         | View::Settings(_)

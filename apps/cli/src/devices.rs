@@ -186,7 +186,7 @@ pub(crate) fn seen_text(seen: Option<i64>, now: i64) -> String {
     match seen {
         None => "-".into(),
         Some(seen) if nexus_client::devices::online(seen, now) => "online".into(),
-        Some(seen) => nexus_workbench::session_sync::control::ago(seen, now),
+        Some(seen) => nexus_workbench::elapsed::ago(seen, now),
     }
 }
 
@@ -288,7 +288,7 @@ pub(crate) fn last_used_here(ctx: &crate::Context) -> HashMap<String, i64> {
 
 /// The "Last used here" cell: how long ago, or "-" for a device that never controlled this computer.
 pub(crate) fn last_used_cell(at: Option<i64>, now: i64) -> String {
-    at.map_or_else(|| "-".into(), |at| nexus_workbench::session_sync::control::ago(at, now))
+    at.map_or_else(|| "-".into(), |at| nexus_workbench::elapsed::ago(at, now))
 }
 
 /// This computer's default name in the person's devices.

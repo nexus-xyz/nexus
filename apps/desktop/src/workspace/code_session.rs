@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::{code_title, controlled_from, fork_points, session_share, working_times};
+use super::{code_title, fork_points, session_share, working_times};
 
 pub(super) struct CodeSessionState {
     pub(super) grants: code_title::grant_menu::Menu,
@@ -32,8 +32,6 @@ pub(super) struct CodeSessionState {
     pub(super) title_fit: code_title::title_fit::TitleFit,
     /// The pull request chip's hover list (`pull_hover.rs`).
     pub(super) pull_hover: super::pull_hover::PullHover,
-    /// Which device controlled the open session lately, beside its title (`controlled_from.rs`).
-    pub(super) controlled_from: controlled_from::ControlledFromState,
     /// The open session's voice call (`session_voice.rs`).
     pub(super) voice: super::session_voice::SessionVoice,
     /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
@@ -66,7 +64,6 @@ impl CodeSessionState {
             code_page_seen: None,
             title_fit: Default::default(),
             pull_hover: Default::default(),
-            controlled_from: Default::default(),
             voice: Default::default(),
             gateway_tree: Default::default(),
             stops: Default::default(),

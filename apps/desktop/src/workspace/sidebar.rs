@@ -619,9 +619,6 @@ impl Workspace {
                             self.render_message_hits(sb, palette, cx)
                                 .map(IntoElement::into_any_element),
                         );
-                        if self.account_gateway().is_some() {
-                            groups.extend(self.render_following(palette, cx).map(IntoElement::into_any_element));
-                        }
                         groups
                     })),
             )

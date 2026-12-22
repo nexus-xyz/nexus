@@ -323,14 +323,7 @@ impl KeepAwakePage {
     fn now_card(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let status = &self.status;
         let now = nexus_workbench::now_ms();
-        let remote = status
-            .remote_control
-            .then(|| "Remote control is on, and it keeps this computer awake".to_string());
-        let (head, dot, lines): (&str, Hsla, Vec<String>) = if status.kept.is_empty()
-            && let Some(remote) = remote
-        {
-            ("Awake now", Palette::success(), vec![remote])
-        } else if !status.on {
+        let (head, dot, lines): (&str, Hsla, Vec<String>) = if !status.on {
             ("Off", palette.icon, Vec::new())
         } else if status.kept.is_empty() {
             ("The computer may sleep: nothing holds it now", palette.icon, Vec::new())
@@ -494,25 +487,6 @@ impl KeepAwakePage {
             .into_any_element(),
         ));
         let scope = ui::group(scope_rows, palette);
-        // Remote control's rule holds whatever the switch above says: a turn from the phone is not cut by idle sleep.
-        let remote_control = ui::group(
-            [Some(
-                ui::setting_row(
-                    "Keep this computer awake while Remote control is on",
-                    "So your phone always reaches it. On a laptop, only while it's plugged in. While Remote control is on, a running turn keeps it awake either way.",
-                    self.switch(
-                        "keep-awake-remote-control",
-                        self.settings.keeps_awake_for_remote_control(),
-                        locked,
-                        |s, on| s.keep_awake_remote_control = Some(on),
-                        cx,
-                    ),
-                    palette,
-                )
-                .into_any_element(),
-            )],
-            palette,
-        );
 
         v_flex()
             .children(read_only_note(palette))
@@ -527,11 +501,6 @@ impl KeepAwakePage {
             ))
             .child(ui::group_head("Activity scope", palette))
             .child(self.field("keep-awake-scope", scope, cx))
-            // Remote control is off in this build (`session_sync::AVAILABLE`): its row is not shown.
-            .when(nexus_workbench::session_sync::AVAILABLE, |page| {
-                page.child(ui::group_head("Remote control", palette))
-                    .child(remote_control)
-            })
             .child(ui::group_head("Now", palette))
             .child(self.now_card(palette, cx))
             .children(nexus_desktop_keep_awake::problem().map(|problem| ui::error_line(problem, palette)))

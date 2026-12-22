@@ -2604,10 +2604,10 @@ impl Workspace {
         )
     }
 
-    /// Whether the screen has no Workbench: Settings and Team sessions are not about a session or a folder, so the
+    /// Whether the screen has no Workbench: Settings is not about a session or a folder, so the
     /// pane, its button and its keys stay away there.
     pub(super) fn workbench_hidden(&self) -> bool {
-        matches!(self.view, View::TeamSessions | View::Settings(_))
+        matches!(self.view, View::Settings(_))
     }
 
     /// Settings opened: the Workbench closes, and stays closed when the person leaves.
