@@ -987,6 +987,7 @@ impl Store {
                     .map_err(sql)?;
             }
         }
+        reach::keep_earlier_sign_ins(&db)?;
         // Keep the existing order on upgrade, then preserve it through ordinary session updates.
         db.execute("update threads set listed_at = updated_at where listed_at is null", [])
             .map_err(sql)?;

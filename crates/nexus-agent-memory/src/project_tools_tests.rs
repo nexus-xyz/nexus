@@ -187,7 +187,89 @@ fn a_session_with_local_memory_off_still_has_project_memory() {
     let off = tools
         .call("remember", &json!({"text": "fact", "scope": "shared"}))
         .expect_err("local memory is off");
-    assert_eq!(off, PROJECT_OFF);
+    assert_eq!(
+        off,
+        "Shared memory is off on this computer. Turn it on from the Memory page."
+    );
+}
+
+/// Build 370 note B: with local notes off and the project's memory off too, the answer gives each its own paragraph,
+/// names the switch that turned local notes off, and no longer says the session keeps local notes. Local notes are read
+/// at each call: a switch turned off after the session started counts.
+#[test]
+fn local_and_project_memory_both_off_answer_in_two_paragraphs() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    let cache = project_cache(tmp.path(), Access::Write);
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    handle.set_memory_off(generation).expect("off");
+    let project_off = "Project memory is off for this project (Atlas), so this session reads and saves no notes. \
+                       Its notes come back when the project turns memory on again.";
+
+    // The person's switch was off when the session started.
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("project tools");
+    let both = format!("Shared memory is off on this computer. Turn it on from the Memory page.\n\n{project_off}");
+    assert_eq!(tools.call("recall", &json!({})).expect_err("nothing to read"), both);
+    assert_eq!(
+        tools
+            .call("remember", &json!({"text": "fact"}))
+            .expect_err("nothing to save to"),
+        both
+    );
+
+    // The switch was off at the start, and is on now: still no local notes, and the answer says why.
+    store.set_enabled(true).expect("on since");
+    assert_eq!(
+        tools.call("recall", &json!({})).expect_err("nothing to read"),
+        format!(
+            "Shared memory was off on this computer when this session started. A new session will have local notes.\n\n{project_off}"
+        )
+    );
+
+    // The switch was on at the start, and turned off since.
+    let started_on = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    store.set_enabled(false).expect("off since");
+    assert_eq!(
+        started_on.call("recall", &json!({})).expect_err("nothing to read"),
+        both
+    );
+
+    // This project's choice turned local notes off, with the person's switch on.
+    store.set_enabled(true).expect("on");
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(store.root().display().to_string()),
+        AGENT_ENV => Some("codex".into()),
+        SESSION_ENV => Some("s3".into()),
+        SHARING_ENV => Some("off".into()),
+        PROJECT_CACHE_ENV => Some(cache.display().to_string()),
+        PROJECT_NAME_ENV => Some("Atlas".into()),
+        _ => None,
+    };
+    let chose_off = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    assert_eq!(
+        chose_off.call("recall", &json!({})).expect_err("nothing to read"),
+        format!("{PROJECT_OFF}\n\n{project_off}")
+    );
+
+    // This project's choice is off, and the switch was off at launch too: once the switch is on, the project's choice
+    // is what keeps local notes off, and a new session wouldn't have them either.
+    store.set_enabled(false).expect("off");
+    let both_off = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    store.set_enabled(true).expect("on since");
+    assert_eq!(
+        both_off.call("recall", &json!({})).expect_err("nothing to read"),
+        format!("{PROJECT_OFF}\n\n{project_off}")
+    );
+
+    // The switch turns off between the call's read of it and the store's own check: the store's refusal counts.
+    let mid_call = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let switch = store.clone();
+    crate::tools::AFTER_LOCAL_READ
+        .with(|hook| *hook.borrow_mut() = Some(Box::new(move || switch.set_enabled(false).expect("off mid-call"))));
+    let raced = mid_call.call("recall", &json!({}));
+    crate::tools::AFTER_LOCAL_READ.with(|hook| hook.borrow_mut().take());
+    assert_eq!(raced.expect_err("nothing to read"), both);
 }
 
 /// D100: a session started before the project's memory first synced has no project notes, and says so in each
