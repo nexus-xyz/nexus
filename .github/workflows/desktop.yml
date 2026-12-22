@@ -115,6 +115,11 @@ jobs:
       - name: cargo clippy
         shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
         run: cargo clippy --locked $DESKTOP_CRATES --all-targets
+      # nexus-workbench's own tests, which crates.yml lints on Linux only. Unix-only test code (std::os::unix, helpers
+      # only cfg(unix) tests use) broke this build on Windows more than once. Held to -D warnings, as on Linux.
+      - name: cargo clippy nexus-workbench tests (Windows)
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked -p nexus-workbench --all-targets --all-features -- -D warnings
       - name: cargo nextest
         shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
         run: cargo nextest run --locked $DESKTOP_CRATES
