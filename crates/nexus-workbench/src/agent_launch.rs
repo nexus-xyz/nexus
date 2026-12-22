@@ -4,7 +4,7 @@ pub mod gateway;
 
 use crate::api::AgentInfo;
 use crate::driver::label;
-use crate::event::{SessionAgent, SessionKind, Via};
+use crate::event::{SessionAgent, SessionKind, Usage, Via};
 use crate::harness::harness;
 use crate::provider::{
     CliSubscriptionProvider, LaunchContext, LaunchRoute, LocalProviders, LocalProvidersOptIn, OfferContext, Prepared,
@@ -31,6 +31,27 @@ pub fn model_key(id: &str) -> String {
         .replace('.', "-")
         .to_lowercase()
 }
+
+/// What Gateway charges for a cache write, as a multiple of the input price, by the entry's lifetime. Gateway publishes
+/// these in `GET /v1/providers` (`cacheWrite`: `fiveMinutes` 1.25, `oneHour` 2.0).
+pub const FIVE_MINUTE_WRITE: f64 = 1.25;
+pub const ONE_HOUR_WRITE: f64 = 2.0;
+
+/// A call's cache writes, in input tokens at the input price: each lifetime at its multiple. Writes the agent does not
+/// split by lifetime count at `unsplit`: [`FIVE_MINUTE_WRITE`] for a price, [`ONE_HOUR_WRITE`] for a bound.
+pub fn cache_write_input(usage: &Usage, unsplit: f64) -> f64 {
+    let (five_minute, one_hour) = usage
+        .cache_writes
+        .map_or((0, 0), |writes| (writes.five_minute_tokens, writes.one_hour_tokens));
+    let rest = usage
+        .cache_write_tokens
+        .saturating_sub(five_minute.saturating_add(one_hour));
+    five_minute as f64 * FIVE_MINUTE_WRITE + one_hour as f64 * ONE_HOUR_WRITE + rest as f64 * unsplit
+}
+
+#[cfg(test)]
+#[path = "agent_launch/cache_write_tests.rs"]
+mod cache_write_tests;
 
 /// Gateway's priced models, read from one `GET /v1/models`: each one's list prices and its catalog id, under the
 /// [`model_key`] of its catalog id and of the id its agent runs.

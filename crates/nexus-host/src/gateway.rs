@@ -16,8 +16,8 @@ use nexus_client::commit_trailer::{self, Surface};
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
-    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_for, load_catalog,
-    model_key,
+    AutoContext, Catalog, FIVE_MINUTE_WRITE, LocalLaunch, ONE_HOUR_WRITE, SessionKeyPolicy, admit_local_launch,
+    agent_tools_key_for, cache_write_input, load_catalog, model_key,
 };
 use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::driver::label;
@@ -251,10 +251,11 @@ fn end_refused(error: &nexus_client::Error) -> bool {
         if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
 }
 
-/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
-fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
+/// One call at these prices per million tokens, cache reads at a tenth of input and writes by their lifetime
+/// ([`cache_write_input`]). Writes with no lifetime count at `unsplit` times the input price.
+fn list_price(input: f64, output: f64, usage: &Usage, unsplit: f64) -> f64 {
     let input_tokens =
-        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
+        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + cache_write_input(usage, unsplit);
     (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
 }
 
@@ -1375,7 +1376,7 @@ impl Host for HeadlessHost {
                 .max_by_key(|(id, _)| id.len())
                 .map(|(_, price)| *price)
         })?;
-        Some(list_price(input, output, usage))
+        Some(list_price(input, output, usage, FIVE_MINUTE_WRITE))
     }
 
     fn top_price(&self, usage: &Usage) -> Option<f64> {
@@ -1384,7 +1385,8 @@ impl Host for HeadlessHost {
         // The highest input and the highest output price, each of any model: never below what the call cost.
         let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
         let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
+        // Writes with no lifetime count at the dearer one.
+        Some(list_price(input, output, usage, ONE_HOUR_WRITE))
     }
 
     fn emit(&self, emit: Emit) {
@@ -1749,6 +1751,30 @@ mod tests {
         }
         assert_eq!(host.top_price(&usage), Some(31.0));
         assert_eq!(host.price("gpt-5", &usage), None);
+    }
+
+    /// A call's cache writes with no lifetime count at the dearer one, so the bound stays above what Gateway charges.
+    #[test]
+    fn the_top_price_counts_writes_with_no_lifetime_at_one_hour() {
+        let host = HeadlessHost::new(
+            None,
+            std::env::temp_dir(),
+            Hub::new(),
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        if let Ok(mut catalog) = host.prices.write() {
+            catalog
+                .prices
+                .insert(model_key("anthropic/claude-haiku-4.5"), (1.0, 5.0));
+        }
+        let usage = Usage {
+            cache_write_tokens: 1_000_000,
+            ..Usage::default()
+        };
+        assert_eq!(host.price("claude-haiku-4-5", &usage), Some(1.25));
+        assert_eq!(host.top_price(&usage), Some(2.0));
     }
 
     /// A server refuses local-only agents. The app's service goes on to the sign-in check.
