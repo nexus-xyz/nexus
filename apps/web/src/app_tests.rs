@@ -340,3 +340,19 @@ fn a_refused_paste_stays_with_its_chat(cx: &mut TestAppContext) {
     open_chat(&app, "preview-2", cx);
     assert!(cx.debug_bounds("paste-note").is_none());
 }
+
+#[gpui_kit::test]
+fn the_first_frame_of_a_chat_already_leaves_room_for_the_composer(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    assert_eq!(
+        app.read_with(cx, |app, _| app.dock.room()),
+        px(crate::chat::RESTING_DOCK)
+    );
+    open_chat(&app, "preview-1", cx);
+    let measured = app.read_with(cx, |app, _| app.dock.room());
+    assert_eq!(
+        measured,
+        px(crate::chat::RESTING_DOCK),
+        "the dock at rest is as tall as the first frame takes it for"
+    );
+}

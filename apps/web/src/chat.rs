@@ -41,6 +41,10 @@ fn column(gutter: Pixels) -> Div {
         .px(gutter)
 }
 
+/// The height of the composer's dock with one line in it: the box and the room under it. The first frame of a chat
+/// leaves this much room, so its last message does not start under the composer and jump up a frame later.
+pub(crate) const RESTING_DOCK: f32 = 44. + chat_message::FOOT;
+
 impl NexusWeb {
     /// Keeps the composer's placeholder on the open chat's state. Setting it draws the window again, so it is set only
     /// when it changes.

@@ -182,7 +182,7 @@ impl NexusWeb {
             drafts: Drafts::default(),
             transcript,
             wants_caret: false,
-            dock: DockHeight::default(),
+            dock: DockHeight::from_room(crate::chat::RESTING_DOCK),
             copied: None,
             _copied_reset: None,
             shell,
