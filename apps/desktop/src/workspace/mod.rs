@@ -57,6 +57,7 @@ mod cloud_questions;
 mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
+mod cloud_slept;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -302,8 +303,12 @@ mod project_clone_here_folder;
 mod project_clone_here_setup;
 #[cfg(test)]
 mod project_clone_here_tests;
+mod project_clone_server;
 mod project_delete;
 mod project_files;
+mod project_settings_servers;
+#[cfg(test)]
+mod project_settings_servers_tests;
 use nexus_desktop_sidebar::project_list;
 mod project_match;
 mod project_memory_menu;
@@ -1913,6 +1918,7 @@ impl Workspace {
                 self.drop_kept_pages();
                 self.chat_skills = Default::default();
                 self.chat_share = None;
+                self.accounts.orgs.clear();
                 let before = std::mem::replace(&mut self.auth, Auth::SignedOut { error: None });
                 self.refresh_local_choice();
                 if !self.local_mode.remembered {
@@ -2570,9 +2576,13 @@ impl Workspace {
     }
 
     /// ⌃⌘O (Ctrl+Alt+O): open the account switcher, or close it, as the sidebar's header does.
-    fn on_switch_account(&mut self, _: &SwitchAccount, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_switch_account(&mut self, _: &SwitchAccount, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !matches!(self.auth, Auth::SignedIn) {
             cx.propagate();
+            return;
+        }
+        if crate::paths::new_design() {
+            sidebar::rail_account::switch(self, window, cx);
             return;
         }
         self.toggle_org_menu(cx);

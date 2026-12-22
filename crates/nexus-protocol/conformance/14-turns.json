@@ -1,0 +1,32 @@
+{
+  "name": "turns",
+  "about": "sendSessionMessage answers the turn's id at once. getTurn answers its state, and once it ends, the agent's last answer in it, in pages. waitMs waits for the end, or for the time to pass.",
+  "covers": ["turns"],
+  "needs": ["engine", "clock"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": true, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+    {"kind": "user", "text": "Run the tests"},
+    {"kind": "turnStart", "turnId": "tu_1"},
+    {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": 0.01, "durationMs": 1000, "error": null}
+  ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Now fix the lint", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "ok": {"turn": "$save:turn", "queued": false}}},
+    {"send": {"id": 2, "call": "getTurn", "args": {"session": "cs_a", "turn": "$var:turn"}}},
+    {"expect": {"id": 2, "ok": {"id": "$var:turn", "state": "running"}}},
+    {"send": {"id": 3, "call": "getTurn", "args": {"session": "cs_a", "turn": "$var:turn", "waitMs": 1000}}},
+    {"expectQuiet": null},
+    {"advance": 1000},
+    {"expect": {"id": 3, "ok": {"id": "$var:turn", "state": "running"}}},
+    {"send": {"id": 4, "call": "getTurn", "args": {"session": "cs_a", "turn": "$var:turn", "waitMs": 60000}}},
+    {"expectQuiet": null},
+    {"emit": {"session": "cs_a", "turn": "$var:turn", "event": {"kind": "text", "id": "m_9", "text": "Lint is clean.", "parent": null}}},
+    {"emit": {"session": "cs_a", "turn": "$var:turn", "event": {"kind": "turnEnd", "turnId": "$var:turn", "status": "completed", "costUsd": 0.02, "durationMs": 2000, "error": null}}},
+    {"expect": {"id": 4, "ok": {"id": "$var:turn", "state": "done", "result": {"text": "Lint is clean.", "textLength": 14, "nextOffset": null, "costUsd": 0.02}}}},
+    {"send": {"id": 5, "call": "getTurn", "args": {"session": "cs_a", "turn": "$var:turn", "offset": 5}}},
+    {"expect": {"id": 5, "ok": {"state": "done", "result": {"text": "is clean.", "textLength": 14, "nextOffset": null}}}},
+    {"send": {"id": 6, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_missing"}}},
+    {"expect": {"id": 6, "error": {"type": "not_found", "code": "turn_not_found"}}}
+  ]
+}
