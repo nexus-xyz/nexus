@@ -1,10 +1,11 @@
 //! Machines a bot runs on. Gateway lists them with `managedBy` (`bot_conversation`, `bot_worker`): a custom bot's
 //! conversation machine, or a worker it started. The person's plan credential reaches such a machine only over SSH,
-//! from the bot's one-time sign-in, never through Gateway (ADR 0021).
+//! from the bot's one-time sign-in, never through Gateway.
 //!
 //! So this app never connects to one in the ordinary way. A sync that finds one saves it and leaves it alone, a start
-//! does not resume it, a wake does not connect it, and its link refuses to open. Every call that would send the
-//! person's setup (`host_provision`) through Gateway asks [`Inner::may_send_credentials`] first.
+//! does not resume it, a wake does not connect it, its link refuses to open, and a connect that learns it mid-way
+//! stops before it installs a host. Every call that would send the person's setup (`host_provision`) through Gateway
+//! asks [`Inner::may_send_credentials`] first.
 
 use super::*;
 

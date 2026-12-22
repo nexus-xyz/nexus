@@ -3228,6 +3228,13 @@ impl Inner {
                 "The browser for the agents did not install; sessions start without it",
             );
         }
+        // The setup above can outlast a sync that found it is a bot's: no ordinary host goes on a bot's machine.
+        if !self.may_send_credentials(id) {
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         self.step(steps, id, CloudStep::Install, "Installing and starting nexus-host");
         let opened = self
             .env
