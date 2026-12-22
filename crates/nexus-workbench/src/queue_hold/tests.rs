@@ -650,15 +650,7 @@ async fn a_vibe_mode_refusal_keeps_the_sessions_mode_and_reports_it() {
         )
         .expect("request Default mode");
     assert_eq!(pending.permission_mode, PermissionMode::BypassPermissions);
-    let crate::Input::Line(set) = input.try_recv().expect("mode request") else {
-        panic!("expected an ACP request")
-    };
-    let set: serde_json::Value = serde_json::from_str(&set).expect("ACP request");
-    assert_eq!(set["params"]["modeId"], "ask");
-    let reply = json!({"jsonrpc":"2.0","id":set["id"],"error":{"code":-32602,"message":"mode refused"}});
-    let out = live.read_output(Some(&reply.to_string()));
-    assert!(matches!(&out[..], [Out::Ack { error: Some(error), .. }] if error == "mode refused"));
-    workbench.outs("t", &live, out).expect("handle refusal");
+    assert!(input.try_recv().is_err(), "an unavailable mode must not be sent");
 
     let summary = workbench
         .threads()

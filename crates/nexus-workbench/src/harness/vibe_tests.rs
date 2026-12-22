@@ -25,6 +25,20 @@ fn tools(terminal: bool) -> SessionMcp {
 }
 
 #[test]
+fn omits_a_custom_server_with_a_reserved_normalized_name_without_nexus_tools() {
+    let servers = serde_json::from_value::<Vec<McpServer>>(json!([
+        {"name":"nexus-app","command":"fixture"},{"name":"another-app","command":"fixture"}
+    ]))
+    .unwrap();
+    let session = crate::mcp_servers::session(crate::event::SessionAgent::Vibe, &servers, &Values::new()).unwrap();
+    assert_eq!(session.invalid_names, ["nexus-app"]);
+    assert_eq!(
+        session.launchable.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["another-app"]
+    );
+}
+
+#[test]
 fn has_native_shell_until_the_run_gets_nexus_terminal_tools() {
     let initial = HashMap::from([("vibe_disabled_tools".into(), "[\"example\"]".into())]);
     for terminal in [false, true] {
@@ -87,6 +101,13 @@ fn per_run_approval_settings_preserve_stricter_tool_rules() {
     for read in ["nexus_app_terminal_read", "nexus_app_terminal_list"] {
         assert_eq!(config[read]["permission"], "always");
     }
+    let mut session = tools(true);
+    session.servers.push(json!({"name":"nexus_app_terminal"}));
+    let mut colliding = HashMap::new();
+    mcp::configure(&mut colliding, &session);
+    let grants: Value = serde_json::from_str(&colliding["VIBE_TOOLS"]).unwrap();
+    assert!(grants.get("nexus_app_terminal_read").is_none());
+    assert_eq!(grants["nexus_recall"]["permission"], "always");
     for tool in [
         "terminal_run",
         "terminal_open",
@@ -137,7 +158,18 @@ fn each_run_gets_a_read_only_instruction_folder_with_one_file() {
             use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(
                 directory.path().metadata().expect("run directory").permissions().mode() & 0o777,
-                0o555
+                0o500
+            );
+            assert_eq!(
+                directory
+                    .path()
+                    .join("AGENTS.md")
+                    .metadata()
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o400
             );
         }
     }
@@ -155,7 +187,7 @@ fn each_run_gets_a_read_only_instruction_folder_with_one_file() {
 }
 
 #[test]
-fn uses_the_project_trust_answer_for_project_instructions() {
+fn includes_project_instructions_for_each_trust_answer() {
     let tmp = tempfile::tempdir().expect("test directory");
     let root = tmp.path();
     let folder = root.join("worktree");
@@ -164,7 +196,8 @@ fn uses_the_project_trust_answer_for_project_instructions() {
     std::fs::write(folder.join("AGENTS.md"), "worktree").expect("worktree fixture");
     for (trusted, review, expected) in [
         (Some(false), false, Some("worktree")),
-        (Some(true), false, None),
+        (Some(true), false, Some("worktree")),
+        (None, false, Some("worktree")),
         (Some(true), true, Some("project")),
     ] {
         let place = crate::claude_trust::Place {
@@ -173,9 +206,13 @@ fn uses_the_project_trust_answer_for_project_instructions() {
             folder: &folder,
             review,
         };
-        assert_eq!(
-            launch::project_instructions(place, &[]).instructions.as_deref(),
-            expected
+        let project = launch::project_instructions(place, &[]).instructions;
+        assert_eq!(project.as_deref(), expected);
+        let directory = launch::configure(&mut HashMap::new(), &tools(false), root, project.as_deref(), None).unwrap();
+        assert!(
+            std::fs::read_to_string(directory.path().join("AGENTS.md"))
+                .unwrap()
+                .ends_with(expected.unwrap())
         );
     }
 }

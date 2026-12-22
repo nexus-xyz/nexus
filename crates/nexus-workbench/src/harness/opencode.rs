@@ -75,6 +75,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         },
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
+        listed_only: false,
         accepts_unreported_opening: false,
         at_start: mode_requires_restart,
         opening_notice: |_| None,

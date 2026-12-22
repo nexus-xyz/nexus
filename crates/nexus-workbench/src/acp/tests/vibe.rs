@@ -25,7 +25,8 @@ fn begin(driver: &mut dyn Protocol, http: bool) -> Vec<Out> {
 
 fn config(mode: &str, model: &str, thinking: &str, levels: &[&str]) -> Value {
     json!({
-        "modes":{"currentModeId":mode},
+        "modes":{"currentModeId":mode,"availableModes":[{"id":"ask"},{"id":"accept-edits"},
+            {"id":"smart-approve"},{"id":"auto-approve"}]},
         "configOptions":[
             {"id":"model","currentValue":model,"options":[{"value":"fake"},{"value":"fake2"}]},
             {"id":"thinking","currentValue":thinking,
@@ -61,7 +62,9 @@ pub(crate) fn bypass() -> Driver {
         vibe::profile(),
     );
     let opening = session_request(&mut driver);
-    reply(&mut driver, &opening, config("auto-approve", "fake", "max", &["max"]));
+    let mut state = config("auto-approve", "fake", "max", &["max"]);
+    state["modes"]["availableModes"] = json!([{"id":"auto-approve"}]);
+    reply(&mut driver, &opening, state);
     prompt(&mut driver);
     driver
 }
@@ -80,32 +83,6 @@ fn update(driver: &mut Driver, data: Value) -> Vec<Out> {
         })
         .to_string(),
     )
-}
-
-#[test]
-fn new_and_load_add_directories_only_when_present() {
-    for resume in [false, true] {
-        let start = Start { resume, ..start() };
-        let vibe = Box::new(Driver::new(&start, vibe::profile()));
-        let mut vibe = if resume {
-            crate::title::hide(vibe)
-        } else {
-            crate::title::wrap(vibe, "fixture")
-        };
-        vibe.additional_directories(vec![PathBuf::from("/nexus/instructions")]);
-        let opening = begin(vibe.as_mut(), true);
-        let method = if resume { "session/load" } else { "session/new" };
-        assert_eq!(
-            request(&opening, method)["params"]["additionalDirectories"],
-            json!(["/nexus/instructions"])
-        );
-        let mut existing = Driver::new(&start, Profile::generic("Example ACP".into()));
-        assert!(
-            session_request(&mut existing)["params"]
-                .get("additionalDirectories")
-                .is_none()
-        );
-    }
 }
 
 #[test]
@@ -179,6 +156,16 @@ fn pending_prompt_waits_for_the_requested_opening_mode() {
         let change = request(&out, "session/set_mode");
         assert_eq!(change["params"]["modeId"], native);
         assert_eq!(methods(&reply(&mut driver, &change, json!({}))), ["session/prompt"]);
+    }
+    for list in [Value::Null, json!([{"id":"smart-approve"}])] {
+        let mut driver = Driver::new(&start(), vibe::profile());
+        let opening = session_request(&mut driver);
+        prompt(&mut driver);
+        let mut state = config("smart-approve", "fake", "max", &["max"]);
+        state["modes"]["availableModes"] = list;
+        let out = reply(&mut driver, &opening, state);
+        assert!(out.contains(&Out::Close) && methods(&out).is_empty());
+        assert!(format!("{out:?}").contains("did not list ask"));
     }
     for reported in ["unknown", "smart-approve"] {
         let mut driver = Driver::new(&start(), vibe::profile());

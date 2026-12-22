@@ -14,20 +14,35 @@ use crate::{
 use super::mcp;
 
 pub(crate) fn program(vibe: &Path, env: &HashMap<String, String>, cwd: &Path) -> Result<PathBuf, String> {
-    let vibe = cwd.join(vibe);
+    let vibe = vibe
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|_| cwd.join(vibe));
+    let path = env.get("PATH").or_else(|| {
+        cfg!(windows)
+            .then(|| env.iter().find(|(key, _)| key.eq_ignore_ascii_case("PATH")))
+            .flatten()
+            .map(|(_, value)| value)
+    });
     let name = if cfg!(windows) { "vibe-acp.exe" } else { "vibe-acp" };
-    vibe.parent()
+    vibe.as_deref()
+        .and_then(Path::parent)
         .map(Path::to_path_buf)
         .into_iter()
         .chain(
             std::iter::once_with(|| {
-                vibe.canonicalize()
+                vibe.as_ref()?
+                    .canonicalize()
                     .ok()
                     .and_then(|path| path.parent().map(Path::to_path_buf))
             })
             .flatten(),
         )
-        .chain(env.get("PATH").into_iter().flat_map(std::env::split_paths))
+        .chain(
+            path.into_iter()
+                .flat_map(std::env::split_paths)
+                .filter(|entry| !entry.as_os_str().is_empty()),
+        )
         .map(|dir| cwd.join(dir).join(name))
         .find(|candidate| executable(candidate))
         .ok_or_else(|| "Mistral Vibe's vibe-acp is missing. Update or reinstall Mistral Vibe, then try again.".into())
@@ -47,11 +62,8 @@ fn executable(path: &Path) -> bool {
 
 pub(crate) fn project_instructions(place: Place<'_>, _: &[StoredEvent]) -> Launch {
     let folder = if place.review { place.root } else { place.folder };
-    let instructions = (place.review || place.trusted != Some(true))
-        .then(|| crate::claude_trust::agents_md(folder))
-        .flatten();
     Launch {
-        instructions,
+        instructions: crate::claude_trust::agents_md(folder),
         ..Launch::default()
     }
 }
@@ -107,19 +119,34 @@ impl InstructionsDir {
     }
 
     pub(super) fn write(base: &Path, text: &str) -> std::io::Result<Self> {
-        let dir = tempfile::Builder::new().prefix("vibe-instructions-").tempdir_in(base)?;
-        let file = dir.path().join("AGENTS.md");
-        std::fs::write(&file, text)?;
+        let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.prefix("vibe-instructions-").tempdir_in(base)?;
+        let file = dir.path().join("AGENTS.md");
+        #[cfg(unix)]
+        {
+            use std::{
+                io::Write as _,
+                os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+            };
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(file)?;
+            file.write_all(text.as_bytes())?;
             let handle = std::fs::File::open(dir.path())?;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444))?;
-            handle.set_permissions(std::fs::Permissions::from_mode(0o555))?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o400))?;
+            handle.set_permissions(std::fs::Permissions::from_mode(0o500))?;
             Ok(Self { dir, handle })
         }
         #[cfg(not(unix))]
         {
+            std::fs::write(&file, text)?;
             let mut permissions = std::fs::metadata(&file)?.permissions();
             permissions.set_readonly(true);
             std::fs::set_permissions(file, permissions)?;

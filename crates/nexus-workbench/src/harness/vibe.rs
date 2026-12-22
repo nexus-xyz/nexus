@@ -75,6 +75,7 @@ pub(crate) fn profile() -> Profile {
                     .find_map(|(mode, name)| (Some(name) == id).then_some(mode))
             },
             confirm_opening: true,
+            listed_only: true,
             accepts_unreported_opening: false,
             requested: |mode, _| native_mode(mode),
             at_start: |_, _| false,
@@ -111,11 +112,7 @@ impl Harness for Vibe {
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        let mut driver = Driver::new(start, profile());
-        if let Some(model) = start.model {
-            driver.require_launch_model(model);
-        }
-        Box::new(driver)
+        Box::new(Driver::new(start, profile()).with_local_model_selection())
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {
@@ -269,7 +266,15 @@ impl Harness for Vibe {
     }
 
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
-        McpDelivery::Session(session_servers(servers, values))
+        let mut session = session_servers(servers, values);
+        session.launchable.retain(|name, _| {
+            let skip = mcp::reserved_namespace(name);
+            if skip {
+                session.invalid_names.push(name.clone());
+            }
+            !skip
+        });
+        McpDelivery::Session(session)
     }
 
     fn mcp_launcher(&self, _program: &str, _servers: &[McpServer], _values: &Values) -> Option<LauncherDelivery> {

@@ -114,6 +114,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             })
         },
         confirm_opening: true,
+        listed_only: false,
         accepts_unreported_opening: true,
     }),
     auto: None,

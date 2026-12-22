@@ -11,6 +11,17 @@ use crate::{
     orchestra,
 };
 
+const NEXUS_SERVERS: [&str; 3] = [BUILTIN, BROWSER, orchestra::SERVER];
+
+pub(super) fn reserved_namespace(name: &str) -> bool {
+    !NEXUS_SERVERS.contains(&name) && NEXUS_SERVERS.contains(&normalize_server(name).as_str())
+}
+
+fn normalize_server(name: &str) -> String {
+    // Settings accepts letters, digits, underscores and hyphens.
+    name.replace('-', "_")
+}
+
 const SHELL_TOOLS: [&str; 4] = ["bash", "bash_*", "git_bash*", "powershell*"];
 
 pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
@@ -19,7 +30,12 @@ pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<Mcp
         .flatten()
         .filter_map(Value::as_str)
         .filter_map(|name| name.strip_prefix("mcp_")?.split_once('.'))
-        .find(|(server, tool)| !tool.is_empty() && servers.iter().any(|name| name == server))
+        .find(|(server, tool)| {
+            [*server, *tool].into_iter().all(crate::acp::mcp_name_segment)
+                && !server.ends_with('_')
+                && !tool.starts_with('_')
+                && servers.iter().any(|name| name == server)
+        })
         .map(|(server, tool)| McpTool {
             name: format!("mcp__{server}__{tool}"),
             input: update.get("rawInput").map(Cow::Borrowed),
@@ -120,6 +136,17 @@ pub(super) fn configure(env: &mut HashMap<String, String>, mcp: &SessionMcp) {
     for (server, tool) in mcp_servers::nexus_read_only_tools(terminal(mcp)) {
         if delivered(server) {
             let key = format!("{server}_{tool}");
+            if mcp
+                .servers
+                .iter()
+                .filter_map(|entry| entry["name"].as_str())
+                .any(|name| {
+                    !NEXUS_SERVERS.contains(&name)
+                        && key.strip_prefix(name).is_some_and(|suffix| suffix.starts_with('_'))
+                })
+            {
+                continue;
+            }
             let permission = tools
                 .iter()
                 .filter(|(name, _)| name.eq_ignore_ascii_case(&key))

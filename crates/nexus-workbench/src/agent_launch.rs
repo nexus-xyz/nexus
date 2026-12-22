@@ -768,11 +768,6 @@ pub(crate) async fn check_local_subscription(
     let Some(coding) = agent.coding() else {
         return Ok(());
     };
-    #[cfg(feature = "vibe")]
-    if agent == SessionAgent::Vibe {
-        // The ACP session reports when Vibe needs its own sign-in.
-        return Ok(());
-    }
     // A login probe can outlive a stop request. Only the actual agent gets its launcher token.
     let mut spawn = spawn.clone();
     remove_mcp_grants(&mut spawn.env);

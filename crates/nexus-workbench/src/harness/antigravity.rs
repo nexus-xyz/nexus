@@ -241,6 +241,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         observed: |id| Some(mode_of(id)),
         accepts_unreported_opening: false,
         confirm_opening: false,
+        listed_only: false,
         requested: |mode, auto| Some(acp_mode_id(mode, auto)),
         at_start: |_, _| false,
         opening_notice: |_| None,

@@ -164,20 +164,7 @@ impl Cache {
         for (at, agent) in SessionAgent::ALL.into_iter().enumerate() {
             pending.push(async move {
                 if !harness(agent).reads_model_catalog() {
-                    if !agent.supported_on_current_platform() {
-                        return (at, Ok(None));
-                    }
-                    let machine = self.machine.clone();
-                    let installed = nexus_task::spawn_blocking(move || machine.agent(agent))
-                        .await
-                        .map(|info| {
-                            Some(Entry {
-                                at: Instant::now(),
-                                info,
-                            })
-                        })
-                        .map_err(|error| error.to_string());
-                    return (at, installed);
+                    return (at, Ok(None));
                 }
                 // Agents have their own discovery timeouts. This backstop keeps a hung probe from blocking the form.
                 let read = tokio::time::timeout(PICKER_DISCOVERY_TIMEOUT, self.read(agent, TTL, None)).await;
