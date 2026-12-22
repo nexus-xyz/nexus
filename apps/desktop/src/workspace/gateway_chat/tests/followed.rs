@@ -25,6 +25,10 @@ pub(super) struct Server {
 impl Server {
     /// Connects `probe`'s windows.
     pub fn start(probe: &Probe, cx: &mut TestAppContext) -> Server {
+        Server::with(&["sessions"], probe, cx)
+    }
+
+    pub fn with(features: &[&str], probe: &Probe, cx: &mut TestAppContext) -> Server {
         let (transport, mut connections) = pair();
         let config = Config::new("test", "1", "t".to_owned());
         let (client, driver) = Client::new(config, transport, GpuiRuntime::new(cx.executor()));
@@ -34,7 +38,7 @@ impl Server {
         side.try_receive().expect("the client's hello");
         let hello = json!({"hello": {
             "protocol": 2, "server": {"kind": "gateway", "version": "1", "connection": "co_1"},
-            "features": ["sessions"], "auth": null, "now": "2026-12-22T07:00:00Z",
+            "features": features, "auth": null, "now": "2026-12-22T07:00:00Z",
             "limits": {
                 "frameBytes": 100_000, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1000,
                 "reconnectMaxMs": 30000,
@@ -86,6 +90,10 @@ impl Server {
         let events: Vec<Value> = (from..).zip(events).map(stored).collect();
         self.head += events.len() as u64;
         self.push("sessionEvents", json!({"session": "a", "events": events}), cx);
+    }
+
+    pub fn tells(&mut self, event: Value, cx: &mut VisualTestContext) {
+        self.events(&[event], cx);
     }
 
     pub fn live(&mut self, cx: &mut VisualTestContext) {

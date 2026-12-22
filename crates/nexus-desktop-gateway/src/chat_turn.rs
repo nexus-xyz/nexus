@@ -4,6 +4,7 @@
 use nexus_desktop_core::chat::{WebSource, web_sources};
 use nexus_protocol::session::{EventBody, StoredEvent};
 use nexus_protocol::turns::TurnState;
+use nexus_protocol::wire::Seq;
 use nexus_session_store::SessionStore;
 use nexus_session_types::event::WbEvent;
 use serde_json::{Value, json};
@@ -20,6 +21,13 @@ pub enum End {
     Failed(String),
 }
 
+/// What a turn does that takes a while and says nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Doing {
+    WritingPage,
+    SearchingWeb,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChatTurn {
     pub question: String,
@@ -28,6 +36,9 @@ pub struct ChatTurn {
     /// The page it wrote. The server tells of it once the answer is whole.
     pub page: Option<PageBlock>,
     pub sources: Vec<WebSource>,
+    /// The tool that runs, and where it began. Text that comes after it means that it ended: a delta has no place in
+    /// the log, so whoever takes the deltas knows.
+    pub doing: Option<(Seq, Doing)>,
     /// None: it runs.
     pub end: Option<End>,
 }
@@ -51,10 +62,20 @@ impl ChatTurn {
                 continue;
             };
             match &**event {
-                WbEvent::Text { text, parent: None, .. } => turn.say(text),
-                WbEvent::Tool { id, name, input, .. } => calls.push((id, name, input)),
+                WbEvent::Text { text, parent: None, .. } => {
+                    turn.doing = None;
+                    turn.say(text);
+                }
+                WbEvent::Tool { id, name, input, .. } => {
+                    // It can come twice: when it starts, then with its whole input.
+                    if !calls.iter().any(|(call, ..)| call == id) {
+                        turn.doing = doing(name).map(|doing| (stored.seq, doing));
+                    }
+                    calls.push((id, name, input));
+                }
                 WbEvent::ToolResult { id, output, .. } => {
-                    if let Some((_, name, input)) = calls.iter().find(|(call, ..)| call == id) {
+                    turn.doing = None;
+                    if let Some((_, name, input)) = calls.iter().rev().find(|(call, ..)| call == id) {
                         turn.used(name, input, output);
                     }
                 }
@@ -65,6 +86,9 @@ impl ChatTurn {
             for partial in store.partials().iter().filter(|partial| partial.parent.is_none()) {
                 turn.say(&partial.text);
             }
+        }
+        if span.last.is_some() {
+            turn.doing = None;
         }
         turn.end = match span.state {
             TurnState::Queued | TurnState::Running | TurnState::Other(_) => None,
@@ -108,6 +132,14 @@ impl ChatTurn {
             }
             _ => {}
         }
+    }
+}
+
+fn doing(tool: &str) -> Option<Doing> {
+    match tool {
+        "write_page" | "edit_page" => Some(Doing::WritingPage),
+        "web_search" => Some(Doing::SearchingWeb),
+        _ => None,
     }
 }
 
@@ -192,6 +224,34 @@ mod tests {
         assert_eq!(urls, ["https://rust-lang.org", "https://doc.rust-lang.org/cargo"]);
         assert_eq!(turn.sources[1].query, "rust");
         assert_eq!(ChatTurn::read(&store, "tu_9"), None);
+    }
+
+    #[test]
+    fn a_tool_shows_while_it_runs_and_its_later_event_counts() {
+        let mut store = SessionStore::new("chs_1");
+        let read = |store: &SessionStore| ChatTurn::read(store, "tu_1").expect("the turn");
+        let tool =
+            |input: Value| json!({"kind": "tool", "id": "t_1", "name": "write_page", "input": input, "parent": null});
+        add(
+            &mut store,
+            &[
+                json!({"kind": "user", "text": "Write a page"}),
+                json!({"kind": "turnStart", "turnId": "tu_1"}),
+                tool(json!({})),
+            ],
+        );
+        let writing = Some((Seq(3), Doing::WritingPage));
+        assert_eq!(read(&store).doing, writing);
+        add(&mut store, &[tool(json!({"title": "Two", "format": "md"}))]);
+        assert_eq!(read(&store).doing, writing);
+        add(
+            &mut store,
+            &[
+                json!({"kind": "toolResult", "id": "t_1", "output": r#"{"pageId":"pg_1","version":1}"#, "isError": false, "truncated": false}),
+            ],
+        );
+        let turn = read(&store);
+        assert_eq!((turn.doing, turn.page.expect("the page").title.as_str()), (None, "Two"));
     }
 
     #[test]

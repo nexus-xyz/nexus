@@ -2,7 +2,7 @@
 //! the open chat shows them as it shows its own. A Gateway without the protocol tells of none, so nothing here runs.
 use super::over_core::InLog;
 use super::*;
-use crate::gateway::chat_turn::{ChatTurn, End};
+use crate::gateway::chat_turn::{ChatTurn, Doing, End};
 use nexus_desktop_protocol::{SessionFeed, change, words};
 use nexus_protocol::args::SessionCommandArgs;
 use nexus_protocol::ops::InterruptSession;
@@ -209,6 +209,7 @@ impl Owner {
         run.log = Some(InLog {
             turn: Some(news.turn),
             mine: false,
+            doing: None,
         });
         // A chat read while its answer runs ends with the question.
         let asked = run
@@ -267,9 +268,17 @@ impl State {
             return false;
         };
         let grew = entry.streamed != turn.answer;
-        if !grew && turn.end.is_none() {
+        let shown = run
+            .log
+            .as_mut()
+            .map(|log| std::mem::replace(&mut log.doing, turn.doing));
+        let began = turn.doing.is_some() && shown.flatten() != turn.doing;
+        if !grew && !began && turn.end.is_none() {
             return false;
         }
+        // Text that comes after the search began says that it ended.
+        entry.searching_web = began && matches!(turn.doing, Some((_, Doing::SearchingWeb)));
+        entry.writing_page |= matches!(turn.doing, Some((_, Doing::WritingPage)));
         entry.streamed = turn.answer;
         entry.page = turn.page;
         entry.web_sources = turn.sources;

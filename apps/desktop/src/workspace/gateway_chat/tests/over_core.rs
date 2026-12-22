@@ -7,7 +7,15 @@ use serde_json::json;
 
 /// A chat whose server takes questions over the protocol.
 fn chat<'a>(probe: &Probe, cx: &'a mut TestAppContext) -> (Server, Entity<Workspace>, &'a mut VisualTestContext) {
-    let mut server = Server::start(probe, cx);
+    chat_with(&["sessions"], probe, cx)
+}
+
+fn chat_with<'a>(
+    features: &[&str],
+    probe: &Probe,
+    cx: &'a mut TestAppContext,
+) -> (Server, Entity<Workspace>, &'a mut VisualTestContext) {
+    let mut server = Server::with(features, probe, cx);
     server.lists = true;
     let (workspace, cx) = fixture(cx, probe);
     open(&workspace, probe, &["One", "Two"], cx);
@@ -58,6 +66,46 @@ fn a_question_with_more_than_words_goes_over_the_rest_api(cx: &mut TestAppContex
     assert_eq!(ask(&workspace, cx, &probe, "For the team").prompt, "For the team");
     server.answer(cx);
     assert_eq!(server.called("sendSessionMessage"), 0);
+}
+
+#[gpui_kit::test]
+fn a_team_and_web_search_go_with_the_question(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (mut server, workspace, cx) = chat_with(&["sessions", "chatSettings"], &probe, cx);
+    workspace.update(cx, |workspace, _| {
+        workspace.choices.team = Some("growth".into());
+        workspace.choices.session_web_search = Some(true);
+    });
+    send(&workspace, "Mine", cx);
+    server.answer(cx);
+    let args = &server.calls[2]["args"];
+    assert_eq!((&args["team"], &args["webSearch"]), (&json!("growth"), &json!(true)));
+    assert!(probe.asks().is_empty());
+
+    // The mark of a search goes when the answer goes on.
+    server.starts("tu_mine", "Mine", cx);
+    let searching = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let entry = workspace.open_chat.entries(cx).last().expect("the answer");
+            (entry.searching_web, entry.writing_page)
+        })
+    };
+    server.tells(
+        json!({"kind": "tool", "id": "t_1", "name": "web_search", "input": {}, "parent": null}),
+        cx,
+    );
+    assert_eq!(searching(cx), (true, false));
+    let delta = json!({"id": "tu_mine:text", "text": "Found", "offset": 0});
+    server.push("sessionDelta", json!({"session": "a", "delta": delta}), cx);
+    assert_eq!(searching(cx), (false, false));
+    server.tells(
+        json!({"kind": "tool", "id": "t_2", "name": "write_page", "input": {}, "parent": null}),
+        cx,
+    );
+    assert_eq!(searching(cx), (false, true));
+    server.ends("tu_mine", "Found.", "completed", cx);
+    assert_eq!(searching(cx), (false, false));
 }
 
 #[gpui_kit::test]

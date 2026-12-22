@@ -1,17 +1,20 @@
 //! A question that goes over the core protocol, when the open chat's server speaks it. The answer goes on when this
 //! window closes, and any app can stop it.
 //!
-//! The protocol takes plain words. A question with files, a team, web search or an @-mention goes over the REST API,
-//! as every question does on a Gateway without the protocol. So does one the server would not take: the REST API's
-//! refusal says why, and what to do about it.
+//! A question with files or an @-mention goes over the REST API, as every question does on a Gateway without the
+//! protocol. So does one with a team or web search, when the server does not take those with a message. So does one the
+//! server would not take: the REST API's refusal says why, and what to do about it.
 use super::*;
+use crate::gateway::chat_turn::Doing;
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use nexus_desktop_protocol::{change, words};
 use nexus_protocol::args::{
     ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs,
 };
+use nexus_protocol::hello::Feature;
 use nexus_protocol::ops::{ChangeQueuedMessage, ConfigureSession, InterruptSession, SendSessionMessage};
+use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client, Status};
 
 /// The turn in the server's log that feeds a run's answer.
@@ -21,6 +24,8 @@ pub(super) struct InLog {
     pub turn: Option<String>,
     /// This window asked.
     pub mine: bool,
+    /// The last tool shown at work.
+    pub doing: Option<(Seq, Doing)>,
 }
 
 /// Why a question has no turn.
@@ -49,11 +54,13 @@ impl State {
             return false;
         };
         let choices = &run.choices;
+        let team = choices.team.clone().filter(|team| !team.is_empty());
+        let settings = client
+            .hello()
+            .is_some_and(|hello| hello.features.contains(&Feature::ChatSettings));
         let plain = payload.is_empty()
             && !text.trim().is_empty()
-            && choices.team.as_deref().is_none_or(str::is_empty)
-            && !choices.web_search
-            && !choices.patch_web_search
+            && (settings || (team.is_none() && !choices.web_search && !choices.patch_web_search))
             && !(choices.bots && crate::gateway::mentions_bot(text));
         if !plain || client.status() != Status::Up {
             return false;
@@ -73,8 +80,8 @@ impl State {
             session: session.clone(),
             text: text.to_owned(),
             attachments: Vec::new(),
-            team: None,
-            web_search: None,
+            team,
+            web_search: settings.then_some(choices.web_search),
             idempotency_key: Client::new_key(),
         };
         let to = client.clone();
@@ -95,7 +102,11 @@ impl State {
             session: session.clone(),
             answer: answer.boxed_local(),
         });
-        run.log = Some(InLog { turn: None, mine: true });
+        run.log = Some(InLog {
+            turn: None,
+            mine: true,
+            doing: None,
+        });
         true
     }
 
@@ -142,6 +153,7 @@ impl State {
                 run.log = Some(InLog {
                     turn: Some(turn.clone()),
                     mine: true,
+                    doing: None,
                 });
             }
             Err(Untaken::Refused) => {
