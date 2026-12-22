@@ -711,6 +711,79 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
     }
 }
 
+/// What a bot's sign-in wrote on its machine ([`write_bot_agent_env`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotEnv {
+    /// The machine's own setup still runs: nothing was written. Ask again.
+    Wait,
+    /// `agent.env` holds the text now: the SHA-256 of what the machine read back, lowercase hex.
+    Written { sha256: String },
+}
+
+/// `bot_env`: a bot's machine takes its owner's plan sign-in, and nothing else of theirs. Standard input is
+/// `agent.env`'s content, base64, on one line: it replaces the file whatever was there. Prints `provisioned=wait`
+/// while the machine sets itself up (the same hold as [`prepare`]), else `agentEnvSha256=<hex>` of the file read back
+/// and `provisioned=yes`, or `failed=agent.env`.
+const BOT_ENV: &str = r##"set -u
+umask 077
+root="${NEXUS_HOST_DIR:-$HOME/.nexus/host}"
+mkdir -p "$root" && chmod 700 "$root" 2>/dev/null
+IFS= read -r env64 || env64=""
+if [ -f "$root/cloud.json" ] && grep -q '"setup"' "$root/cloud.json" 2>/dev/null; then
+  st="$(tr -d ' \n' < "$root/setup.json" 2>/dev/null | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')"
+  case "$st" in
+    ready|failed|withdrawn) ;;
+    "") if [ -n "$(find "$root/cloud.json" -mmin -5 2>/dev/null)" ]; then echo "provisioned=wait"; exit 0; fi ;;
+    *) echo "provisioned=wait"; exit 0 ;;
+  esac
+fi
+if [ -n "$env64" ] && printf '%s' "$env64" | base64 -d > "$root/agent.env.part" && chmod 600 "$root/agent.env.part" \
+  && mv -f "$root/agent.env.part" "$root/agent.env"; then
+  echo "agentEnvSha256=$(sha256sum "$root/agent.env" | cut -d ' ' -f 1)"
+  echo "provisioned=yes"
+else
+  rm -f "$root/agent.env.part"; echo "failed=agent.env"
+fi
+"##;
+
+/// Writes `agent_env` as the `agent.env` of the bot's machine at `target`, over SSH, replacing any older file: a bot's
+/// one-time sign-in. The text travels on standard input only. Nothing else of the person's goes: no GitHub token, MCP
+/// servers or instructions. Fails when the machine cannot be reached or the file cannot be written.
+pub async fn write_bot_agent_env(target: &Target, agent_env: &str) -> Result<BotEnv> {
+    let input = format!(
+        "{}\n",
+        base64::engine::general_purpose::STANDARD.encode(agent_env.as_bytes())
+    )
+    .into_bytes();
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let output = target
+            .run(BOT_ENV, &[], Some(input.clone()), Duration::from_secs(60))
+            .await
+            .map_err(Error::Other)?;
+        let fields = parse(&output.stdout);
+        if fields.contains_key("failed") {
+            return Err(Error::Other(format!("Could not write agent.env on {}.", target.name())));
+        }
+        match fields.get("provisioned").map(String::as_str) {
+            Some("wait") => return Ok(BotEnv::Wait),
+            Some("yes") => {
+                let sha256 = fields.get("agentEnvSha256").cloned().unwrap_or_default();
+                return Ok(BotEnv::Written { sha256 });
+            }
+            _ if tries >= PREPARE_TRIES => {
+                let reason = ssh_error(&output.stderr).unwrap_or_else(|| "it closed the connection".into());
+                return Err(Error::Other(format!(
+                    "Could not connect to {}: {reason}",
+                    target.name()
+                )));
+            }
+            _ => tokio::time::sleep(Duration::from_secs(2)).await,
+        }
+    }
+}
+
 /// How long the app holds the person's secrets back while the machine's own setup runs ([`prepare`] says `wait`).
 /// Meanwhile a desktop app hands them to the machine's running host through Gateway, when that host is online
 /// (`desktop::Inner::hand_over`), so a session Gateway starts at the end of the setup is signed in.

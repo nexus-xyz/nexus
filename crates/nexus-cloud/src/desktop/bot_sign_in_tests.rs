@@ -1,0 +1,369 @@
+//! A plan bot's one-time sign-in through the real poll ([`Inner::poll_once`]) against the fake Gateway: its machine
+//! gets the account's `agent.env` over SSH only and Gateway gets the acknowledgement, while no run is claimed or sent
+//! and nothing of the person's goes through Gateway.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use nexus_client::{Client, ClientOptions};
+use nexus_desktop_core::settings::Settings;
+use nexus_remote::client::Pushed;
+use nexus_remote::install::{Fetch, Installer, Source};
+use nexus_remote::machine::{Opened, Sink};
+use nexus_remote::ssh::Target;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::fake::{Config, FakeBoat};
+use crate::fake_gateway::{FakeGateway, GatewayCall, GatewayConfig};
+use crate::link::{BotEnv, Provision};
+
+const TOKEN: &str = "nxd_test";
+const CLAUDE: &str = "sk-ant-oat01-fixture-for-a-bot-sign-in";
+const BOT: &str = "bot_a";
+
+/// What the fake machine answers to a bot's sign-in, in order; then it keeps what it was sent.
+#[derive(Debug, Clone, Copy)]
+enum Answer {
+    Wait,
+    /// It read back another file.
+    Other,
+}
+
+struct TestEnv {
+    settings: Mutex<Settings>,
+    vault: Vault,
+    client: Client,
+    data: PathBuf,
+    answers: Mutex<VecDeque<Answer>>,
+    /// Each `agent.env` a sign-in sent over SSH.
+    written: Mutex<Vec<String>>,
+    /// The ordinary SSH setups and host installs: none for a bot's machine.
+    setups: AtomicUsize,
+    installs: AtomicUsize,
+}
+
+struct NoSink;
+
+impl Sink for NoSink {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+    fn push(&self, _push: &Pushed) {}
+    fn status(&self, _status: &Status) {}
+}
+
+impl CloudEnv for TestEnv {
+    fn settings(&self) -> Settings {
+        self.settings.lock().expect("settings").clone()
+    }
+
+    fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
+        change(&mut self.settings.lock().expect("settings"));
+        Ok(())
+    }
+
+    fn vault(&self) -> Vault {
+        self.vault.clone()
+    }
+
+    fn gateway(&self) -> Option<Client> {
+        Some(self.client.clone())
+    }
+
+    fn emit(&self, _event: &str, _payload: Value) {}
+
+    fn sink(&self, _machine: &str) -> Arc<dyn Sink> {
+        Arc::new(NoSink)
+    }
+
+    fn source(&self) -> Source {
+        Source::Local {
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+        }
+    }
+
+    fn fetch(&self) -> Option<Fetch> {
+        None
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.data.clone()
+    }
+
+    fn provision<'a>(
+        &'a self,
+        _target: &'a Target,
+        _setup: &'a Provision,
+    ) -> BoxFuture<'a, Result<HashMap<String, String>, crate::Error>> {
+        self.setups.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(HashMap::from([("provisioned".into(), "yes".into())])) })
+    }
+
+    fn write_bot_env<'a>(
+        &'a self,
+        _target: &'a Target,
+        agent_env: &'a str,
+    ) -> BoxFuture<'a, Result<BotEnv, crate::Error>> {
+        self.written.lock().expect("written").push(agent_env.to_string());
+        let answer = self.answers.lock().expect("answers").pop_front();
+        let written = match answer {
+            Some(Answer::Wait) => BotEnv::Wait,
+            Some(Answer::Other) => BotEnv::Written { sha256: "0".repeat(64) },
+            None => BotEnv::Written {
+                sha256: super::sha256_hex(agent_env),
+            },
+        };
+        Box::pin(async move { Ok(written) })
+    }
+
+    fn open_host(&self, _installer: Installer) -> BoxFuture<'static, Result<Opened, String>> {
+        self.installs.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err("no host in these tests".into()) })
+    }
+}
+
+struct Rig {
+    gateway: Arc<FakeGateway>,
+    env: Arc<TestEnv>,
+    cloud: Cloud,
+    _boat: FakeBoat,
+}
+
+impl Rig {
+    /// A signed-in app with the Claude token every machine gets saved, unless `token` is false.
+    async fn new(token: bool, answers: &[Answer]) -> Rig {
+        let boat = FakeBoat::start(Config::default()).await.expect("the fake boat");
+        let gateway = Arc::new(
+            FakeGateway::start(GatewayConfig {
+                tokens: vec![TOKEN.into()],
+                boat_url: boat.url(),
+                boat_key: "boat_fake".into(),
+                capacity: None,
+            })
+            .await
+            .expect("the fake Gateway"),
+        );
+        let mut options = ClientOptions::new(&gateway.url());
+        options.api_key = Some(TOKEN.into());
+        let env = Arc::new(TestEnv {
+            settings: Mutex::new(Settings::default()),
+            vault: Vault::Memory(Default::default()),
+            client: Client::new(options),
+            data: std::env::temp_dir().join(format!("nexus-bot-sign-in-{}", uuid::Uuid::new_v4().simple())),
+            answers: Mutex::new(answers.iter().copied().collect()),
+            written: Mutex::new(Vec::new()),
+            setups: AtomicUsize::new(0),
+            installs: AtomicUsize::new(0),
+        });
+        let cloud = Cloud::new(env.clone(), Options::default());
+        if token {
+            cloud.claude_set(CLAUDE).expect("the Claude token");
+        }
+        Rig {
+            gateway,
+            env,
+            cloud,
+            _boat: boat,
+        }
+    }
+
+    async fn poll(&self) {
+        self.cloud.inner.poll_once().await;
+    }
+
+    /// Waits up to `limit` for the bot's acknowledgement.
+    async fn signed_in(&self, limit: Duration) -> Option<Value> {
+        let started = Instant::now();
+        loop {
+            if let Some(ack) = self.gateway.bot_signed_in(BOT) {
+                return Some(ack);
+            }
+            if started.elapsed() > limit {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Lets the background sign-ins run their course.
+    async fn settle(&self) {
+        for _ in 0..40 {
+            let idle = self
+                .cloud
+                .inner
+                .bot_sign_ins
+                .running
+                .lock()
+                .is_ok_and(|running| running.is_empty());
+            if idle {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn calls(&self, path: &str) -> Vec<GatewayCall> {
+        self.gateway
+            .calls()
+            .into_iter()
+            .filter(|call| call.path == path)
+            .collect()
+    }
+
+    fn written(&self) -> Vec<String> {
+        self.env.written.lock().expect("written").clone()
+    }
+
+    /// Nothing ran a run or touched a machine the ordinary way: no claim, no session, no relay setup, no SSH setup.
+    fn assert_no_run_and_nothing_relayed(&self, machine: Option<&str>) {
+        assert!(self.calls("/bots/plan/claim").is_empty(), "no claim");
+        let sessions: Vec<GatewayCall> = self
+            .gateway
+            .calls()
+            .into_iter()
+            .filter(|call| call.path.starts_with("/sessions"))
+            .collect();
+        assert!(sessions.is_empty(), "no session started or sent to: {sessions:?}");
+        if let Some(machine) = machine {
+            assert_eq!(
+                self.gateway.host_calls(machine),
+                Vec::new(),
+                "nothing went through Gateway"
+            );
+        }
+        assert_eq!(self.env.setups.load(Ordering::SeqCst), 0, "no ordinary SSH setup");
+        assert_eq!(self.env.installs.load(Ordering::SeqCst), 0, "no host install");
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.env.data);
+    }
+}
+
+fn agent_env_line() -> String {
+    format!("CLAUDE_CODE_OAUTH_TOKEN={CLAUDE}\n")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_poll_signs_a_conversation_bot_in_over_ssh_and_claims_nothing() {
+    let rig = Rig::new(true, &[]).await;
+    rig.gateway.serve_bot_conversations(&[BOT], false);
+    // A run of another bot waits for the plan, but Gateway says none from before conversations does: no claim.
+    rig.gateway.wait_for_plan(&["bot_legacy"]);
+    rig.poll().await;
+    let ack = rig
+        .signed_in(Duration::from_secs(10))
+        .await
+        .expect("the bot's sign-in was acknowledged");
+    let machine = ack["machineId"].as_str().expect("its machine").to_string();
+    assert_eq!(
+        (ack["generation"].clone(), ack["accountId"].clone()),
+        (json!(1), json!(plan_accounts::MAIN))
+    );
+    assert_eq!(
+        rig.written(),
+        vec![agent_env_line()],
+        "the account's sign-in, written once over SSH"
+    );
+    assert!(rig.cloud.inner.managed(&machine), "saved as the bot's machine");
+    rig.assert_no_run_and_nothing_relayed(Some(&machine));
+
+    // The next poll finds nothing to do, and still claims nothing.
+    rig.poll().await;
+    rig.settle().await;
+    assert_eq!(rig.written().len(), 1);
+    assert!(rig.calls("/bots/plan/claim").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_from_before_conversations_or_an_older_gateway_is_still_claimed() {
+    let rig = Rig::new(true, &[]).await;
+    rig.gateway.serve_bot_conversations(&[], true);
+    rig.gateway.wait_for_plan(&["bot_legacy"]);
+    rig.poll().await;
+    assert!(!rig.calls("/bots/plan/claim").is_empty(), "claimed");
+
+    let older = Rig::new(true, &[]).await;
+    older.gateway.wait_for_plan(&["bot_legacy"]);
+    older.poll().await;
+    assert!(
+        !older.calls("/bots/plan/claim").is_empty(),
+        "a Gateway without sign-ins keeps today's claims"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_still_setting_itself_up_is_asked_again_over_ssh_never_through_gateway() {
+    let rig = Rig::new(true, &[Answer::Wait]).await;
+    rig.gateway.serve_bot_conversations(&[BOT], false);
+    rig.poll().await;
+    // Its host is online: an ordinary connect would hand the sign-in over through Gateway now.
+    let mut machine = None;
+    for _ in 0..200 {
+        machine = rig.cloud.inner.cloud_machines().first().map(|m| m.id.clone());
+        if machine.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let machine = machine.expect("the bot's machine is saved");
+    rig.gateway.host_online(&machine);
+    let ack = rig
+        .signed_in(Duration::from_secs(15))
+        .await
+        .expect("acknowledged once written");
+    assert_eq!(ack["machineId"], json!(machine));
+    assert_eq!(
+        rig.written(),
+        vec![agent_env_line(), agent_env_line()],
+        "asked again over SSH"
+    );
+    rig.assert_no_run_and_nothing_relayed(Some(&machine));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_without_its_token_here_or_a_file_that_did_not_take_is_never_acknowledged() {
+    // Gateway reserved the machine for an account this computer has no token for: nothing else is written instead.
+    let rig = Rig::new(true, &[]).await;
+    rig.gateway.serve_bot_conversations(&[BOT], false);
+    let reserve = json!({ "computerId": "another-computer", "accountId": "c_9" });
+    rig.env
+        .client
+        .post(&nexus_client::bot_conversation::sign_in(BOT), reserve)
+        .await
+        .expect("reserved");
+    rig.poll().await;
+    rig.settle().await;
+    assert!(rig.written().is_empty(), "no other account's sign-in");
+    assert_eq!(rig.gateway.bot_signed_in(BOT), None);
+
+    // The machine read back another file than the one sent: no acknowledgement.
+    let other = Rig::new(true, &[Answer::Other]).await;
+    other.gateway.serve_bot_conversations(&[BOT], false);
+    other.poll().await;
+    other.settle().await;
+    assert_eq!(other.written().len(), 1);
+    assert_eq!(other.gateway.bot_signed_in(BOT), None);
+    other.assert_no_run_and_nothing_relayed(None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_keeps_a_new_bots_first_sign_in_back_until_it_is_dropped() {
+    let rig = Rig::new(true, &[]).await;
+    rig.gateway.serve_bot_conversations(&[BOT], false);
+    let hold = rig.cloud.hold_bot_sign_ins(None);
+    rig.poll().await;
+    rig.settle().await;
+    let path = format!("/bots/{BOT}/conversation/sign-in");
+    assert!(
+        rig.calls(&path).is_empty(),
+        "nothing reserved while the account pick is not saved"
+    );
+    drop(hold);
+    rig.poll().await;
+    assert!(rig.signed_in(Duration::from_secs(10)).await.is_some());
+}

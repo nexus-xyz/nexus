@@ -56,6 +56,8 @@
 mod auto_retry;
 pub use auto_retry::AUTO_RETRIES;
 mod bot_plan;
+mod bot_sign_in;
+pub use bot_sign_in::SignInHold;
 pub mod codex_sign_in;
 pub mod files;
 pub mod gateway;
@@ -499,6 +501,15 @@ pub trait CloudEnv: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<HashMap<String, String>, CloudError>> {
         Box::pin(provision(target, setup))
     }
+    /// A bot's one-time sign-in on its machine at `target` ([`crate::link::write_bot_agent_env`], over SSH). A test's
+    /// machine in memory answers its own.
+    fn write_bot_env<'a>(
+        &'a self,
+        target: &'a Target,
+        agent_env: &'a str,
+    ) -> BoxFuture<'a, Result<crate::link::BotEnv, CloudError>> {
+        Box::pin(crate::link::write_bot_agent_env(target, agent_env))
+    }
     /// A connect's last step: nexus-host installed, started and reached through `installer` (a server's
     /// [`SshLink`]). A test answers a host in memory.
     fn open_host(&self, installer: Installer) -> BoxFuture<'static, Result<Opened, String>> {
@@ -741,6 +752,8 @@ struct Inner {
     github: Mutex<GithubCache>,
     loops: Mutex<Vec<tokio::task::AbortHandle>>,
     bot_runs: bot_plan::BotRuns,
+    /// The plan bots' one-time sign-ins (`bot_sign_in.rs`).
+    bot_sign_ins: bot_sign_in::BotSignIns,
     /// [`HOST_ONLINE_WAIT`], in milliseconds; shorter in tests ([`Cloud::set_host_online_wait`]).
     host_wait: AtomicU64,
     me: Weak<Inner>,
@@ -1083,6 +1096,7 @@ impl Cloud {
                 github: Mutex::default(),
                 loops: Mutex::new(Vec::new()),
                 bot_runs: bot_plan::BotRuns::default(),
+                bot_sign_ins: bot_sign_in::BotSignIns::default(),
                 host_wait: AtomicU64::new(millis(HOST_ONLINE_WAIT)),
                 me: me.clone(),
             }),
@@ -1114,10 +1128,8 @@ impl Cloud {
             inner.runtime.spawn_boxed(async move {
                 loop {
                     if let Some(inner) = weak.upgrade() {
-                        let _ = inner.sync().await;
-                        if let Err(error) = inner.claim_bot_runs().await {
-                            eprintln!("nexus-desktop: bot runs on the plan: {error}");
-                        }
+                        // The list, the plan bots' sign-ins and, while a run from before conversations waits, claims.
+                        inner.poll_once().await;
                     } else {
                         return;
                     }

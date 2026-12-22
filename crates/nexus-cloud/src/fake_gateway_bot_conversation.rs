@@ -1,0 +1,134 @@
+//! The fake Gateway's routes for a plan bot's conversation sign-in ([`FakeGateway::serve_bot_conversations`]):
+//!
+//! - `GET /v1/bots/plan/sign-ins`: each bot that still waits for its sign-in, with its reservation once made, and
+//!   `legacyWaiting`. Before the fake serves conversations, 404, as a Gateway without them.
+//! - `POST /v1/bots/{id}/conversation/sign-in`: reserves generation 1, creates its machine marked
+//!   `managedBy: bot_conversation`, and answers `{generation, machineId, accountId}`.
+//! - `POST /v1/bots/{id}/conversation/signed-in`: records the acknowledgement; the bot leaves the list.
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+use super::{FakeGateway, Shared, make_machine, refusal};
+
+/// What the fake keeps of the conversations it serves.
+#[derive(Debug, Default)]
+pub(super) struct Conversations {
+    /// Each bot's sign-in still to do: None before its reservation, else `(generation, machine, account)`.
+    pub(super) waiting: HashMap<String, Option<(u32, String, String)>>,
+    pub(super) legacy_waiting: bool,
+    /// The acknowledgements, by bot.
+    pub(super) signed_in: HashMap<String, Value>,
+}
+
+impl FakeGateway {
+    /// From now on the fake serves conversations: `bots` wait for their sign-in, and `legacy_waiting` says whether a
+    /// run of a bot that still runs per message waits for the plan.
+    pub fn serve_bot_conversations(&self, bots: &[&str], legacy_waiting: bool) {
+        if let Ok(mut slot) = self.shared.conversations.lock() {
+            *slot = Some(Conversations {
+                waiting: bots.iter().map(|bot| (bot.to_string(), None)).collect(),
+                legacy_waiting,
+                signed_in: HashMap::new(),
+            });
+        }
+    }
+
+    /// Bot `bot`'s acknowledged sign-in (`{generation, machineId, accountId}`), once the app sent it.
+    pub fn bot_signed_in(&self, bot: &str) -> Option<Value> {
+        let slot = self.shared.conversations.lock().ok()?;
+        slot.as_ref()?.signed_in.get(bot).cloned()
+    }
+}
+
+/// One of the routes above, by the path's segments after `/v1/bots`.
+pub(super) async fn call(shared: &Shared, method: &str, segments: &[&str], body: &Value) -> (u16, Value) {
+    let served = shared.conversations.lock().is_ok_and(|slot| slot.is_some());
+    if !served {
+        return refusal(404, "not_found", "No such route.");
+    }
+    match (method, segments) {
+        ("GET", ["plan", "sign-ins"]) => (200, list(shared)),
+        ("POST", [bot, "conversation", "sign-in"]) => reserve(shared, bot, body).await,
+        ("POST", [bot, "conversation", "signed-in"]) => acknowledge(shared, bot, body),
+        _ => refusal(404, "not_found", "No such route."),
+    }
+}
+
+fn list(shared: &Shared) -> Value {
+    let slot = shared.conversations.lock();
+    let Some(conversations) = slot.as_ref().ok().and_then(|slot| slot.as_ref()) else {
+        return json!({});
+    };
+    let entries: Vec<Value> = conversations
+        .waiting
+        .iter()
+        .map(|(bot, reserved)| match reserved {
+            None => json!({ "kind": "generation", "botId": bot }),
+            Some((generation, machine, account)) => json!({
+                "kind": "generation", "botId": bot, "generation": generation, "machineId": machine, "accountId": account
+            }),
+        })
+        .collect();
+    json!({ "signIns": entries, "legacyWaiting": conversations.legacy_waiting })
+}
+
+async fn reserve(shared: &Shared, bot: &str, body: &Value) -> (u16, Value) {
+    let account = body["accountId"].as_str().unwrap_or_default().to_string();
+    if account.is_empty() || body["computerId"].as_str().is_none_or(str::is_empty) {
+        return refusal(400, "invalid_request", "computerId and accountId are required.");
+    }
+    let known = shared
+        .conversations
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().and_then(|c| c.waiting.get(bot).cloned()));
+    let reserved = match known {
+        Some(Some(reserved)) => reserved,
+        Some(None) => {
+            let made = make_machine(shared, &json!({ "sessionId": format!("cs_conv_{bot}"), "title": null })).await;
+            let (status, machine) = made;
+            if status != 201 && status != 202 {
+                return (status, machine);
+            }
+            let id = machine["id"].as_str().unwrap_or_default().to_string();
+            if let Ok(mut managed) = shared.managed.lock() {
+                managed.insert(id.clone(), "bot_conversation".into());
+            }
+            (1u32, id, account)
+        }
+        None => return refusal(404, "not_found", "No sign-in waits for this bot."),
+    };
+    if let Ok(mut slot) = shared.conversations.lock()
+        && let Some(conversations) = slot.as_mut()
+    {
+        conversations.waiting.insert(bot.to_string(), Some(reserved.clone()));
+    }
+    let (generation, machine, account) = reserved;
+    (
+        200,
+        json!({ "generation": generation, "machineId": machine, "accountId": account }),
+    )
+}
+
+fn acknowledge(shared: &Shared, bot: &str, body: &Value) -> (u16, Value) {
+    let Ok(mut slot) = shared.conversations.lock() else {
+        return refusal(500, "internal", "The fake's lock failed.");
+    };
+    let Some(conversations) = slot.as_mut() else {
+        return refusal(404, "not_found", "No such route.");
+    };
+    let Some(Some((generation, machine, account))) = conversations.waiting.get(bot).cloned() else {
+        return refusal(409, "not_reserved", "No reservation waits for this bot.");
+    };
+    let same = body["generation"] == json!(generation)
+        && body["machineId"] == json!(machine)
+        && body["accountId"] == json!(account);
+    if !same {
+        return refusal(409, "stale_sign_in", "That is not the bot's current reservation.");
+    }
+    conversations.waiting.remove(bot);
+    conversations.signed_in.insert(bot.to_string(), body.clone());
+    (200, json!({}))
+}

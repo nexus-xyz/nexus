@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::{Error, ExecOutput, Machine, Provider, Result, Size, Spec, SshAccess, State};
 use futures::future::BoxFuture;
+use nexus_client::bot_conversation as bc;
 use nexus_client::connectors::{self, Connection, Connections, GithubRepositories};
 use nexus_client::{Client, CoreError, Error as ClientError, Transport};
 use nexus_remote::relay::RelayLink;
@@ -437,6 +438,34 @@ impl GatewayCloud {
         serde_json::from_value(answer)
             .map(Some)
             .map_err(|_| Error::Other("Nexus's answer about the bot run did not read.".into()))
+    }
+
+    /// What this computer must sign in for its owner's plan bots (`GET /v1/bots/plan/sign-ins`). The read also tells
+    /// Gateway this computer is here. None: this Gateway has no such route, so its plan bots still run per message.
+    pub(super) async fn plan_sign_ins(&self, computer: &str, claude: bool) -> Result<Option<bc::SignIns>> {
+        match self.client.get(&bc::sign_ins(computer, claude)).await.map_err(error) {
+            Ok(answer) => Ok(Some(bc::read_sign_ins(&answer))),
+            Err(Error::NotFound | Error::Api { status: 404 | 405, .. }) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Reserves bot `bot`'s conversation machine for `body`'s account (`POST …/conversation/sign-in`).
+    pub(super) async fn bot_sign_in(&self, bot: &str, body: &bc::SignInRequest) -> Result<bc::SignInAnswer> {
+        let body = serde_json::to_value(body).map_err(|e| Error::Other(e.to_string()))?;
+        let answer = self.client.post(&bc::sign_in(bot), body).await.map_err(error)?;
+        bc::read_sign_in(&answer)
+            .ok_or_else(|| Error::Other("Nexus's answer about the bot's sign-in did not read.".into()))
+    }
+
+    /// Tells Gateway bot `bot`'s machine holds the sign-in now (`POST …/conversation/signed-in`).
+    pub(super) async fn bot_signed_in(&self, bot: &str, body: &bc::SignedIn) -> Result<()> {
+        let body = serde_json::to_value(body).map_err(|e| Error::Other(e.to_string()))?;
+        self.client
+            .post(&bc::signed_in(bot), body)
+            .await
+            .map_err(error)
+            .map(drop)
     }
 
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {

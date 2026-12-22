@@ -1,0 +1,306 @@
+//! A plan bot's one-time sign-in. A custom bot on its owner's Claude plan runs as one long conversation on a machine
+//! Gateway reserves for it. Gateway holds no plan sign-in (ADR 0021), so the owner's desktop writes it on that machine
+//! once, over SSH only, and tells Gateway. This never starts, claims or sends a run.
+//!
+//! Each poll ([`Inner::poll_once`]) works for one sign-in only, the one it read first:
+//!
+//! 1. It reads `GET /v1/bots/plan/sign-ins`: which bots wait for this computer, and whether a run of a bot that still
+//!    runs per message waits for the plan (`legacyWaiting`). The read also tells Gateway this computer is here.
+//! 2. It syncs the machine list, as before.
+//! 3. It claims plan runs only when `legacyWaiting` is true, or when Gateway has no such route (an older Gateway). A
+//!    failed read claims nothing this time.
+//! 4. It signs in each waiting bot ([`Inner::sign_in_bot`]) in the background, one at a time per bot.
+//!
+//! A sign-in reserves the machine (`POST …/conversation/sign-in {computerId, accountId}`) unless Gateway already
+//! reserved one, then writes `agent.env` for exactly the account Gateway names, over SSH
+//! ([`crate::link::write_bot_agent_env`]), replacing any older file. While the machine sets itself up it asks again
+//! over SSH, never through Gateway. It checks the file holds that account, reads the list again, and acknowledges
+//! (`POST …/conversation/signed-in`) only while the same reservation still waits. An account with no token saved here
+//! is never replaced by another: the bot waits.
+//!
+//! The New bot form holds first sign-ins ([`Cloud::hold_bot_sign_ins`]) until the person's account pick for the bot
+//! is saved, so a poll cannot sign a new bot in on another account. Plan workers sign in through a route Gateway does
+//! not have yet: this module skips them.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Weak;
+
+use nexus_client::bot_conversation::{self as bc, SignInEntry, SignInKind};
+use nexus_desktop_core::daily_active::ensure_install_id;
+use sha2::{Digest, Sha256};
+
+use super::plan_accounts::MAIN;
+use super::*;
+use crate::link::BotEnv;
+
+/// How long a sign-in asks again while the machine sets itself up, as the SSH setup does.
+const SETUP_WAIT: Duration = Duration::from_secs(20 * 60);
+/// How often it asks.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+
+/// What the sign-ins keep while the app is open.
+#[derive(Default)]
+pub(super) struct BotSignIns {
+    /// The bots whose sign-in runs now.
+    running: Mutex<HashSet<String>>,
+    /// Holds on first sign-ins: by bot, and `""` for a bot the New bot form is making.
+    holds: Mutex<HashMap<String, usize>>,
+}
+
+impl BotSignIns {
+    fn held(&self, bot: &str) -> bool {
+        self.holds
+            .lock()
+            .is_ok_and(|holds| holds.get(bot).is_some_and(|n| *n > 0) || holds.get("").is_some_and(|n| *n > 0))
+    }
+}
+
+/// Holds the first sign-in of a bot until dropped ([`Cloud::hold_bot_sign_ins`]).
+pub struct SignInHold {
+    inner: Weak<Inner>,
+    bot: String,
+}
+
+impl Drop for SignInHold {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.upgrade() else { return };
+        if let Ok(mut holds) = inner.bot_sign_ins.holds.lock()
+            && let Some(n) = holds.get_mut(&self.bot)
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                holds.remove(&self.bot);
+            }
+        }
+    }
+}
+
+/// Releases its bot's place in [`BotSignIns::running`] when the sign-in ends, however it ends.
+struct Running<'a> {
+    sign_ins: &'a BotSignIns,
+    bot: String,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.sign_ins.running.lock() {
+            running.remove(&self.bot);
+        }
+    }
+}
+
+/// The SHA-256 of `text`, lowercase hex, as `sha256sum` prints it.
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The reservation `entry` names, once Gateway made it.
+fn reserved(entry: &SignInEntry) -> Option<bc::SignInAnswer> {
+    Some(bc::SignInAnswer {
+        generation: entry.generation?,
+        machine_id: entry.machine_id.clone()?,
+        account_id: entry.account_id.clone()?,
+    })
+}
+
+impl Cloud {
+    /// Holds the first sign-in of bot `bot` (None: of a bot being made) until the hold is dropped: the New bot form
+    /// takes one before it sends the bot, and drops it once the person's account pick is saved or the form gives up.
+    pub fn hold_bot_sign_ins(&self, bot: Option<&str>) -> SignInHold {
+        let bot = bot.unwrap_or_default().to_string();
+        if let Ok(mut holds) = self.inner.bot_sign_ins.holds.lock() {
+            *holds.entry(bot.clone()).or_default() += 1;
+        }
+        SignInHold {
+            inner: Arc::downgrade(&self.inner),
+            bot,
+        }
+    }
+}
+
+impl Inner {
+    /// One poll of Gateway for sign-in `owner`: see the module's documentation.
+    pub(super) async fn poll_once(self: &Arc<Self>) {
+        let Ok(owner) = self.owner() else {
+            let _ = self.sync().await;
+            return;
+        };
+        let read = self.read_bot_sign_ins(owner).await;
+        let _ = self.sync().await;
+        if !self.owns(owner) {
+            return;
+        }
+        let claim = match &read {
+            Ok(Some(list)) => list.legacy_waiting,
+            Ok(None) => true,
+            Err(error) => {
+                eprintln!("nexus-desktop: the bots' sign-ins did not read: {error}");
+                false
+            }
+        };
+        if claim && let Err(error) = self.claim_bot_runs_as(owner).await {
+            eprintln!("nexus-desktop: bot runs on the plan: {error}");
+        }
+        let Ok(Some(list)) = read else { return };
+        for entry in list
+            .sign_ins
+            .into_iter()
+            .filter(|entry| entry.kind == SignInKind::Generation)
+        {
+            // Marked before the task starts, so the next poll never starts the same bot again.
+            if !self.begin_sign_in(&entry) {
+                continue;
+            }
+            let weak = self.me.clone();
+            self.runtime.spawn_boxed(async move {
+                let Some(inner) = weak.upgrade() else { return };
+                let _running = Running {
+                    sign_ins: &inner.bot_sign_ins,
+                    bot: entry.bot_id.clone(),
+                };
+                if let Err(error) = inner.sign_in_bot(owner, entry).await {
+                    eprintln!("nexus-desktop: a bot's sign-in: {error}");
+                }
+            });
+        }
+    }
+
+    /// Marks bot `entry` as signing in, unless it already is or its first sign-in is held: whether it may start.
+    fn begin_sign_in(&self, entry: &SignInEntry) -> bool {
+        // A first sign-in waits while the person's account pick for the bot is not saved yet.
+        if reserved(entry).is_none() && self.bot_sign_ins.held(&entry.bot_id) {
+            return false;
+        }
+        self.bot_sign_ins
+            .running
+            .lock()
+            .is_ok_and(|mut running| running.insert(entry.bot_id.clone()))
+    }
+
+    /// `GET /v1/bots/plan/sign-ins` for sign-in `owner`. None: this Gateway has no such route.
+    async fn read_bot_sign_ins(&self, owner: Owner) -> Result<Option<bc::SignIns>, String> {
+        if self.unavailable().is_some() {
+            return Ok(Some(bc::SignIns::default()));
+        }
+        let computer = self.computer_id()?;
+        let claude = self.bot_account(owner, "").is_some();
+        let gateway = self.provider(owner)?;
+        gateway
+            .gateway()
+            .map_err(|e| e.to_string())?
+            .plan_sign_ins(&computer, claude)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    fn computer_id(&self) -> Result<String, String> {
+        ensure_install_id(&self.env.data_dir()).ok_or_else(|| "Could not save this computer's id.".to_string())
+    }
+
+    /// The account bot `bot` signs in with: its pinned login's, else the one new sessions start on. The token every
+    /// machine gets is account [`MAIN`].
+    fn sign_in_account(&self, owner: Owner, bot: &str) -> Result<String, String> {
+        let account = self
+            .bot_account(owner, bot)
+            .ok_or_else(|| "No Claude account is saved for cloud sessions on this computer.".to_string())?;
+        Ok(if account.is_empty() { MAIN.to_string() } else { account })
+    }
+
+    /// Signs bot `entry` in on its conversation machine for sign-in `owner`, once [`Inner::begin_sign_in`] let it
+    /// start: see the module's documentation.
+    async fn sign_in_bot(self: &Arc<Self>, owner: Owner, entry: SignInEntry) -> Result<(), String> {
+        let bot = entry.bot_id.clone();
+        let reservation = reserved(&entry);
+        let gateway = self.provider(owner)?;
+        let answer = match reservation {
+            Some(answer) => answer,
+            None => {
+                let body = bc::SignInRequest {
+                    computer_id: self.computer_id()?,
+                    account_id: self.sign_in_account(owner, &bot)?,
+                };
+                gateway
+                    .gateway()
+                    .map_err(|e| e.to_string())?
+                    .bot_sign_in(&bot, &body)
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        };
+        self.still(owner)?;
+        let machine = answer.machine_id.clone();
+        // Saved here as a bot's machine, so nothing connects to it in the ordinary way.
+        if self.setting(&machine).is_none() {
+            self.sync().await?;
+        }
+        if !self.managed(&machine) {
+            return Err(format!(
+                "Machine {machine} is not marked as the bot's: nothing is written there."
+            ));
+        }
+        let token = self
+            .while_owner(owner, || self.saved_token(owner, &answer.account_id))
+            .flatten()
+            .ok_or_else(|| {
+                format!(
+                    "Account {} has no token on this computer: the bot waits.",
+                    answer.account_id
+                )
+            })?;
+        let agent_env = agent_env(Some(token)).ok_or_else(|| "The account's token is empty.".to_string())?;
+        let target = self.ssh_target(owner, &machine, &self.live_of(&machine)).await?;
+        let started = Instant::now();
+        let written = loop {
+            self.still(owner)?;
+            match self
+                .env
+                .write_bot_env(&target, &agent_env)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                BotEnv::Written { sha256 } => break sha256,
+                BotEnv::Wait if started.elapsed() < SETUP_WAIT => tokio::time::sleep(ASK_AGAIN).await,
+                BotEnv::Wait => {
+                    return Err("The bot's machine is still setting itself up: the next poll tries again.".into());
+                }
+            }
+        };
+        if written != sha256_hex(&agent_env) {
+            return Err("The bot's machine did not keep its sign-in.".into());
+        }
+        // Acknowledged only while the same reservation still waits for this computer.
+        let again = gateway
+            .gateway()
+            .map_err(|e| e.to_string())?
+            .plan_sign_ins(&self.computer_id()?, true)
+            .await
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        let still = again
+            .sign_ins
+            .iter()
+            .any(|entry| entry.bot_id == bot && reserved(entry).is_none_or(|current| current == answer));
+        if !still {
+            return Ok(());
+        }
+        self.still(owner)?;
+        let ack = bc::SignedIn {
+            generation: answer.generation,
+            machine_id: answer.machine_id,
+            account_id: answer.account_id,
+        };
+        gateway
+            .gateway()
+            .map_err(|e| e.to_string())?
+            .bot_signed_in(&bot, &ack)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+#[path = "bot_sign_in_tests.rs"]
+mod tests;

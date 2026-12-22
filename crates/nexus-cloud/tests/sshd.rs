@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::{Scratch, sshd, stubs};
 use nexus_cloud::fake::{Config, FakeBoat, FakeSsh};
 use nexus_cloud::keys::load_or_generate;
-use nexus_cloud::link::{CloudLink, Progress, Provision, alias, provision};
+use nexus_cloud::link::{BotEnv, CloudLink, Progress, Provision, alias, provision, write_bot_agent_env};
 use nexus_remote::install::Source;
 use nexus_remote::ssh::{Target, write_known_hosts};
 
@@ -66,6 +66,67 @@ async fn a_pinned_host_key_connects_and_a_wrong_one_does_not() {
         out.stderr.contains("HOST IDENTIFICATION HAS CHANGED") || out.stderr.contains("verification failed"),
         "{}",
         out.stderr
+    );
+}
+
+/// A bot's sign-in over real ssh: it waits while the machine sets itself up, then replaces any older `agent.env` with
+/// the account's and reads back what it wrote. The secret goes on standard input only.
+#[tokio::test]
+async fn a_bots_sign_in_replaces_agent_env_over_ssh_once_the_setup_ends() {
+    let dir = Scratch::new("sshd-bot-env");
+    let home = dir.path().join("home");
+    let root = home.join(".nexus/host");
+    let _ = std::fs::create_dir_all(&root);
+    let Some(sshd) = sshd(dir.path(), &home, "/usr/bin:/bin") else {
+        return;
+    };
+    let key = load_or_generate(&dir.path().join("id_ed25519"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _ = std::fs::write(&sshd.authorized_keys, format!("{}\n", key.public));
+    let known_hosts = dir.path().join("known_hosts");
+    write_known_hosts(&known_hosts, &alias("cm_bot"), 22, &sshd.host_key).unwrap_or_else(|e| panic!("{e}"));
+    let target = Target::Direct {
+        host: "127.0.0.1".into(),
+        port: sshd.port,
+        user: sshd.user.clone(),
+        identity: key.private.clone(),
+        known_hosts,
+        alias: alias("cm_bot"),
+    };
+    let old = "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-someone-elses\n";
+    let _ = std::fs::write(root.join("agent.env"), old);
+    let env = "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-the-bots-account\n";
+
+    // The machine's own setup runs: nothing is written.
+    let _ = std::fs::write(root.join("cloud.json"), r#"{"setup":{}}"#);
+    let _ = std::fs::write(root.join("setup.json"), r#"{"state":"running"}"#);
+    let waited = write_bot_agent_env(&target, env)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(waited, BotEnv::Wait);
+    assert_eq!(std::fs::read_to_string(root.join("agent.env")).unwrap_or_default(), old);
+
+    let _ = std::fs::write(root.join("setup.json"), r#"{"state":"ready"}"#);
+    let written = write_bot_agent_env(&target, env)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("agent.env")).unwrap_or_default(),
+        env,
+        "the older file is replaced"
+    );
+    let sha256: String = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(env.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    assert_eq!(written, BotEnv::Written { sha256 });
+    assert!(
+        !common::calls(dir.path()).contains("sk-ant"),
+        "the secret never went on a command line"
     );
 }
 

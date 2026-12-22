@@ -205,7 +205,7 @@ impl Inner {
     /// start on. With switching on, a bot with no pin takes the ready login with the most left, while one has some.
     /// A login with no cloud approval falls back to the token every machine gets, else the first account saved.
     /// None with no account at all.
-    fn bot_account(&self, owner: Owner, bot: &str) -> Option<String> {
+    pub(super) fn bot_account(&self, owner: Owner, bot: &str) -> Option<String> {
         let secrets = self.secrets(owner).ok()?;
         let known = self
             .bot_runs
@@ -272,7 +272,13 @@ impl Inner {
 
     pub(super) async fn claim_bot_runs(self: &Arc<Self>) -> Result<usize, String> {
         let owner = self.owner()?;
-        if self.unavailable().is_some() || self.bot_runs.lacks_route(owner) {
+        self.claim_bot_runs_as(owner).await
+    }
+
+    /// [`Inner::claim_bot_runs`] for sign-in `owner` only: nothing once another sign-in replaced it, so a poll never
+    /// claims for a sign-in it did not read.
+    pub(super) async fn claim_bot_runs_as(self: &Arc<Self>, owner: Owner) -> Result<usize, String> {
+        if !self.owns(owner) || self.unavailable().is_some() || self.bot_runs.lacks_route(owner) {
             return Ok(0);
         }
         let body = self.claim_body(owner)?;
@@ -280,6 +286,7 @@ impl Inner {
         while started < CLAIMS_PER_ASK {
             // No sync may save the new machine before its account is known: its connect would bring another one.
             let _sync = self.sync_lock.lock().await;
+            self.still(owner)?;
             let gateway = self.provider(owner)?;
             let claimed = match gateway.claim_bot_run(&body).await {
                 Ok(Some(claimed)) => claimed,
