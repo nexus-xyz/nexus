@@ -91,7 +91,10 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     if let Some(dir) = dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
     }
-    let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd)).await;
+    let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
     let mut usage = PlanUsage::signed_out(SessionAgent::Claude, account);
     match result {
         Ok(Some(ClaudeLogin {

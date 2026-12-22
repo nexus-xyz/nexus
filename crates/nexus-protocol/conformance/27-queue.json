@@ -32,6 +32,7 @@
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 3, "event": {"kind": "turnEnd", "turnId": "tu_1"}}]}}},
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 4, "event": {"kind": "user", "text": "Fourth, then stop"}}]}}},
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 5, "event": {"kind": "turnStart", "turnId": "$var:fourth"}}]}}},
+    {"expect": {"event": "sessionQueue", "sub": "$var:sub", "payload": {"session": "cs_a", "queue": [{"turn": "$var:second", "text": "Second", "held": true}, {"turn": "$var:third", "text": "Third", "held": false}]}}},
     {"expectQuiet": null},
     {"send": {"id": 11, "call": "changeQueuedMessage", "args": {"session": "cs_a", "message": "$var:fourth", "change": {"kind": "cancel"}, "idempotencyKey": "k-9"}}},
     {"expect": {"id": 11, "error": {"code": "invalid_request", "param": "message"}}},
@@ -39,6 +40,7 @@
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 6, "event": {"kind": "turnEnd"}}]}}},
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 7, "event": {"kind": "user", "text": "Third"}}]}}},
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 8, "event": {"kind": "turnStart", "turnId": "$var:third"}}]}}},
+    {"expect": {"event": "sessionQueue", "sub": "$var:sub", "payload": {"session": "cs_a", "queue": [{"turn": "$var:second", "text": "Second", "held": true}]}}},
     {"emit": {"session": "cs_a", "turn": "$var:third", "event": {"kind": "turnEnd", "turnId": "$var:third", "status": "completed", "costUsd": 0.01, "durationMs": 1000, "error": null}}},
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 9, "event": {"kind": "turnEnd"}}]}}},
     {"expectQuiet": null},
@@ -46,6 +48,7 @@
     {"expect": {"id": 12, "ok": {}}},
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 10, "event": {"kind": "user", "text": "Second"}}]}}},
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 11, "event": {"kind": "turnStart", "turnId": "$var:second"}}]}}},
+    {"expect": {"event": "sessionQueue", "sub": "$var:sub", "payload": {"session": "cs_a", "queue": []}}},
     {"expectQuiet": null}
   ]
 }
