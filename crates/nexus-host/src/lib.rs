@@ -218,26 +218,24 @@ fn secret_file_location(
     }
 }
 
-/// Choose the token used by Desktop's service while holding the profile's credential lock.
-fn service_auth(
+/// Select Desktop's protected listener and token when the app supplies them.
+#[cfg(unix)]
+async fn service_auth(
     mode: &Mode,
-    paths: &Paths,
-    desktop: impl FnOnce(&std::path::Path) -> Result<Option<std::path::PathBuf>>,
-) -> Result<(String, Option<Lock>)> {
-    use nexus_workbench::agent_sandbox::DESKTOP_SERVICE_AUTH_LOCK;
-
-    let protected = match mode {
-        Mode::Local(_) => desktop(&paths.dir)?,
-        Mode::Server => None,
-    };
-    let lock = protected
-        .as_ref()
-        .map(|dir| Lock::take(&dir.join(DESKTOP_SERVICE_AUTH_LOCK)))
-        .transpose()?;
-    let token_path = protected
-        .as_ref()
-        .map_or_else(|| paths.token(), |dir| dir.join("token"));
-    Ok((files::token(&token_path)?, lock))
+    paths: &mut Paths,
+    desktop: impl FnOnce(&std::path::Path) -> Result<Option<nexus_workbench::desktop_service::Prepared>> + Send + 'static,
+) -> Result<(String, Option<nexus_workbench::desktop_service::Prepared>)> {
+    if let Mode::Local(_) = mode {
+        let data = paths.dir.clone();
+        let protected = nexus_task::spawn_blocking(move || desktop(&data))
+            .await
+            .map_err(|error| error.to_string())??;
+        if let Some(protected) = protected {
+            paths.socket_at = Some(protected.socket.clone());
+            return Ok((protected.token.clone(), Some(protected)));
+        }
+    }
+    Ok((files::token(&paths.token())?, None))
 }
 
 /// On a cloud machine made for a project, its agents' memory calls go to the project's memory at Gateway when it is on
@@ -353,7 +351,14 @@ pub async fn serve_locked(
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
     nexus_workbench::run_mark::end_orphaned_runs_in_background();
-    let (token, _auth_lock) = service_auth(&mode, &paths, local::desktop_credentials)?;
+    #[cfg(unix)]
+    let (paths, token, _protected) = {
+        let mut paths = paths;
+        let (token, protected) = service_auth(&mode, &mut paths, local::desktop_credentials).await?;
+        (paths, token, protected)
+    };
+    #[cfg(not(unix))]
+    let token = files::token(&paths.token())?;
     let local = match &mode {
         Mode::Local(options) => Some(options.clone()),
         Mode::Server => None,
@@ -968,10 +973,11 @@ mod tests {
         assert_eq!(app.token(), None);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn only_desktop_service_uses_its_protected_token() {
         let root = tempfile::tempdir().expect("host fixture");
-        let paths = Paths::at(root.path().join("data"));
+        let mut paths = Paths::at(root.path().join("data"));
         paths.create().expect("data");
         let legacy = "legacy-token".repeat(3);
         std::fs::write(paths.token(), &legacy).expect("legacy token");
@@ -983,23 +989,26 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
         });
-        let (plain, lock) = service_auth(&mode, &paths, |_| Ok(None)).expect("standalone local token");
+        let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
+            .await
+            .expect("standalone local token");
         assert_eq!(plain, legacy);
         assert!(lock.is_none());
-        let (server, lock) = service_auth(&Mode::Server, &paths, |_| panic!("Desktop only")).expect("host token");
+        let (server, lock) = service_auth(&Mode::Server, &mut paths, |_| panic!("Desktop only"))
+            .await
+            .expect("host token");
         assert_eq!(server, legacy);
         assert!(lock.is_none());
 
-        let closed = root.path().join("protected");
-        std::fs::create_dir(&closed).expect("already prepared protected folder");
-        let (protected, lock) = service_auth(&mode, &paths, |_| Ok(Some(closed.clone()))).expect("protected token");
+        let protected_paths = nexus_workbench::desktop_service::ProtectedPaths::new(root.path(), &paths.dir)
+            .expect("Desktop's protected paths");
+        let prepared_paths = protected_paths.clone();
+        let (protected, lock) = service_auth(&mode, &mut paths, move |_| prepared_paths.prepare().map(Some))
+            .await
+            .expect("protected token");
         assert_ne!(protected, legacy);
-        assert_eq!(
-            std::fs::read_to_string(closed.join("token"))
-                .expect("stored token")
-                .trim(),
-            protected
-        );
+        assert_eq!(protected_paths.token().expect("stored token"), protected);
+        assert_eq!(paths.socket(), protected_paths.socket().expect("protected socket"));
         assert_eq!(
             std::fs::read_to_string(paths.token()).expect("legacy token stays"),
             legacy

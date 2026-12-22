@@ -78,7 +78,7 @@
 //! Agents in the Desktop sandbox cannot send input to those processes.
 //! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
 //! On Linux and macOS, the Desktop service token and outside access grants use a protected folder while sandboxed.
-//! A window with the sandbox on can connect only to a service that also started with the sandbox on.
+//! The window and the service must use the same sandbox setting.
 //! The first sandboxed launch asks clients to approve outside access again. Existing grants stay in place.
 //! Stop a running protected Desktop service before opening an older app.
 //! On Linux and macOS, Desktop outside access uses a separate socket from the background service.
@@ -295,14 +295,19 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
         profile.push_str(&format!("(deny file-read* file-write*\n  {})\n", filters.join("\n  ")));
     }
     // Seatbelt checks connections to Unix sockets separately from file access.
-    if !plan.files.is_empty() {
-        let sockets = plan
-            .files
-            .iter()
-            .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
-            .collect::<Vec<_>>()
-            .join("\n  ");
-        profile.push_str(&format!("(deny network-outbound\n  {sockets})\n"));
+    let sockets = plan
+        .files
+        .iter()
+        .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
+        .chain(
+            plan.closed
+                .iter()
+                .filter(|dir| dir.ends_with(".nexus"))
+                .map(|dir| format!("(remote unix-socket (subpath {}))", seatbelt_string(&dir.join("run")))),
+        )
+        .collect::<Vec<_>>();
+    if !sockets.is_empty() {
+        profile.push_str(&format!("(deny network-outbound\n  {})\n", sockets.join("\n  ")));
     }
     for (dirs, operations) in [(&plan.open, "file-read* file-write*"), (&plan.read_only, "file-read*")] {
         if dirs.is_empty() {

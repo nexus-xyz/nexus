@@ -586,7 +586,7 @@ async fn only_this_person_with_the_token_gets_in() {
 
     let mut blocked = local.clone();
     blocked.protected_credentials = Some(nexus_remote::local::ProtectedCredentials {
-        directory: root.join("protected"),
+        paths: nexus_workbench::desktop_service::ProtectedPaths::new(&root, &local.data).expect("protected paths"),
         wanted: true,
     });
     assert_eq!(
