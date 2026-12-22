@@ -411,7 +411,7 @@ impl<'a> Push<'a> {
 /// The workbench and its machine, answering the `wb_*` commands.
 #[derive(Clone)]
 pub struct Api {
-    wb: Workbench,
+    pub(crate) wb: Workbench,
     machine: Arc<dyn Machine>,
     models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
@@ -2883,7 +2883,7 @@ impl Api {
     }
 
     /// Where attached files are kept: the workbench's folder for them, else `~/.nexus/attachments` on this machine.
-    fn attachments_root(&self) -> Result<PathBuf> {
+    pub(crate) fn attachments_root(&self) -> Result<PathBuf> {
         match self.wb.attachments_root() {
             Some(root) => Ok(root),
             None => Ok(self.machine.home()?.join(".nexus/attachments")),
@@ -2967,7 +2967,7 @@ impl Api {
     }
 
     /// [`Api::send_files_as`], logged once per `message_id` ([`Workbench::send_message_once`]).
-    async fn send_files_once(
+    pub(crate) async fn send_files_once(
         &self,
         thread_id: &str,
         text: &str,

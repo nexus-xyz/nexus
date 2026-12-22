@@ -660,6 +660,10 @@ impl Host for HeadlessHost {
         &self.local_providers_opt_in
     }
 
+    fn moved(&self, moved: nexus_workbench::session_feed::Moved) {
+        self.hub.moved(moved);
+    }
+
     fn shows_account_free_sessions(&self) -> bool {
         !self.on_server && self.local_providers_opt_in.enabled()
     }

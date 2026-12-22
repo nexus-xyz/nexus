@@ -9,12 +9,26 @@ use crate::event::WbEvent;
 use crate::store::Reader;
 use crate::{Result, Workbench};
 
+/// The prompt that `event` opens. A session with a parent keeps an agent's rule for itself only
+/// (`rule_for_session`), so it does not offer "Always allow".
+pub(crate) fn opened(event: &WbEvent, has_parent: bool) -> Option<OpenPrompt> {
+    let mut prompt = OpenPrompt::from_event(event)?;
+    if let WbEvent::Approval { suggestions, .. } = event
+        && !has_parent
+    {
+        prompt.offer_always(suggestions);
+    }
+    Some(prompt)
+}
+
 pub(crate) fn read(reader: &Reader, thread_id: &str) -> Result<Vec<OpenPrompt>> {
+    let thread = reader.thread(thread_id)?;
+    let has_parent = thread.is_some_and(|record| record.summary.parent_thread_id.is_some());
     let mut open: Vec<OpenPrompt> = Vec::new();
     for stored in reader.events_of_kinds(thread_id, &["approval", "approvalResolved"], 0, i64::MAX)? {
         match &stored.event {
             WbEvent::ApprovalResolved { request_id, .. } => open.retain(|prompt| prompt.request_id != *request_id),
-            event => open.extend(OpenPrompt::from_event(event)),
+            event => open.extend(opened(event, has_parent)),
         }
     }
     Ok(open)

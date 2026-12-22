@@ -58,6 +58,7 @@ pub mod setup_check;
 mod subsession_settings;
 #[cfg(test)]
 mod test_http;
+mod v2;
 
 use nexus_task::SpawnBoxed;
 use std::path::PathBuf;

@@ -1,6 +1,8 @@
 //! The WebSocket. One connection per client, on the private Unix socket
 //! (or a loopback port), reached through `ssh -L`:
 //!
+//! A client whose hello names a later protocol than 1 goes to [`crate::v2`]. The rest of this page is version 1.
+//!
 //! 1. The client sends `{ "hello": { "token": "…", "protocol": 1 } }` first, within ten seconds. The host answers
 //!    `{ "hello": { "version", "protocol", "machine", "org" } }`, or `{ "error": "…" }` and closes: a wrong token, or a
 //!    protocol it does not speak (the hello still carries its own, so the app can offer "Update now").
@@ -52,6 +54,7 @@ use nexus_workbench::event::{ThreadStatus, ThreadSummary};
 use nexus_workbench::lease::{Lease, Reserve};
 use nexus_workbench::machine_awake::HeldBy;
 use nexus_workbench::machine_awake::running::{self, Running};
+use nexus_workbench::session_feed::Moved;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -85,6 +88,10 @@ pub struct Hub {
     activity: Arc<Mutex<Activity>>,
     /// A turn started after an idle heartbeat ([`Hub::beat_now`]).
     beat: Arc<tokio::sync::Notify>,
+    /// The clients that speak version 2 of the protocol.
+    pub(crate) v2: crate::v2::Clients,
+    /// What changed, for the watches of those clients ([`Hub::moves`]).
+    moves: broadcast::Sender<Moved>,
 }
 
 /// Whether a session's agent is working, or waiting for the person: a turn is in progress. A turn that waits for the
@@ -274,7 +281,18 @@ impl Hub {
             desktop: broadcast::channel(PUSH_QUEUE).0,
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
             beat: Arc::new(tokio::sync::Notify::new()),
+            v2: crate::v2::Clients::default(),
+            moves: broadcast::channel(PUSH_QUEUE).0,
         }
+    }
+
+    /// Tells every version 2 watch. With none, it is dropped.
+    pub(crate) fn moved(&self, moved: Moved) {
+        let _ = self.moves.send(moved);
+    }
+
+    pub(crate) fn moves(&self) -> broadcast::Receiver<Moved> {
+        self.moves.subscribe()
     }
 
     /// Until a turn starts while the last heartbeat said idle. Gateway sleeps an idle machine by the last report, so
@@ -291,6 +309,12 @@ impl Hub {
 
     /// Sends `emit` to every client connected now; with none, it is dropped (the event log keeps what matters).
     pub fn publish(&self, emit: &Emit) {
+        // Version 2 clients are not counted below.
+        match emit {
+            Emit::Event(event) => self.moved(Moved::Session(event.thread_id.clone())),
+            Emit::Thread(thread) => self.moved(Moved::Session(thread.id.clone())),
+            _ => {}
+        }
         // Before the early return: with no client connected, turns still start and end.
         if let Emit::Thread(thread) = emit
             && let Ok(mut activity) = self.activity.lock()
@@ -437,7 +461,7 @@ impl Server {
     }
 
     /// Whether this host is a cloud machine Nexus made (`cloud.json`): not a paired server, not the app's own service.
-    fn on_cloud(&self) -> bool {
+    pub(crate) fn on_cloud(&self) -> bool {
         self.provision
             .as_ref()
             .is_some_and(|places| places.root.join(crate::files::CLOUD).exists())
@@ -985,7 +1009,7 @@ impl Server {
 }
 
 /// Until `stop` turns true (or its sender is gone).
-async fn stopped(stop: &mut watch::Receiver<bool>) {
+pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopped| *stopped).await;
 }
 
@@ -1288,13 +1312,19 @@ pub async fn serve_socket<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut sink, mut source) = ws.split();
+    let (mut sink, source) = ws.split();
+    let mut source = source.peekable();
+    let hello = match crate::v2::speaks(&mut source).await {
+        Ok(true) => return crate::v2::serve(sink, source, server, stop, peer, crate::v2::limits()).await,
+        Ok(false) => hello(&mut source, &server, peer).await,
+        Err(_) => Err("No hello in time.".into()),
+    };
     // Subscribe before answering the hello so the client gets every update during catch-up.
     let Subscription {
         mut pushes,
         active,
         mut authority,
-    } = match hello(&mut source, &server, peer).await {
+    } = match hello {
         Ok(pushes) => pushes,
         Err(error) => {
             let mut refusal = json!({ "error": error });
