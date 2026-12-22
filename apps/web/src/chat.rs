@@ -143,7 +143,7 @@ impl NexusWeb {
         };
         match message.kind {
             Kind::Question => return self.render_question(index, &message.text, palette, cx),
-            Kind::Note => return note(message.text.clone(), palette).into_any_element(),
+            Kind::Note | Kind::Error => return note(message.text.clone(), palette).into_any_element(),
             Kind::Answer => {}
         }
         let latest = index + 1 == open.messages.len() && open.streaming.is_none();
