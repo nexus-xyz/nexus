@@ -156,7 +156,7 @@ async fn a_silent_connection_gets_a_ping_and_then_a_new_connection() {
     side.send(json!({"id": id, "ok": {"now": "2026-12-21T07:00:35Z"}}));
     side.call("ping").await;
     assert_eq!(begin.elapsed().as_secs(), 60);
-    server.up_with(4_000, 1_000, 30_000).await;
+    let _silent = server.up_with(4_000, 1_000, 30_000).await;
     assert_eq!(
         begin.elapsed().as_secs(),
         81,
