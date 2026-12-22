@@ -104,6 +104,26 @@ impl crate::Workbench {
 
 pub use nexus_local_agents::probe::{Child as ProbeChild, End as ProbeEnd, remaining as probe_remaining};
 
+/// Give Desktop probes jobs even when the sandbox switch is off.
+#[cfg(windows)]
+pub fn install_windows_probe_jobs() {
+    struct Job(nexus_process_tree::Job);
+
+    impl nexus_local_agents::probe::WindowsJob for Job {
+        fn allow_survivors(&self) -> io::Result<()> {
+            self.0.allow_survivors()
+        }
+
+        fn end(&self) -> io::Result<()> {
+            self.0.end()
+        }
+    }
+
+    nexus_local_agents::probe::install_windows_job(nexus_process_tree::Job::suspend, |pid| {
+        Ok(Box::new(Job(nexus_process_tree::Job::attach_suspended(pid)?)))
+    });
+}
+
 /// Prepares an account command before the caller decides how to handle process errors.
 pub async fn prepare_probe(
     spawn: &Spawn,

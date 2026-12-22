@@ -28,6 +28,19 @@ impl End {
 /// The vendor can invalidate the old token before the CLI saves its replacement.
 pub const RENEWAL_GRACE: Duration = Duration::from_secs(30);
 
+/// A Desktop-provided Windows job held for the life of a probe.
+#[cfg(windows)]
+pub trait WindowsJob: Send {
+    fn allow_survivors(&self) -> io::Result<()>;
+    fn end(&self) -> io::Result<()>;
+}
+
+/// Installs suspended Windows startup for both sandboxed and unwrapped Desktop probes.
+#[cfg(windows)]
+pub fn install_windows_job(suspend: fn(&mut Command), attach: fn(u32) -> io::Result<Box<dyn WindowsJob>>) {
+    let _ = crate::status_group::JOB_HOOKS.set((suspend, attach));
+}
+
 /// A running probe. Owns the leader and keeps its process group valid until it is reaped.
 pub struct Child {
     live: Option<(tokio::process::Child, crate::status_group::Group)>,
@@ -104,14 +117,19 @@ impl Drop for Child {
 /// Start a prepared probe in a process group of its own.
 pub fn spawn(command: &mut tokio::process::Command, deadline: Instant, end: End) -> io::Result<Child> {
     remaining(deadline)?;
-    crate::status_group::isolate(command.as_std_mut());
+    let start = crate::status_group::prepare(command.as_std_mut(), true);
     // A renewing probe can finish even when its caller or its runtime exits.
-    let process = command.kill_on_drop(end == End::Immediate).spawn()?;
-    let group = crate::status_group::Group::new(process.id());
-    Ok(Child {
-        live: Some((process, group)),
-        end,
-    })
+    let mut process = command.kill_on_drop(end == End::Immediate).spawn()?;
+    match start.track(process.id()) {
+        Ok(group) => Ok(Child {
+            live: Some((process, group)),
+            end,
+        }),
+        Err(error) => {
+            let _ = process.start_kill();
+            Err(error)
+        }
+    }
 }
 
 /// Collect both pipes before reaping the leader, so its group ID stays reserved during the read.

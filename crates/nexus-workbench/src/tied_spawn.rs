@@ -17,15 +17,10 @@ use crate::process::Spawn;
 pub fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
     return linux::spawn_tied(spec);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let child = crate::process::spawn(spec)?;
-        // Windows: the agent joins a job that ends its tree with a stop, or with this process ([`crate::run_job`]).
-        if let Some(pid) = child.id() {
-            crate::run_job::hold(pid);
-        }
-        Ok(child)
-    }
+    #[cfg(windows)]
+    return crate::process::start_in_job(spec, crate::process::prepare(spec)?);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    crate::process::spawn(spec)
 }
 
 #[cfg(target_os = "linux")]
