@@ -134,6 +134,8 @@ impl Workspace {
                     Outcome::Connected => {
                         w.load_cloud_repos(window, cx);
                         w.load_cloud_account(window, cx);
+                        // Each project's setup status names GitHub until the projects are read again.
+                        w.projects_reread(cx);
                     }
                     Outcome::ShowCard => w.open_github_card(dialog, window, cx),
                     Outcome::Stopped => {}
