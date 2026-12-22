@@ -1519,7 +1519,13 @@ export interface Commands {
   wb_schedule_webhook: { args: { scheduleId: string; on: boolean }; result: WebhookSecret | null };
   /** Stops the session's running setup script with what it started; its waiting messages then go on to the agent. Nothing when none runs. */
   wb_setup_stop: { args: { threadId: string }; result: null };
-  /** Fails, with nothing started, when `via` is `subscription` and the organization does not allow it. */
+  /**
+   * Fails, with nothing started, when `via` is `subscription` and the organization does not allow it.
+   *
+   * `wb_thread_create_once` takes the same arguments and answers the same `ThreadSummary`. It needs `requestId`: it
+   * fails without one, with nothing started. A retry with the same `requestId` answers the session the first call made.
+   * A session it creates also ends a cloud machine's setup wait.
+   */
   wb_thread_create: {
     args: {
       /**
@@ -1532,6 +1538,8 @@ export interface Commands {
       model: string | null;
       permissionMode: PermissionMode;
       effort: Effort | null;
+      /** Start in fast mode: only for a model with a fast speed. Absent: without it. Gateway sends it for a bot's run. */
+      fast?: boolean;
       via: Via;
       /** Configured local provider instance on this computer. */
       provider?: string;
@@ -1986,6 +1994,8 @@ export interface Commands {
       permissionMode?: PermissionMode;
       /** An effort level, or "" for the model's default (as `model`). */
       effort?: Effort | "";
+      /** Fast mode on or off: only for a model with a fast speed. Absent: left as it is. */
+      fast?: boolean;
       archived?: boolean;
       /** Whether its agent may start linked sessions. */
       orchestration?: boolean;
