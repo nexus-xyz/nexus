@@ -203,9 +203,10 @@ impl CodeSession {
                 .map_or((web_time::Instant::now(), None), |(turn, since)| {
                     (*since, turn.as_ref())
                 });
-            let stoppable = now != Now::Waiting && turn.is_some();
             let seed = now_line::turn_seed("code", &self.log.blocks);
-            working_line(now, verb, target, since, stoppable, seed, palette)
+            let line = working_line(now, verb, target, since, turn.is_some(), seed, palette);
+            let place = div().debug_selector(|| "code-working-line".into());
+            place.child(line).into_any_element()
         }));
         tail.extend(
             // The dock already says that the machine does not answer.
@@ -223,7 +224,7 @@ impl CodeSession {
             .children(tail)
     }
 
-    /// What the agent does now, in words. None: nothing runs.
+    /// What the agent does now, in words. None: nothing runs, or it waits for the person, and its card says so.
     fn now(&self, cx: &App) -> Option<(Now, SharedString, Option<String>)> {
         let (turn, _) = self.clock.as_ref()?;
         let waits = self
@@ -235,9 +236,12 @@ impl CodeSession {
         let start = now_line::setup_running(&self.log.blocks)
             .map(|command| ("Running the setup script".to_owned(), Some(command)))
             .or_else(|| sending.then(|| ("Sending…".to_owned(), None)));
+        if waits && start.is_none() {
+            return None;
+        }
         Some(now_line::now_line(
             start,
-            waits,
+            false,
             now_line::now_doing(&self.log.blocks),
             now_line::thought_summary(&self.log.blocks),
         ))
