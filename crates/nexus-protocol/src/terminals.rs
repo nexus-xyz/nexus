@@ -7,8 +7,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::envelope::SubId;
+use crate::envelope::{Push, SubId};
 use crate::open_enum;
+use crate::session::{Lagged, SubscriptionEnded};
 use crate::wire::{Bytes, Time};
 
 /// One terminal.
@@ -126,6 +127,37 @@ pub struct TerminalExit {
     /// `null` when a signal ended it, when it was closed, or when it never ran.
     #[serde(default)]
     pub exit_code: Option<i32>,
+}
+
+impl TerminalOutput {
+    /// The cursor after the push's last byte.
+    pub fn end(&self) -> Bytes {
+        let digits = self.data.trim_end_matches('=').len() as u64;
+        Bytes(self.at.0 + digits * 3 / 4)
+    }
+}
+
+/// A push on a `watchTerminal` subscription.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TerminalPush {
+    Output(TerminalOutput),
+    Exit(TerminalExit),
+    Lagged(Lagged),
+    Ended(SubscriptionEnded),
+}
+
+impl TerminalPush {
+    /// Reads a push. `None`: a push this version does not know, which an app ignores.
+    pub fn read(push: Push) -> Result<Option<Self>, serde_json::Error> {
+        let payload = push.payload;
+        Ok(Some(match push.event.as_str() {
+            "terminalOutput" => TerminalPush::Output(serde_json::from_value(payload)?),
+            "terminalExit" => TerminalPush::Exit(serde_json::from_value(payload)?),
+            "lagged" => TerminalPush::Lagged(serde_json::from_value(payload)?),
+            "subscriptionEnded" => TerminalPush::Ended(serde_json::from_value(payload)?),
+            _ => return Ok(None),
+        }))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
