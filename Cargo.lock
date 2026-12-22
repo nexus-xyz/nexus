@@ -6730,6 +6730,7 @@ dependencies = [
  "nexus-task",
  "nix 0.31.3",
  "portable-pty",
+ "proptest",
  "regex",
  "reqwest",
  "resvg 0.46.0",
