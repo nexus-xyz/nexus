@@ -11,6 +11,12 @@
 //! stdin closed and no terminal it hangs; in a pseudo-terminal it prints "Opening browser to sign in…", opens
 //! `claude.com/cai/oauth/authorize` with a `localhost` callback, and offers the same page as a link for a browser that
 //! did not open. Its screen draws spaces as cursor moves, so text read from it loses its spaces.
+//!
+//! Known limits:
+//!
+//! - On Windows, the approval waits until its deadline and fails. ConPTY asks for the cursor position, and nothing here
+//!   answers it.
+//! - No approval was completed through the printed link. If its page shows a code to paste, Nexus has no field for it.
 
 use std::collections::HashMap;
 use std::io::Read;
