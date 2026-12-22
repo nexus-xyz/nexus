@@ -32,6 +32,17 @@ pub struct Notice {
     pub undo: Option<String>,
 }
 
+/// Proof that the undo executor runs a call, for a step it kept and has just taken out ([`super::Targets::undo_grant`]).
+/// Its field is private and only this module makes one, so no other code, in this crate or another, can grant itself
+/// an undo's rights.
+pub struct UndoGrant(());
+
+/// A grant for a test that runs an undo step as the executor does.
+#[cfg(test)]
+pub(super) fn test_grant() -> UndoGrant {
+    UndoGrant(())
+}
+
 struct Kept {
     caller: String,
     scope: String,
@@ -189,19 +200,26 @@ impl Workbench {
     /// Undoes the change `token` names, once: for the session that made it (`caller`), or for the person (None). Each
     /// step runs as an action of its own, so a session the person no longer owns is refused.
     pub fn undo_app_action(&self, token: &str, caller: Option<&str>) -> Result<Value, OrchError> {
+        let targets = Owned::for_undo(self, UndoGrant(()));
         let kept = {
             let mut undos = self.app_undos();
-            let usable = undos.kept.get(token).is_some_and(|kept| {
-                kept.at.elapsed() < KEEP
-                    && self.in_scope(&kept.scope)
-                    && caller.is_none_or(|caller| caller == kept.caller)
-            });
-            if !usable {
-                return Err(gone());
+            let kept = undos
+                .kept
+                .get(token)
+                .filter(|kept| {
+                    kept.at.elapsed() < KEEP
+                        && self.in_scope(&kept.scope)
+                        && caller.is_none_or(|caller| caller == kept.caller)
+                })
+                .ok_or_else(gone)?;
+            if let Some(caller) = caller {
+                let record = self.record(caller)?;
+                for step in &kept.steps {
+                    targets.check_sandbox(&record, step.id, &step.args)?;
+                }
             }
             undos.kept.remove(token).ok_or_else(gone)?
         };
-        let targets = Owned::new(self);
         let mut undone = Vec::with_capacity(kept.steps.len());
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;

@@ -126,11 +126,10 @@ impl Cache {
             return Ok(entry.clone().with_current_info(info));
         }
 
-        info.models = self
-            .machine
-            .discover_models(&info, &path)
-            .await
-            .filter(|models| !models.is_empty());
+        match self.machine.discover_models(&info, &path).await {
+            Ok(models) => info.models = models.filter(|models| !models.is_empty()),
+            Err(error) => info.problem = Some(error),
+        }
         let finished = Instant::now();
         if info.models.is_none() {
             // Keep retrying cold discovery so a new sign-in can populate the picker immediately.

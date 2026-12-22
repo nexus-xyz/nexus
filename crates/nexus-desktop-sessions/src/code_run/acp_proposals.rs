@@ -413,8 +413,13 @@ impl Review for Adapter {
         self.read_revocation_target(authority, id)
     }
 
-    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String> {
-        self.apply_revocation(authority, target)
+    fn revoke_profile(
+        &self,
+        wb: &nexus_workbench::Workbench,
+        authority: &Authority,
+        target: &RevokeTarget,
+    ) -> Result<(), String> {
+        self.apply_revocation(wb, authority, target)
     }
 
     fn propose(&self, submission: Submission, proposal: Proposal) -> Outcome {
