@@ -1,7 +1,7 @@
 import { searchNotes, seenOf, type MemoryConflictChoice, type MemorySeen, type ProjectNoteDraft } from "@nexus/kit";
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
-import { Alert } from "react-native";
+import { Alert, Keyboard } from "react-native";
 import { Blank, Empty, Field, Footnote, LargeTitle, Page, Row, Section } from "@/list";
 import { PROJECT_MEMORY } from "@/project-memory-flag";
 import type { MemoryTicket } from "@/project-memory-scope";
@@ -37,6 +37,15 @@ function MemoryPage({ projectId }: { projectId: string }) {
   const [editing, setEditing] = useState<Editing>();
   const [reviewing, setReviewing] = useState<{ id: string; basis?: MemorySeen; ticket?: MemoryTicket }>();
   const { state, rows } = memory;
+  // A sheet opens with no field of the page focused. The page keeps a tapped row from blurring the search field
+  // (`keyboardShouldPersistTaps`), and Android gives a field still focused the keyboard back when the sheet closes (#2151).
+  const sheet = <T,>(open: (value: T) => void) => (value: T) => {
+    Keyboard.dismiss();
+    open(value);
+  };
+  const openReading = sheet(setReading);
+  const openEditing = sheet(setEditing);
+  const openReview = sheet(setReviewing);
   const inScope = (ticket?: MemoryTicket) => !!ticket && ticket.key === memory.scope && ticket.live();
   const readRow = reading && inScope(reading.ticket) ? rows.find((row) => row.id === reading.id) : undefined;
   const conflict = reviewing && inScope(reviewing.ticket) ? state.conflicts.find((entry) => entry.id === reviewing.id) : undefined;
@@ -129,7 +138,7 @@ function MemoryPage({ projectId }: { projectId: string }) {
               key={entry.id}
               label={entry.draft?.title || entry.current?.title || "A change"}
               detail={conflictLabel(entry)}
-              onPress={() => setReviewing({ id: entry.id, basis: reviewBasis(state, entry), ticket: memory.ticket() })}
+              onPress={() => openReview({ id: entry.id, basis: reviewBasis(state, entry), ticket: memory.ticket() })}
             />
           ))}
         </Section>
@@ -138,7 +147,7 @@ function MemoryPage({ projectId }: { projectId: string }) {
         <Field value={query} onChangeText={setQuery} placeholder="Search notes" accessibilityLabel="Search notes" autoCorrect={false} />
       </Section>
       <Section>
-        {memory.canWrite ? <Row label="New note" tone="primary" onPress={() => setEditing({ ticket: memory.ticket(), original: EMPTY, draft: EMPTY })} /> : null}
+        {memory.canWrite ? <Row label="New note" tone="primary" onPress={() => openEditing({ ticket: memory.ticket(), original: EMPTY, draft: EMPTY })} /> : null}
         {shown.length === 0 ? <Empty>{query ? "No note holds these words." : "This project keeps no notes yet."}</Empty> : null}
         {shown.map((row) => (
           <Row
@@ -146,7 +155,7 @@ function MemoryPage({ projectId }: { projectId: string }) {
             label={row.title}
             detail={row.body.split("\n").find((line) => line.trim()) ?? ""}
             value={row.pending ? "Waiting" : undefined}
-            onPress={() => setReading({ id: row.id, seen: seenOf(state, row), ticket: memory.ticket() })}
+            onPress={() => openReading({ id: row.id, seen: seenOf(state, row), ticket: memory.ticket() })}
           />
         ))}
       </Section>
