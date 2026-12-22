@@ -683,8 +683,8 @@ export type QueuedMessage = {
   /** The id its turn will have. `changeQueuedMessage` takes it as `message`. */
   turn: string;
   text: string;
-  /** It waits until a person lets it go. Absent: false. */
-  held?: boolean;
+  /** It waits until a person lets it go. */
+  held: boolean;
 };
 
 export type ReadSessionFileAnswer = {
