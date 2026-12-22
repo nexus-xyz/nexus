@@ -9,6 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::frost::{GUTTER, INSET};
+use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{assets, tokens};
 
@@ -234,6 +235,26 @@ pub fn person_foot(row: impl IntoElement, settings: impl IntoElement) -> Div {
         .px(px(8.))
         .pb(px(4.))
         .child(h_flex().h(px(44.)).gap(px(4.)).child(row).child(settings))
+}
+
+/// The box of the menu the person's row opens: as wide as the row, in a sidebar of `width`. The host adds its rows.
+/// `occlude`: the veil under the menu closes it on mouse down, so a press on a row must not reach it, or the menu goes
+/// before the row's click lands.
+pub fn person_menu(width: f32, palette: Palette) -> Stateful<Div> {
+    v_flex()
+        .id("person-menu")
+        .debug_selector(|| "person-menu".into())
+        .occlude()
+        .w(px(width - 16.))
+        .p(px(4.))
+        .gap(px(1.))
+        .rounded(px(tokens::radius::CARD))
+        .floating_ground(tokens::radius::CARD, palette.pop, true, &palette)
+        .border_1()
+        .border_color(palette.border)
+        .shadow_lg()
+        .text_size(px(13.))
+        .text_color(palette.foreground)
 }
 
 /// Up to two initials of a name, for the avatars: "Ada Lovelace" is "AL", "nexus-xyz" is "NE".

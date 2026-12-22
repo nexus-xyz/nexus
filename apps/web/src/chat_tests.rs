@@ -1,5 +1,7 @@
 use gpui_kit::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use nexus_desktop_ui::chat_message::FOOT;
+use nexus_desktop_ui::frost::INSET;
+use nexus_desktop_ui::tokens;
 use nexus_desktop_values::chat_width::STANDARD_PX;
 
 use crate::app::{NexusWeb, OpenChat};
@@ -117,4 +119,17 @@ fn the_end_of_the_chat_stays_in_view_as_the_composer_grows(cx: &mut TestAppConte
     let (offset, end) = app.read_with(cx, |app, _| (app.transcript.offset().y, app.transcript.max_offset().y));
     assert!(end > px(0.), "the chat scrolls");
     assert_eq!(-offset, end);
+}
+
+#[gpui_kit::test]
+fn the_persons_menu_stays_inside_the_sidebar(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    app.update(cx, |app, cx| {
+        app.shell.person_menu = true;
+        cx.notify();
+    });
+    draw(cx);
+    let menu = cx.debug_bounds("person-menu").expect("the menu is open");
+    // The sidebar's card starts `INSET` in from the window's edge.
+    assert!(menu.right() < px(INSET + tokens::SIDEBAR), "{menu:?}");
 }

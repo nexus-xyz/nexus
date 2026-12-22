@@ -15,13 +15,12 @@ use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
 use nexus_desktop_sidebar::filter::SidebarFilter;
 use nexus_desktop_sidebar::host::SidebarHost;
 use nexus_desktop_sidebar::panel::{self, Panel};
-use nexus_desktop_sidebar::rows::place_row;
+use nexus_desktop_sidebar::rows::{ROW_TEXT, place_row};
 use nexus_desktop_sidebar::session_drop::Place;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
 use nexus_desktop_ui::frost::{self, Frost, Look};
 use nexus_desktop_ui::i18n::tr;
-use nexus_desktop_ui::menu::menu_box;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 use nexus_desktop_ui::status_marks::Marks;
 use nexus_desktop_ui::tokens;
@@ -242,7 +241,7 @@ impl NexusWeb {
             titled,
             |content| {
                 content.child(
-                    h_flex().flex_1().min_w(px(0.)).h_full().overflow_hidden().child(
+                    window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
                         div()
                             .min_w(px(0.))
                             .truncate()
@@ -290,12 +289,17 @@ impl NexusWeb {
             .into_any_element();
         Panel {
             width: sidebar_width(window),
-            org: panel::org_plain(mark, label),
+            // The switcher's text: the browser has one organization per address, so nothing to switch here.
+            org: div()
+                .text_size(px(ROW_TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .child(panel::org_plain(mark, label))
+                .into_any_element(),
             places,
             selecting: false,
             above_list: Vec::new(),
             below_list: Vec::new(),
-            person: self.render_person(name, palette, cx).into_any_element(),
+            person: self.render_person(name, palette, window, cx).into_any_element(),
         }
         .render(sb, palette, || vec![self.render_general(sb, palette, cx)])
     }
@@ -381,7 +385,13 @@ impl NexusWeb {
 
     /// The person at the foot, as Desktop's: their row opens their menu, which signs out. The browser has no settings
     /// page yet, so the gear beside it is left out.
-    fn render_person(&self, name: SharedString, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_person(
+        &self,
+        name: SharedString,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let row = panel::person_row(name, self.shell.person_menu, palette).on_click(cx.listener(|this, _, _, cx| {
             this.shell.person_menu = !this.shell.person_menu;
             cx.notify();
@@ -392,7 +402,7 @@ impl NexusWeb {
             tr("Sign out")
         };
         panel::person_foot(row, div()).when(self.shell.person_menu, |foot| {
-            let menu = menu_box("person-menu", tokens::menu::PERSON_WIDTH, palette).child(
+            let menu = panel::person_menu(sidebar_width(window), palette).child(
                 nexus_desktop_sidebar::rows::menu_row("menu-sign-out", Lucide::LogOut, leave, palette).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.shell.person_menu = false;
