@@ -77,6 +77,9 @@ impl Workbench {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
+        let agent = record.summary.agent;
+        let sandboxed = self.sandbox_policy(thread, agent) == crate::agent_sandbox::Policy::Desktop;
+        let sandbox_agent = sandboxed.then_some(agent);
         // Claude Code may have received a one-time allow before the switch to Auto.
         // Keep terminal review until that call returns.
         let requires_review = !human
@@ -166,10 +169,12 @@ impl Workbench {
                     };
                     return Ok(watch::with_refusal(json!(info), state.watch.refused));
                 }
+                if state.info.permission_mode.is_none() {
+                    // Approval and later changes of input owner do not change who requested the execution.
+                    state.agent_opened = !human && state.info.interactive;
+                    state.info.agent_written = !human && !state.info.interactive;
+                }
                 state.info.permission_mode = Some(mode);
-                // Marked when staged, so a command the person approves in Ask first mode keeps it. A shell the agent
-                // opens is one the person may type into, so it keeps the person's pager.
-                state.info.agent_written = !human && !state.info.interactive;
                 // A refused watch is never requested, so no reader expects a notice for it (`pending_watch_command`).
                 state.watch.requested = wants_watch && !watch_refused;
                 state.watch.refused = watch_refused;
@@ -211,7 +216,15 @@ impl Workbench {
                 let send_token = self.run_send_token(thread);
                 self.settle_failed_start(
                     thread,
-                    process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
+                    process::start(
+                        &entry,
+                        human,
+                        &self.config().shell,
+                        None,
+                        marked,
+                        send_token.as_deref(),
+                        sandbox_agent,
+                    ),
                 )?;
             }
             let view = if !human && op == "run" {
@@ -271,6 +284,7 @@ impl Workbench {
                     }
                     // The person rewrote it: it is their command now.
                     state.info.agent_written = false;
+                    state.agent_opened = false;
                 }
                 state.info.command = command;
             }
@@ -293,6 +307,7 @@ impl Workbench {
                     args["command"].as_str(),
                     marked,
                     send_token.as_deref(),
+                    sandbox_agent,
                 ),
             )?;
             return Ok(json!(entry.info()));
@@ -315,6 +330,9 @@ impl Workbench {
                 if !human {
                     let mode = if requires_review { PermissionMode::Default } else { mode };
                     agent_write(&state, mode, &args)?;
+                    if op == "input" && sandboxed && !state.sandboxed && state.input.is_some() {
+                        return Err("terminal_input_unsandboxed: This terminal runs outside the agent sandbox. Use terminal_open to start a shell.".into());
+                    }
                 }
                 let data = if op == "interrupt" {
                     "\u{3}".into()

@@ -472,7 +472,15 @@ async fn answer(checked: Checked) -> Response<Body> {
                         .ok()
                         .is_some_and(|record| workbench.live_steering(caller, record.summary.agent))
                 });
-            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
+            let mut agents = workbench.config().subsession_agents;
+            if let Some(record) = caller.built_in().and_then(|caller| workbench.record(caller).ok())
+                && workbench
+                    .allow_nexus(&record, crate::event::SessionAgent::Nexus)
+                    .is_err()
+            {
+                agents = agents.with(crate::event::SessionAgent::Nexus, false);
+            }
+            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, agents);
             if !caller
                 .built_in()
                 .is_some_and(|caller| result_pages_supported(&workbench, caller))

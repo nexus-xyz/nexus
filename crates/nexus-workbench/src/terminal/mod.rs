@@ -200,6 +200,10 @@ struct State {
     keep_running: bool,
     /// The running process's id: it leads its terminal's session, so its children are known by it. In memory only.
     pid: Option<u32>,
+    /// An interactive shell requested by the agent, even after the person takes control.
+    agent_opened: bool,
+    /// The process actually started under the desktop sandbox.
+    sandboxed: bool,
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
     /// once.
     reminded: bool,
@@ -476,6 +480,8 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 pid: None,
+                agent_opened: false,
+                sandboxed: false,
                 reminded: false,
                 moved: false,
             }),
@@ -690,6 +696,8 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 pid: None,
+                agent_opened: false,
+                sandboxed: false,
                 reminded: false,
                 moved: false,
             }),

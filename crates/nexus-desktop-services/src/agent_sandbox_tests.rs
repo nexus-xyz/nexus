@@ -6,27 +6,15 @@ use super::*;
 fn sandbox_launch_decision_requires_a_working_tool_and_absolute_home() {
     let home = std::env::temp_dir();
     for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
-        let error = launch_decision(
-            true,
-            Os::Linux,
-            SessionAgent::Acp,
-            Some(&home),
-            |_| false,
-            || Err::<(), _>(kind.into()),
-        )
-        .expect_err("a tool error must stop the launch");
+        let error = launch_decision(Policy::Desktop, Some(&home), || Err::<(), _>(kind.into()))
+            .expect_err("a tool error must stop the launch");
         assert_eq!(error.kind(), kind);
     }
     for home in [None, Some(Path::new("relative/home"))] {
         assert!(
-            launch_decision(
-                true,
-                Os::Windows,
-                SessionAgent::Acp,
-                home,
-                |_| false,
-                || -> io::Result<()> { panic!("home must be valid before probing the tool") },
-            )
+            launch_decision(Policy::Desktop, home, || -> io::Result<()> {
+                panic!("home must be valid before probing the tool")
+            },)
             .is_err()
         );
     }
@@ -40,22 +28,16 @@ fn sandbox_launch_decision_preserves_the_explicit_exemptions() {
         (true, Os::Mac, SessionAgent::Codex),
     ] {
         let decision = launch_decision(
-            enabled,
-            os,
-            agent,
+            sandbox_policy(enabled, os, agent, || false),
             None,
-            |_| false,
             || -> io::Result<()> { panic!("an exempt launch must not probe the tool") },
         );
         assert!(decision.expect("the exemption allows launch").is_none());
     }
     let home = std::env::temp_dir();
     let decision = launch_decision(
-        true,
-        Os::Mac,
-        SessionAgent::Claude,
+        sandbox_policy(true, Os::Mac, SessionAgent::Claude, || true),
         Some(&home),
-        |_| true,
         || -> io::Result<()> { panic!("Claude keeps its own sandbox") },
     );
     assert!(matches!(decision, Ok(Some((_, Sandbox::Claude)))));
@@ -103,27 +85,6 @@ impl Drop for Tree {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
-}
-
-#[test]
-fn nexus_s_own_agent_and_a_switch_left_off_start_as_before() {
-    let spawn = Spawn {
-        program: "agent".into(),
-        args: vec!["--flag".into()],
-        env: Default::default(),
-        cwd: std::env::temp_dir(),
-    };
-    // The switch is off in tests, and Nexus's own agent is never wrapped.
-    assert!(
-        wrap(&spawn, SessionAgent::Claude, Some("session"))
-            .expect("wrap")
-            .is_none()
-    );
-    assert!(
-        wrap(&spawn, SessionAgent::Nexus, Some("session"))
-            .expect("wrap")
-            .is_none()
-    );
 }
 
 #[cfg(unix)]
@@ -241,7 +202,7 @@ fn cat(path: &Path) -> Spawn {
 #[cfg(unix)]
 fn can_sandbox() -> bool {
     #[cfg(target_os = "linux")]
-    if trusted_bwrap(BWRAP_PATHS.map(Path::new)).next().is_none() {
+    if trusted_executables(BWRAP_PATHS.map(Path::new)).next().is_none() {
         eprintln!("Sandbox test skipped. No bubblewrap at a trusted system path.");
         return false;
     }
@@ -430,6 +391,7 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         Some("own"),
         &tree.root,
         Sandbox::Desktop(tool().expect("sandbox available")),
+        true,
     )
     .expect("prepare sandbox");
     let mut agent = command(&wrapped)
@@ -541,7 +503,7 @@ fn a_probe_launcher_receives_the_desktops_folder_policy() {
         plan.clone(),
         &tree.root,
         Some(install.clone()),
-        true,
+        WindowsLaunch::Probe,
     )
     .expect("launcher");
     let received: WindowsLauncherContext = serde_json::from_str(&wrapped.args[1]).expect("context");
@@ -652,7 +614,11 @@ fn sandbox_folder_error_names_the_path_it_could_not_protect() {
 fn coding_probes_only_bypass_the_wrapper_for_platform_exceptions() {
     let tree = Tree::new("probe-policy");
     for agent in SessionAgent::ALL.into_iter().filter(|agent| agent.coding().is_some()) {
-        let decision = launch_decision(true, Os::this(), agent, Some(&tree.root), |_| false, tool);
+        let decision = launch_decision(
+            sandbox_policy(true, Os::this(), agent, || false),
+            Some(&tree.root),
+            tool,
+        );
         assert_eq!(
             matches!(decision, Ok(None)),
             policy::left_out(Os::this(), agent),
@@ -675,7 +641,7 @@ fn claude_probes_keep_its_own_sandbox_when_enabled() {
         env: Default::default(),
         cwd: tree.root.clone(),
     };
-    let wrapped = wrap_with(&spawn, SessionAgent::Claude, None, &tree.root, Sandbox::Claude)
+    let wrapped = wrap_with(&spawn, SessionAgent::Claude, None, &tree.root, Sandbox::Claude, true)
         .expect("prepare Claude's folder rules");
     assert_eq!(wrapped.program, spawn.program);
     assert!(wrapped.args.iter().any(|arg| arg.contains("allowUnsandboxedCommands")));
@@ -709,6 +675,7 @@ fn a_probe_keeps_session_secrets_closed_and_returns_stdout_and_exit_status() {
         None,
         &tree.root,
         Sandbox::Desktop(tool().expect("sandbox available")),
+        true,
     )
     .expect("prepare sandbox");
     let (status, stdout) =
@@ -738,6 +705,7 @@ fn a_sandboxed_probe_returns_at_its_deadline() {
         None,
         &tree.root,
         Sandbox::Desktop(tool().expect("sandbox available")),
+        true,
     )
     .expect("prepare sandbox");
     let limit = Duration::from_millis(200);
@@ -806,19 +774,19 @@ fn bubblewrap_checks_the_file_and_both_directory_paths() {
     symlink(&binary, &launcher).expect("system launcher link");
 
     // Set fixture ownership for the decision without changing host ownership.
-    assert_eq!(resolve_bwrap(&launcher, &|_, _| 0), Some(binary.clone()));
+    assert_eq!(resolve_executable(&launcher, &|_, _| 0), Some(binary.clone()));
     for untrusted in [&binary, &launchers] {
         assert!(
-            resolve_bwrap(&launcher, &|path, _| if path == untrusted { 1000 } else { 0 }).is_none(),
+            resolve_executable(&launcher, &|path, _| if path == untrusted { 1000 } else { 0 }).is_none(),
             "{} is user-owned",
             untrusted.display(),
         );
     }
     fs::set_permissions(&store, Permissions::from_mode(0o2775)).expect("group-writable ancestor");
-    assert!(resolve_bwrap(&launcher, &|_, _| 0).is_none());
+    assert!(resolve_executable(&launcher, &|_, _| 0).is_none());
     fs::set_permissions(&store, Permissions::from_mode(0o1775)).expect("sticky ancestor");
     fs::set_permissions(&bin, Permissions::from_mode(0o1775)).expect("group-writable launcher directory");
-    assert!(resolve_bwrap(&launcher, &|_, _| 0).is_none());
+    assert!(resolve_executable(&launcher, &|_, _| 0).is_none());
 }
 
 #[cfg(target_os = "linux")]

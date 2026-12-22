@@ -8,7 +8,8 @@ use nexus_client::commit_trailer;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 use super::Execution;
-use crate::process::Shell;
+use crate::event::SessionAgent;
+use crate::process::{Shell, Spawn};
 
 pub(super) enum Control {
     Stop,
@@ -163,6 +164,51 @@ pub(super) fn session_environment(
     env
 }
 
+/// Turns a PTY command into a spawn spec, then reapplies the sandbox's program, arguments and environment.
+fn protect(
+    mut command: CommandBuilder,
+    cwd: &str,
+    env: HashMap<String, String>,
+    agent: SessionAgent,
+    thread: &str,
+) -> Result<(CommandBuilder, bool), String> {
+    if command.is_default_prog() {
+        command = CommandBuilder::new(command.get_shell());
+        #[cfg(unix)]
+        command.arg("-l");
+    }
+    let (program, args) = command.get_argv().split_first().expect("explicit shell");
+    let args = args
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .map(str::to_owned)
+                .ok_or("Use shell arguments encoded as UTF-8.")
+        })
+        .collect::<Result<_, _>>()?;
+    let spec = Spawn {
+        program: program.into(),
+        args,
+        cwd: cwd.into(),
+        env,
+    };
+    let Some(launch) = crate::agent_sandbox::terminal(&spec, agent, thread).map_err(|error| error.to_string())? else {
+        return Ok((with_env(command, &spec.cwd, spec.env), false));
+    };
+    let mut wrapped = CommandBuilder::new(launch.program);
+    wrapped.args(launch.args);
+    Ok((with_env(wrapped, &launch.cwd, launch.env), true))
+}
+
+fn with_env(mut command: CommandBuilder, cwd: &std::path::Path, env: HashMap<String, String>) -> CommandBuilder {
+    command.env_clear();
+    command.cwd(cwd);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command
+}
+
 /// Starts the execution's process in `shell` ([`Shell::Login`] in the apps).
 pub(super) fn start(
     entry: &Arc<Execution>,
@@ -171,6 +217,7 @@ pub(super) fn start(
     expected: Option<&str>,
     marked: bool,
     send_token: Option<&str>,
+    sandbox_agent: Option<SessionAgent>,
 ) -> Result<(), String> {
     let mut state = entry.state();
     // A retry attaches to the existing process, including after it finished.
@@ -211,7 +258,7 @@ pub(super) fn start(
             command
         };
         #[cfg(unix)]
-        let mut command = match (shell, state.info.interactive) {
+        let command = match (shell, state.info.interactive) {
             (Shell::Login, true) => CommandBuilder::new_default_prog(),
             (Shell::Login, false) => shell_command(
                 std::path::Path::new(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())),
@@ -223,7 +270,7 @@ pub(super) fn start(
         #[cfg(windows)]
         let _ = shell;
         #[cfg(windows)]
-        let mut command = {
+        let command = {
             if state.info.interactive {
                 CommandBuilder::new_default_prog()
             } else {
@@ -232,7 +279,8 @@ pub(super) fn start(
                 command
             }
         };
-        command.env_clear();
+        let sandbox_agent = sandbox_agent.filter(|_| state.info.agent_written || state.agent_opened);
+        let cwd = &state.info.cwd;
         let env = session_environment(
             std::env::vars(),
             marked,
@@ -240,17 +288,49 @@ pub(super) fn start(
             &entry.thread,
             send_token,
         );
-        for (key, value) in env {
-            command.env(key, value);
-        }
-        command.cwd(&state.info.cwd);
+        let (command, sandboxed) = match sandbox_agent {
+            Some(agent) => protect(command, cwd, env, agent, &entry.thread)?,
+            None => (with_env(command, std::path::Path::new(cwd), env), false),
+        };
         let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let child = pair.slave.spawn_command(command).map_err(|e| e.to_string())?;
-        drop(pair.slave);
-        Ok((pair.master, reader, writer, child))
+        #[cfg(windows)]
+        let job = sandboxed
+            .then(nexus_process_tree::Job::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let slave = pair.slave;
+        let spawn = move || slave.spawn_command(command).map_err(|e| e.to_string());
+        #[cfg(target_os = "linux")]
+        let spawn = || {
+            if sandboxed {
+                crate::tied_spawn::on_agent_spawner(spawn).ok_or("Nexus could not start the terminal. Try again.")?
+            } else {
+                spawn()
+            }
+        };
+        let child = spawn()?;
+        #[cfg(windows)]
+        let child = {
+            let mut child = child;
+            if let Some(job) = &job {
+                let assigned = child
+                    .process_id()
+                    .ok_or("Terminal process ID unavailable.".into())
+                    .and_then(|pid| job.assign(pid).map_err(|e| e.to_string()));
+                if let Err(error) = assigned {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            }
+            child
+        };
+        #[cfg(not(windows))]
+        let job = ();
+        Ok((pair.master, reader, writer, child, sandboxed, job))
     })();
-    let (master, mut reader, mut writer, mut child) = match launched {
+    let (master, mut reader, mut writer, mut child, sandboxed, job) = match launched {
         Ok(launched) => launched,
         Err(error) => {
             state.info.status = "failed".into();
@@ -258,12 +338,17 @@ pub(super) fn start(
             return Err(format!("terminal_spawn_failed: {error}"));
         }
     };
+    #[cfg(windows)]
+    let mut job = job;
+    #[cfg(not(windows))]
+    let () = job;
     let (input, typed) = mpsc::sync_channel::<Vec<u8>>(32);
     let replies = input.clone();
     let (control, commands) = mpsc::channel();
     state.input = Some(input);
     state.control = Some(control);
     state.pid = child.process_id();
+    state.sandboxed = sandboxed;
     state.info.status = "running".into();
     state.info.started_at = Some(crate::now_ms());
     state.last_output = Some(std::time::Instant::now());
@@ -319,6 +404,8 @@ pub(super) fn start(
                     }
                     Control::Stop => {
                         // The child is not reaped yet, so its PID cannot have been reused.
+                        #[cfg(windows)]
+                        drop(job.take());
                         stop(pid);
                         #[cfg(windows)]
                         let _ = child.kill();
@@ -328,6 +415,8 @@ pub(super) fn start(
             }
             match child.try_wait() {
                 Ok(Some(exit)) => {
+                    #[cfg(windows)]
+                    drop(job.take());
                     crate::process::end_leftovers(pid);
                     // Give final bytes a bounded chance to arrive before reporting completion.
                     let _ = output_done.recv_timeout(Duration::from_millis(300));
@@ -355,6 +444,8 @@ pub(super) fn start(
                     break;
                 }
                 Err(error) => {
+                    #[cfg(windows)]
+                    drop(job.take());
                     stop(pid);
                     let _ = child.kill();
                     let _ = child.wait();

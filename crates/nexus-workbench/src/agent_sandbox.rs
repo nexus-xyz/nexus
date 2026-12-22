@@ -1,4 +1,4 @@
-//! The hook an app installs to sandbox agent launches and probes. A probe uses the same folder policy as a session,
+//! The hook an app installs to sandbox agent launches, shared terminals and probes. A probe uses the same folder policy as a session,
 //! with every session's secrets folder closed on Linux and macOS. A hook error stops the command.
 
 use std::borrow::Cow;
@@ -9,24 +9,88 @@ use std::sync::OnceLock;
 use crate::event::SessionAgent;
 use crate::process::Spawn;
 
-/// The sandboxed command for an agent and session, or `None` to start the command as it is.
-pub type Wrap = fn(&Spawn, SessionAgent, Option<&str>) -> io::Result<Option<Spawn>>;
+/// The policy selected for an agent launch. Claude can apply its own Seatbelt profile on macOS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    Exempt,
+    Desktop,
+    Claude,
+}
 
-static WRAP: OnceLock<Wrap> = OnceLock::new();
+#[derive(Clone, Copy)]
+pub enum Use {
+    Agent(Policy),
+    Terminal,
+}
+
+/// The sandboxed command, or `None` to start the command as it is.
+pub type Wrap = fn(&Spawn, SessionAgent, Option<&str>, Use) -> io::Result<Option<Spawn>>;
+
+type Classify = fn(SessionAgent, Option<&Spawn>) -> Policy;
+static HOOK: OnceLock<(Wrap, Classify)> = OnceLock::new();
 
 /// Sets the hook for this process. Only the first call counts.
-pub fn install(wrap: Wrap) {
-    if WRAP.set(wrap).is_ok() {
+pub fn install(wrap: Wrap, classify: Classify) {
+    if HOOK.set((wrap, classify)).is_ok() {
         nexus_local_agents::probe::install(wrap_probe_command);
     }
 }
 
-/// The command that starts `spawn` for `agent`: the hook's, or `spawn` itself.
+fn policy(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
+    HOOK.get()
+        .map_or(Policy::Exempt, |(_, classify)| classify(agent, spawn))
+}
+
 pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: Option<&str>) -> io::Result<Cow<'a, Spawn>> {
-    let Some(wrap) = WRAP.get() else {
-        return Ok(Cow::Borrowed(spawn));
-    };
-    Ok(wrap(spawn, agent, thread)?.map_or(Cow::Borrowed(spawn), Cow::Owned))
+    launch(spawn, agent, thread).map(|(spawn, _)| spawn)
+}
+
+pub(crate) fn launch<'a>(
+    spawn: &'a Spawn,
+    agent: SessionAgent,
+    thread: Option<&str>,
+) -> io::Result<(Cow<'a, Spawn>, Policy)> {
+    let policy = policy(agent, Some(spawn));
+    let command = wrap(spawn, agent, thread, Use::Agent(policy))?;
+    Ok((command.map_or(Cow::Borrowed(spawn), Cow::Owned), policy))
+}
+
+pub(crate) fn terminal(spawn: &Spawn, agent: SessionAgent, thread: &str) -> io::Result<Option<Spawn>> {
+    wrap(spawn, agent, Some(thread), Use::Terminal)
+}
+
+fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
+    HOOK.get()
+        .map_or(Ok(None), |(wrap, _)| wrap(spawn, agent, thread, purpose))
+}
+
+pub(crate) fn allow_nexus(policy: Policy, target: SessionAgent) -> Result<(), crate::linked::OrchError> {
+    if policy == Policy::Desktop && target == SessionAgent::Nexus {
+        return Err(crate::linked::OrchError::new(
+            crate::linked::OrchCode::Sandboxed,
+            "Nexus agents are not available from this session while the agent sandbox is on. Use another agent, or ask the person to act in the Nexus session.",
+        ));
+    }
+    Ok(())
+}
+
+impl crate::Workbench {
+    pub(crate) fn allow_nexus(
+        &self,
+        caller: &crate::store::ThreadRecord,
+        target: SessionAgent,
+    ) -> Result<(), crate::linked::OrchError> {
+        allow_nexus(self.sandbox_policy(&caller.summary.id, caller.summary.agent), target)
+    }
+
+    pub(crate) fn sandbox_policy(&self, thread: &str, agent: SessionAgent) -> Policy {
+        let Some((_, classify)) = HOOK.get() else {
+            return Policy::Exempt;
+        };
+        self.live(thread)
+            .and_then(|live| live.state().sandbox)
+            .unwrap_or_else(|| classify(agent, None))
+    }
 }
 
 /// Prepares an account command before the caller decides how to handle process errors.
@@ -114,6 +178,9 @@ fn as_text(value: &std::ffi::OsStr, item: impl FnOnce() -> String) -> io::Result
 }
 
 #[cfg(test)]
+mod routes_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -123,7 +190,7 @@ mod tests {
 
     fn install_fixture() {
         install(
-            |spawn, agent, thread| match spawn.program.file_name().and_then(|name| name.to_str()) {
+            |spawn, agent, thread, _| match spawn.program.file_name().and_then(|name| name.to_str()) {
                 Some(SESSION_PROGRAM) => {
                     assert_eq!(agent, SessionAgent::Claude);
                     if thread == Some("blocked-session") {
@@ -146,6 +213,7 @@ mod tests {
                 }
                 _ => Ok(None),
             },
+            |_, _| Policy::Exempt,
         );
     }
 

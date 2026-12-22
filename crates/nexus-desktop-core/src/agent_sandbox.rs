@@ -68,7 +68,13 @@
 //! Agent checks, sign-in, sign-out and updates follow the same platform and agent exceptions as sessions.
 //! On Linux and macOS, every session's secrets folder stays closed during probes.
 //!
-//! The app's shared terminal tools and Nexus's own agent run outside this sandbox.
+//! Agent-written commands and agent-opened shells in the shared terminal use the session's Desktop sandbox.
+//! Commands the person writes or edits and shells they open run outside it.
+//! Agents in the Desktop sandbox cannot send input to those processes.
+//! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
+//! On Linux and macOS, Desktop outside access uses a separate socket from the background service.
+//! `nexus sessions send` needs a separate client grant and the session's own send token.
+//! Use `inbox_send` to send messages from inside the session.
 //! On Linux, the display server remains accessible.
 //! On Linux, some local sockets remain reachable.
 //! Bubblewrap masks paths that exist at launch.
@@ -79,6 +85,7 @@
 //! On macOS, Codex keeps its own sandbox ([`left_out`]).
 //! On macOS, Claude Code keeps its own sandbox when enabled ([`claude_sandbox_on`]).
 //! In that case, Claude Code's settings enforce the path restrictions for its file tools and shell commands.
+//! Shared terminals and orchestration for those two macOS exceptions run without the Desktop sandbox.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

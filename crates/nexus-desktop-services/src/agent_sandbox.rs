@@ -32,6 +32,7 @@ use std::sync::OnceLock;
 
 use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
 use nexus_desktop_mcp::secret_request::FOLDER;
+use nexus_workbench::agent_sandbox::{Policy, Use};
 use nexus_workbench::event::{SessionAgent, SessionKind};
 use nexus_workbench::process::Spawn;
 
@@ -41,6 +42,8 @@ use crate::paths::home;
 mod local_acp_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod seatbelt_tests;
+#[cfg(all(test, unix))]
+mod terminal_tests;
 #[cfg(windows)]
 mod windows_access;
 #[cfg(windows)]
@@ -52,6 +55,17 @@ pub const OUTER: &str = "--nexus-agent-sandbox";
 pub const INNER: &str = "--nexus-agent-sandbox-run";
 #[cfg(windows)]
 const OUTER_PROBE: &str = "--nexus-agent-sandbox-probe";
+
+#[cfg(windows)]
+const OUTER_TERMINAL: &str = "--nexus-agent-sandbox-terminal";
+
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+enum WindowsLaunch {
+    Agent,
+    Probe,
+    Terminal,
+}
 
 /// The folder of the Windows sealed vault (`nexus_desktop_core::sealed_vault`).
 pub fn sealed_dir() -> Option<PathBuf> {
@@ -262,21 +276,35 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
     }
 }
 
-/// The workbench's hook: the sandboxed command for a local agent's `spawn`, or `None` to start it as it is.
-pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>) -> std::io::Result<Option<Spawn>> {
+fn classify(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
+    sandbox_policy(policy::enabled(), Os::this(), agent, || {
+        spawn
+            .zip(home().as_deref())
+            .is_some_and(|(spawn, home)| policy::claude_sandbox_on(&claude_settings(spawn, home)))
+    })
+}
+
+fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent, claude_owns_sandbox: impl FnOnce() -> bool) -> Policy {
+    if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
+        Policy::Exempt
+    } else if os == Os::Mac && agent == SessionAgent::Claude && claude_owns_sandbox() {
+        Policy::Claude
+    } else {
+        Policy::Desktop
+    }
+}
+
+/// The workbench's hook for agent launches, probes and shared terminals.
+fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
+    let (policy, configure_agent) = match purpose {
+        Use::Agent(policy) => (policy, true),
+        Use::Terminal => (Policy::Desktop, false),
+    };
     let home = home();
-    let Some((home, sandbox)) = launch_decision(
-        policy::enabled(),
-        Os::this(),
-        agent,
-        home.as_deref(),
-        |home| policy::claude_sandbox_on(&claude_settings(spawn, home)),
-        tool,
-    )?
-    else {
+    let Some((home, sandbox)) = launch_decision(policy, home.as_deref(), tool)? else {
         return Ok(None);
     };
-    wrap_with(spawn, agent, thread, home, sandbox).map(Some)
+    wrap_with(spawn, agent, thread, home, sandbox, configure_agent).map(Some)
 }
 
 #[derive(Debug)]
@@ -286,18 +314,15 @@ enum Sandbox<T> {
 }
 
 fn launch_decision<T>(
-    enabled: bool,
-    os: Os,
-    agent: SessionAgent,
+    policy: Policy,
     home: Option<&Path>,
-    claude_sandbox_on: impl FnOnce(&Path) -> bool,
     tool: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<Option<(&Path, Sandbox<T>)>> {
-    if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
+    if policy == Policy::Exempt {
         return Ok(None);
     }
     let home = sandbox_home(home)?;
-    let sandbox = if os == Os::Mac && agent == SessionAgent::Claude && claude_sandbox_on(home) {
+    let sandbox = if policy == Policy::Claude {
         Sandbox::Claude
     } else {
         Sandbox::Desktop(tool()?)
@@ -329,6 +354,7 @@ fn wrap_with(
     thread: Option<&str>,
     home: &Path,
     sandbox: Sandbox<SandboxTool>,
+    configure_agent: bool,
 ) -> io::Result<Spawn> {
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
     let install = protected_install(home);
@@ -358,7 +384,7 @@ fn wrap_with(
     }
     let mut spawn = spawn.clone();
     let own_sandbox = matches!(sandbox, Sandbox::Claude);
-    if agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
+    if configure_agent && agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
         #[cfg(target_os = "macos")]
         let (plan, shell_only) = if own_sandbox {
             (
@@ -374,7 +400,18 @@ fn wrap_with(
     }
     match sandbox {
         #[cfg(windows)]
-        Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install, thread.is_none()),
+        Sandbox::Desktop(tool) => {
+            let mode = if !configure_agent {
+                WindowsLaunch::Terminal
+            } else if thread.is_none() {
+                WindowsLaunch::Probe
+            } else {
+                WindowsLaunch::Agent
+            };
+            windows_launcher(spawn, tool, plan, home, install, mode)
+        }
+        #[cfg(target_os = "linux")]
+        Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool),
         #[cfg(not(windows))]
         Sandbox::Desktop(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
         Sandbox::Claude => {
@@ -509,7 +546,7 @@ fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spa
 #[cfg(target_os = "linux")]
 fn tool() -> io::Result<SandboxTool> {
     const INSTALL: &str = "Install your system's bubblewrap package to provide a working /usr/bin/bwrap or equivalent.";
-    let mut candidates = trusted_bwrap(BWRAP_PATHS.map(Path::new)).peekable();
+    let mut candidates = trusted_executables(BWRAP_PATHS.map(Path::new)).peekable();
     if candidates.peek().is_none() {
         return Err(sandbox_start_error(&format!(
             "No bubblewrap was found at a trusted system path. {INSTALL}"
@@ -539,16 +576,16 @@ const BWRAP_PATHS: [&str; 5] = [
 ];
 
 #[cfg(target_os = "linux")]
-fn trusted_bwrap<'a>(candidates: impl IntoIterator<Item = &'a Path>) -> impl Iterator<Item = PathBuf> {
+fn trusted_executables<'a>(candidates: impl IntoIterator<Item = &'a Path>) -> impl Iterator<Item = PathBuf> {
     use std::os::unix::fs::MetadataExt;
 
     candidates
         .into_iter()
-        .filter_map(|path| resolve_bwrap(path, &|_, metadata| metadata.uid()))
+        .filter_map(|path| resolve_executable(path, &|_, metadata| metadata.uid()))
 }
 
 #[cfg(target_os = "linux")]
-fn resolve_bwrap(path: &Path, owner: &dyn Fn(&Path, &std::fs::Metadata) -> u32) -> Option<PathBuf> {
+fn resolve_executable(path: &Path, owner: &dyn Fn(&Path, &std::fs::Metadata) -> u32) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
 
     let resolved = path.canonicalize().ok()?;
@@ -600,6 +637,40 @@ fn sandboxed_with(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> Spawn {
     }
 }
 
+/// Keep terminal signals from ending the Bubblewrap monitor before the foreground command can handle them.
+#[cfg(target_os = "linux")]
+fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Result<Spawn> {
+    const ENV_PATHS: [&str; 4] = [
+        "/usr/bin/env",
+        "/bin/env",
+        "/run/current-system/sw/bin/env",
+        "/run/current-system/profile/bin/env",
+    ];
+    let env = trusted_executables(ENV_PATHS.map(Path::new)).next().ok_or_else(|| {
+        io::Error::other("Nexus could not start the sandboxed terminal. Install GNU coreutils and try again.")
+    })?;
+    let mut args = vec![
+        "--default-signal=INT,QUIT,TSTP".into(),
+        "--".into(),
+        spawn.program.to_string_lossy().into_owned(),
+    ];
+    args.extend(spawn.args);
+    spawn.args = args;
+    spawn.program = env.clone();
+    let wrapped = sandboxed_with(spawn, plan, bwrap);
+    let mut args = vec![
+        "--ignore-signal=INT,QUIT,TSTP".into(),
+        "--".into(),
+        wrapped.program.to_string_lossy().into_owned(),
+    ];
+    args.extend(wrapped.args);
+    Ok(Spawn {
+        program: env,
+        args,
+        ..wrapped
+    })
+}
+
 #[cfg(windows)]
 fn tool() -> io::Result<SandboxTool> {
     SERVES
@@ -627,7 +698,7 @@ fn windows_launcher(
     plan: Plan,
     home: &Path,
     install: Option<PathBuf>,
-    probe: bool,
+    mode: WindowsLaunch,
 ) -> io::Result<Spawn> {
     let data = SERVICE_DATA
         .get()
@@ -644,7 +715,11 @@ fn windows_launcher(
     })?;
     spawn.env.retain(|key, _| !key.eq_ignore_ascii_case(policy::FLAG));
     spawn.env.insert(policy::FLAG.into(), "1".into());
-    let mode = if probe { OUTER_PROBE } else { OUTER };
+    let mode = match mode {
+        WindowsLaunch::Agent => OUTER,
+        WindowsLaunch::Probe => OUTER_PROBE,
+        WindowsLaunch::Terminal => OUTER_TERMINAL,
+    };
     let mut args = vec![mode.to_owned(), context, spawn.program.to_string_lossy().into_owned()];
     args.extend(spawn.args);
     Ok(Spawn {
@@ -700,8 +775,9 @@ pub fn serve() -> Option<i32> {
     {
         let mut args = std::env::args().skip(1);
         match args.next().as_deref() {
-            Some(OUTER) => return Some(outer(args.collect(), false)),
-            Some(OUTER_PROBE) => return Some(outer(args.collect(), true)),
+            Some(OUTER) => return Some(outer(args.collect(), WindowsLaunch::Agent)),
+            Some(OUTER_PROBE) => return Some(outer(args.collect(), WindowsLaunch::Probe)),
+            Some(OUTER_TERMINAL) => return Some(outer(args.collect(), WindowsLaunch::Terminal)),
             Some(INNER) => return Some(inner(args.collect())),
             _ => {
                 let _ = SERVES.set(());
@@ -710,15 +786,15 @@ pub fn serve() -> Option<i32> {
     }
     let install = home().as_deref().and_then(protected_install);
     nexus_workbench::nexus_runtime::restrict_to_install_dir(install.filter(|dir| check_install_folders(dir).is_ok()));
-    nexus_workbench::agent_sandbox::install(wrap);
+    nexus_workbench::agent_sandbox::install(wrap, classify);
     harden();
     None
 }
 
-/// The unrestricted launcher: closes the folders, waits to be in the run's job (so what it starts joins it), and
-/// runs [`INNER`] on the restricted token.
+/// The unrestricted launcher closes the folders and waits for the job that will own the launch.
+/// A terminal starts directly on the restricted token in this console. Agents and probes start through [`INNER`].
 #[cfg(windows)]
-fn outer(command: Vec<String>, probe: bool) -> i32 {
+fn outer(command: Vec<String>, mode: WindowsLaunch) -> i32 {
     let [context, command @ ..] = command.as_slice() else {
         return 2;
     };
@@ -747,7 +823,7 @@ fn outer(command: Vec<String>, probe: bool) -> i32 {
         eprintln!("{error}");
         return 1;
     }
-    if !probe {
+    if mode != WindowsLaunch::Probe {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -760,13 +836,19 @@ fn outer(command: Vec<String>, probe: bool) -> i32 {
             return 1;
         }
     }
-    let Ok(this) = std::env::current_exe() else {
-        eprintln!("nexus agent sandbox: this program's path is unknown");
-        return 1;
+    use nexus_process_tree::restricted;
+    let result = if mode == WindowsLaunch::Terminal {
+        restricted::run_restricted_in_console(policy::windows_command_line(command).as_ref())
+    } else {
+        let Ok(this) = std::env::current_exe() else {
+            eprintln!("nexus agent sandbox: this program's path is unknown");
+            return 1;
+        };
+        let mut line = vec![this.to_string_lossy().into_owned(), INNER.to_string()];
+        line.extend_from_slice(command);
+        restricted::run_restricted(policy::windows_command_line(&line).as_ref())
     };
-    let mut line = vec![this.to_string_lossy().into_owned(), INNER.to_string()];
-    line.extend_from_slice(command);
-    match nexus_process_tree::restricted::run_restricted(policy::windows_command_line(&line).as_ref()) {
+    match result {
         Ok(code) => i32::from_ne_bytes(code.to_ne_bytes()),
         Err(error) => {
             eprintln!("nexus agent sandbox: could not start the agent on a restricted token: {error}");

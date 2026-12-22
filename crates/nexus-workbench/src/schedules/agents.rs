@@ -48,6 +48,7 @@ impl Workbench {
         let record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&record, "schedule sessions")?;
+        self.allow_nexus(&record, request.agent.unwrap_or(record.summary.agent))?;
         let summary = record.summary;
         let agent = request.agent.unwrap_or(summary.agent);
         let same_agent = agent == summary.agent;
@@ -69,6 +70,7 @@ impl Workbench {
             request.model = Some(model);
         }
         let current = self.schedule_caller(caller)?;
+        self.allow_nexus(&current, agent)?;
         self.caller_trusted(&current)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&current, "schedule sessions")?;
         let mode = mode.lower(ceiling);

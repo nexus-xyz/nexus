@@ -1203,6 +1203,7 @@ struct Asked {
 }
 
 struct LiveState {
+    sandbox: Option<agent_sandbox::Policy>,
     pid: Option<u32>,
     /// Open approvals, by request id.
     pending: HashMap<String, Asked>,
@@ -6708,6 +6709,7 @@ impl Workbench {
             tx,
             exited,
             state: Mutex::new(LiveState {
+                sandbox: None,
                 pid: None,
                 pending: HashMap::new(),
                 terminal_review_due: HashMap::new(),
@@ -7257,7 +7259,8 @@ impl Workbench {
         let started = Instant::now();
         // The app's sandbox opens this session's secrets folder ([`agent_sandbox`]).
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
-        let spawned = agent_sandbox::wrapped(&launch.spawn, agent, Some(&thread_id)).and_then(|start| {
+        let spawned = agent_sandbox::launch(&launch.spawn, agent, Some(&thread_id)).and_then(|(start, sandbox)| {
+            live.state().sandbox = Some(sandbox);
             if live.saved_provider {
                 local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
             } else {
