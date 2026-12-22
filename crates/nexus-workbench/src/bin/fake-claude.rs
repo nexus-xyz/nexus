@@ -72,6 +72,7 @@
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
 //!   result when it starts with `ERROR `); `NEARLIMIT` reports the plan as `nearlimit` does, within the turn; `END`
 //!   ends the turn. An interrupt ends it too.
+//! - `relay-usage-only`: report model calls only when a relay file contains `USAGE`.
 //! - `bgagent`: leaves a background sub-agent running past the turn. Once a file `bgagent-end` appears in
 //!   `$FAKE_CLAUDE_DIR` the sub-agent ends (a `stop_task` on it ends it as stopped); once `bgagent-turn` does, the agent
 //!   answers it in a turn of its own, as Claude Code 2.1.292 does (`nested-agents`). With `FAKE_CLAUDE_OWN_TURN_MS`,
