@@ -231,8 +231,10 @@ pub struct ConfigureSessionArgs {
     pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Empty: back to the agent's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Empty: back to the model's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,6 +313,15 @@ pub struct UpdateSessionArgs {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Send this, `settled` and `snoozedUntil` only when the row has `listing`: an older server ignores them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    /// `false` brings the session back, and the merge of a pull request does not settle it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
+    /// A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<Time>,
     pub idempotency_key: String,
 }
 

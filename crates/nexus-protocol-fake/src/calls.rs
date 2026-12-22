@@ -2,15 +2,15 @@
 //! `invalid_request` with its name, as a real server answers.
 
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, GetTurnArgs, ListSessionEventsArgs, SendSessionMessageArgs, SessionArgs,
-    SessionCommandArgs, UnwatchArgs, WatchSessionArgs,
+    AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs, SendSessionMessageArgs,
+    SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs, WatchSessionArgs,
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{FakeServer, Remembered, Waiting, Watch};
+use crate::{FakeServer, Remembered, Waiting, Watch, clock};
 
 /// The operations the fake offers. Every other name gets `unknown_call` before any other check.
 const OFFERED: &[&str] = &[
@@ -23,6 +23,8 @@ const OFFERED: &[&str] = &[
     "getTurn",
     "sendSessionMessage",
     "answerSessionPrompt",
+    "configureSession",
+    "updateSession",
     "deleteSession",
 ];
 
@@ -144,6 +146,8 @@ impl FakeServer {
                 let now = self.now();
                 let session = self.session_mut(&args.session)?;
                 session.row.insert("actedAt".into(), now.into());
+                session.row.remove("limited");
+                session.unsettle();
                 let busy = session.running.is_some();
                 session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
                 self.turn_counter += 1;
@@ -184,6 +188,63 @@ impl FakeServer {
                     turn: None,
                 });
                 Ok(json!({}))
+            }
+            "configureSession" => {
+                let args: ConfigureSessionArgs = parse(args)?;
+                let session = self.session_mut(&args.session)?;
+                if let Some(model) = args.model {
+                    let model = Some(model).filter(|model| !model.is_empty());
+                    session.row.insert("model".into(), model.into());
+                }
+                for (field, value) in [("agent", args.agent), ("effort", args.effort), ("mode", args.mode)] {
+                    if let Some(value) = value {
+                        session.row.insert(field.into(), value.into());
+                    }
+                }
+                if session.row.get("effort").is_some_and(|effort| effort == "") {
+                    session.row.remove("effort");
+                }
+                Ok(json!({"row": session.row()}))
+            }
+            "updateSession" => {
+                let args: UpdateSessionArgs = parse(args)?;
+                let now = self.now();
+                let session = self.session_mut(&args.session)?;
+                if args
+                    .snoozed_until
+                    .as_ref()
+                    .is_some_and(|until| !clock::is_time(&until.0))
+                {
+                    let error = ErrorObject::new("invalid_request", "snoozedUntil is a time, as RFC 3339 writes it.");
+                    return Err(error.with_param("snoozedUntil"));
+                }
+                if let Some(title) = args.title.filter(|title| !title.trim().is_empty()) {
+                    session.row.insert("title".into(), title.trim().into());
+                }
+                if let Some(archived) = args.archived {
+                    session.row.insert("archived".into(), archived.into());
+                }
+                // It rests now, so it does not go on by itself when the limit resets.
+                if args.archived == Some(true) || args.settled == Some(true) {
+                    session.row.remove("limited");
+                }
+                if let Some(listing) = session.listing() {
+                    if let Some(pinned) = args.pinned {
+                        listing.insert("pinned".into(), pinned.into());
+                    }
+                    if let Some(settled) = args.settled {
+                        listing.insert("settled".into(), settled.into());
+                    }
+                    if let Some(until) = args.snoozed_until {
+                        // Both are UTC, so the text up to the second compares as the times do.
+                        if until.0[..19] > now[..19] {
+                            listing.insert("snoozedUntil".into(), until.0.into());
+                        } else {
+                            listing.remove("snoozedUntil");
+                        }
+                    }
+                }
+                Ok(json!({"row": session.row()}))
             }
             "deleteSession" => {
                 let args: SessionCommandArgs = parse(args)?;

@@ -338,6 +338,9 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "17-commands-order",
     "18-acted-at",
     "19-attention-at",
+    "20-listing",
+    "21-agent-settings",
+    "22-rest-facts",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.
