@@ -371,12 +371,15 @@ impl MemoryQueue {
         // machine showed before. It covers the copies up to `newest` only.
         let withdrawal = notes.notes.is_empty();
         // A withdrawal of every copy (an older host's mark, or one that does not read) is first bound to the copies so
-        // far, so it never covers this one. If that fails, it still does: the copy hides, never shows, until the next.
+        // far, so it never covers this one. A copy that cannot be published so is not published: the mark would
+        // withdraw it at the next repair.
         let unbound = matches!(self.stale(), Some(Stale::Withdrawn { upto: None }));
-        if (withdrawal || unbound)
-            && let Err(error) = self.mark(&Stale::Withdrawn { upto: Some(newest) })
-        {
-            eprintln!("nexus-host: the notes' copy has no stale mark: {error}");
+        if withdrawal || unbound {
+            match self.mark(&Stale::Withdrawn { upto: Some(newest) }) {
+                Err(error) if !withdrawal => return Err(error),
+                Err(error) => eprintln!("nexus-host: the notes' copy has no stale mark: {error}"),
+                Ok(()) => {}
+            }
         }
         match self.queue.changes() {
             Ok(changes) => {
@@ -433,10 +436,12 @@ impl MemoryQueue {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => Some(Stale::WITHDRAWN),
         };
-        let app_only = || self.copy.copy_mark().is_some_and(|mark| mark.app_only);
+        let app_only = self.copy.copy_mark().is_some_and(|mark| mark.app_only);
         match marked {
-            Some(Stale::Withdrawn { upto }) if !self.withdrawn(upto) => app_only().then_some(Stale::All),
-            None => app_only().then_some(Stale::All),
+            Some(Stale::Withdrawn { upto }) if self.withdrawn(upto) => Some(Stale::Withdrawn { upto }),
+            // A copy of the app's alone misses every waiting change, whatever an older mark names.
+            _ if app_only => Some(Stale::All),
+            Some(Stale::Withdrawn { .. }) => None,
             marked => marked,
         }
     }

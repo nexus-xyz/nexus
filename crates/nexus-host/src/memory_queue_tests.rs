@@ -307,6 +307,45 @@ fn a_copy_sent_after_a_withdrawal_stays_when_the_host_stops_right_after_installi
     assert!(all.contains("From the app") && all.contains("Waits"), "{all}");
 }
 
+/// A copy of the app's alone misses every waiting change, also when an older mark names only some of them: after a
+/// stop before its `all` mark, each one shows again.
+#[test]
+fn a_copy_of_the_apps_alone_gets_every_waiting_change_over_an_older_mark() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let (kept, unreadable, armed) = stopping(tmp.path(), false);
+    let (copy, _) = fresh(tmp.path());
+    kept.install(copy.clone()).expect("installed");
+    for text in ["First", "Second"] {
+        kept.answer("t1", &message("remember", json!({"text": text})), false)
+            .expect("kept");
+    }
+    // The host stopped after it queued the second change, before the copy showed it.
+    let second = kept.queue.changes().expect("read")[1].id;
+    kept.mark(&Stale::Pending(vec![second])).expect("marked");
+
+    set(&unreadable, true);
+    set(&armed, true);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(copy)));
+    assert!(stopped.is_err(), "the host stopped after the install");
+    let all = recalled(&queue(tmp.path()));
+    assert!(
+        all.contains("From the app") && all.contains("First") && all.contains("Second"),
+        "{all}"
+    );
+}
+
+/// A copy is not published while an older host's withdrawal of every copy cannot be bound to the copies before it:
+/// that mark would withdraw it at the next repair.
+#[test]
+fn a_copy_is_not_published_while_an_older_hosts_withdrawal_cannot_be_bound() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = Box::new(ChangeQueue::new(tmp.path().join("memory-queue.json")));
+    let kept = queue_on(tmp.path(), changes, Arc::new(fakes::MarkFails));
+    std::fs::write(tmp.path().join("memory-queue.stale"), br#""withdrawn""#).expect("the older mark");
+    assert!(kept.install(fresh(tmp.path()).0).is_err());
+    assert_eq!(kept.copy.copy_mark(), None, "nothing was published");
+}
+
 /// A withdrawal an older host marked covers every copy. A copy the app sends after it stays all the same when the
 /// host stops right after installing it (#2353).
 #[test]

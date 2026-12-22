@@ -89,6 +89,38 @@ impl Disk for StopBeforeMark {
     }
 }
 
+/// The machine's own files, but the stale mark cannot be written: it fails before its rename.
+pub(crate) struct MarkFails;
+
+impl Disk for MarkFails {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        super::ports::Files.read(path)
+    }
+
+    fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if path.file_name().is_some_and(|name| name == "memory-queue.partial") {
+            return Err(io::Error::other("the disk failed"));
+        }
+        super::ports::Files.create(path, bytes)
+    }
+
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.sync(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        super::ports::Files.rename(from, to)
+    }
+
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        super::ports::Files.sync_folder(folder)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.remove(path)
+    }
+}
+
 impl Disk for StopAfterMark {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         super::ports::Files.read(path)
