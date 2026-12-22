@@ -84,6 +84,36 @@ pub(crate) fn read(db: &Connection, gateway: &str) -> crate::Result<Vec<ProjectL
     rows.collect::<Result<Vec<_>, _>>().map_err(sql)
 }
 
+/// The links to any of `projects` (Gateway project ids) kept for Gateway `gateway` (its URL), in any of its
+/// organizations: a link's key starts with the Gateway's URL ([`read`]), and a project id names one project there.
+pub(crate) fn to_projects(db: &Connection, gateway: &str, projects: &[String]) -> crate::Result<Vec<ProjectLink>> {
+    let prefix = format!("{}|", gateway.trim_end_matches('/'));
+    let mut statement = db
+        .prepare(
+            "select gateway_project_id, repo_key, local_project_id, manual, linked_at, rev from project_links
+             where substr(gateway, 1, length(?1)) = ?1 and gateway_project_id = ?2
+             order by local_project_id",
+        )
+        .map_err(sql)?;
+    let mut links = Vec::new();
+    for project in projects {
+        let rows = statement
+            .query_map(params![prefix, project], |row| {
+                Ok(ProjectLink {
+                    gateway_project_id: row.get(0)?,
+                    repo_key: row.get(1)?,
+                    local_project_id: row.get(2)?,
+                    manual: row.get::<_, i64>(3)? != 0,
+                    linked_at: row.get(4)?,
+                    rev: row.get(5)?,
+                })
+            })
+            .map_err(sql)?;
+        links.extend(rows.collect::<Result<Vec<_>, _>>().map_err(sql)?);
+    }
+    Ok(links)
+}
+
 /// Whether local project `local` is a Gateway project's own copy here: the person put it in one (a manual link), in
 /// any Gateway. A folder that only shares a repository with a project (an automatic link) is not.
 pub(crate) fn own_copy(db: &Connection, local: &str) -> crate::Result<bool> {

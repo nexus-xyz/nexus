@@ -227,3 +227,22 @@ fn a_move_in_the_picks_millisecond_from_before_revisions_moves_the_folder() {
     replace(&db, "g1", &[pick("p2", 0, 100)]);
     assert_eq!(links(&db, "g1"), vec![pick("p2", 0, 100)]);
 }
+
+#[test]
+fn links_to_a_bots_projects_come_from_every_organization_of_its_gateway_only() {
+    let db = db();
+    let gw = "https://gw.test|person|acme";
+    replace(
+        &db,
+        gw,
+        &[link("p1", "l1", 10), link("p2", "l2", 10), link("p3", "l3", 10)],
+    );
+    replace(&db, "https://gw.test|person|other", &[link("p1", "l4", 10)]);
+    replace(&db, "https://elsewhere.test|person|acme", &[link("p1", "l5", 10)]);
+    let projects = ["p1".to_string(), "p2".to_string()];
+    let found = to_projects(&db, "https://gw.test/", &projects).expect("the links read");
+    assert_eq!(
+        found,
+        [link("p1", "l1", 10), link("p1", "l4", 10), link("p2", "l2", 10)]
+    );
+}
