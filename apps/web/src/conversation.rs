@@ -414,7 +414,7 @@ impl Conversation {
 
 /// Makes a change, again when its answer is lost: the key makes it count once. The first call takes its place in the
 /// order now, before this returns.
-pub(crate) fn change<O: Operation>(
+pub(crate) fn change<O: Operation + 'static>(
     client: &Client,
     args: O::Args,
 ) -> LocalBoxFuture<'static, Result<O::Answer, CallError>>
