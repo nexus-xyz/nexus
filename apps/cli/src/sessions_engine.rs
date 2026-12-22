@@ -191,7 +191,13 @@ fn open(ctx: &Context, config: &Config, project: Option<&str>) -> Result<(Link, 
         let mut opened = version_1(&engine).await?;
         // Left over from another version of the CLI: replaced, unless something runs in it.
         let old = opened.version != nexus_host::VERSION;
-        if old && opened.connection.call(RESERVE_CALL, json!({"for": "update"})).await.is_ok() {
+        if old
+            && opened
+                .connection
+                .call(RESERVE_CALL, json!({"for": "update"}))
+                .await
+                .is_ok()
+        {
             opened.connection.close();
             engine.stop().await.map_err(failed)?;
             opened = version_1(&engine).await?;

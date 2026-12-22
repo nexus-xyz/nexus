@@ -2,9 +2,11 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures::FutureExt;
 use nexus_protocol::conformance::AsyncTarget;
 use serde_json::{Value, json};
 
+use super::commands::Lanes;
 use super::conformance_tests::{Host, on_a_still_clock};
 use super::watch_tests::{call, frame, host};
 
@@ -192,6 +194,20 @@ fn a_retry_after_a_reconnect_gets_the_first_answer() {
         let other = call(&mut host, "sendSessionMessage", args("Bye")).await;
         assert_eq!(other["error"]["code"], "idempotency_key_reused");
     });
+}
+
+#[test]
+fn an_interrupt_does_not_wait_behind_a_pull() {
+    let mut lanes = Lanes::default();
+    let mut line_up = |name: &str| {
+        let call = json!({"id": 1, "call": name, "args": {"session": "a"}});
+        lanes.line_up(&serde_json::from_value(call).expect("a call"))
+    };
+    let pull = line_up("runSessionGit");
+    let mut write = line_up("writeSessionFile");
+    assert!(line_up("interruptSession").comes().now_or_never().is_some());
+    assert!(write.comes().now_or_never().is_none(), "one folder has one order");
+    drop(pull);
 }
 
 #[test]
