@@ -1146,6 +1146,10 @@ impl Workbench {
 
     fn pending_of(&self, view: &View) -> crate::Result<Vec<PendingResult>> {
         let summary = &view.record.summary;
+        // The judge's answer goes through `compare_sessions` alone, never as a result message.
+        if summary.spawned_by.as_deref() == Some(crate::linked::SPAWNED_BY_JUDGE) {
+            return Ok(Vec::new());
+        }
         let mut pending = Vec::new();
         // A turn's result goes once what its branch changed is measured, and the reports queued after it wait with it.
         if view.measuring && view.reply_end.is_some() {

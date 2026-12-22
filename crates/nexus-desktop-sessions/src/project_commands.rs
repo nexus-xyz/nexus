@@ -182,6 +182,7 @@ mod tests {
             name: id.into(),
             command: format!("run {id}"),
             shortcut: shortcut.map(String::from),
+            is_check: false,
         }
     }
 

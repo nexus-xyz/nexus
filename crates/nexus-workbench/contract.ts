@@ -135,6 +135,8 @@ export interface ProjectScript {
   name: string;
   command: string;
   shortcut?: string | null;
+  /** The command "Check all" runs on the attempts of a fan-out; at most one per project. */
+  isCheck?: boolean;
 }
 
 /**
@@ -706,6 +708,37 @@ export type MergeOutcome =
 export interface Kept {
   merge: MergeOutcome;
   discarded: string[];
+}
+
+/** Where an attempt's check is (`verify_view.rs`). `stale`: the branch moved after the last check. */
+export type CheckWord = "neverChecked" | "waiting" | "checking" | "passed" | "failed" | "couldNotRun" | "stopped" | "stale";
+
+/** Why "Keep this one" asks first (`verify.rs`). */
+export type KeepReason = "neverChecked" | "checking" | "stale" | "notPassed";
+
+/** The judge's pick (`verify_judge.rs`): why it recommends the attempt, and which agent judged. */
+export interface JudgePick {
+  reason: string;
+  judge: string;
+}
+
+/**
+ * One attempt's check (`wb_verify_state`). `reason` is null when the attempt has a fresh pass. `recommended` is set
+ * only on the attempt the judge picked, while every attempt is at the commit the judge read; else it is absent.
+ */
+export interface AttemptCheck {
+  threadId: string;
+  word: CheckWord;
+  testedCommit: string | null;
+  head: string | null;
+  reason: KeepReason | null;
+  recommended?: JudgePick;
+}
+
+/** A check that did not start (`wb_verify_check`). */
+export interface CheckFailure {
+  threadId: string;
+  error: string;
 }
 
 /** A session, as the sidebar and the header show it. ("Thread" in the code, "session" on screen.) */
@@ -1613,6 +1646,9 @@ export interface Commands {
   wb_subsession_keep: { args: { threadId: string }; result: Kept };
   /** Stops subsession `threadId` (and the ones it started) if it runs, with no halt, then archives it. True when it ran. */
   wb_subsession_discard: { args: { threadId: string }; result: boolean };
+  wb_verify_state: { args: { threadIds: string[] }; result: AttemptCheck[] };
+  wb_verify_check: { args: { threadIds: string[]; scriptId: string }; result: CheckFailure[] };
+  wb_verify_stop: { args: { threadIds: string[] }; result: null };
   /**
    * Commits what changed (as `title`), pushes the branch, and opens its pull request with the GitHub CLI against the
    * worktree's base, or finds the open one (the push updated it). Fails while the agent is in a turn.

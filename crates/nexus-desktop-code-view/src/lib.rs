@@ -16,6 +16,7 @@ pub mod approval_keys;
 pub mod auto_browser;
 pub mod auto_page;
 pub mod cite;
+pub mod compare_checks;
 pub mod dock;
 pub mod dock_parts;
 pub mod find;

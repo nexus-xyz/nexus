@@ -1567,6 +1567,8 @@ impl Workspace {
         self.sync_agents_tool(cx);
         // The open session's subsession cards read their live children (`subsession_card.rs`).
         super::subsession_card::poll(self, cx);
+        // Its compare cards read their attempts' checks while verified fan-out is on (`compare_card/checks.rs`).
+        super::compare_card::checks::poll(self, cx);
         // Side chats follow the screen, except a saved one still waiting for its machine or store.
         if screen || !self.side.side_chat_waiting.is_empty() {
             self.sync_side_chat(window, cx);

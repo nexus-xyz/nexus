@@ -104,6 +104,10 @@ impl Workspace {
     pub(super) fn keep_subsession(&mut self, child: String, cx: &mut Context<Self>) {
         let title = self.subsession_title(&child);
         self.subsession_call("wb_subsession_keep", child, cx, move |this, answer, cx| {
+            // The host ended the siblings' checks with the merge (`Workbench::keep_ended`): read them again.
+            if let super::View::Code(view) = &mut this.view {
+                view.subsessions.checks.read_now();
+            }
             match answer.and_then(|value| serde_json::from_value::<Kept>(value).map_err(|e| e.to_string())) {
                 Ok(kept) => {
                     this.composer.set_note(Some(merge_note(&title, &kept.merge).into()), cx);

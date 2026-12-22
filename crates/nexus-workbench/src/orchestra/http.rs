@@ -598,7 +598,9 @@ async fn answer(checked: Checked) -> Response<Body> {
             if name == tools::READ_SESSION_RESULT && !result_pages_supported(&workbench, &caller) {
                 return json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}")));
             }
-            if tools::NAMES.contains(&name)
+            if (tools::NAMES.contains(&name)
+                || super::verify_sessions::NAMES.contains(&name)
+                || name == super::compare_sessions::NAME)
                 && let Some(error) = workbench.crew_launch_refusal(&caller)
             {
                 return json_response(&rpc_result(&id, tools::result(Err(error))));
@@ -612,13 +614,25 @@ async fn answer(checked: Checked) -> Response<Body> {
             match call {
                 None => json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}"))),
                 Some(Call::Now(_))
-                    if matches!(name, tools::CHECK_USAGE | tools::READ_SESSION_RESULT)
+                    if (matches!(name, tools::CHECK_USAGE | tools::READ_SESSION_RESULT)
+                        || super::verify_sessions::NAMES.contains(&name))
                         && (!still_granted(&workbench, &caller, &grant)
                             || grant.choice_identity != workbench.inner.host.session_choice_identity()) =>
                 {
                     refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
                 }
                 Some(Call::Now(result)) => json_response(&rpc_result(&id, result)),
+                // The judge's answer takes minutes: the stream's keep-alives hold the client's connection open.
+                Some(Call::Later(_))
+                    if !still_granted(&workbench, &caller, &grant)
+                        || grant.choice_identity != workbench.inner.host.session_choice_identity() =>
+                {
+                    refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
+                }
+                Some(Call::Later(answer)) => {
+                    let progress = params.get("_meta").and_then(|meta| meta.get("progressToken")).cloned();
+                    tool_stream(answer, grant, workbench_timing, id, progress)
+                }
                 Some(Call::Wait(_)) if !still_granted(&workbench, &caller, &grant) => {
                     refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
                 }

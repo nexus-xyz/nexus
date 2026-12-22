@@ -189,6 +189,119 @@ fn each_row_says_its_numbers_and_offers_what_its_state_allows() {
     assert_eq!(gone.state_word(0), "Discarded");
 }
 
+fn checks(words: &[(&str, CheckWord)]) -> HashMap<String, AttemptCheck> {
+    words
+        .iter()
+        .map(|(id, word)| {
+            (
+                id.to_string(),
+                AttemptCheck {
+                    thread_id: id.to_string(),
+                    word: *word,
+                    tested_commit: None,
+                    head: None,
+                    reason: None,
+                    recommended: None,
+                },
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn with_verified_fan_out_on_the_verdict_moves_to_the_head_and_replaces_the_agents_tests_line() {
+    let card = fan_out("a")
+        .unwrap_or_else(|| panic!("no fan-out"))
+        .with_checks(&checks(&[("a", CheckWord::Failed), ("b", CheckWord::Stale)]));
+    let [a, b, c] = &card.attempts[..] else {
+        panic!("three attempts")
+    };
+    // "a" claimed 50/50: Nexus's verdict is what the head says, and the numbers line keeps no claim.
+    assert_eq!(a.stat_line().as_deref(), Some("+14 −3 · 1 file"));
+    assert_eq!(a.head_word(0), ("Failed".to_string(), Tone::Failed));
+    assert_eq!(b.head_word(0), ("Stale".to_string(), Tone::Stale));
+    // Still working: its state word stays, and no verdict shows yet.
+    assert_eq!(c.stat_line().as_deref(), Some("+31 −22 so far"));
+    assert_eq!(c.head_word(3 + 6 * 60_000), ("running · 6m".to_string(), Tone::Faint));
+    // Without the flag nothing changes: the claim stays (see the test above).
+    let off = fan_out("a").unwrap_or_else(|| panic!("no fan-out"));
+    assert_eq!(
+        off.attempts[0].stat_line().as_deref(),
+        Some("+14 −3 · 1 file · Tests: 50/50 ×20 runs")
+    );
+}
+
+#[test]
+fn check_all_queues_the_done_attempts_that_have_no_check_in_flight_or_passed_on_the_head() {
+    let card = fan_out("a").unwrap_or_else(|| panic!("no fan-out"));
+    // Nothing read yet: "a" and "b" are done, "c" still works.
+    assert_eq!(card.clone().with_checks(&checks(&[])).checkable(), ["a", "b"]);
+    let some = card.with_checks(&checks(&[("a", CheckWord::Passed), ("b", CheckWord::Checking)]));
+    assert!(some.checkable().is_empty());
+    assert_eq!(some.in_flight(), ["b"]);
+    let stale = fan_out("a")
+        .unwrap_or_else(|| panic!("no fan-out"))
+        .with_checks(&checks(&[("a", CheckWord::Stale), ("b", CheckWord::CouldNotRun)]));
+    assert_eq!(stale.checkable(), ["a", "b"]);
+    assert!(stale.in_flight().is_empty());
+}
+
+#[test]
+fn a_discarded_attempt_says_discarded_not_its_verdict() {
+    let mut card = fan_out("a")
+        .unwrap_or_else(|| panic!("no fan-out"))
+        .with_checks(&checks(&[("b", CheckWord::Passed)]));
+    for attempt in &mut card.attempts {
+        attempt.state = AttemptState::Discarded;
+    }
+    assert_eq!(card.attempts[0].head_word(0), ("Discarded".to_string(), Tone::Faint));
+    assert_eq!(card.attempts[1].head_word(0), ("Discarded".to_string(), Tone::Faint));
+}
+
+#[test]
+fn the_judges_pick_shows_on_a_finished_attempt_only() {
+    let pick = JudgePick {
+        reason: "Smaller diff.".into(),
+        judge: "Codex".into(),
+    };
+    let mut read = checks(&[("a", CheckWord::Passed), ("b", CheckWord::Passed)]);
+    if let Some(check) = read.get_mut("b") {
+        check.recommended = Some(pick.clone());
+    }
+    let mut card = fan_out("a").unwrap_or_else(|| panic!("no fan-out")).with_checks(&read);
+    assert_eq!(card.attempts[0].judge_pick(), None);
+    assert_eq!(card.attempts[1].judge_pick(), Some(&pick));
+    // Once the sibling was kept, this one is discarded: nothing is offered any more.
+    card.attempts[1].state = AttemptState::Discarded;
+    assert_eq!(card.attempts[1].judge_pick(), None);
+    // A read with no pick (it went stale, or none was asked) clears it.
+    let card = card.with_checks(&checks(&[("b", CheckWord::Passed)]));
+    assert_eq!(card.attempts[1].recommended, None);
+}
+
+#[test]
+fn only_the_attempts_of_a_fan_out_with_a_branch_of_their_own_are_read() {
+    let (mut sessions, _) = p4();
+    // "d" is alone in its turn and "e" belongs to another parent. "b" reviews a pull request: nothing of its own.
+    if let Some(worktree) = sessions[1].worktree.as_mut() {
+        worktree.review = Some(nexus_workbench::event::Review {
+            number: 7,
+            url: "https://example.test/pull/7".into(),
+        });
+    }
+    let refs: Vec<&ThreadSummary> = sessions.iter().collect();
+    assert_eq!(fan_out_members("lead", &refs), ["a", "c"]);
+    assert!(fan_out_members("nobody", &refs).is_empty());
+}
+
+#[test]
+fn an_attempt_no_check_has_seen_reads_as_not_checked() {
+    let card = fan_out("a")
+        .unwrap_or_else(|| panic!("no fan-out"))
+        .with_checks(&checks(&[]));
+    assert_eq!(card.attempts[0].head_word(0), ("Not checked".to_string(), Tone::Faint));
+}
+
 #[test]
 fn an_attempts_state_follows_its_status_then_its_last_result() {
     let idle = session("a", Some("lead"), Some("g"), "idle", 1);

@@ -50,6 +50,8 @@ pub(crate) struct ChildCheckout {
     pub(crate) project: Project,
     worktree: NewWorktree,
     account_lock: Option<accounts::launch::LaunchLock>,
+    /// The child works in the project's own folder and gets no worktree: the judge of a fan-out only reads.
+    bare: bool,
 }
 
 impl ChildCheckout {
@@ -92,6 +94,9 @@ pub const SPAWNED_BY_AGENT: &str = "agent";
 /// (design decision D4), but sessions saved before that still carry it. Proposed: the person starts a subsession under
 /// a session again, through the agent's admission this time ([`SPAWNED_BY_PERSON`]).
 pub const SPAWNED_BY_CREW: &str = "crew";
+/// `ThreadSummary::spawned_by` for the judge of a fan-out ([`Workbench::start_judge`]). Its answer goes to the parent only
+/// through `compare_sessions`: the offer of results skips it, so the parent never gets it a second time as a message.
+pub const SPAWNED_BY_JUDGE: &str = "judge";
 /// `ThreadSummary::spawned_by` for a subsession the person started under a session from the app ("Run in a
 /// subsession", [`Workbench::start_person_child`]).
 ///
@@ -107,6 +112,14 @@ pub const SPAWNED_BY_PERSON: &str = "person";
 /// Why a linked session with no worktree does not run: it would otherwise run in the project's own folder.
 pub(crate) const NO_WORKTREE: &str =
     "This subsession has no worktree of its own, so it can't run. Start a new one from its parent.";
+
+/// Whether session `summary` needs a worktree of its own before it may run. A linked session runs only in its own
+/// worktree, except a fan-out judge (`SPAWNED_BY_JUDGE`) in Plan only, which reads in the project's folder.
+pub(crate) fn needs_worktree(summary: &ThreadSummary) -> bool {
+    summary.parent_thread_id.is_some()
+        && summary.worktree.is_none()
+        && !(summary.spawned_by.as_deref() == Some(SPAWNED_BY_JUDGE) && summary.permission_mode == PermissionMode::Plan)
+}
 
 /// Why a paused tree refuses: the tools' `paused` message.
 pub(crate) const PAUSED: &str = "The person's session and its subsessions are paused: a session kept waiting and no \
@@ -331,6 +344,8 @@ pub enum OrchCode {
     /// An app action would change a setting that managed policy holds on this computer: the person cannot change it
     /// either.
     PolicyLocked,
+    /// `compare_sessions` found no agent of a vendor that wrote none of the attempts (`verify_judge`).
+    NoOtherVendor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,6 +414,8 @@ pub struct StartChild {
 enum Starter<'a> {
     Agent(Option<&'a crate::app_actions::setup_rights::Origin>),
     Person,
+    /// The judge of a fan-out ([`Workbench::start_judge`]): in no group, with no worktree and no orchestration.
+    Judge,
 }
 
 #[derive(Clone, Copy)]
@@ -718,6 +735,34 @@ impl Workbench {
         .await
     }
 
+    /// Starts the judge of a fan-out under `parent_id`: a session of `agent` in Plan only, in no group, with no worktree
+    /// and no orchestration. It passes the admission of [`Workbench::start_child`] and is refused for the same reasons.
+    pub(crate) async fn start_judge(
+        &self,
+        parent_id: &str,
+        agent: SessionAgent,
+        prompt: String,
+    ) -> Result<ThreadSummary, OrchError> {
+        let child = StartChild {
+            agent,
+            prompt,
+            title: Some("Judge".into()),
+            model: None,
+            effort: None,
+            permission_mode: Some(PermissionMode::Plan),
+            key: None,
+            project: None,
+            repo: None,
+        };
+        let admission = ChildAdmission::Start {
+            approved_project: None,
+            account: None,
+        };
+        self.start_linked(parent_id, child, admission, Starter::Judge)
+            .await
+            .map(|started| started.summary)
+    }
+
     /// Starts a subsession of `parent_id` that the person asked for from the app ("Run in a subsession" on their
     /// message), with `prompt` as its first message ([`SPAWNED_BY_PERSON`], which says what changed from design
     /// decision D4). It inherits the parent's agent, model and non-Persistent effort, with permissions bounded by
@@ -868,6 +913,27 @@ impl Workbench {
                 let (record, checkout) =
                     self.admit_in(&mut self.trees(), &parent, child, id, &limits, link, admission)?;
                 (record, checkout, None, None)
+            }
+            // The agent's start, but out of the turn's fan-out: the compare card, `fan_out_members` and the
+            // siblings never see the judge. It reads in the project's folder and starts nothing.
+            Starter::Judge => {
+                let link = Link {
+                    thread_id: parent.summary.id.clone(),
+                    spawned_by: SPAWNED_BY_JUDGE.into(),
+                    group_id: None,
+                };
+                let (mut record, mut checkout) =
+                    self.admit_in(&mut self.trees(), &parent, child, id, &limits, link, admission)?;
+                checkout.bare = true;
+                record.summary.orchestration = false;
+                let judge = record.summary.id.clone();
+                self.change(&judge, |saved| saved.summary.orchestration = false)
+                    .map_err(|error| OrchError::new(OrchCode::Failed, error))?;
+                let from = Sender::Session {
+                    thread_id: parent.summary.id.clone(),
+                    title: parent.summary.title.clone(),
+                };
+                (record, checkout, Some(from), None)
             }
         };
         let summary = record.summary.clone();
@@ -1230,6 +1296,7 @@ impl Workbench {
                 project,
                 worktree,
                 account_lock,
+                bare: false,
             },
         ))
     }
@@ -1274,19 +1341,27 @@ impl Workbench {
             project,
             worktree,
             account_lock: _account_lock,
+            bare,
         } = checkout;
         let made = async {
             let _update_activity = UpdateActivity::begin(self)?;
             if let Some(reason) = self.start_gone(&id, &project)? {
                 return Err(reason);
             }
-            let worktree = self.make_worktree(&project, &id, &prompt, worktree).await?;
+            // A bare child (the judge) works in the project's folder: it has no worktree to make, keep or discard.
+            let worktree = if bare {
+                None
+            } else {
+                Some(self.make_worktree(&project, &id, &prompt, worktree).await?)
+            };
             let mut ours = false;
             let mut ended = false;
             let saved = self.change(&id, |record| {
                 ours = record.native_id == native_id;
                 if ours {
-                    record.summary.worktree = Some(worktree.clone());
+                    if worktree.is_some() {
+                        record.summary.worktree = worktree.clone();
+                    }
                     // Archived meanwhile: its project was removed, say.
                     ended = record.summary.status != ThreadStatus::Starting
                         || record.halt.is_some()
@@ -1297,21 +1372,26 @@ impl Workbench {
                 Ok(summary) if ours => summary,
                 // The session went meanwhile: its worktree goes too.
                 gone => {
-                    let repo = crate::worktree_repo(
-                        std::path::Path::new(&project.path),
-                        std::path::Path::new(&worktree.path),
-                    );
-                    let _ = nexus_task::spawn_blocking(move || {
-                        git::discard_worktree(&repo, std::path::Path::new(&worktree.path), &worktree.branch)
-                    })
-                    .await;
+                    if let Some(worktree) = worktree {
+                        let repo = crate::worktree_repo(
+                            std::path::Path::new(&project.path),
+                            std::path::Path::new(&worktree.path),
+                        );
+                        let _ = nexus_task::spawn_blocking(move || {
+                            git::discard_worktree(&repo, std::path::Path::new(&worktree.path), &worktree.branch)
+                        })
+                        .await;
+                    }
                     return Err(gone.err().unwrap_or_else(|| format!("No session {id}.")));
                 }
             };
             if ended {
                 return Ok(false);
             }
-            self.begin_setup(&summary, &project.path)?;
+            // The judge only reads, in the project's own folder: the setup script is for a worktree it does not have.
+            if !bare {
+                self.begin_setup(&summary, &project.path)?;
+            }
             Ok::<_, String>(true)
         }
         .await;
@@ -1960,5 +2040,32 @@ mod tests {
             }
             assert_eq!(switched_off.with(agent, true), defaults);
         }
+    }
+
+    #[test]
+    fn a_fan_out_judge_in_plan_needs_no_worktree() {
+        let bare = |parent: Option<&str>, spawned_by: Option<&str>, mode: &str| -> ThreadSummary {
+            serde_json::from_value(serde_json::json!({
+                "id": "t_1", "projectId": "p", "title": "Judge", "agent": "codex", "model": null,
+                "permissionMode": mode, "via": "subscription", "status": "starting", "costUsd": 0.0,
+                "nexusSessions": [], "contextTokens": null, "contextWindow": null,
+                "createdAt": 1, "updatedAt": 1, "archived": false,
+                "parentThreadId": parent, "spawnedBy": spawned_by,
+            }))
+            .unwrap_or_else(|e| panic!("{e}"))
+        };
+        assert!(!needs_worktree(&bare(None, None, "auto")), "a root has no worktree");
+        assert!(
+            needs_worktree(&bare(Some("t_parent"), Some(SPAWNED_BY_AGENT), "plan")),
+            "an agent subsession needs a worktree even in Plan"
+        );
+        assert!(
+            !needs_worktree(&bare(Some("t_parent"), Some(SPAWNED_BY_JUDGE), "plan")),
+            "a judge in Plan reads in the project's folder"
+        );
+        assert!(
+            needs_worktree(&bare(Some("t_parent"), Some(SPAWNED_BY_JUDGE), "auto")),
+            "a judge outside Plan needs a worktree"
+        );
     }
 }

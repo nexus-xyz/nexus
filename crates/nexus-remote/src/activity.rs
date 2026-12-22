@@ -35,7 +35,7 @@ pub const NO_WAKE: [&str; 15] = [
 /// a sleeping machine either: people often open a session only to read it, so "anything else" above means a call in
 /// neither list ([`wakes`]). Unlike [`NO_WAKE`], they still count as the person using an awake machine (all but the
 /// log's catch-up, `wb_thread_events`).
-pub const READS: [&str; 23] = [
+pub const READS: [&str; 24] = [
     // A transcript's trust notice and the project menu read these by themselves.
     nexus_workbench::code_skills::CALL,
     "wb_project_claude_trust",
@@ -61,6 +61,8 @@ pub const READS: [&str; 23] = [
     "wb_file_preview",
     "wb_file_media",
     "wb_project_scripts",
+    // The compare card polls the checks of a fan-out while it is on screen.
+    "wb_verify_state",
 ];
 
 /// Whether `call` wakes a sleeping cloud machine: anything but a [`NO_WAKE`] or [`READS`] read, or a call of the

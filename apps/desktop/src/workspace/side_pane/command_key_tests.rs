@@ -48,6 +48,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
                 name: "Dev server".into(),
                 command: "npm run dev".into(),
                 shortcut: Some("Mod+Shift+KeyY".into()),
+                is_check: false,
             }],
             cx,
         )

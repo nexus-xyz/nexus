@@ -4741,6 +4741,7 @@ pub mod tests {
             name: name.into(),
             command: "npm test".into(),
             shortcut: Some("Mod+Alt+KeyT".into()),
+            is_check: false,
         };
         let saved = answered(projects.set_scripts(project.clone(), vec![script("c-1", " Test ")])).expect("saved");
         assert_eq!(saved[0].name, "Test");
