@@ -122,11 +122,12 @@ pub(super) fn repos_in(
         .collect()
 }
 
-/// Gateway project `id`'s set-up dialog, while minimized and not yet ready.
+/// Gateway project `id`'s set-up dialog on this computer, while minimized and not yet ready. One on a server is that
+/// server's.
 fn setting_up(workspace: &Workspace, id: &str, cx: &App) -> Option<SettingUp> {
     let here = workspace.groups.clone_here.as_ref()?;
     let dialog = here.dialog.read(cx);
-    if dialog.project_id != id || dialog.minimized.is_none() || here.ready {
+    if dialog.project_id != id || dialog.minimized.is_none() || here.ready || dialog.server.is_some() {
         return None;
     }
     let (now, done, total) = dialog.progress();
@@ -314,7 +315,7 @@ impl Here {
         let name = mode.name_of(&project);
         let here = Here::of(workspace, row, Some(id), cx);
         match here.folder {
-            None => super::project_clone_here::CloneHere::open(workspace, &project, name, false, window, cx),
+            None => super::project_clone_here::CloneHere::open(workspace, &project, name, false, None, window, cx),
             Some(folder) => {
                 let missing: Vec<String> = here
                     .repos

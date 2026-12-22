@@ -828,6 +828,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_in_gateway_project_on(project, cloud, None, window, cx);
+    }
+
+    /// [`Self::open_in_gateway_project`], with the set-up dialog on server `server` when one is picked (design
+    /// `pag_CAq2QUD3PExg`).
+    pub(super) fn open_in_gateway_project_on(
+        &mut self,
+        project: super::cloud_default::InProject,
+        cloud: bool,
+        server: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_new_code(window, cx);
         self.code_form.project = None;
         // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
@@ -843,6 +856,10 @@ impl Workspace {
             // The project's own default, read again later, does not move it back to a computer with no copy.
             self.cloud_ui.run_picked = true;
             self.pick_cloud(window, cx);
+        } else if !self.cloud_ui.on
+            && let Some(server) = server
+        {
+            super::project_clone_here::CloneHere::open_on_server(self, &id, server, true, window, cx);
         } else if !self.cloud_ui.on {
             let summary = self
                 .org_scope
@@ -851,7 +868,7 @@ impl Workspace {
                 .gateway_projects()
                 .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
             if let Some(summary) = summary {
-                super::project_clone_here::CloneHere::open(self, &summary, name, true, window, cx);
+                super::project_clone_here::CloneHere::open(self, &summary, name, true, None, window, cx);
             }
         }
         self.focus_composer(window, cx);
@@ -1338,6 +1355,8 @@ impl Workspace {
             });
             match (copy, server) {
                 (Some(copy), _) => return self.open_new_code_in(copy, window, cx),
+                // A Gateway project not set up on the server: its set-up opens there, for the whole project.
+                (None, Some(server)) if self.set_up_on_server(server, window, cx) => return,
                 (None, _) => {
                     self.code_form.project = None;
                     self.set_missing(Some(repo), server.map(String::from), window, cx);
@@ -1346,12 +1365,19 @@ impl Workspace {
                 }
             }
         }
+        let own = self.own_copy_on(server, None, cx);
+        if own.is_none()
+            && let Some(server) = server
+            && self.set_up_on_server(server, window, cx)
+        {
+            return;
+        }
         let there = || {
             self.projects
                 .iter()
                 .filter(|project| project.machine.as_deref() == server && !project.empty_workspace)
         };
-        let project = self.own_copy_on(server, None, cx).or_else(|| {
+        let project = own.or_else(|| {
             there()
                 .find(|project| picked.is_some() && super::repo_groups::repo_key(&project.remotes) == picked)
                 .or_else(|| there().next())
@@ -1386,6 +1412,19 @@ impl Workspace {
             .filter(|copy| copy.machine.as_deref() == server && !copy.empty_workspace)
             .find(|copy| view.own_copy(copy, &project.id))
             .map(|copy| copy.id.clone())
+    }
+
+    /// The new session is in a Gateway project with no copy of its own on server `server`: the project's set-up opens
+    /// there, and the message waits for it (design `pag_CAq2QUD3PExg`, board N2). False outside a Gateway project.
+    fn set_up_on_server(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(project) = self.cloud_ui.project.as_ref().map(|project| project.id.clone()) else {
+            return false;
+        };
+        if !super::project_clone_here::CloneHere::open_on_server(self, &project, server, true, window, cx) {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     /// Run the new session on another session's cloud machine, in a worktree of its own there.

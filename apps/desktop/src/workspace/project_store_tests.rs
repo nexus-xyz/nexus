@@ -504,6 +504,44 @@ fn an_agent_link_retried_after_a_failed_save_reaches_the_file(cx: &mut TestAppCo
     });
 }
 
+/// #2089: a link whose save failed is on no disk, so an unlink after it changed nothing there. It answers so, and the
+/// action leaves no undo that would only unlink again.
+#[gpui_kit::test]
+fn an_unlink_of_a_link_that_never_saved_changed_nothing(cx: &mut TestAppContext) {
+    use nexus_workbench::app_actions::WindowCommand;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-unsaved", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-unsaved", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.load_groups("agent-unsaved", None);
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        let link = WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: "web".into(),
+            restore: false,
+            if_rev: None,
+        };
+        crate::workspace::sidebar_groups::FAIL_NEXT_SAVE.with(|fail| fail.set(true));
+        assert!(workspace.on_window_command(&link, window, cx).is_err());
+        let unlink = WindowCommand::UnlinkFolder {
+            project_id: "l-mine".into(),
+            if_rev: None,
+        };
+        let out = workspace.on_window_command(&unlink, window, cx).expect("unlinked");
+        assert_eq!((&out["was"], &out["changed"]), (&Value::Null, &json!(false)));
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), None);
+        assert_eq!(
+            crate::project_groups::load("agent-unsaved")
+                .unwrap()
+                .gateway_link("l-mine"),
+            None
+        );
+        // Nor does the unsaved pick come back with a later change.
+        assert!(!workspace.groups.groups.pick_unsaved("l-mine"));
+    });
+}
+
 /// An undo carries the revision the change left the folder at (`if_rev`): after a newer move made in another window it
 /// changes nothing, though this window still shows the folder as the undone change left it. The move's own undo runs.
 #[gpui_kit::test]

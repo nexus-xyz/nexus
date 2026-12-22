@@ -4,12 +4,12 @@
 use std::io;
 use std::path::Path;
 
-use nexus_agent_memory::{ChangeQueue, QueuedChange, Uuid};
+use nexus_agent_memory::{ChangeQueue, PushError, QueuedChange, Uuid};
 
 /// The changes that wait for the app: `nexus_agent_memory::ChangeQueue` on disk.
 pub(crate) trait Changes: Send + Sync {
     fn changes(&self) -> io::Result<Vec<QueuedChange>>;
-    fn push(&self, change: QueuedChange) -> Result<(), String>;
+    fn push(&self, change: QueuedChange) -> Result<(), PushError>;
     fn done(&self, id: Uuid) -> io::Result<()>;
 }
 
@@ -18,8 +18,8 @@ impl Changes for ChangeQueue {
         ChangeQueue::changes(self)
     }
 
-    fn push(&self, change: QueuedChange) -> Result<(), String> {
-        ChangeQueue::push(self, change)
+    fn push(&self, change: QueuedChange) -> Result<(), PushError> {
+        ChangeQueue::push_outcome(self, change)
     }
 
     fn done(&self, id: Uuid) -> io::Result<()> {
