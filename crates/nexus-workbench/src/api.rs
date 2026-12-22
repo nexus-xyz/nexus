@@ -73,8 +73,9 @@ pub struct AgentInfo {
     /// The installed agent's own model capabilities, when discovery succeeds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<crate::agent_models::Model>>,
-    /// Why the program found cannot run the agent, for a person (`path` is None then): a `nexus` that is the
-    /// JavaScript CLI or too old (`nexus_runtime::problem`).
+    /// Why the program found cannot run the agent, for a person: a `nexus` that is the JavaScript CLI or too old
+    /// (`nexus_runtime::problem`, `path` is None then), or a sandbox that could not be prepared for the version
+    /// check (`path` is set).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

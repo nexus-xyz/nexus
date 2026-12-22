@@ -122,6 +122,16 @@ fn desktop_service_secrets_follow_the_locked_store_and_only_migrate_the_default_
     let root = policy::secrets_base(&home);
     let expected = secret_files::store_base(&root, &data);
     let selected = service_secrets(&data);
+    #[cfg(target_os = "linux")]
+    {
+        let plan = plan_with_install(&home, None);
+        for path in ["token", "outside-access.json", "run/service.sock"] {
+            assert!(plan.files.contains(&data.join(path)));
+            if data != default {
+                assert!(!plan.files.contains(&default.join(path)));
+            }
+        }
+    }
     assert_eq!(selected, expected);
     assert_eq!(store_secrets(&root), selected);
     assert_eq!(old.is_file(), data != default);
@@ -264,6 +274,7 @@ fn the_sandbox_keeps_the_cli_executable_and_read_only() {
     }
     let home = tempfile::tempdir().expect("fixture home");
     let home = home.path();
+    #[cfg(not(target_os = "linux"))]
     ensure_folders(home, None).expect("prepare the sandbox folders");
     let install = home.join("custom-install");
     for name in ["bin", "lib"] {
@@ -277,7 +288,9 @@ fn the_sandbox_keeps_the_cli_executable_and_read_only() {
         std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).expect("set executable");
     }
 
-    let plan = plan_with_install(home, None, Some(&install));
+    let plan = plan_with_install(home, Some(&install));
+    #[cfg(target_os = "linux")]
+    linux::prepare_owned(&plan).expect("prepare Linux folders");
     let spawn = Spawn {
         program: cli.clone(),
         args: vec![lib.to_string_lossy().into_owned()],
@@ -506,7 +519,7 @@ fn a_probe_launcher_receives_the_desktops_folder_policy() {
         cwd: tree.root.clone(),
     };
     let install = tree.root.join("custom-install");
-    let plan = plan_with_install(&tree.root, None, Some(&install));
+    let plan = plan_with_install(&tree.root, Some(&install));
     assert!(plan.closed.contains(&install));
     assert!(plan.read_only.contains(&install.join("bin")));
     let wrapped = windows_launcher(
@@ -973,7 +986,15 @@ fn a_nonrenewing_bubblewrap_probe_ends_with_its_parent() {
             env: Default::default(),
             cwd: root,
         };
-        let wrapped = sandboxed_with(probe, &Plan::default(), tool(None).expect("bubblewrap"));
+        let wrapped = sandboxed_with(
+            probe,
+            &Plan::default(),
+            tool(None).expect("bubblewrap"),
+            None,
+            false,
+            None,
+        )
+        .expect("wrap probe");
         command(&bwrap_probe_lifetime(wrapped, Some(ProbeEnd::Immediate)))
             .status()
             .expect("run probe");
@@ -1016,17 +1037,26 @@ fn a_nonrenewing_bubblewrap_probe_ends_with_its_parent() {
 #[cfg(unix)]
 #[test]
 fn the_plan_excludes_local_service_credentials() {
-    let plan = plan_with_install(Path::new("/home/test-user"), None, None);
+    let plan = plan_with_install(Path::new("/home/test-user"), None);
     let data = crate::paths::data_dir().expect("test data directory");
     assert!(plan.files.contains(&data.join("token")));
     assert!(plan.files.contains(&data.join("outside-access.json")));
     let id = nexus_desktop_core::settings::APP_IDENTIFIER;
-    assert!(
-        plan.files
-            .contains(&nexus_desktop_core::service::socket_here(id, &data))
-    );
-    assert!(plan.files.contains(&data.join("run/service.sock")));
-    assert!(!plan.files.iter().any(|path| path.ends_with("sessions.sock")));
+    for service in [
+        nexus_desktop_core::service::socket_here(id, &data),
+        data.join("run/service.sock"),
+    ] {
+        assert!(plan.files.contains(&service));
+        let sessions = service.with_file_name("sessions.sock");
+        assert!(!plan.files.contains(&sessions));
+        assert!(
+            !plan
+                .closed
+                .iter()
+                .chain(&plan.runtime_dirs)
+                .any(|dir| sessions.starts_with(dir))
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1046,7 +1076,8 @@ fn a_linux_sandbox_drops_dbus_addresses_and_activation_variables() {
             .collect(),
         cwd: std::env::temp_dir(),
     };
-    let wrapped = sandboxed_with(spawn, &Plan::default(), "/usr/bin/bwrap".into());
+    let wrapped = sandboxed_with(spawn, &Plan::default(), "/usr/bin/bwrap".into(), None, false, None)
+        .expect("prepare Linux arguments");
     for (key, _) in bus_env {
         assert!(!wrapped.env.contains_key(key));
     }
@@ -1104,16 +1135,196 @@ fn the_bus_address_list_closes_each_filesystem_socket() {
         temp.path().display(),
         second.display(),
     );
-    assert!(!add_session_bus_paths(&mut plan, &addresses));
+    linux::add_session_bus_paths(&mut plan, &mut Vec::new(), addresses.as_ref(), true)
+        .expect("both socket paths are covered");
     assert_eq!(plan.files, [first.clone(), second.clone()]);
-    for non_path in [
-        "unix:abstract=/tmp/bus",
-        "unix:tmpdir=/tmp",
-        "tcp:host=localhost,port=5555",
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_uncovered_bus_address_refuses_a_keyring_backed_launch() {
+    use nexus_desktop_core::secrets::{Keyring, Vault};
+    use std::os::unix::net::UnixListener;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().expect("test runtime");
+    let missing = temp.path().join("missing");
+    let real = temp.path().join("real");
+    let _listener = UnixListener::bind(&real).expect("test socket");
+    let link = temp.path().join("linked");
+    std::os::unix::fs::symlink(&real, &link).expect("linked socket");
+    let file = temp.path().join("vault.json");
+    let keyring = Vault::Keyring(Arc::new(Keyring::new(
+        Box::new(nexus_desktop_core::own_keychain::OsStore),
+        "test",
+        file.clone(),
+    )));
+    let spawn = Spawn {
+        program: "/bin/true".into(),
+        args: Vec::new(),
+        env: Default::default(),
+        cwd: temp.path().to_owned(),
+    };
+    for (address, problem) in [
+        (
+            "unix:abstract=nexus-fixture".into(),
+            "without a filesystem socket path".into(),
+        ),
+        (
+            format!("unix:path={}", missing.display()),
+            format!("{} is missing", missing.display()),
+        ),
+        (
+            format!("unix:path={}", link.display()),
+            format!("cannot cover the session bus socket at {}", link.display()),
+        ),
     ] {
-        assert!(add_session_bus_paths(&mut plan, &format!("{addresses};{non_path}")));
+        let launch = |vault| {
+            sandboxed_with(
+                spawn.clone(),
+                &Plan::default(),
+                "/usr/bin/bwrap".into(),
+                Some(address.as_ref()),
+                crate::keychain::uses_linux_keyring(vault),
+                None,
+            )
+        };
+        let error = launch(&keyring).expect_err("a keyring-backed launch needs a covered session bus");
+        let error = error.to_string();
+        assert!(
+            error.contains("Nexus is set to use the Linux keyring") && error.contains(&problem),
+            "{error}"
+        );
+        let error = launch(&Vault::Os).expect_err("the OS store also needs a covered session bus");
+        assert!(error.to_string().contains("Nexus is set to use the Linux keyring"));
+        launch(&Vault::File(file.clone())).expect("file vault launches may use an uncovered bus address");
     }
-    assert_eq!(plan.files, [first, second]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_broken_link_at_an_optional_path_stops_the_launch() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let link = temp.path().join("runtime");
+    std::os::unix::fs::symlink(temp.path().join("missing"), &link).expect("fixture link");
+    let plan = Plan {
+        files: vec![link.join("bus")],
+        ..Plan::default()
+    };
+    let error = linux::checked_mounts(&plan).expect_err("a broken parent link must stop the launch");
+    assert!(error.to_string().contains("Restore this link's target"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linked_data_folder_resolves_present_and_missing_files() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let data = temp.path().join("data");
+    std::fs::create_dir(&data).expect("data folder");
+    let alias = temp.path().join("linked-data");
+    std::os::unix::fs::symlink("data", &alias).expect("link to data folder");
+    let token = data.join("token");
+    std::fs::write(&token, "fixture").expect("token");
+    let plan = Plan {
+        files: vec![alias.join("token"), alias.join("outside-access.json")],
+        ..Plan::default()
+    };
+    assert_eq!(
+        linux::checked_mounts(&plan).expect("resolve data folder").files,
+        [token]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn link_parents_must_be_root_owned_and_closed_to_writers() {
+    assert!(linux::root_controls_link_parent(0, 0o755));
+    assert!(!linux::root_controls_link_parent(1000, 0o700));
+    assert!(!linux::root_controls_link_parent(0, 0o775));
+    assert!(!linux::root_controls_link_parent(0, 0o1777));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_user_controlled_link_above_a_closed_folder_refuses_and_names_the_link() {
+    let temp = tempfile::tempdir().expect("fixture");
+    std::fs::create_dir(temp.path().join("elsewhere")).expect("link target");
+    let link = temp.path().join("linked-config");
+    std::os::unix::fs::symlink("elsewhere", &link).expect("linked config parent");
+    let plan = Plan {
+        closed: vec![link.join("xyz.nexus.desktop")],
+        ..Plan::default()
+    };
+    let error = linux::prepare_owned(&plan).expect_err("refuse a mutable link above a closed folder");
+    assert!(error.to_string().contains(&format!("{}.", link.display())), "{error}");
+    assert!(!temp.path().join("elsewhere/xyz.nexus.desktop").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_non_utf8_protected_path_stops_the_launch() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp = tempfile::tempdir().expect("fixture");
+    let path = temp.path().join(std::ffi::OsStr::from_bytes(b"vault-\xff"));
+    std::fs::create_dir(&path).expect("fixture directory");
+    let plan = Plan {
+        closed: vec![path],
+        ..Plan::default()
+    };
+    let error = linux::checked_mounts(&plan).expect_err("a lossy mount path must stop the launch");
+    assert!(error.to_string().contains("Use a path with valid UTF-8"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_prepared_config_folder_covers_files_created_during_the_session() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    if !can_sandbox() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("fixture home");
+    let config = temp.path().join(".config/xyz.nexus.desktop");
+    let vault = config.join("vault.json");
+    let plan = Plan {
+        closed: vec![config.clone()],
+        ..Plan::default()
+    };
+    linux::prepare_owned(&plan).expect("prepare Linux config folder");
+    assert_eq!(
+        config.metadata().expect("config folder").permissions().mode() & 0o777,
+        0o700
+    );
+    let spawn = Spawn {
+        program: "/bin/sh".into(),
+        args: [
+            "-c",
+            r#"printf 'ready\n'; read -r ready && test ! -e "$1""#,
+            "fixture",
+            vault.to_str().expect("UTF-8 fixture"),
+            config.parent().expect("config parent").to_str().expect("UTF-8 fixture"),
+        ]
+        .map(String::from)
+        .to_vec(),
+        env: Default::default(),
+        cwd: temp.path().to_owned(),
+    };
+    let mut child = command(&sandboxed(spawn, &plan))
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start bubblewrap");
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().expect("stdout"))
+        .read_line(&mut ready)
+        .expect("read fixture readiness");
+    assert_eq!(ready, "ready\n");
+    std::fs::write(&vault, "new vault").expect("write vault while the sandbox runs");
+    writeln!(child.stdin.take().expect("stdin"), "continue").expect("resume sandbox");
+    assert!(child.wait().expect("wait for sandbox").success());
 }
 
 #[cfg(target_os = "linux")]
@@ -1125,8 +1336,8 @@ fn a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets() {
     const RUNTIME: &str = "NEXUS_TEST_SANDBOX_RUNTIME";
     const NAME: &str = "agent_sandbox::tests::a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets";
     const CHECKED: &str = "checked runtime sockets";
-    let closed = ["bus", "systemd/private"];
-    let open = "other.sock";
+    let closed = ["bus", "systemd/private", "xyz.nexus.desktop/service.sock"];
+    let open = "xyz.nexus.desktop/sessions.sock";
     if let Some(runtime) = std::env::var_os(RUNTIME) {
         let runtime = PathBuf::from(runtime);
         for socket in closed {
@@ -1147,14 +1358,21 @@ fn a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets() {
     let temp = tempfile::tempdir().expect("test runtime parent");
     let runtime = temp.path().join("runtime");
     std::fs::create_dir_all(runtime.join("systemd")).expect("systemd folder");
-    let _listeners = [closed[0], closed[1], open].map(|socket| {
-        let path = runtime.join(socket);
-        let listener = UnixListener::bind(&path).expect("test listener");
-        UnixStream::connect(&path).expect("socket is reachable before sandboxing");
-        listener
-    });
+    std::fs::create_dir(runtime.join("xyz.nexus.desktop")).expect("service runtime folder");
+    let _listeners = closed
+        .into_iter()
+        .chain([open])
+        .map(|socket| {
+            let path = runtime.join(socket);
+            let listener = UnixListener::bind(&path).expect("test listener");
+            UnixStream::connect(&path).expect("socket is reachable before sandboxing");
+            listener
+        })
+        .collect::<Vec<_>>();
     let vars = |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.display().to_string());
-    let plan = policy::plan(Os::Linux, temp.path(), &vars, None, false, None, None);
+    let mut plan = policy::plan(Os::Linux, temp.path(), &vars, None, false, None, None);
+    plan.files.push(runtime.join(closed[2]));
+    linux::prepare_owned(&plan).expect("prepare Linux folders");
     let spawn = Spawn {
         program: std::env::current_exe().expect("test binary"),
         args: ["--exact", NAME, "--nocapture"].map(String::from).to_vec(),
@@ -1211,12 +1429,12 @@ fn bubblewrap_keeps_nexus_agent_state_closed_with_its_parent() {
     };
     nexus_workbench::agent_cli_config::desktop::prepare(&mut agent, home, &data, false)
         .expect("protected Desktop state");
-    ensure_folders(home, None).expect("sandbox folders");
     let config = Path::new(&agent.env["NEXUS_CONFIG"]);
     let session = config.with_file_name("agent-sessions").join("one.json");
     std::fs::write(&session, "earlier context").expect("saved conversation");
     let closed = home.join(".nexus");
     let plan = policy::plan(Os::Linux, home, &|_| None, None, false, None, None);
+    linux::prepare_owned(&plan).expect("prepare Linux folders");
     let check = Spawn {
         program: "/bin/sh".into(),
         args: [

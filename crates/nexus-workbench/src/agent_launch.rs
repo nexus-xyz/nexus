@@ -2,6 +2,7 @@
 
 pub mod gateway;
 
+use crate::api::AgentInfo;
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
 use crate::harness::harness;
@@ -15,8 +16,10 @@ use nexus_client::{Client, agents, auto_route};
 use nexus_providers::{CatalogModelId, ModelOffer, Room};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 /// List prices per million tokens: (input, output), by the names the agents use.
 pub type Prices = HashMap<String, (f64, f64)>;
@@ -107,6 +110,66 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
         SessionKind::Nexus => crate::nexus_runtime::select(env).ready().map(Path::to_path_buf),
         SessionKind::Acp => None,
     }
+}
+
+/// An agent on this computer: where it is and its version, its models not read yet.
+pub fn agent_info(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> AgentInfo {
+    // Nexus's own agent is no coding agent: it is the nexus CLI.
+    if agent == SessionAgent::Nexus {
+        return crate::nexus_runtime::info(&crate::nexus_runtime::select(env));
+    }
+    let path = find(agent, env, cwd);
+    let search = env.get("PATH").map_or("", String::as_str);
+    let (version, problem) = match agent.coding().zip(path.as_deref()) {
+        Some((agent, path)) => match version(agent, path, search) {
+            Ok(version) => (version, None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        None => (None, None),
+    };
+    AgentInfo {
+        agent,
+        path: path.map(|path| path.to_string_lossy().to_string()),
+        version,
+        models: None,
+        problem,
+    }
+}
+
+/// `<path> --version`, once per agent and path, giving up after five seconds. An error preparing the sandbox is not
+/// kept, so the next call tries again.
+fn version(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {
+    type Versions = HashMap<(nexus_agents::Agent, PathBuf), Option<String>>;
+    static VERSIONS: OnceLock<Mutex<Versions>> = OnceLock::new();
+    let versions = VERSIONS.get_or_init(Default::default);
+    let key = (agent, path.to_path_buf());
+    if let Some(known) = versions.lock().ok().and_then(|versions| versions.get(&key).cloned()) {
+        return Ok(known);
+    }
+    let found = version_of(agent, path, search)?;
+    if let Ok(mut versions) = versions.lock() {
+        versions.insert(key, found.clone());
+    }
+    Ok(found)
+}
+
+fn version_of(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {
+    let mut version = crate::process::command(path);
+    version.arg("--version").env("PATH", search);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let version = nexus_local_agents::probe::command(agent, version, true, deadline)?;
+    let Some((status, stdout)) = crate::process::stdout_before(version, deadline) else {
+        return Ok(None);
+    };
+    if !status.success() {
+        return Ok(None);
+    }
+    // Only the first line: a leftover process may print into the output after the command exited.
+    Ok(stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned))
 }
 
 /// The model as the agent names it: Claude Code and Codex take their provider's own id; Nexus's agent takes the
