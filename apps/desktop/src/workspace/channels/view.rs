@@ -40,7 +40,7 @@ pub(super) fn action(id: impl Into<SharedString>, text: impl Into<SharedString>,
     button(id, text)
         .text_color(p.secondary)
         .hover(move |s| s.bg(p.hover))
-        .focus_visible(move |s| s.shadow(vec![p.focus_ring()]))
+        .focus_visible(move |s| s.shadow(vec![p.focus_ring_inside()]))
 }
 
 pub(super) fn title(text: impl Into<SharedString>, p: Palette) -> Div {
