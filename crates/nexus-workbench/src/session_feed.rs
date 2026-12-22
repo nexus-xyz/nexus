@@ -65,8 +65,9 @@ impl SessionFeed {
         &self.thread_id
     }
 
-    /// Reads what to send now. After anything but [`Feed::Nothing`] there can be more.
-    pub fn next(&mut self, workbench: &Workbench) -> std::result::Result<Feed, PageError> {
+    /// Reads what to send now. After anything but [`Feed::Nothing`] there can be more. Without `text`, streamed text
+    /// waits for a later call.
+    pub fn next(&mut self, workbench: &Workbench, text: bool) -> std::result::Result<Feed, PageError> {
         loop {
             let Some(record) = workbench.reader().thread(&self.thread_id)? else {
                 return Ok(Feed::Deleted);
@@ -85,11 +86,11 @@ impl SessionFeed {
             if now.head > self.after {
                 continue;
             }
-            return Ok(self.say(now));
+            return Ok(self.say(now, text));
         }
     }
 
-    fn say(&mut self, now: Now) -> Feed {
+    fn say(&mut self, now: Now, text: bool) -> Feed {
         if let Some((prompts, turn)) = now.live {
             self.live = true;
             return Feed::Live(Box::new(SessionLive {
@@ -99,6 +100,9 @@ impl SessionFeed {
                 prompts,
                 turn,
             }));
+        }
+        if !text {
+            return Feed::Nothing;
         }
         match self.deltas(now.messages) {
             deltas if deltas.is_empty() => Feed::Nothing,
