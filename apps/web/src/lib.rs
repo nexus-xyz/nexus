@@ -14,6 +14,7 @@ mod chat_tests;
 pub mod cloud;
 #[cfg(test)]
 mod cloud_tests;
+pub mod code;
 mod composer;
 pub mod conversation;
 mod direction;

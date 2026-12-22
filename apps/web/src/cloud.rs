@@ -4,6 +4,7 @@
 //! Two calls are still Gateway's REST API, because the protocol has none for them: making a chat ([`MakeChat`]), and
 //! who is signed in (`gateway::account`).
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -31,6 +32,18 @@ const LONGEST: Duration = Duration::from_secs(60);
 /// Makes a chat and gives its id. The core protocol starts sessions in a project only, so this is Gateway's REST API.
 pub type MakeChat = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<String, Failure>>>;
 
+/// What the server's list says of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    /// The list is not here yet.
+    Waiting,
+    /// A chat, or a session the list does not have.
+    Chat,
+    Code,
+    /// It runs on one of the person's computers, and does not show here.
+    Elsewhere,
+}
+
 /// This text did not go out: it belongs in the composer of the chat, or of the new chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsent {
@@ -52,6 +65,8 @@ pub struct Cloud {
     start: web_time::Instant,
     /// The cloud chats, as the server's list has them.
     rows: Vec<SessionRow>,
+    /// The sessions of the list that do not show here.
+    elsewhere: HashSet<String>,
     loaded: bool,
     list: Option<(Entity<SessionsFeed>, Subscription)>,
     /// Why the server refused the list. It is asked for again.
@@ -78,6 +93,7 @@ impl Cloud {
             health: Health::new(Duration::ZERO),
             start: cx.background_executor().now(),
             rows: Vec::new(),
+            elsewhere: HashSet::new(),
             loaded: false,
             list: None,
             refused: None,
@@ -203,6 +219,17 @@ impl Cloud {
         self.rows.iter().find(|row| row.id == id)
     }
 
+    /// What session `id` is, as far as the list says.
+    pub fn listed(&self, id: &str) -> Listed {
+        match self.row(id) {
+            Some(row) if row.kind == SessionKind::Code => Listed::Code,
+            Some(_) => Listed::Chat,
+            None if self.elsewhere.contains(id) => Listed::Elsewhere,
+            None if self.client.is_some() && !self.loaded && self.refused.is_none() => Listed::Waiting,
+            None => Listed::Chat,
+        }
+    }
+
     /// Whether the whole list came at least once: before that, no rows does not mean no chats.
     pub fn has_loaded(&self) -> bool {
         self.loaded
@@ -229,7 +256,9 @@ impl Cloud {
                 this.update(cx, |this, cx| this.watch_list(cx)).ok();
             }));
         } else if feed.list().loaded() {
-            self.rows = feed.list().rows().iter().filter(|row| shows(row)).cloned().collect();
+            let (shown, elsewhere): (Vec<_>, Vec<_>) = feed.list().rows().iter().partition(|row| shows(row));
+            self.elsewhere = elsewhere.into_iter().map(|row| row.id.clone()).collect();
+            self.rows = shown.into_iter().cloned().collect();
             self.loaded = true;
             self.health.listed();
             self.refused = None;

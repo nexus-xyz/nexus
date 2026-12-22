@@ -20,14 +20,15 @@ use gpui_kit::{
 #[cfg(target_family = "wasm")]
 use crate::browser;
 use crate::chat::{ASK, hold_focus};
-use crate::cloud::{Cloud, Unsent};
+use crate::cloud::{Cloud, Listed, Unsent};
+use crate::code::{Asked, CodeSession};
 use crate::composer::Drafts;
 use crate::conversation::{Conversation, State, Waiting};
 use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{Account, Failure, Session};
-use crate::lines::Line;
+use crate::lines::{Kind, Line};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
@@ -53,6 +54,8 @@ pub enum Phase {
 pub struct OpenChat {
     /// None: a new chat, made on its first message.
     pub id: Option<String>,
+    /// A Code session: [`CodeSession`] draws it.
+    pub code: bool,
     pub title: String,
     pub messages: Vec<Line>,
     /// The answer that streams, as much as shows now. Empty while Nexus only thinks.
@@ -89,7 +92,7 @@ impl OpenChat {
             Some(line) => Some((false, line.clone())),
             None if at < chat.rows() => {
                 let text = chat.streaming.clone().unwrap_or_default();
-                Some((true, Line::new(crate::lines::Kind::Answer, text)))
+                Some((true, Line::new(Kind::Answer, text)))
             }
             None => None,
         };
@@ -105,8 +108,10 @@ pub struct NexusWeb {
     /// The connection to Nexus, the chat list and the chats.
     pub(crate) cloud: Entity<Cloud>,
     chat: Entity<Conversation>,
-    /// Hears `chat` change.
-    _chat_changes: Subscription,
+    /// `chat` as a Code session, when it is one.
+    pub(crate) code: Option<Entity<CodeSession>>,
+    /// Hears `chat` change, and what `code` asks for.
+    _chat_changes: Vec<Subscription>,
     open: OpenChat,
     /// The base path of the app's addresses (`route::base`).
     base: String,
@@ -199,9 +204,10 @@ impl NexusWeb {
             phase: Phase::Starting,
             session: None,
             preview: false,
-            _chat_changes: cx.observe(&chat, |this, _, cx| this.sync(cx)),
+            _chat_changes: vec![cx.observe(&chat, |this, _, cx| this.sync(cx))],
             cloud,
             chat,
+            code: None,
             open: OpenChat::default(),
             base,
             links,
@@ -559,20 +565,59 @@ impl NexusWeb {
 
     /// Puts `chat` on the right, at its end.
     pub(crate) fn show_conversation(&mut self, chat: Entity<Conversation>, cx: &mut Context<Self>) {
-        self._chat_changes = cx.observe(&chat, |this, _, cx| this.sync(cx));
+        self._chat_changes = vec![cx.observe(&chat, |this, _, cx| this.sync(cx))];
         self.chat = chat;
+        self.code = None;
         self.paste_note = None;
+        self.follow_code(cx);
         self.open = self.read_open(cx);
         self.transcript.show(self.open.rows());
         self.wants_caret = true;
         self.sync(cx);
     }
 
+    /// Reads the open chat as a Code session once the list says that it is one.
+    fn follow_code(&mut self, cx: &mut Context<Self>) {
+        let cloud = self.cloud.read(cx);
+        let Some(id) = self.chat.read(cx).id(cx).map(str::to_owned) else {
+            return;
+        };
+        if cloud.listed(&id) != Listed::Code {
+            return;
+        }
+        let row = cloud.row(&id).cloned();
+        let listed: Vec<String> = cloud.rows().iter().map(|row| row.id.clone()).collect();
+        let code = match &self.code {
+            Some(code) => code.clone(),
+            None => {
+                let chat = self.chat.clone();
+                let code = cx.new(|cx| CodeSession::new(chat, cx));
+                // It follows the chat, and says when it changed.
+                self._chat_changes = vec![
+                    cx.observe(&code, |this, _, cx| this.sync(cx)),
+                    cx.subscribe(&code, |this, _, asked: &Asked, cx| match asked {
+                        Asked::Open(id) => this.open_chat(id.clone(), cx),
+                        Asked::TryAgain => this.try_again(cx),
+                    }),
+                ];
+                self.code.insert(code).clone()
+            }
+        };
+        code.update(cx, |code, _| code.listed_as(row.as_ref(), listed.into_iter()));
+    }
+
     /// The open chat as its conversation is now.
     fn read_open(&self, cx: &App) -> OpenChat {
         let chat = self.chat.read(cx);
-        let state = chat.state(cx);
         let id = chat.id(cx).map(str::to_owned);
+        let listed = id.as_deref().map_or(Listed::Chat, |id| self.cloud.read(cx).listed(id));
+        let state = match (listed, chat.state(cx)) {
+            (Listed::Elsewhere, _) => State::Missing,
+            // How to draw it is not known yet.
+            (Listed::Waiting, State::Open) => State::Loading,
+            (_, state) => state,
+        };
+        let code = self.code.as_ref().map(|code| code.read(cx));
         let row = id.as_deref().and_then(|id| self.cloud.read(cx).row(id));
         let title = match &state {
             State::Missing => NOT_FOUND,
@@ -584,17 +629,27 @@ impl NexusWeb {
                 (Some(_), Some(row)) => row.title.trim(),
             },
         };
+        let failed = matches!(state, State::Failed(_));
         OpenChat {
             title: title.to_owned(),
-            messages: chat.lines().collect(),
-            streaming: chat.streaming(cx),
+            code: code.is_some(),
+            messages: match code {
+                Some(code) => code.lines(),
+                None => chat.lines().collect(),
+            },
+            streaming: chat.streaming(cx).filter(|_| code.is_none()),
             stoppable: chat.is_stoppable(cx),
-            waiting: chat.waiting(),
+            waiting: match code {
+                Some(code) => code.waiting(cx),
+                None => chat.waiting(),
+            },
             missing: state == State::Missing,
             loading: state == State::Loading,
-            again: matches!(state, State::Failed(_)) || chat.failed_question(cx).is_some(),
+            // A Code session's transcript says why its last turn failed.
+            again: failed || (code.is_none() && chat.failed_question(cx).is_some()),
             trouble: match state {
                 State::Failed(why) => Some(why),
+                _ if code.is_some() => chat.refusal(),
                 _ => chat.trouble(cx),
             },
             id,
@@ -607,6 +662,7 @@ impl NexusWeb {
         if !matches!(self.phase, Phase::Ready | Phase::Starting) {
             return;
         }
+        self.follow_code(cx);
         let now = self.read_open(cx);
         let was = std::mem::replace(&mut self.open, now);
         if let (None, Some(id)) = (&was.id, self.open.id.clone()) {
@@ -621,6 +677,11 @@ impl NexusWeb {
         }
         let notice = self.cloud.read(cx).notice(online(), cx);
         self.error = notice.or_else(|| self.open.trouble.clone());
+        if let Some(code) = &self.code {
+            let again = self.open.again && self.error == self.open.trouble;
+            let error = self.error.clone();
+            code.update(cx, |code, _| code.say(error, again));
+        }
     }
 
     /// The sidebar's chats, by the shared rules: the last used first, five and the open one unless `all`, and how
@@ -764,6 +825,9 @@ impl NexusWeb {
         self.sync(cx);
         // The end shows, wherever the person was reading.
         self.transcript.to_end();
+        if let Some(code) = &self.code {
+            code.read(cx).to_end();
+        }
     }
 
     fn sign_in(&mut self, _: &mut Context<Self>) {
