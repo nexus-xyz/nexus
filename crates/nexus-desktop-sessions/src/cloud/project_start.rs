@@ -250,8 +250,8 @@ impl ProjectRun {
         self.with(|state| state.local_host_error)
     }
 
-    /// Gateway's reason when it ended the start at its deadline.
-    pub(super) fn timed_out(&self) -> Option<String> {
+    /// Gateway's reason when it ended the start at its deadline. Start again then needs a new machine.
+    pub fn timed_out(&self) -> Option<String> {
         self.with(|state| state.timed_out.clone())
     }
 
