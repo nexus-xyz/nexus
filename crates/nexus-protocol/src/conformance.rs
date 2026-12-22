@@ -20,7 +20,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// One scenario file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,10 +46,19 @@ pub struct Scenario {
 pub enum Need {
     /// `advance`: move the server's clock.
     Clock,
-    /// `emit`, `emitDelta`: make the engine store an event or stream text.
+    /// `emit`, `emitDelta`: make the engine act, such as store an event or stream text.
     Engine,
     /// `pause`, `resume`: hold the app's reading, so the server's queue fills.
     Backpressure,
+    /// `setup.limits`: small limits, so a short scenario reaches them.
+    Limits,
+    /// A session's `workspace` in the setup: a folder with these files.
+    Workspace,
+    /// A session's `terminals` in the setup, and an `emit` with `print` or `exit`. What is written to a terminal
+    /// comes back as its output, and nothing else does.
+    Terminals,
+    /// `$var:guestToken`: the token of a person each session is shared with. `$var:token` is the owner's.
+    Guest,
 }
 
 /// The fake server's state at the start.
@@ -65,6 +74,9 @@ pub struct Setup {
     /// The server's queue per connection, in messages. Absent: the server's own size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<u32>,
+    /// Limits in place of the server's own, by their name in the hello.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub limits: Map<String, Value>,
     #[serde(default)]
     pub sessions: Vec<SetupSession>,
 }
@@ -77,6 +89,80 @@ pub struct SetupSession {
     /// Event contents, stored with `seq` from 1 in this order.
     #[serde(default)]
     pub events: Vec<Value>,
+    /// The session's folder. Absent: an empty folder with a git repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<SetupWorkspace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals: Vec<SetupTerminal>,
+}
+
+/// A session's folder. With a repository, it is on branch `main`, with one commit and no upstream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupWorkspace {
+    /// The folder has a git repository.
+    #[serde(default = "yes")]
+    pub repository: bool,
+    /// By path.
+    #[serde(default)]
+    pub files: BTreeMap<String, SetupFile>,
+    /// Symbolic links: each path and its target, as the link holds it.
+    #[serde(default)]
+    pub links: BTreeMap<String, String>,
+}
+
+impl Default for SetupWorkspace {
+    fn default() -> Self {
+        SetupWorkspace {
+            repository: true,
+            files: BTreeMap::new(),
+            links: BTreeMap::new(),
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// One file of a session's folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SetupFile {
+    /// What it holds now. Absent with no `base64`: the file was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The same, for a file that is not text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
+    /// What the last commit holds, for a tracked file that changed since. Absent: the same as now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    #[serde(default)]
+    pub git: FileGit,
+}
+
+/// How git sees a file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileGit {
+    #[default]
+    Tracked,
+    /// New, and git does not ignore it.
+    Untracked,
+    Ignored,
+}
+
+/// A terminal the session has at the start. It runs, at 80 by 24.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupTerminal {
+    pub id: String,
+    /// `shell` or `command`.
+    pub kind: String,
+    /// Its `state`, when it is not `running`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// What it wrote so far.
+    #[serde(default)]
+    pub output: String,
 }
 
 /// One step. Each runs on the current connection.
@@ -95,7 +181,9 @@ pub enum Step {
     Reconnect,
     /// The server's clock moves this many milliseconds.
     Advance(u64),
-    /// The engine stores this event in a session: `{session, event, turn?}`.
+    /// The engine acts in a session. `{session, event, turn?}` stores an event. `{session, file: {path, text}}` writes
+    /// a file as an agent does, or deletes it when `text` is null. `{session, print: {terminal, text}}` is output (or
+    /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal.
     Emit(Value),
     /// The engine streams text: `{session, delta}`.
     EmitDelta(Value),
@@ -379,6 +467,59 @@ pub async fn play(scenario: &Scenario, target: &mut impl AsyncTarget) -> Result<
     Ok(())
 }
 
+/// Lists each scenario file with its text, in the crate.
+macro_rules! bundle {
+    ($($name:literal),* $(,)?) => {
+        &[$((concat!($name, ".json"), include_str!(concat!("../conformance/", $name, ".json")))),*]
+    };
+}
+
+/// Every scenario file's name and text. A test compares it with the folder.
+const BUNDLED: &[(&str, &str)] = bundle![
+    "01-hello",
+    "02-version-unsupported",
+    "03-token-refused",
+    "04-hello-timeout",
+    "05-errors",
+    "06-rows",
+    "07-resume",
+    "08-seq-ahead",
+    "09-live-events",
+    "10-deltas",
+    "11-lagged",
+    "12-idempotency",
+    "13-prompts",
+    "14-turns",
+    "15-token-expiry",
+    "16-subscription-ended",
+    "17-commands-order",
+    "terminals/01-shell",
+    "terminals/02-resume",
+    "terminals/03-kept-bytes",
+    "terminals/04-lagged",
+    "terminals/05-exit",
+    "terminals/06-shared-command",
+    "workspace/01-files",
+    "workspace/02-paths",
+    "workspace/03-read-ranges",
+    "workspace/04-write",
+    "workspace/05-changes",
+    "workspace/06-watch-changes",
+    "workspace/07-git",
+    "workspace/08-order",
+    "workspace/09-shared-repository",
+    "workspace/10-shared-no-repository",
+    "workspace/11-owner-only",
+];
+
+/// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.
+pub fn bundled() -> Result<Vec<Scenario>, String> {
+    BUNDLED
+        .iter()
+        .map(|(name, text)| serde_json::from_str(text).map_err(|error| format!("{name}: {error}")))
+        .collect()
+}
+
 /// Reads every scenario in a folder and its subfolders, sorted by path.
 pub fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
     let mut paths = Vec::new();
@@ -436,6 +577,12 @@ mod tests {
             );
         }
         assert!(matches(&json!([1]), &json!([1, 2]), &mut vars).is_err());
+    }
+
+    #[test]
+    fn the_crate_bundles_the_whole_folder() {
+        let folder = load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance")).expect("folder");
+        assert_eq!(bundled().expect("bundled"), folder, "add the new file to BUNDLED");
     }
 
     #[test]
