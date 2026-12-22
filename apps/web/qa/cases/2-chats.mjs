@@ -16,7 +16,7 @@ export default {
   },
 
   async "a slow chat never replaces the one opened after it"(t) {
-    t.gateway.fail("GET", /sessions\/cs_1$/, 0, { times: 1, delayMs: 1500 });
+    t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 1500 });
     const app = await t.open("/acme");
     await app.openChat("cs_1"); await app.openChat("cs_2");
     await app.wait(2200);
@@ -114,7 +114,7 @@ export default {
   },
 
   async "a message sent while the chat still loads stays on screen"(t) {
-    t.gateway.fail("GET", /sessions\/cs_1$/, 0, { times: 1, delayMs: 1500 });
+    t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 1500 });
     t.gateway.stream.gapMs = 60;
     const app = await t.open("/acme");
     await app.openChat("cs_1");
@@ -149,6 +149,21 @@ export default {
     await t.shot("scrolled-up");
     t.check((await app.text()).messages.length === 13, "the answer still streams, else this shows nothing");
     t.check(before === after, "the text a person reads does not move while the answer grows");
+  },
+
+  async "a session on a computer never shows"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.send("hello"); await app.until(answered(14), 15_000);
+    const { chats } = await app.text();
+    t.check(chats.length === 4 && !chats.includes("On my laptop"), `4 chats and no local session, got ${JSON.stringify(chats)}`);
+  },
+
+  async "a chat changed elsewhere follows"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    t.gateway.core.ask({ id: 1, call: "updateSession", args: { session: "cs_2", title: "Renamed elsewhere", idempotencyKey: "other-1" } });
+    t.gateway.core.ask({ id: 1, call: "deleteSession", args: { session: "cs_3", idempotencyKey: "other-2" } });
+    const { chats } = await app.until((x) => x.chats.length === 3, 5000);
+    t.check(chats.includes("Renamed elsewhere") && !chats.includes("Trip to Lisbon"), `the list follows, got ${JSON.stringify(chats)}`);
   },
 
   async "a long list of chats"(t) {
@@ -188,11 +203,11 @@ export default {
     t.check(before !== (await app.page.screenshot({ clip })).toString("base64"), "a right-click on a chat opens its menu");
   } },
 
-  "try again after a failed answer": { missing: true, async run(t) {
-    t.gateway.fail("POST", /messages$/, 500, { times: 1 });
+  async "a message that fails comes back"(t) {
+    t.gateway.core.fail("sendSessionMessage", 500, { times: 1 });
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("please answer"); await app.wait(900);
     await t.shot("failed");
     t.check((await app.draft()) === "please answer", "one action sends it again: the text is back in the composer, or a Retry button");
-  } },
+  },
 };

@@ -1,7 +1,7 @@
 // An in-memory core protocol server with a fake clock and a fake engine, for tests. It is the twin of the Rust fake
 // (crates/nexus-protocol-fake): both play every scenario in crates/nexus-protocol/conformance. It keeps no byte
 // limit and does not merge waiting deltas: a queue fills by message count only.
-import type { Json, JsonObject, Received, Setup, SetupStart, SetupTool, Target } from "./conformance";
+import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
@@ -208,8 +208,44 @@ function relist(session: Session, change: { pinned?: boolean; settled?: boolean;
   session.row.listing = Object.fromEntries(Object.entries(listing).filter(([, value]) => value !== undefined)) as JsonObject;
 }
 
-/** The fake server. One connection at a time. */
+/** One app's connection. */
+export interface Connection {
+  helloed: boolean;
+  /** The connection is a guest's, not the owner's. */
+  guest: boolean;
+  /** The connection is a third-party app's. */
+  thirdParty: boolean;
+  /** The features the app listed in its hello. */
+  offered: string[];
+  openedAt: number;
+  closing?: number;
+  outbox: Queued[];
+  paused: boolean;
+  watches: Map<number, Watch>;
+  nextSub: number;
+  waits: Waiting[];
+}
+
+const connection = (openedAt: number): Connection => ({
+  helloed: false,
+  guest: false,
+  thirdParty: false,
+  offered: [],
+  openedAt,
+  outbox: [],
+  paused: false,
+  watches: new Map(),
+  nextSub: 1,
+  waits: [],
+});
+
+/**
+ * The fake server. A scenario plays on one connection: `connect` opens it again. `open` adds more, for a server that
+ * several apps use, and `as` says which one the next calls are about.
+ */
 export class FakeServer implements Target {
+  /** Hears of each turn that starts, for a test that answers it with `emit` and `emitDelta`. */
+  onTurn?: (session: string, turn: string) => void;
   private clock = 0;
   private token?: string;
   private tokenExpiresMs?: number;
@@ -227,20 +263,9 @@ export class FakeServer implements Target {
   private connections = 0;
   private limits = LIMITS;
 
-  private helloed = false;
-  /** The connection is a guest's, not the owner's. */
-  private guest = false;
-  /** The connection is a third-party app's. */
-  private thirdParty = false;
-  /** The features the app listed in its hello. */
-  private offered: string[] = [];
-  private openedAt = 0;
-  private closing?: number;
-  private outbox: Queued[] = [];
-  private paused = false;
-  private watches = new Map<number, Watch>();
-  private nextSub = 1;
-  private waits: Waiting[] = [];
+  /** The connection that sends, receives and is checked now. */
+  private app: Connection = connection(0);
+  private apps = [this.app];
 
   setup(setup: Setup): void {
     this.token = setup.token;
@@ -248,20 +273,24 @@ export class FakeServer implements Target {
     this.queueLimit = setup.queue ?? QUEUE;
     this.limits = { ...LIMITS, ...setup.limits };
     this.start = setup.start ?? {};
-    for (const { row, events = [], workspace, terminals = [], tools = [] } of setup.sessions ?? []) {
-      const session: Session = {
-        ...this.emptySession({ ...row }),
-        workspace: new FakeWorkspace(workspace ?? {}, this.now()),
-        tools,
-        terminals: terminals.map(({ id, kind, state = "running", output = "" }) => {
-          const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now());
-          terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
-          return terminal;
-        }),
-      };
-      this.sessions.set(String(row.id), session);
-      for (const event of events) this.store(session, event);
-    }
+    for (const session of setup.sessions ?? []) this.add(session);
+  }
+
+  /** One more session. Each watch on the list hears of it. */
+  add({ row, events = [], workspace, terminals = [], tools = [] }: SetupSession): void {
+    const session: Session = {
+      ...this.emptySession({ ...row }),
+      workspace: new FakeWorkspace(workspace ?? {}, this.now()),
+      tools,
+      terminals: terminals.map(({ id, kind, state = "running", output = "" }) => {
+        const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now());
+        terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
+        return terminal;
+      }),
+    };
+    this.sessions.set(String(row.id), session);
+    for (const event of events) this.store(session, event);
+    this.sendLists();
   }
 
   private emptySession(row: JsonObject): Session {
@@ -281,18 +310,47 @@ export class FakeServer implements Target {
 
   connect(): void {
     this.connections += 1;
-    this.helloed = false;
-    this.openedAt = this.clock;
-    this.closing = undefined;
-    this.outbox = [];
-    this.paused = false;
-    this.watches.clear();
-    this.waits = [];
+    const old = this.app;
+    this.app = { ...connection(this.clock), nextSub: old.nextSub };
+    this.apps = [...this.apps.filter((app) => app !== old), this.app];
+  }
+
+  /** One more connection, next to the others. */
+  open(): Connection {
+    this.connections += 1;
+    const app = connection(this.clock);
+    this.apps.push(app);
+    return app;
+  }
+
+  close(app: Connection): void {
+    this.apps = this.apps.filter((other) => other !== app);
+  }
+
+  /** Runs `work` with `app` as the connection it is about. */
+  as<T>(app: Connection, work: () => T): T {
+    const before = this.app;
+    this.app = app;
+    try {
+      return work();
+    } finally {
+      this.app = before;
+    }
+  }
+
+  /** Runs `work` for each connection. */
+  private each(work: () => void): void {
+    for (const app of [...this.apps]) this.as(app, work);
+  }
+
+  /** The turn that runs in a session. */
+  running(session: string): string | undefined {
+    return this.sessions.get(session)?.running;
   }
 
   send(frame: JsonObject): void {
-    if (this.closing !== undefined) return;
-    if (!this.helloed) {
+    if (this.app.closing !== undefined) return;
+    if (!this.app.helloed) {
       this.hello(frame);
       return;
     }
@@ -312,16 +370,16 @@ export class FakeServer implements Target {
   }
 
   receive(): Received {
-    if (this.paused) return { quiet: true };
-    const next = this.outbox.shift();
+    if (this.app.paused) return { quiet: true };
+    const next = this.app.outbox.shift();
     if (next) {
       if (next.sub !== undefined && next.seq !== undefined) {
-        const watch = this.watches.get(next.sub);
+        const watch = this.app.watches.get(next.sub);
         if (watch) watch.read = next.seq;
       }
       return { frame: next.frame };
     }
-    if (this.closing !== undefined) return { closed: this.closing };
+    if (this.app.closing !== undefined) return { closed: this.app.closing };
     return { quiet: true };
   }
 
@@ -329,11 +387,14 @@ export class FakeServer implements Target {
     this.clock += ms;
     this.endUiWaits();
     this.continueAtResets();
-    if (this.closing !== undefined) return;
     this.answerWaits((wait) => wait.deadline <= this.clock);
     this.sendLists();
-    if (!this.helloed && this.clock - this.openedAt >= HELLO_WITHIN_MS) this.closing = 1008;
-    else if (this.helloed && this.tokenExpiresMs !== undefined && this.clock >= this.tokenExpiresMs) this.closing = 4001;
+    this.each(() => {
+      const { app } = this;
+      if (app.closing !== undefined) return;
+      if (!app.helloed && this.clock - app.openedAt >= HELLO_WITHIN_MS) app.closing = 1008;
+      else if (app.helloed && this.tokenExpiresMs !== undefined && this.clock >= this.tokenExpiresMs) app.closing = 4001;
+    });
   }
 
   emit(emit: JsonObject): void {
@@ -354,6 +415,7 @@ export class FakeServer implements Target {
       this.answerWaits((wait) => wait.session === sessionId && wait.turn === String(event.turnId));
       this.runQueue(sessionId);
     }
+    if (event.kind === "turnStart") this.onTurn?.(sessionId, String(event.turnId));
   }
 
   emitDelta(emit: JsonObject): void {
@@ -369,11 +431,11 @@ export class FakeServer implements Target {
   }
 
   pause(): void {
-    this.paused = true;
+    this.app.paused = true;
   }
 
   resume(): void {
-    this.paused = false;
+    this.app.paused = false;
   }
 
   // The connection.
@@ -408,10 +470,10 @@ export class FakeServer implements Target {
     } else if (this.token !== undefined && hello.token !== this.token) {
       this.closeWith(1008, { error: new Refusal("invalid_token", "The token is not valid.").object() });
     } else {
-      this.helloed = true;
-      this.guest = hello.token === GUEST_TOKEN;
-      this.thirdParty = hello.token === APP_TOKEN;
-      this.offered = Array.isArray(hello.features) ? hello.features.map(String) : [];
+      this.app.helloed = true;
+      this.app.guest = hello.token === GUEST_TOKEN;
+      this.app.thirdParty = hello.token === APP_TOKEN;
+      this.app.offered = Array.isArray(hello.features) ? hello.features.map(String) : [];
       this.push({ frame: { hello: this.serverHello() } });
       for (const { request } of this.uiWaits) this.sendRequest(request);
     }
@@ -419,30 +481,32 @@ export class FakeServer implements Target {
 
   private closeWith(code: number, frame: JsonObject): void {
     this.push({ frame });
-    this.closing = code;
+    this.app.closing = code;
   }
 
   private push(item: Queued): void {
-    this.outbox.push(item);
+    this.app.outbox.push(item);
   }
 
   /** Sends a push to each watch of a session's events. */
   private fanOut(sessionId: string, event: string, payload: JsonObject, seq?: number): void {
-    for (const [sub, watch] of [...this.watches]) {
-      if (watch.session === sessionId && watch.follows.kind === "events") this.sendTo(sub, event, payload, seq);
-    }
+    this.each(() => {
+      for (const [sub, watch] of [...this.app.watches]) {
+        if (watch.session === sessionId && watch.follows.kind === "events") this.sendTo(sub, event, payload, seq);
+      }
+    });
   }
 
   /** Sends a push to one subscription. A full queue ends it with `lagged`. False: it ended. */
   private sendTo(sub: number, event: string, payload: JsonObject, seq?: number): boolean {
-    if (this.outbox.length < this.queueLimit) {
+    if (this.app.outbox.length < this.queueLimit) {
       this.push({ frame: { event, sub, payload }, sub, seq });
       return true;
     }
-    this.outbox = this.outbox.filter((item) => item.sub !== sub);
-    const watch = this.watches.get(sub);
+    this.app.outbox = this.app.outbox.filter((item) => item.sub !== sub);
+    const watch = this.app.watches.get(sub);
     if (watch) {
-      this.watches.delete(sub);
+      this.app.watches.delete(sub);
       const lagged: JsonObject = watch.follows.kind === "sessions" ? {} : { session: watch.session };
       if (watch.follows.kind === "events") lagged.after = watch.read;
       if (watch.follows.kind === "terminal") lagged.terminal = watch.follows.terminal;
@@ -459,8 +523,8 @@ export class FakeServer implements Target {
     const checked = Refusal.answer(() => {
       if (!required) throw new Refusal("unknown_call", `The fake server does not offer ${name}.`);
       // Before any other check: a guest learns nothing from which check fails, and never gets the owner's answer.
-      if (this.guest && INTERNAL.has(name)) throw new Refusal("owner_only", "Only the session's owner may do this.");
-      if (this.thirdParty && INTERNAL.has(name)) throw new Refusal("client_scope", `${name} is for Nexus apps only.`);
+      if (this.app.guest && INTERNAL.has(name)) throw new Refusal("owner_only", "Only the session's owner may do this.");
+      if (this.app.thirdParty && INTERNAL.has(name)) throw new Refusal("client_scope", `${name} is for Nexus apps only.`);
       if (changes && typeof args.idempotencyKey !== "string") {
         throw new Refusal("idempotency_key_required", `${name} changes state: send idempotencyKey.`, "idempotencyKey");
       }
@@ -471,7 +535,7 @@ export class FakeServer implements Target {
     });
     if ("error" in checked) return checked;
     if (!changes) return Refusal.answer(() => this.read(name, args, after));
-    const key = `${this.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
+    const key = `${this.app.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
     const { idempotencyKey: _, ...rest } = args;
     const fingerprint = JSON.stringify(rest);
     const seen = this.remembered.get(key);
@@ -492,7 +556,7 @@ export class FakeServer implements Target {
       case "ping":
         return { now: this.now() };
       case "unwatch":
-        this.watches.delete(Number(args.sub));
+        this.app.watches.delete(Number(args.sub));
         return {};
       case "listSessions":
         return { rows: this.rows(args), next: null };
@@ -501,7 +565,7 @@ export class FakeServer implements Target {
         after.push(() => {
           const rows = this.rows(args);
           const sent = new Map(rows.map((row) => [String(row.id), JSON.stringify(row)]));
-          this.watches.set(sub, { session: "", follows: { kind: "sessions", filter: args, sent }, read: 0 });
+          this.app.watches.set(sub, { session: "", follows: { kind: "sessions", filter: args, sent }, read: 0 });
           for (const payload of listPages(rows)) if (!this.sendTo(sub, "sessionsChanged", payload)) return;
         });
         return { sub };
@@ -531,7 +595,7 @@ export class FakeServer implements Target {
         return { tools: items, ...next };
       }
       case "resolveSessionStart":
-        return resolveStart(this.start, args, this.thirdParty);
+        return resolveStart(this.start, args, this.app.thirdParty);
       case "answerUiRequest":
         return this.answerRequest(args, after);
       default:
@@ -631,12 +695,14 @@ export class FakeServer implements Target {
         after.push(() => {
           this.sessions.delete(sessionId);
           this.uiWaits = this.uiWaits.filter((wait) => wait.session !== sessionId);
-          for (const [sub, watch] of this.watches) {
-            if (watch.session !== sessionId) continue;
-            this.watches.delete(sub);
-            const error = new Refusal("session_deleted", `Session ${sessionId} was deleted.`).object();
-            this.push({ frame: { event: "subscriptionEnded", sub, payload: { error } } });
-          }
+          this.each(() => {
+            for (const [sub, watch] of this.app.watches) {
+              if (watch.session !== sessionId) continue;
+              this.app.watches.delete(sub);
+              const error = new Refusal("session_deleted", `Session ${sessionId} was deleted.`).object();
+              this.push({ frame: { event: "subscriptionEnded", sub, payload: { error } } });
+            }
+          });
         });
         return {};
       default:
@@ -652,7 +718,7 @@ export class FakeServer implements Target {
     if (text === "" && attachments.length === 0) {
       throw new Refusal("invalid_request", "A session starts with a message or an attachment.", "text");
     }
-    const { start } = resolveStart(this.start, args, this.thirdParty);
+    const { start } = resolveStart(this.start, args, this.app.thirdParty);
     if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
     const id = `cs_${this.sessionCounter++}`;
     const turn = `tu_${this.turnCounter++}`;
@@ -695,7 +761,7 @@ export class FakeServer implements Target {
 
   /** Whether this connection is the owner's Nexus app and offers the feature. */
   private offers(feature: string): boolean {
-    return this.helloed && !this.guest && !this.thirdParty && this.offered.includes(feature);
+    return this.app.helloed && !this.app.guest && !this.app.thirdParty && this.app.offered.includes(feature);
   }
 
   private mustOffer(feature: string): void {
@@ -719,7 +785,7 @@ export class FakeServer implements Target {
     this.happen({ session: sessionId, event });
     const request = { id, session: sessionId, feature, command, args };
     this.uiWaits.push({ session: sessionId, request, deadline: this.clock + Number(waitMs ?? 600_000) });
-    this.sendRequest(request);
+    this.each(() => this.sendRequest(request));
   }
 
   private sendRequest(request: JsonObject): void {
@@ -801,11 +867,13 @@ export class FakeServer implements Target {
 
   /** Sends each watch on the list what changed in it since its last push. */
   private sendLists(): void {
-    for (const [sub, { follows }] of [...this.watches]) {
-      if (follows.kind !== "sessions") continue;
-      const change = listChange(follows, this.rows(follows.filter));
-      if (change) this.sendTo(sub, "sessionsChanged", change);
-    }
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "sessions") continue;
+        const change = listChange(follows, this.rows(follows.filter));
+        if (change) this.sendTo(sub, "sessionsChanged", change);
+      }
+    });
   }
 
   private watch(args: JsonObject, after: (() => void)[]): JsonObject {
@@ -815,7 +883,7 @@ export class FakeServer implements Target {
     const sub = this.newSub();
     const head = session.events.length;
     after.push(() => {
-      this.watches.set(sub, { session: sessionId, follows: { kind: "events" }, read: from });
+      this.app.watches.set(sub, { session: sessionId, follows: { kind: "events" }, read: from });
       const events = session.events.slice(from);
       for (let start = 0; start < events.length; start += 100) {
         const page = events.slice(start, start + 100);
@@ -836,8 +904,8 @@ export class FakeServer implements Target {
 
   /** The next subscription's number, when the connection may have one more. */
   private newSub(): number {
-    if (this.watches.size >= this.limits.subscriptions) throw new Refusal("subscription_limit", "Too many subscriptions.");
-    return this.nextSub++;
+    if (this.app.watches.size >= this.limits.subscriptions) throw new Refusal("subscription_limit", "Too many subscriptions.");
+    return this.app.nextSub++;
   }
 
   // The workspace and the terminals.
@@ -846,7 +914,8 @@ export class FakeServer implements Target {
     const session = this.session(args.session);
     const sessionId = String(args.session);
     const { workspace } = session;
-    const { limits, guest } = this;
+    const { limits } = this;
+    const { guest } = this.app;
     switch (name) {
       case "listSessionFiles": {
         const { items, next } = page(workspace.list(String(args.path ?? ""), guest), args, limits.folderEntries);
@@ -874,7 +943,7 @@ export class FakeServer implements Target {
         this.knownTurn(sessionId, args.against);
         const sub = this.newSub();
         after.push(() => {
-          this.watches.set(sub, { session: sessionId, follows: { kind: "changes", sent: "" }, read: 0 });
+          this.app.watches.set(sub, { session: sessionId, follows: { kind: "changes", sent: "" }, read: 0 });
           this.changed(sessionId);
         });
         return { sub };
@@ -892,7 +961,7 @@ export class FakeServer implements Target {
         const sub = this.newSub();
         const { head } = terminal;
         after.push(() => {
-          this.watches.set(sub, { session: sessionId, follows: { kind: "terminal", terminal: terminal.id }, read: 0 });
+          this.app.watches.set(sub, { session: sessionId, follows: { kind: "terminal", terminal: terminal.id }, read: 0 });
           for (const payload of terminal.output(from, limits.terminalOutputBytes)) {
             if (!this.sendTo(sub, "terminalOutput", payload)) return;
           }
@@ -997,11 +1066,15 @@ export class FakeServer implements Target {
 
   /** Sends the list of changes to each watch whose list differs now. */
   private changed(sessionId: string): void {
-    const files = this.session(sessionId).workspace.changes(this.guest);
+    this.each(() => this.changedHere(sessionId));
+  }
+
+  private changedHere(sessionId: string): void {
+    const files = this.session(sessionId).workspace.changes(this.app.guest);
     const now = JSON.stringify(files);
     const size = Math.max(this.limits.changedFiles, 1);
     const pages = Math.max(Math.ceil(files.length / size), 1);
-    for (const [sub, watch] of [...this.watches]) {
+    for (const [sub, watch] of [...this.app.watches]) {
       if (watch.session !== sessionId || watch.follows.kind !== "changes" || watch.follows.sent === now) continue;
       watch.follows.sent = now;
       for (let index = 0; index < pages; index += 1) {
@@ -1017,17 +1090,21 @@ export class FakeServer implements Target {
     const before = terminal.head;
     terminal.print(bytes, this.limits.terminalKeptBytes);
     const output = terminal.output(before, this.limits.terminalOutputBytes);
-    for (const sub of this.terminalWatches(sessionId, terminal)) {
-      output.every((payload) => this.sendTo(sub, "terminalOutput", payload));
-    }
+    this.each(() => {
+      for (const sub of this.terminalWatches(sessionId, terminal)) {
+        output.every((payload) => this.sendTo(sub, "terminalOutput", payload));
+      }
+    });
   }
 
   private exited(sessionId: string, terminal: FakeTerminal): void {
-    for (const sub of this.terminalWatches(sessionId, terminal)) this.endTerminalWatch(sub, terminal.exit());
+    this.each(() => {
+      for (const sub of this.terminalWatches(sessionId, terminal)) this.endTerminalWatch(sub, terminal.exit());
+    });
   }
 
   private terminalWatches(sessionId: string, terminal: FakeTerminal): number[] {
-    const watches = [...this.watches].filter(
+    const watches = [...this.app.watches].filter(
       ([, { session, follows }]) =>
         session === sessionId && follows.kind === "terminal" && follows.terminal === terminal.id,
     );
@@ -1035,7 +1112,7 @@ export class FakeServer implements Target {
   }
 
   private endTerminalWatch(sub: number, exit: JsonObject): void {
-    if (this.sendTo(sub, "terminalExit", exit)) this.watches.delete(sub);
+    if (this.sendTo(sub, "terminalExit", exit)) this.app.watches.delete(sub);
   }
 
   /** A turn as `getTurn` answers it, with one page of its result's text from `offset`, in UTF-16 units. */
@@ -1066,18 +1143,20 @@ export class FakeServer implements Target {
     const state = this.sessions.get(String(args.session))?.turns.get(String(args.turn))?.state;
     if (wait === 0 || (state !== "queued" && state !== "running")) return false;
     const offset = typeof args.offset === "number" ? args.offset : 0;
-    this.waits.push({ id, session: String(args.session), turn: String(args.turn), offset, deadline: this.clock + wait });
+    this.app.waits.push({ id, session: String(args.session), turn: String(args.turn), offset, deadline: this.clock + wait });
     return true;
   }
 
   /** Answers the waiting `getTurn` calls that `done` picks, with the turn as it is now. */
   private answerWaits(done: (wait: Waiting) => boolean): void {
-    const ready = this.waits.filter(done);
-    this.waits = this.waits.filter((wait) => !done(wait));
-    for (const wait of ready) {
-      const answer = Refusal.answer(() => this.turnPage(wait.session, wait.turn, wait.offset));
-      this.push({ frame: { id: wait.id, ...answer } });
-    }
+    this.each(() => {
+      const ready = this.app.waits.filter(done);
+      this.app.waits = this.app.waits.filter((wait) => !done(wait));
+      for (const wait of ready) {
+        const answer = Refusal.answer(() => this.turnPage(wait.session, wait.turn, wait.offset));
+        this.push({ frame: { id: wait.id, ...answer } });
+      }
+    });
   }
 
   private after(session: Session, after: Json | undefined): number {

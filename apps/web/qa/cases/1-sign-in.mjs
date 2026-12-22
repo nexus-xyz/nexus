@@ -18,7 +18,7 @@ export default {
     const app = await t.open("/acme/sessions/cs_1", { ready: false });
     await app.drawn(); await settled(app);
     await t.shot("signed-out");
-    t.check(t.gateway.count("GET", /chat/) === 0, "no chat is asked for without a sign-in");
+    t.check(t.gateway.core.calls.length === 0, "no chat is asked for without a sign-in");
   },
 
   async "not a member"(t) {
