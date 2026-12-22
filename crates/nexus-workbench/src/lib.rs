@@ -1203,6 +1203,7 @@ struct Asked {
 }
 
 struct LiveState {
+    sandbox: Option<agent_sandbox::Policy>,
     pid: Option<u32>,
     /// Open approvals, by request id.
     pending: HashMap<String, Asked>,
@@ -6620,7 +6621,16 @@ impl Workbench {
             .collect();
         let after = (!after.is_empty()).then(|| after.join("\n\n"));
         let inline_memory = memory.as_ref().and_then(startup_memory::LaunchMemory::before_launch);
-        let prompt = startup_memory::inline_prompt(instruction_channel, inline_memory.as_deref(), after.as_deref());
+        // Windows uses an agent-only policy so the prompt and grant can agree before the host builds the spawn.
+        let windows_policy = cfg!(windows).then(|| agent_sandbox::policy(record.summary.agent, None));
+        let terminal_guidance =
+            windows_policy.is_none_or(|policy| agent_sandbox::shared_terminal_available(std::env::consts::OS, policy));
+        let prompt = startup_memory::inline_prompt(
+            instruction_channel,
+            inline_memory.as_deref(),
+            after.as_deref(),
+            terminal_guidance,
+        );
         let instructions = if matches!(instruction_channel, harness::Instructions::All { file: true }) {
             let dir = config
                 .instructions
@@ -6633,6 +6643,7 @@ impl Workbench {
                     .as_ref()
                     .expect("shared memory came from a memory store")
                     .prompt_file(text),
+                (Some(text), None) if !terminal_guidance => driver::instructions_file_with_text(&dir, text),
                 _ => driver::instructions_file_with(&dir, after.as_deref()),
             }
             .inspect_err(|error| {
@@ -6708,6 +6719,7 @@ impl Workbench {
             tx,
             exited,
             state: Mutex::new(LiveState {
+                sandbox: None,
                 pid: None,
                 pending: HashMap::new(),
                 terminal_review_due: HashMap::new(),
@@ -7092,6 +7104,7 @@ impl Workbench {
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
+        live.state().sandbox = windows_policy;
         if record.summary.provider.is_none() && !launch.session_mcp.cloud_without_tools {
             self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
                 .await;
@@ -7257,7 +7270,9 @@ impl Workbench {
         let started = Instant::now();
         // The app's sandbox opens this session's secrets folder ([`agent_sandbox`]).
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
-        let spawned = agent_sandbox::wrapped(&launch.spawn, agent, Some(&thread_id)).and_then(|start| {
+        let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent, Some(&launch.spawn)));
+        live.state().sandbox = Some(sandbox);
+        let spawned = agent_sandbox::wrap_launch(&launch.spawn, agent, Some(&thread_id), sandbox).and_then(|start| {
             if live.saved_provider {
                 local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
             } else {

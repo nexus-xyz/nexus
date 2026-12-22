@@ -64,10 +64,11 @@ fn custom_launch_uses_the_shared_wrapper() {
     if let Ok(scenario) = std::env::var(SCENARIO) {
         let home = create_fixture_home();
         match scenario.as_str() {
-            "wrapped" => nexus_workbench::agent_sandbox::install(wrap_fixture),
-            "sandbox-error" => {
-                nexus_workbench::agent_sandbox::install(|_, _, _| Err(std::io::Error::other(SANDBOX_ERROR)))
-            }
+            "wrapped" => nexus_workbench::agent_sandbox::install(wrap_fixture, |_, _| super::Policy::Desktop),
+            "sandbox-error" => nexus_workbench::agent_sandbox::install(
+                |_, _, _, _| Err(std::io::Error::other(SANDBOX_ERROR)),
+                |_, _| super::Policy::Desktop,
+            ),
             // Use the fixture's own managed file so the test can install it without touching system policy.
             "managed" => {
                 nexus_workbench::local_acp::install_launch_setup(fixture_policy, crate::local_acp::prepare_cli_config)
@@ -239,7 +240,12 @@ async fn exercise(scenario: &str, root: PathBuf) {
         .expect("stop the fixture");
 }
 
-fn wrap_fixture(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>) -> std::io::Result<Option<Spawn>> {
+fn wrap_fixture(
+    spawn: &Spawn,
+    agent: SessionAgent,
+    thread: Option<&str>,
+    _: super::Use,
+) -> std::io::Result<Option<Spawn>> {
     assert_eq!(agent, SessionAgent::Acp);
     let mut spawn = spawn.clone();
     let trace = wrapped_trace(&spawn.cwd, thread.expect("custom ACP session ID"));

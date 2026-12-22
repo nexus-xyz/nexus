@@ -32,6 +32,7 @@ use std::sync::OnceLock;
 
 use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
 use nexus_desktop_mcp::secret_request::FOLDER;
+use nexus_workbench::agent_sandbox::{Policy, Use};
 use nexus_workbench::event::{SessionAgent, SessionKind};
 use nexus_workbench::process::Spawn;
 
@@ -41,6 +42,8 @@ use crate::paths::home;
 mod local_acp_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod seatbelt_tests;
+#[cfg(all(test, unix))]
+mod terminal_tests;
 #[cfg(windows)]
 mod windows_access;
 #[cfg(windows)]
@@ -262,21 +265,41 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
     }
 }
 
-/// The workbench's hook: the sandboxed command for a local agent's `spawn`, or `None` to start it as it is.
-pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>) -> std::io::Result<Option<Spawn>> {
+fn classify(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
+    sandbox_policy(policy::enabled(), Os::this(), agent, || {
+        spawn
+            .zip(home().as_deref())
+            .is_some_and(|(spawn, home)| policy::claude_sandbox_on(&claude_settings(spawn, home)))
+    })
+}
+
+fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent, claude_owns_sandbox: impl FnOnce() -> bool) -> Policy {
+    if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
+        Policy::Exempt
+    } else if os == Os::Mac && agent == SessionAgent::Claude && claude_owns_sandbox() {
+        Policy::Claude
+    } else {
+        Policy::Desktop
+    }
+}
+
+/// The workbench's hook for agent launches, probes and shared terminals.
+fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
+    let (policy, configure_agent) = match purpose {
+        Use::Agent(policy) => (policy, true),
+        Use::Terminal => (Policy::Desktop, false),
+    };
+    #[cfg(windows)]
+    if !configure_agent {
+        return Err(io::Error::other(
+            "Shared terminals are unavailable in sandboxed Windows sessions. Use the agent's own command tools.",
+        ));
+    }
     let home = home();
-    let Some((home, sandbox)) = launch_decision(
-        policy::enabled(),
-        Os::this(),
-        agent,
-        home.as_deref(),
-        |home| policy::claude_sandbox_on(&claude_settings(spawn, home)),
-        tool,
-    )?
-    else {
+    let Some((home, sandbox)) = launch_decision(policy, home.as_deref(), tool)? else {
         return Ok(None);
     };
-    wrap_with(spawn, agent, thread, home, sandbox).map(Some)
+    wrap_with(spawn, agent, thread, home, sandbox, configure_agent).map(Some)
 }
 
 #[derive(Debug)]
@@ -286,18 +309,15 @@ enum Sandbox<T> {
 }
 
 fn launch_decision<T>(
-    enabled: bool,
-    os: Os,
-    agent: SessionAgent,
+    policy: Policy,
     home: Option<&Path>,
-    claude_sandbox_on: impl FnOnce(&Path) -> bool,
     tool: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<Option<(&Path, Sandbox<T>)>> {
-    if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
+    if policy == Policy::Exempt {
         return Ok(None);
     }
     let home = sandbox_home(home)?;
-    let sandbox = if os == Os::Mac && agent == SessionAgent::Claude && claude_sandbox_on(home) {
+    let sandbox = if policy == Policy::Claude {
         Sandbox::Claude
     } else {
         Sandbox::Desktop(tool()?)
@@ -329,6 +349,7 @@ fn wrap_with(
     thread: Option<&str>,
     home: &Path,
     sandbox: Sandbox<SandboxTool>,
+    configure_agent: bool,
 ) -> io::Result<Spawn> {
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
     let install = protected_install(home);
@@ -358,7 +379,7 @@ fn wrap_with(
     }
     let mut spawn = spawn.clone();
     let own_sandbox = matches!(sandbox, Sandbox::Claude);
-    if agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
+    if configure_agent && agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
         #[cfg(target_os = "macos")]
         let (plan, shell_only) = if own_sandbox {
             (
@@ -375,6 +396,8 @@ fn wrap_with(
     match sandbox {
         #[cfg(windows)]
         Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install, thread.is_none()),
+        #[cfg(target_os = "linux")]
+        Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool),
         #[cfg(not(windows))]
         Sandbox::Desktop(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
         Sandbox::Claude => {
@@ -471,27 +494,9 @@ fn tool() -> io::Result<SandboxTool> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn probe_sandbox(mut command: std::process::Command) -> bool {
-    let output = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .output();
-    if output.as_ref().is_ok_and(|output| output.status.success()) {
-        return true;
-    }
-    static FAILED: OnceLock<()> = OnceLock::new();
-    log_once(&FAILED, || {
-        let reason = match output {
-            Ok(output) if output.stderr.is_empty() => output.status.to_string(),
-            Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            Err(error) => error.to_string(),
-        };
-        format!(
-            "agent sandbox: {} probe failed: {reason}",
-            command.get_program().to_string_lossy()
-        )
-    });
-    false
+fn probe_sandbox(command: std::process::Command) -> bool {
+    nexus_workbench::process::stdout_within(command, std::time::Duration::from_secs(2))
+        .is_some_and(|(status, _)| status.success())
 }
 
 #[cfg(target_os = "macos")]
@@ -509,7 +514,7 @@ fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spa
 #[cfg(target_os = "linux")]
 fn tool() -> io::Result<SandboxTool> {
     const INSTALL: &str = "Install your system's bubblewrap package to provide a working /usr/bin/bwrap or equivalent.";
-    let mut candidates = trusted_bwrap(BWRAP_PATHS.map(Path::new)).peekable();
+    let mut candidates = trusted_executables(BWRAP_PATHS.map(Path::new)).peekable();
     if candidates.peek().is_none() {
         return Err(sandbox_start_error(&format!(
             "No bubblewrap was found at a trusted system path. {INSTALL}"
@@ -539,16 +544,16 @@ const BWRAP_PATHS: [&str; 5] = [
 ];
 
 #[cfg(target_os = "linux")]
-fn trusted_bwrap<'a>(candidates: impl IntoIterator<Item = &'a Path>) -> impl Iterator<Item = PathBuf> {
+fn trusted_executables<'a>(candidates: impl IntoIterator<Item = &'a Path>) -> impl Iterator<Item = PathBuf> {
     use std::os::unix::fs::MetadataExt;
 
     candidates
         .into_iter()
-        .filter_map(|path| resolve_bwrap(path, &|_, metadata| metadata.uid()))
+        .filter_map(|path| resolve_executable(path, &|_, metadata| metadata.uid()))
 }
 
 #[cfg(target_os = "linux")]
-fn resolve_bwrap(path: &Path, owner: &dyn Fn(&Path, &std::fs::Metadata) -> u32) -> Option<PathBuf> {
+fn resolve_executable(path: &Path, owner: &dyn Fn(&Path, &std::fs::Metadata) -> u32) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
 
     let resolved = path.canonicalize().ok()?;
@@ -598,6 +603,61 @@ fn sandboxed_with(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> Spawn {
         args,
         ..spawn
     }
+}
+
+#[cfg(target_os = "linux")]
+fn terminal_env() -> Option<&'static Path> {
+    use std::os::unix::fs::MetadataExt;
+    const PATHS: [&str; 4] = [
+        "/usr/bin/env",
+        "/bin/env",
+        "/run/current-system/sw/bin/env",
+        "/run/current-system/profile/bin/env",
+    ];
+    static ENV: OnceLock<Option<&'static Path>> = OnceLock::new();
+    *ENV.get_or_init(|| {
+        PATHS.into_iter().map(Path::new).find(|path| {
+            resolve_executable(path, &|_, metadata| metadata.uid()).is_some()
+                && probe_sandbox({
+                    let mut command = nexus_workbench::process::command(path);
+                    command.args([
+                        "--ignore-signal=INT,QUIT,TSTP",
+                        "--default-signal=INT,QUIT,TSTP",
+                        "--",
+                        "/bin/true",
+                    ]);
+                    command
+                })
+        })
+    })
+}
+
+/// Keep terminal signals from ending the Bubblewrap monitor before the foreground command can handle them.
+#[cfg(target_os = "linux")]
+fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Result<Spawn> {
+    let env = terminal_env().ok_or_else(|| {
+        io::Error::other("Nexus could not start the sandboxed terminal. Install GNU coreutils and restart Nexus.")
+    })?;
+    let mut args = vec![
+        "--default-signal=INT,QUIT,TSTP".into(),
+        "--".into(),
+        spawn.program.to_string_lossy().into_owned(),
+    ];
+    args.extend(spawn.args);
+    spawn.args = args;
+    spawn.program = env.into();
+    let wrapped = sandboxed_with(spawn, plan, bwrap);
+    let mut args = vec![
+        "--ignore-signal=INT,QUIT,TSTP".into(),
+        "--".into(),
+        wrapped.program.to_string_lossy().into_owned(),
+    ];
+    args.extend(wrapped.args);
+    Ok(Spawn {
+        program: env.into(),
+        args,
+        ..wrapped
+    })
 }
 
 #[cfg(windows)]
@@ -710,7 +770,7 @@ pub fn serve() -> Option<i32> {
     }
     let install = home().as_deref().and_then(protected_install);
     nexus_workbench::nexus_runtime::restrict_to_install_dir(install.filter(|dir| check_install_folders(dir).is_ok()));
-    nexus_workbench::agent_sandbox::install(wrap);
+    nexus_workbench::agent_sandbox::install(wrap, classify);
     harden();
     None
 }
