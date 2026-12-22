@@ -1,4 +1,4 @@
-// Chromium with a software GPU, and a page object that uses the app as a person does: real mouse, keyboard and touch
+// A browser with a software GPU, and a page object that uses the app as a person does: real mouse, keyboard and touch
 // input on the canvas. Text is read from the app's accessibility copy (`src/a11y.rs`), positions from its pixels.
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -9,7 +9,7 @@ async function playwright() {
   const from = process.env.QA_NODE_MODULES ? path.join(path.resolve(process.env.QA_NODE_MODULES), "x.js") : import.meta.url;
   const entry = createRequire(from).resolve("playwright");
   const module = await import(pathToFileURL(entry).href);
-  return (module.default ?? module).chromium;
+  return module.default ?? module;
 }
 
 const GPU = {
@@ -18,8 +18,17 @@ const GPU = {
   none: ["--disable-webgl", "--disable-3d-apis", "--disable-gpu"],
 };
 
-export async function launch(gpu = "webgpu", args = []) {
-  const chromium = await playwright();
+// Firefox hides its software graphics from pages, and lets no script use the clipboard without a press.
+const FIREFOX = { "webgl.force-enabled": true, "gfx.webgpu.ignore-blocklist": true, "dom.events.testing.asyncClipboard": true };
+
+/**
+ * `engine`: chromium, firefox or webkit. Headless Firefox has no graphics on Linux, so it needs a display (`xvfb-run`).
+ * Playwright's WebKit is not Safari: it draws with WebGL2 only, by Mesa and not by Apple's drivers.
+ */
+export async function launch(gpu = "webgpu", args = [], engine = "chromium") {
+  const { chromium, firefox, webkit } = await playwright();
+  if (engine === "webkit") return webkit.launch();
+  if (engine === "firefox") return firefox.launch({ headless: false, firefoxUserPrefs: { ...FIREFOX, "dom.webgpu.enabled": gpu === "webgpu", "webgl.disabled": gpu === "none" } });
   // Playwright's default headless shell has no WebGPU; the full browser's new headless mode does.
   const options = { headless: true, args: [...GPU[gpu], "--js-flags=--expose-gc", "--enable-precise-memory-info", ...args] };
   return process.env.QA_CHROMIUM ? chromium.launch({ ...options, executablePath: process.env.QA_CHROMIUM }) : chromium.launch({ ...options, channel: "chromium" });
@@ -54,11 +63,27 @@ function instrument() {
   addEventListener("unhandledrejection", (event) => qa.errors.push(`unhandled: ${event.reason}`));
 }
 
+// Playwright's WebKit names a Mac, but on Linux it pastes with Ctrl. Under its own name the app expects Ctrl too.
+const WEBKIT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
+
+/** Playwright's WebKit on Linux shows a canvas without antialiasing one frame late, in any page. A kept buffer does not. */
+function keepFrames() {
+  const get = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, options) { return get.call(this, kind, kind === "webgl2" ? { ...options, preserveDrawingBuffer: true } : options); };
+}
+
+/** For a case that drives Chromium's DevTools: the other browsers have no such door in Playwright. */
+export const DEVTOOLS = { firefox: "needs Chromium's DevTools", webkit: "needs Chromium's DevTools" };
+
 export const DESKTOP = { width: 1280, height: 800 };
 export const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
 
 export async function context(browser, options = {}) {
-  const made = await browser.newContext({ viewport: DESKTOP, permissions: ["clipboard-read", "clipboard-write"], ...options });
+  const engine = browser.browserType().name();
+  const permissions = { chromium: ["clipboard-read", "clipboard-write"], webkit: ["clipboard-read"], firefox: [] }[engine];
+  const { isMobile, ...known } = options;
+  const made = await browser.newContext({ viewport: DESKTOP, permissions, ...(engine === "webkit" ? { userAgent: WEBKIT } : {}), ...(engine === "firefox" ? known : options) });
+  if (engine === "webkit") await made.addInitScript(keepFrames);
   await made.addInitScript(instrument);
   return made;
 }
@@ -94,6 +119,11 @@ export class App {
   async quiet(ms = 250, timeout = 15_000) {
     await this.page.waitForFunction((ms) => { const { drawAt } = window.__qa; const now = performance.now(); return now - (drawAt.at(-1) ?? 0) > ms || (now > 1200 && drawAt.filter((at) => now - at < 1200).length <= 3); }, ms, { timeout, polling: 50 }).catch(() => {});
   }
+
+  /** Presses `key` with Ctrl, or with Cmd on a Mac. */
+  async command(key) { await this.page.keyboard.press(`${(await this.mac()) ? "Meta" : "Control"}+${key}`); }
+
+  async mac() { return (this.isMac ??= await this.page.evaluate(() => /Mac/.test(navigator.userAgent))); }
 
   wait(ms) { return this.page.waitForTimeout(ms); }
 
@@ -187,7 +217,7 @@ export class App {
 
   async send(text) { await this.type(text); await this.page.keyboard.press("Enter"); }
 
-  async paste(text) { await this.page.evaluate((text) => navigator.clipboard.writeText(text), text); await this.page.keyboard.press("Control+v"); }
+  async paste(text) { await this.page.evaluate((text) => navigator.clipboard.writeText(text), text); await this.command("v"); }
 
   clipboard() { return this.page.evaluate(() => navigator.clipboard.readText()); }
 
@@ -195,8 +225,8 @@ export class App {
   async draft() {
     await this.focusComposer();
     await this.page.evaluate(() => navigator.clipboard.writeText("(empty)"));
-    await this.page.keyboard.press("Control+a");
-    await this.page.keyboard.press("Control+c");
+    await this.command("a");
+    await this.command("c");
     await this.wait(80);
     await this.page.keyboard.press("End");
     const text = await this.clipboard();
