@@ -2645,6 +2645,9 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if self.outside_prompt_key(keystroke, cx) {
+            return;
+        }
         if self.update_restart_key(keystroke, window, cx) {
             return;
         }

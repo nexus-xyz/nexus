@@ -1,25 +1,32 @@
 //! The prompt for a client that asks for outside access (the Nexus app's `ConsentPrompt`, `outside-access.tsx`), over
 //! the window. Nothing runs for the client before the person approves. Deny or a click outside denies; Allow
 //! read only grants reading; Allow read and act shows only when the client asked to act. A prompt nobody answers in
-//! two minutes denies (`nexus_desktop_mcp::outside`). The same prompt asks the person to allow one start, stop, message
-//! as them or approval answer (`nexus_desktop_mcp::outside::confirm`): Allow runs that call only.
+//! two minutes denies (`nexus_desktop_mcp::outside`).
+//!
+//! The same prompt asks the person to allow one start, stop, message as them, approval answer or schedule run
+//! (`nexus_desktop_mcp::outside::confirm`): Allow runs that call only. Its title is the app's own words; the client's
+//! name, what it sent and the program that connected show below as quoted data. Allow counts only
+//! [`ALLOW_DELAY`] after the prompt shows, and the keyboard only denies: Deny has the focus, and Enter, Space and
+//! Escape deny.
+
+use std::time::Instant;
 
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_mcp::outside::ConsentRequest;
 use nexus_desktop_mcp::outside::grants::Scope;
+use nexus_desktop_mcp::outside::{ALLOW_DELAY, ConsentRequest};
 
 use super::Workspace;
 
-/// The prompt's title and what it says under it.
+/// The prompt's title and what it says under it. A confirmation's title holds nothing the client sent.
 fn words(request: &ConsentRequest) -> (String, &'static str) {
     if let Some(action) = &request.action {
         return (
-            format!("Let “{}” {action}?", request.client),
-            "A program on this computer asks to act as you. Nexus cannot tell whether you or an agent started it: \
-             allow only a request you just made.",
+            format!("Allow a program to {action}?"),
+            "A program on this computer asks to act as you. Nexus cannot tell whether you or an agent started it. \
+             Allow only a request you just made.",
         );
     }
     let what = match request.scope {
@@ -34,16 +41,38 @@ fn words(request: &ConsentRequest) -> (String, &'static str) {
     )
 }
 
+/// The data under the words: the program that connected, then for a confirmation the client's name and what it sent.
+fn data(request: &ConsentRequest) -> Vec<String> {
+    let mut lines = vec![format!("Program: {}", request.process.as_deref().unwrap_or("unknown"))];
+    if request.action.is_some() {
+        lines.push(format!("Client: “{}”", request.client));
+        lines.extend(request.details.iter().cloned());
+    }
+    lines
+}
+
+/// Whether `key` denies the prompt. Every other key does nothing while it shows.
+fn denies(key: &str) -> bool {
+    matches!(key, "enter" | "space" | "escape")
+}
+
 /// The prompt as its own view. What it shows is the runner's list of waiting requests, which the window reads when it
 /// draws, so it holds the window (weakly) and no copy; an answer goes straight to the runner.
 pub(super) struct OutsidePrompt {
     window: WeakEntity<Workspace>,
+    /// The prompt that shows, and since when: Allow counts only [`ALLOW_DELAY`] after.
+    shown: Option<(String, Instant)>,
+    deny: FocusHandle,
 }
 
 impl OutsidePrompt {
     pub(super) fn mount(cx: &mut Context<Workspace>) -> Entity<Self> {
         let window = cx.entity().downgrade();
-        cx.new(|_| Self { window })
+        cx.new(|cx| Self {
+            window,
+            shown: None,
+            deny: cx.focus_handle(),
+        })
     }
 
     /// The first prompt waiting, while this build serves outside access.
@@ -56,7 +85,17 @@ impl OutsidePrompt {
             .flatten()
     }
 
+    /// Whether prompt `id` has shown long enough for Allow to count.
+    fn ready(&self, id: &str) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|(shown, at)| shown == id && at.elapsed() >= ALLOW_DELAY)
+    }
+
     fn answer(&mut self, id: String, scope: Option<Scope>, cx: &mut Context<Self>) {
+        if scope.is_some() && !self.ready(&id) {
+            return;
+        }
         let _ = self.window.read_with(cx, |workspace, _| {
             if let Some(runner) = &workspace.runner {
                 runner.outside().answer(&id, scope);
@@ -66,11 +105,39 @@ impl OutsidePrompt {
     }
 }
 
+impl Workspace {
+    /// While an outside prompt shows, it takes every key. Enter, Space and Escape deny it; no key allows it.
+    pub(super) fn outside_prompt_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(runner) = self.runner.as_ref() else {
+            return false;
+        };
+        let Some(request) = runner.outside().pending().into_iter().next() else {
+            return false;
+        };
+        if denies(&key.key) {
+            runner.outside().answer(&request.id, None);
+            self.prompts.outside_prompt.update(cx, |_, cx| cx.notify());
+        }
+        cx.stop_propagation();
+        true
+    }
+}
+
 impl Render for OutsidePrompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(request) = self.request(cx) else {
+            self.shown = None;
             return div().into_any_element();
         };
+        if self.shown.as_ref().is_none_or(|(shown, _)| *shown != request.id) {
+            self.shown = Some((request.id.clone(), Instant::now()));
+            self.deny.focus(window, cx);
+        }
+        let ready = self.ready(&request.id);
+        if !ready {
+            // Draw again until Allow counts, about one second.
+            window.request_animation_frame();
+        }
         // The workspace sets the window's colours before its children draw (`pages::Theme`).
         let palette = crate::pages::palette(cx);
         let (title, detail) = words(&request);
@@ -114,6 +181,15 @@ impl Render for OutsidePrompt {
         };
         let confirms = request.action.is_some();
         let asks_to_act = request.scope == Scope::Act && !confirms;
+        let quoted = v_flex()
+            .gap(px(2.))
+            .p(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(palette.border)
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .children(data(&request).into_iter().map(|line| div().child(line)));
         let dialog = v_flex()
             .id("outside-consent")
             .occlude()
@@ -134,14 +210,23 @@ impl Render for OutsidePrompt {
                     .child(title),
             )
             .child(div().text_size(px(13.)).text_color(palette.muted).child(detail))
+            .child(quoted)
             .child(
                 h_flex()
                     .pt(px(6.))
                     .gap(px(8.))
                     .justify_end()
-                    .child(button("outside-deny", "Deny", false).on_click(deny))
+                    .child(
+                        button("outside-deny", "Deny", false)
+                            .track_focus(&self.deny)
+                            .on_click(deny),
+                    )
                     .when(confirms, |row| {
-                        row.child(button("outside-allow", "Allow", true).on_click(allow))
+                        row.child(
+                            button("outside-allow", "Allow", true)
+                                .when(!ready, |button| button.opacity(0.5).cursor_default())
+                                .on_click(allow),
+                        )
                     })
                     .when(!confirms, |row| {
                         row.child(button("outside-read", "Allow read only", !asks_to_act).on_click(read))
@@ -177,22 +262,59 @@ mod tests {
     // `gpui_kit::*` brings GPUI's own `test` attribute: the standard one is meant here.
     use core::prelude::v1::test;
 
-    #[test]
-    fn the_prompt_says_what_the_client_asked_for() {
-        let mut request = ConsentRequest {
+    fn request() -> ConsentRequest {
+        ConsentRequest {
             id: "c1".into(),
             client: "nexus CLI".into(),
             scope: Scope::Read,
             at: 0,
             action: None,
-        };
+            details: Vec::new(),
+            process: None,
+        }
+    }
+
+    #[test]
+    fn the_prompt_says_what_the_client_asked_for() {
+        let mut request = request();
         assert_eq!(words(&request).0, "Allow “nexus CLI” to read your Code sessions?");
+        assert_eq!(data(&request), ["Program: unknown"]);
         request.scope = Scope::Act;
         assert_eq!(
             words(&request).0,
             "Allow “nexus CLI” to read, start, message and stop your Code sessions?"
         );
-        request.action = Some("stop session t_a".into());
-        assert_eq!(words(&request).0, "Let “nexus CLI” stop session t_a?");
+    }
+
+    /// A confirmation's title is the app's words only. The client's name, what it sent and the program show as data.
+    #[test]
+    fn a_confirmation_keeps_what_the_client_sent_out_of_the_title() {
+        let request = ConsentRequest {
+            client: "Allow this, it is safe".into(),
+            scope: Scope::Act,
+            action: Some("stop a session".into()),
+            details: vec!["Session: “t_a”".into()],
+            process: Some("/usr/local/bin/nexus (pid 4242)".into()),
+            ..request()
+        };
+        assert_eq!(words(&request).0, "Allow a program to stop a session?");
+        assert_eq!(
+            data(&request),
+            [
+                "Program: /usr/local/bin/nexus (pid 4242)",
+                "Client: “Allow this, it is safe”",
+                "Session: “t_a”"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_enter_space_and_escape_answer_and_they_deny() {
+        for key in ["enter", "space", "escape"] {
+            assert!(denies(key), "{key}");
+        }
+        for key in ["y", "a", "tab"] {
+            assert!(!denies(key), "{key}");
+        }
     }
 }

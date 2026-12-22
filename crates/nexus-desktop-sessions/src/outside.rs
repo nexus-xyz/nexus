@@ -176,6 +176,11 @@ impl OutsideAccess {
         self.core.grants().revoke(id).map(|_| ())
     }
 
+    /// The person resumes a grant that repeated denials suspended.
+    pub fn resume(&self, id: &str) -> Result<(), String> {
+        self.core.resume(id).map(|_| ())
+    }
+
     /// The prompts waiting for the person, oldest first.
     pub fn pending(&self) -> Vec<ConsentRequest> {
         self.core.pending()

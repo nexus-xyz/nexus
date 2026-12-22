@@ -1,12 +1,12 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use nexus_desktop_mcp::outside::{Outside, grants::Scope, tools};
+use nexus_desktop_mcp::outside::{ConsentRequest, Host, Outside, grants::Scope, tools};
 use nexus_workbench::{
     event::ThreadSummary,
     local_acp::LOCAL_ONLY,
     store::{Store, ThreadRecord},
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{SessionFixture, wait_until};
 use crate::outside::GpuiOutside;
@@ -17,9 +17,32 @@ struct Client {
     token: String,
 }
 
+/// The app's host, with a fake person who allows each call the moment it asks. Only this fixture answers so; the app
+/// waits for the person's click.
+struct Allowing<'a>(&'a Client);
+
+impl Host for Allowing<'_> {
+    fn ask(&self, request: &ConsentRequest) {
+        self.0.host.ask(request);
+        self.0.outside.answer(&request.id, Some(Scope::Act));
+    }
+    fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
+        self.0.host.call(name, args)
+    }
+    fn changed(&self) {
+        self.0.host.changed();
+    }
+    fn supports_custom_acp(&self) -> bool {
+        self.0.host.supports_custom_acp()
+    }
+    fn is_session(&self, id: &str) -> bool {
+        self.0.host.is_session(id)
+    }
+}
+
 impl Client {
     fn new(host: GpuiOutside, scope: Scope) -> Arc<Self> {
-        let outside = Outside::new(Default::default());
+        let outside = Outside::new(Default::default()).allow_delay(Duration::ZERO);
         let token = outside.grants().add("fixture", scope).expect("grant outside access");
         Arc::new(Self { outside, host, token })
     }
@@ -30,7 +53,7 @@ impl Client {
             "token": self.token,
             "message": {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         });
-        nexus_task::spawn_blocking(move || client.outside.handle(&client.host, &request))
+        nexus_task::spawn_blocking(move || client.outside.handle(&Allowing(&client), &request))
             .await
             .expect("run outside MCP request")["result"]
             .clone()

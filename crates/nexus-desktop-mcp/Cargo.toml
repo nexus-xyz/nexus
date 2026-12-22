@@ -29,8 +29,9 @@ uuid = { version = "=1.28.0", features = ["v4"] }
 nexus-process-tree = { path = "../nexus-process-tree" }
 
 [target.'cfg(unix)'.dependencies]
-# Outside access's caller: the process id at the other end of the socket (SO_PEERCRED, LOCAL_PEERPID).
-nix = { version = "=0.31.3", default-features = false, features = ["socket"] }
+# Outside access's caller: the process id at the other end of the socket (SO_PEERCRED, LOCAL_PEERPID), and whether
+# the client closed it (poll).
+nix = { version = "=0.31.3", default-features = false, features = ["poll", "socket"] }
 
 [dev-dependencies]
 tokio = { version = "=1.53.3", features = ["macros", "rt"] }

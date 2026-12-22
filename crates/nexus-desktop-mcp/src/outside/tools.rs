@@ -169,6 +169,7 @@ pub fn person_acts(name: &str, args: &Map<String, Value>) -> bool {
     match name {
         SEND => matches!(as_session(args), Ok(None)),
         START | STOP | ANSWER_APPROVAL | NAME | ADD_PROJECT | DO => call_acts(name, args),
+        super::confirm::RUN_SCHEDULE => true,
         _ => false,
     }
 }
