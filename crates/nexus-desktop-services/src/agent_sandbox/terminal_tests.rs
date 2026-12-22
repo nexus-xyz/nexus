@@ -59,7 +59,7 @@ fn workbench(folder: &Path) -> Workbench {
         Arc::new(NoAgent),
         Config {
             scope: "fixture".into(),
-            shell: nexus_workbench::process::Shell::Login,
+            shell: nexus_workbench::process::Shell::Plain("/bin/bash".into()),
             terminal: true,
             ..Config::default()
         },
@@ -86,9 +86,9 @@ fn fixture_wrap(launch: &Spawn, agent: SessionAgent, thread: Option<&str>, purpo
 /// Read through the exit or a line the fixture prints. The line is checked before the command echo can be mistaken
 /// for output.
 async fn read_until(wb: &Workbench, thread: &str, id: &Value, line: Option<&str>) -> (Value, String) {
-    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    let mut output = String::new();
+    let terminal = tokio::time::timeout(std::time::Duration::from_secs(8), async {
         let mut after = 0;
-        let mut output = String::new();
         loop {
             let receipt = wb
                 .terminal(
@@ -105,13 +105,14 @@ async fn read_until(wb: &Workbench, thread: &str, id: &Value, line: Option<&str>
             if receipt["terminal"]["exitCode"].is_number()
                 || line.is_some_and(|line| output.lines().any(|printed| printed == line))
             {
-                return (receipt["terminal"].clone(), output);
+                return receipt["terminal"].clone();
             }
             after = receipt["next"].as_u64().expect("output cursor");
         }
     })
     .await
-    .expect("terminal produced a line or exited")
+    .unwrap_or_else(|_| panic!("terminal {id} did not exit or produce {line:?}: {output}"));
+    (terminal, output)
 }
 
 fn isolated(test: &str) -> bool {
@@ -119,10 +120,11 @@ fn isolated(test: &str) -> bool {
     if std::env::var_os(SUBPROCESS).is_some() {
         return false;
     }
+    let home = tempfile::tempdir().expect("empty shell home");
     let output = nexus_workbench::process::command(std::env::current_exe().expect("test executable"))
         .args([test, "--nocapture"])
         .env(SUBPROCESS, "1")
-        .env("SHELL", "/bin/sh")
+        .env("HOME", home.path())
         .output()
         .expect("isolated sandbox fixture");
     assert!(
@@ -174,7 +176,8 @@ async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
         .await
         .expect("resize");
     let data = format!(
-        "if test ! -r private/closed && test -r private/{WORKER}/open && test -t 0; then echo SHELL_CHECKED; fi; stty size\n"
+        "if test ! -r private/closed && test -r private/{WORKER}/open && test -t 0; then echo SHELL_CHECKED; fi; \
+         until test \"$(stty size)\" = \"41 91\"; do sleep 0.05; done; stty size\n"
     );
     wb.terminal(
         WORKER,
@@ -196,8 +199,8 @@ async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
     )
     .await
     .expect("exit shell");
-    let (ended, _) = read_until(&wb, WORKER, id, None).await;
-    assert_eq!(ended["exitCode"], 4, "{ended}");
+    let (ended, output) = read_until(&wb, WORKER, id, None).await;
+    assert_eq!(ended["exitCode"], 4, "{ended}\n{output}");
 
     let interruptible = wb
         .terminal(
