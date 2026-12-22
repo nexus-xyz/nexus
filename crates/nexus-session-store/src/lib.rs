@@ -7,7 +7,8 @@
 //!
 //! [`SessionList`] and [`AccountList`] keep the rows of the list subscriptions in the same way.
 //!
-//! `fixtures/` holds the session's rules as JSON steps, so a store in another language can play them too.
+//! `fixtures/` holds the session's rules as JSON steps. The TypeScript twin (`packages/kit/src/protocol/session-store.ts`)
+//! plays them too, so change both together.
 
 mod lists;
 mod partials;

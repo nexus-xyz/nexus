@@ -86,7 +86,8 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   It releases after work finishes or you turn it off. It applies while Nexus is open, including in the tray.
   Manual locks and system policies still apply. Linux needs ScreenSaver and logind inhibition services on D-Bus.
 - Keeps agents running after it quits when "Keep agents running when Nexus quits" is on (Settings › App).
-  A shared background service keeps the sessions running; either app can reconnect.
+  A shared background service keeps the sessions running; either app can reconnect. It stops by itself 15 minutes after
+  the last app left and the last session finished, but stays up for schedules that are on.
   GPUI can start that service from its own binary.
 
 Code sessions start with the Workbench closed. Each session keeps its visibility choice while Nexus stays open.

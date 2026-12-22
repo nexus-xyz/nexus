@@ -8,7 +8,7 @@
  * - It calls `ping` when the server goes quiet, and reconnects when nothing answers.
  * - It puts a new token on a Gateway connection before the old one ends.
  */
-import { newIdempotencyKey } from "../core-client";
+import { newIdempotencyKey } from "../idempotency-key";
 import { Calls } from "./client/calls";
 import { type Fields, readFrame } from "./client/frames";
 import { Link, type Ping } from "./client/link";
