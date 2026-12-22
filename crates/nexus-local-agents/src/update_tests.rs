@@ -80,7 +80,9 @@ fn runs_only_writable_matching_installations_and_never_runs_sudo() {
                     assert!(command.get_args().all(|arg| !is_elevator(Path::new(arg))));
                 };
                 match command
-                    .commands("".as_ref(), |name| Some(Path::new("/tools").join(name)))
+                    .commands("".as_ref(), std::time::Instant::now() + UPDATE_TIMEOUT, |name| {
+                        Some(Path::new("/tools").join(name))
+                    })
                     .expect("the command builds without elevation")
                 {
                     Commands::Single(command) => check(&command),
@@ -204,7 +206,9 @@ async fn update_runs_the_detected_binary_and_says_why_it_failed() {
         panic!("the detected Grok should have an Update command");
     };
     assert_eq!(
-        command.execute_with_path(&[first]).await,
+        command
+            .execute_with_path(&[first], std::time::Instant::now() + UPDATE_TIMEOUT)
+            .await,
         Err("The detected copy could not update.".into())
     );
 }
@@ -230,7 +234,9 @@ async fn npm_runs_against_the_detected_prefix() {
         panic!("the detected npm install should have an Update command");
     };
     assert_eq!(
-        command.execute_with_path(&[npm_dir]).await,
+        command
+            .execute_with_path(&[npm_dir], std::time::Instant::now() + UPDATE_TIMEOUT)
+            .await,
         Err(prefix
             .canonicalize()
             .expect("the npm prefix")
@@ -308,7 +314,15 @@ fn rejects_a_changed_installation_even_when_the_binary_did_not_move() {
 #[test]
 fn rejects_elevation_at_command_construction() {
     for tool in ["sudo", "doas", "pkexec", "sudo.exe"] {
-        assert!(updater(Agent::Claude, &Path::new("/tools").join(tool), "".as_ref()).is_err());
+        assert!(
+            updater(
+                Agent::Claude,
+                &Path::new("/tools").join(tool),
+                "".as_ref(),
+                std::time::Instant::now() + UPDATE_TIMEOUT
+            )
+            .is_err()
+        );
     }
 }
 
@@ -340,7 +354,10 @@ fn opencode_installer_runs_upgrade_against_the_launcher() {
     let UpdatePlan::Run(command) = plan(Agent::Opencode, &install, None, true) else {
         panic!("the writable OpenCode installer should run");
     };
-    let Commands::Single(command) = command.commands("".as_ref(), |_| None).expect("the native command") else {
+    let Commands::Single(command) = command
+        .commands("".as_ref(), std::time::Instant::now() + UPDATE_TIMEOUT, |_| None)
+        .expect("the native command")
+    else {
         panic!("expected one command");
     };
     assert_eq!(Path::new(command.as_std().get_program()), install.launcher);

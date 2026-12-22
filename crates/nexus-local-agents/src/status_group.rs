@@ -1,22 +1,96 @@
 use std::process::{Child, Command};
 
-pub(super) fn isolate(command: &mut Command) {
+#[cfg(windows)]
+pub(crate) type JobHooks = (fn(&mut Command), fn(u32) -> std::io::Result<Box<dyn Send>>);
+
+#[cfg(windows)]
+pub(crate) static JOB_HOOKS: std::sync::OnceLock<JobHooks> = std::sync::OnceLock::new();
+
+pub(crate) struct Start {
+    #[cfg(windows)]
+    attach: Option<fn(u32) -> std::io::Result<Box<dyn Send>>>,
+}
+
+pub(crate) fn isolate(command: &mut Command) -> Start {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let attach = JOB_HOOKS.get().map(|(suspend, attach)| {
+        suspend(command);
+        *attach
+    });
+    #[cfg(not(any(unix, windows)))]
     let _ = command;
+    Start {
+        #[cfg(windows)]
+        attach,
+    }
 }
 
-pub(super) fn kill(mut child: Child) {
+impl Start {
+    pub(crate) fn track(self, pid: u32) -> std::io::Result<Group> {
+        Ok(Group {
+            pid: Some(pid),
+            #[cfg(windows)]
+            job: self.attach.map(|attach| attach(pid)).transpose()?,
+        })
+    }
+}
+
+pub(crate) struct Group {
+    pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<Box<dyn Send>>,
+}
+
+impl Group {
+    pub(crate) fn end(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_group(pid);
+        }
+        #[cfg(windows)]
+        drop(self.job.take());
+    }
+
+    pub(crate) fn reaped(&mut self) {
+        self.pid = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+pub(crate) fn spawn(command: &mut Command) -> std::io::Result<(Child, Group)> {
+    let start = isolate(command);
+    let child = command.spawn()?;
+    match start.track(child.id()) {
+        Ok(group) => Ok((child, group)),
+        Err(error) => {
+            kill(child);
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn kill_group(id: u32) {
     #[cfg(unix)]
-    if let Ok(id) = i32::try_from(child.id()) {
+    if let Ok(id) = i32::try_from(id) {
         use nix::sys::signal::{Signal, killpg};
         use nix::unistd::Pid;
         let _ = killpg(Pid::from_raw(id), Signal::SIGKILL);
     }
+    #[cfg(not(unix))]
+    let _ = id;
+}
+
+pub(crate) fn kill(mut child: Child) {
+    kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -40,7 +114,7 @@ mod tests {
         command.arg(&pid_file);
         let started = Instant::now();
         let deadline = Agent::Opencode.entry().sign_in.status_timeout;
-        let output = run_status(Agent::Opencode, command);
+        let output = run_status(Agent::Opencode, command, Instant::now() + deadline);
         let elapsed = started.elapsed();
         let pid: i32 = std::fs::read_to_string(pid_file)
             .expect("grandchild PID file")

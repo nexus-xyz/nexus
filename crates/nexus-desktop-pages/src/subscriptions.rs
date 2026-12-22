@@ -701,9 +701,11 @@ fn sign_out_original(agent: SessionAgent) -> Result<(), String> {
 
 fn finish_sign_out(agent: SessionAgent, logout: &Spawn) -> Result<(), String> {
     runtime()?.block_on(async {
-        let mut child = nexus_workbench::agent_sandbox::spawn_probe(logout, agent)
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut child = nexus_workbench::agent_sandbox::spawn_probe(logout, agent, deadline.into_std())
+            .await
             .map_err(|error| format!("Could not start sign-out: {error}"))?;
-        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        let status = tokio::time::timeout_at(deadline, child.wait())
             .await
             .map_err(|_| "Sign-out timed out. Try again.".to_string())?
             .map_err(|error| format!("Could not finish sign-out: {error}"))?;
@@ -733,22 +735,22 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
                 env,
                 cwd: dir.to_path_buf(),
             };
-            let logout = nexus_workbench::agent_sandbox::prepare_probe(&logout, agent)
-                .map_err(|error| format!("Could not start sign-out: {error}"))?;
-            // A sign-out process that fails or hangs does not keep the folder.
             runtime()?.block_on(async {
-                match process::spawn(&logout) {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                let logout = nexus_workbench::agent_sandbox::prepare_probe(&logout, agent, deadline.into_std())
+                    .await
+                    .map_err(|error| format!("Could not start sign-out: {error}"))?;
+                // A sign-out process that fails or hangs does not keep the folder.
+                match nexus_workbench::agent_sandbox::spawn_prepared_probe(&logout, deadline.into_std()) {
                     Ok(mut child) => {
-                        if tokio::time::timeout(Duration::from_secs(10), child.wait())
-                            .await
-                            .is_err()
-                        {
+                        if tokio::time::timeout_at(deadline, child.wait()).await.is_err() {
                             log::warn!("signing {id} out did not end; removing it anyway");
                         }
                     }
                     Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
                 }
-            });
+                Ok::<(), String>(())
+            })?;
         }
         Ok(())
     })

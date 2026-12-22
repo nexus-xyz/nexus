@@ -15,7 +15,7 @@ use crate::driver::{Out, Protocol};
 use crate::event::SessionAgent;
 use crate::harness::PlanProbe;
 use crate::plans::{NoReading, PlanUsage, TierUpdate};
-use crate::process::{self, Spawn};
+use crate::process::Spawn;
 
 pub(crate) const METHOD: &str = "_x.ai/billing";
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -306,7 +306,7 @@ pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
         )
     };
     let result = if attempt {
-        tokio::time::timeout_at(end - LOG_BUDGET, probe_live(probe, &binary))
+        tokio::time::timeout_at(end - LOG_BUDGET, probe_live(probe, &binary, end - LOG_BUDGET))
             .await
             .unwrap_or(Some(ProbeReply::Failed))
     } else {
@@ -386,7 +386,7 @@ enum ProbeReply {
     Refused(String),
 }
 
-async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
+async fn probe_live(probe: PlanProbe, binary: &Binary, deadline: Instant) -> Option<ProbeReply> {
     let cwd = probe.cwd.unwrap_or_else(std::env::temp_dir);
     let mut env = probe.env;
     nexus_local_agents::grok::subscription_env(&mut env);
@@ -396,7 +396,7 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
         env,
         cwd,
     };
-    let preflight = Instant::now() + PREFLIGHT;
+    let preflight = (Instant::now() + PREFLIGHT).min(deadline);
     let (program, cwd, env) = (spawn.program.clone(), spawn.cwd.clone(), spawn.env.clone());
     let checked = tokio::time::timeout_at(
         preflight,
@@ -424,7 +424,7 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
             return None;
         }
     }
-    let spawn = match crate::agent_sandbox::wrapped(&spawn, SessionAgent::Grok, None) {
+    let spawn = match crate::agent_sandbox::prepare_probe(&spawn, SessionAgent::Grok, deadline.into_std()).await {
         Ok(spawn) => spawn,
         Err(error) => return Some(ProbeReply::Refused(error.to_string())),
     };
@@ -433,27 +433,18 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
         if cache.open != 0 || cache.known_unsupported(binary) {
             return None;
         }
-        match process::spawn(&spawn) {
+        match crate::agent_sandbox::spawn_prepared_probe(&spawn, deadline.into_std()) {
             Ok(child) => child,
             Err(_) => return Some(ProbeReply::Failed),
         }
     };
-    Some(exchange(ProbeChild(child), binary).await.unwrap_or(ProbeReply::Failed))
-}
-/// The deadline drops the exchange, also killing the whole process group.
-struct ProbeChild(tokio::process::Child);
-
-impl Drop for ProbeChild {
-    fn drop(&mut self) {
-        process::kill(self.0.id());
-        let _ = self.0.start_kill();
-    }
+    Some(exchange(child, binary).await.unwrap_or(ProbeReply::Failed))
 }
 
-async fn exchange(mut child: ProbeChild, binary: &Binary) -> Option<ProbeReply> {
-    let mut stdin = child.0.stdin.take()?;
-    let stdout = child.0.stdout.take()?;
-    let mut stderr = child.0.stderr.take()?;
+async fn exchange(mut child: crate::agent_sandbox::ProbeChild, binary: &Binary) -> Option<ProbeReply> {
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let mut stderr = child.stderr.take()?;
     let mut reader = crate::lines::Lines::new(BufReader::new(stdout), crate::lines::MAX_LINE, "Grok billing");
     let rpc = async {
         let mut buffer = Vec::new();

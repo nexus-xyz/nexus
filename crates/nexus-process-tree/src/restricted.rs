@@ -32,6 +32,9 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_VM_READ, PROCESS_VM_WRITE, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
 };
 
+/// The first argument for the unrestricted sandbox launcher.
+pub const LAUNCHER_ARG: &str = "--nexus-agent-sandbox";
+
 /// The well-known SID restricted children carry: `NT AUTHORITY\RESTRICTED`.
 pub const RESTRICTED_SID: &str = "S-1-5-12";
 

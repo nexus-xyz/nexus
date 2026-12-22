@@ -545,9 +545,12 @@ pub(crate) async fn ask(
     ids: &[&str],
     answer: fn(&Value) -> Option<(String, Value)>,
 ) -> Result<HashMap<String, Value>, String> {
-    let mut child = crate::agent_sandbox::spawn_probe(spawn, agent)
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let mut child = crate::agent_sandbox::spawn_probe(spawn, agent, deadline.into_std())
+        .await
         .map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let stderr = child.stderr.take();
     let read = async move {
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
             return HashMap::new();
@@ -573,10 +576,22 @@ pub(crate) async fn ask(
         drop(stdin);
         found
     };
-    // A timed-out read is dropped with its stdin, so the probe sees its input end either way. It is never killed on
-    // the spot: a kill during a sign-in renewal costs the login.
-    let found = tokio::time::timeout(PROBE_TIMEOUT, read).await;
-    process::retire(child);
+    let drain = async {
+        if let Some(mut stderr) = stderr {
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let found = tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            answer = read => answer,
+            () = drain => unreachable!("the drain stays pending after EOF"),
+        }
+    })
+    .await;
+    if found.is_ok() {
+        process::retire(child);
+    }
     found.map_err(|_| {
         format!(
             "{} did not answer within {} seconds.",
@@ -872,6 +887,24 @@ mod tests {
         }
         assert!(saved.exists(), "the probe was stopped before it saved");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_probe_drains_stderr_before_its_answer() {
+        let spawn = Spawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"head -c 1048576 /dev/zero >&2; printf '%s\n' '{"id":1,"result":{"ready":true}}'"#.into(),
+            ],
+            env: std::env::vars().collect(),
+            cwd: std::env::temp_dir(),
+        };
+        let answers = ask(SessionAgent::Codex, &spawn, &[], &["1"], codex_answer)
+            .await
+            .expect("the answer follows the large stderr write");
+        assert_eq!(answers["1"]["ready"], true);
     }
 
     #[test]

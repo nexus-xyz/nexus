@@ -15,9 +15,8 @@
 //!   back to the socket. The sandbox requires a separate process namespace and `/proc`. Desktop uses fixed system
 //!   locations for bubblewrap. The executable and its directory must be root-owned and writable only by root.
 //!   Root-owned sticky folders may be writable by other users further up the directory tree.
-//! - Windows: under this binary as a launcher ([`OUTER`]): it closes the folders to restricted processes, waits until
-//!   the workbench put it in the run's Job Object, and starts itself again on a restricted token ([`INNER`]), which
-//!   starts the agent. So the agent and everything it starts are in the job, and on the restricted token.
+//! - Windows: the launcher starts after Desktop puts it in a Job Object. It closes the folders to restricted
+//!   processes and starts itself on a restricted token ([`INNER`]). The agent joins the same job.
 //!
 //! Closing the bus stops bus notifications and keyring-backed credential helpers such as `git-credential-libsecret`
 //! and `docker-credential-secretservice`. Use `GH_TOKEN` for `gh` or a file credential store for your tool.
@@ -49,12 +48,10 @@ mod windows_access;
 #[cfg(windows)]
 pub use windows_access::close_folders;
 
-/// The Windows launcher's first argument: close the folders and start [`INNER`] on a restricted token.
-pub const OUTER: &str = "--nexus-agent-sandbox";
+#[cfg(windows)]
+use nexus_process_tree::restricted::LAUNCHER_ARG as OUTER;
 /// The restricted launcher's first argument: start the agent, wait for it, exit with its code.
 pub const INNER: &str = "--nexus-agent-sandbox-run";
-#[cfg(windows)]
-const OUTER_PROBE: &str = "--nexus-agent-sandbox-probe";
 
 /// The folder of the Windows sealed vault (`nexus_desktop_core::sealed_vault`).
 pub fn sealed_dir() -> Option<PathBuf> {
@@ -286,7 +283,7 @@ fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent, claude_owns_sandbo
 /// The workbench's hook for agent launches, probes and shared terminals.
 fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
     let (policy, configure_agent) = match purpose {
-        Use::Agent(policy) => (policy, true),
+        Use::Agent(policy) | Use::Probe(policy, _) => (policy, true),
         Use::Terminal => (Policy::Desktop, false),
     };
     #[cfg(windows)]
@@ -395,7 +392,7 @@ fn wrap_with(
     }
     match sandbox {
         #[cfg(windows)]
-        Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install, thread.is_none()),
+        Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install),
         #[cfg(target_os = "linux")]
         Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool),
         #[cfg(not(windows))]
@@ -687,7 +684,6 @@ fn windows_launcher(
     plan: Plan,
     home: &Path,
     install: Option<PathBuf>,
-    probe: bool,
 ) -> io::Result<Spawn> {
     let data = SERVICE_DATA
         .get()
@@ -704,8 +700,7 @@ fn windows_launcher(
     })?;
     spawn.env.retain(|key, _| !key.eq_ignore_ascii_case(policy::FLAG));
     spawn.env.insert(policy::FLAG.into(), "1".into());
-    let mode = if probe { OUTER_PROBE } else { OUTER };
-    let mut args = vec![mode.to_owned(), context, spawn.program.to_string_lossy().into_owned()];
+    let mut args = vec![OUTER.to_owned(), context, spawn.program.to_string_lossy().into_owned()];
     args.extend(spawn.args);
     Ok(Spawn {
         program: launcher,
@@ -753,6 +748,8 @@ pub fn serve() -> Option<i32> {
             crate::local_acp::prepare_cli_config,
         );
     }
+    #[cfg(windows)]
+    nexus_workbench::agent_sandbox::install_windows_probe_jobs();
     if !policy::enabled() {
         return None;
     }
@@ -760,8 +757,7 @@ pub fn serve() -> Option<i32> {
     {
         let mut args = std::env::args().skip(1);
         match args.next().as_deref() {
-            Some(OUTER) => return Some(outer(args.collect(), false)),
-            Some(OUTER_PROBE) => return Some(outer(args.collect(), true)),
+            Some(OUTER) => return Some(outer(args.collect())),
             Some(INNER) => return Some(inner(args.collect())),
             _ => {
                 let _ = SERVES.set(());
@@ -775,10 +771,16 @@ pub fn serve() -> Option<i32> {
     None
 }
 
-/// The unrestricted launcher: closes the folders, waits to be in the run's job (so what it starts joins it), and
-/// runs [`INNER`] on the restricted token.
+/// The launcher in the assigned job closes the folders and runs [`INNER`] on a restricted token.
 #[cfg(windows)]
-fn outer(command: Vec<String>, probe: bool) -> i32 {
+fn outer(command: Vec<String>) -> i32 {
+    if !nexus_process_tree::restricted::in_job() {
+        eprintln!(
+            "{}",
+            sandbox_start_error("The Windows launcher could not isolate the agent process. Try again.")
+        );
+        return 1;
+    }
     let [context, command @ ..] = command.as_slice() else {
         return 2;
     };
@@ -806,19 +808,6 @@ fn outer(command: Vec<String>, probe: bool) -> i32 {
     if let Err(error) = prepared {
         eprintln!("{error}");
         return 1;
-    }
-    if !probe {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        if !nexus_process_tree::restricted::in_job() {
-            eprintln!(
-                "{}",
-                sandbox_start_error("The Windows launcher could not isolate the agent process. Try again.")
-            );
-            return 1;
-        }
     }
     let Ok(this) = std::env::current_exe() else {
         eprintln!("nexus agent sandbox: this program's path is unknown");

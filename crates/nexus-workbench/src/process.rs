@@ -187,10 +187,22 @@ fn pipe_command(spec: &Spawn, program: &Path, before: &[OsString]) -> std::proce
 
 /// Starts `command`, which [`prepare`] built for `spec`.
 pub(crate) fn start(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    let (command, requires_job) = {
+        let mut command = command;
+        let requires_job = spec
+            .args
+            .first()
+            .is_some_and(|arg| arg == nexus_process_tree::restricted::LAUNCHER_ARG);
+        if requires_job {
+            nexus_process_tree::Job::suspend(&mut command);
+        }
+        (command, requires_job)
+    };
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     // A missing working folder fails as a missing program does ("No such file or directory"): say which is missing.
-    command.spawn().map_err(|error| {
+    let child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound && !spec.cwd.is_dir() {
             std::io::Error::new(
                 error.kind(),
@@ -199,7 +211,15 @@ pub(crate) fn start(spec: &Spawn, command: std::process::Command) -> std::io::Re
         } else {
             error
         }
-    })
+    })?;
+    #[cfg(windows)]
+    if requires_job {
+        let pid = child
+            .id()
+            .ok_or_else(|| std::io::Error::other("The sandbox launcher stopped before it started."))?;
+        crate::run_job::hold_suspended(pid)?;
+    }
+    Ok(child)
 }
 
 /// Asks the agent's process group to end (SIGTERM).
@@ -221,24 +241,27 @@ pub const RETIRE_GRACE: std::time::Duration = std::time::Duration::from_secs(30)
 /// Lets `child`, its stdin closed, end by itself: after [`RETIRE_GRACE`] its group gets SIGTERM, then SIGKILL. It
 /// runs on a thread of its own that holds the child, so an app that quits meanwhile leaves the run to finish instead
 /// of killing it through `kill_on_drop`.
-pub fn retire(child: tokio::process::Child) {
-    retire_after(child, RETIRE_GRACE, std::time::Duration::from_secs(5));
+pub fn retire(mut child: crate::agent_sandbox::ProbeChild) {
+    std::thread::spawn(move || {
+        if ended(&mut child, RETIRE_GRACE) {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            terminate(child.id());
+            if ended(&mut child, Duration::from_secs(5)) {
+                return;
+            }
+        }
+        let _ = child.start_kill();
+        ended(&mut child, Duration::from_secs(5));
+    });
 }
 
-/// [`retire`] with its two waits: `grace` before SIGTERM, `term` before SIGKILL.
-pub fn retire_after(mut child: tokio::process::Child, grace: std::time::Duration, term: std::time::Duration) {
+/// [`retire`] with its two waits for an ordinary child: `grace` before SIGTERM, `term` before SIGKILL.
+pub fn retire_after(mut child: tokio::process::Child, grace: Duration, term: Duration) {
     let pid = child.id();
     std::thread::spawn(move || {
-        let ended = |child: &mut tokio::process::Child, within: std::time::Duration| {
-            let deadline = std::time::Instant::now() + within;
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => return true,
-                    Ok(None) if std::time::Instant::now() >= deadline => return false,
-                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-                }
-            }
-        };
         if !ended(&mut child, grace) {
             terminate(pid);
             if !ended(&mut child, term) {
@@ -248,6 +271,17 @@ pub fn retire_after(mut child: tokio::process::Child, grace: std::time::Duration
         }
         end_leftovers(pid);
     });
+}
+
+fn ended(child: &mut tokio::process::Child, within: Duration) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return true,
+            Ok(None) if std::time::Instant::now() >= deadline => return false,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
 }
 
 /// The agent exited and was just reaped: ends what it left running in its process group (MCP servers, shells), which
@@ -280,7 +314,7 @@ fn signal(pid: Option<u32>, force: bool) {
 
 #[cfg(not(unix))]
 fn signal(pid: Option<u32>, _force: bool) {
-    // Windows: the agent's job holds its whole tree ([`crate::run_job`]). An agent with no job (a plan probe) falls
+    // Windows: the agent's job holds its whole tree ([`crate::run_job`]). An agent with no job falls
     // back to `taskkill /T /F`, which ends the tree its pid still leads.
     if let Some(pid) = pid
         && !crate::run_job::end(pid)
@@ -367,7 +401,7 @@ pub fn agent_path(current: Option<&str>, home: Option<&Path>, shell: &Shell) -> 
     parts.join(separator)
 }
 
-pub use nexus_local_agents::stdout_within;
+pub use nexus_local_agents::{stdout_before, stdout_within};
 
 #[cfg(test)]
 pub(crate) mod tests {

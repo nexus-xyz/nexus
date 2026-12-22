@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::io;
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use crate::event::SessionAgent;
 use crate::process::Spawn;
@@ -20,6 +21,7 @@ pub enum Policy {
 #[derive(Clone, Copy)]
 pub enum Use {
     Agent(Policy),
+    Probe(Policy, Instant),
     Terminal,
 }
 
@@ -100,18 +102,46 @@ impl crate::Workbench {
     }
 }
 
+pub use nexus_local_agents::probe::{Child as ProbeChild, remaining as probe_remaining};
+
+/// Use a Windows Job Object for Desktop probes, including when the sandbox switch is off.
+#[cfg(windows)]
+pub fn install_windows_probe_jobs() {
+    nexus_local_agents::probe::install_windows_job(nexus_process_tree::Job::suspend, |pid| {
+        Ok(Box::new(nexus_process_tree::Job::attach_suspended(pid)?))
+    });
+}
+
 /// Prepares an account command before the caller decides how to handle process errors.
-pub fn prepare_probe(spawn: &Spawn, agent: SessionAgent) -> io::Result<Cow<'_, Spawn>> {
-    wrapped(spawn, agent, None)
+pub async fn prepare_probe(spawn: &Spawn, agent: SessionAgent, deadline: Instant) -> io::Result<Cow<'_, Spawn>> {
+    if !installed() {
+        return Ok(Cow::Borrowed(spawn));
+    }
+    let spawn = spawn.clone();
+    nexus_local_agents::probe::prepare_async(deadline, move || {
+        wrap(&spawn, agent, None, Use::Probe(policy(agent, Some(&spawn)), deadline))
+            .map(|protected| protected.unwrap_or(spawn))
+    }).await.map(Cow::Owned)
 }
 
 /// Starts an agent check or account command with piped input and output.
-pub fn spawn_probe(spawn: &Spawn, agent: SessionAgent) -> io::Result<tokio::process::Child> {
-    crate::process::spawn(prepare_probe(spawn, agent)?.as_ref())
+pub async fn spawn_probe(spawn: &Spawn, agent: SessionAgent, deadline: Instant) -> io::Result<ProbeChild> {
+    let prepared = prepare_probe(spawn, agent, deadline).await?;
+    spawn_prepared_probe(&prepared, deadline)
+}
+
+pub fn spawn_prepared_probe(spawn: &Spawn, deadline: Instant) -> io::Result<ProbeChild> {
+    let command = crate::process::prepare(spawn)?;
+    nexus_local_agents::probe::spawn(&mut command.into(), deadline)
 }
 
 /// `Ok(None)` keeps the original command when the host's sandbox policy permits it.
-fn wrap_probe_command(agent: nexus_agents::Agent, command: &Command, inherit_env: bool) -> io::Result<Option<Command>> {
+fn wrap_probe_command(
+    agent: nexus_agents::Agent,
+    command: &Command,
+    inherit_env: bool,
+    deadline: Instant,
+) -> io::Result<Option<Command>> {
     let mut environment = std::collections::HashMap::new();
     let entries = inherit_env
         .then(std::env::vars_os)
@@ -160,7 +190,7 @@ fn wrap_probe_command(agent: nexus_agents::Agent, command: &Command, inherit_env
             agent.entry().identity.name
         ))
     })?;
-    let Cow::Owned(protected) = wrapped(&spawn, agent, None)? else {
+    let Some(protected) = wrap(&spawn, agent, None, Use::Probe(policy(agent, Some(&spawn)), deadline))? else {
         return Ok(None);
     };
     let mut command = crate::process::command(&protected.program);

@@ -503,7 +503,6 @@ fn a_probe_launcher_receives_the_desktops_folder_policy() {
         plan.clone(),
         &tree.root,
         Some(install.clone()),
-        true,
     )
     .expect("launcher");
     let received: WindowsLauncherContext = serde_json::from_str(&wrapped.args[1]).expect("context");
@@ -513,6 +512,107 @@ fn a_probe_launcher_receives_the_desktops_folder_policy() {
     assert!(received.icacls.is_absolute());
     assert_eq!(received.plan, plan);
     assert_eq!(wrapped.args[2..], ["agent.exe", "--version"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_probe_preserves_stdout_and_exit_status() {
+    nexus_workbench::agent_sandbox::install_windows_probe_jobs();
+    let mut command = nexus_workbench::process::command("cmd.exe");
+    command.args(["/d", "/c", "echo checked& exit /b 7"]);
+    let (status, stdout) =
+        nexus_workbench::process::stdout_within(command, std::time::Duration::from_secs(5)).expect("probe output");
+    assert_eq!(stdout.trim(), "checked");
+    assert_eq!(status.code(), Some(7));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_probe_timeout_ends_its_descendant() {
+    use std::time::{Duration, Instant};
+
+    const MARKER: &str = "NEXUS_WINDOWS_PROBE_TEST_MARKER";
+    const LEAF: &str = "NEXUS_WINDOWS_PROBE_TEST_LEAF";
+    let executable = std::env::current_exe().expect("fixture executable");
+    let (_, module) = module_path!().split_once("::").expect("test module");
+    let test = format!("{module}::a_windows_probe_timeout_ends_its_descendant");
+    if let Some(marker) = std::env::var_os(MARKER) {
+        if std::env::var_os(LEAF).is_some() {
+            std::fs::write(marker, std::process::id().to_string()).expect("record descendant PID");
+            std::thread::sleep(Duration::from_secs(10));
+        } else {
+            let result = std::process::Command::new(executable)
+                .args(["--exact", &test])
+                .env(LEAF, "1")
+                .status()
+                .expect("run descendant");
+            assert!(result.success());
+        }
+        return;
+    }
+
+    nexus_workbench::agent_sandbox::install_windows_probe_jobs();
+    let tree = Tree::new("windows-probe-tree");
+    let marker = tree.root.join("descendant");
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.insert(MARKER.into(), marker.to_string_lossy().into_owned());
+    let spawn = Spawn {
+        program: executable,
+        args: vec!["--exact".into(), test],
+        env,
+        cwd: tree.root.clone(),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let mut child =
+            nexus_workbench::agent_sandbox::spawn_prepared_probe(&spawn, Instant::now() + Duration::from_secs(5))
+                .expect("spawn assigned probe");
+        let pid = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(pid) = std::fs::read_to_string(&marker)
+                    && pid.parse::<u32>().is_ok()
+                {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("observe the running descendant");
+        let running = || {
+            let filter = format!("PID eq {pid}");
+            let tasks = nexus_workbench::process::command("tasklist.exe")
+                .args(["/fi", &filter, "/fo", "csv", "/nh"])
+                .output()
+                .expect("list descendant PID");
+            assert!(tasks.status.success(), "tasklist did not answer");
+            String::from_utf8_lossy(&tasks.stdout).lines().any(|line| {
+                line.split(',')
+                    .nth(1)
+                    .is_some_and(|value| value.trim_matches('"') == pid)
+            })
+        };
+        assert!(running(), "the descendant must be alive before timeout");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), child.wait())
+                .await
+                .is_err()
+        );
+        drop(child);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while running() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "the descendant still runs after the probe timeout"
+        );
+    });
 }
 
 #[cfg(windows)]
@@ -686,16 +786,23 @@ fn a_probe_keeps_session_secrets_closed_and_returns_stdout_and_exit_status() {
 
 #[cfg(unix)]
 #[test]
-fn a_sandboxed_probe_returns_at_its_deadline() {
+fn a_sandboxed_probe_timeout_ends_its_descendant() {
     use std::time::{Duration, Instant};
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
     if !can_sandbox() {
         return;
     }
     let tree = Tree::new("probe-timeout");
+    let marker = tree.root.display().to_string();
     let probe = Spawn {
-        program: "/bin/sleep".into(),
-        args: vec!["10".into()],
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "NEXUS_PROBE_DESCENDANT=$1 /bin/sleep 30 & wait".into(),
+            "sh".into(),
+            marker.clone(),
+        ],
         env: Default::default(),
         cwd: tree.root.clone(),
     };
@@ -708,10 +815,43 @@ fn a_sandboxed_probe_returns_at_its_deadline() {
         true,
     )
     .expect("prepare sandbox");
-    let limit = Duration::from_millis(200);
-    let started = Instant::now();
-    assert!(nexus_workbench::process::stdout_within(command(&wrapped), limit).is_none());
-    assert!((limit..Duration::from_secs(5)).contains(&started.elapsed()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let mut child =
+            nexus_workbench::agent_sandbox::spawn_prepared_probe(&wrapped, Instant::now() + Duration::from_secs(5))
+                .expect("start the sandbox");
+        let descendants = || nexus_process_tree::with_env("NEXUS_PROBE_DESCENDANT", |value| value == marker);
+        let pid = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(pid) = descendants().into_iter().next() {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the descendant started");
+        let mut lines = BufReader::new(child.stdout.take().expect("probe stdout")).lines();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), lines.next_line())
+                .await
+                .is_err()
+        );
+        drop(child);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while descendants().contains(&pid) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "the sandboxed descendant still runs after cancellation"
+        );
+    });
 }
 
 #[cfg(unix)]

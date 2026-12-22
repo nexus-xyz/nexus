@@ -3914,8 +3914,9 @@ fn version_of(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io
     version
         .arg("--version")
         .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let version = nexus_client::local_agents::probe::command(agent, version, true)?;
-    let Some((status, stdout)) = process::stdout_within(version, Duration::from_secs(5)) else {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let version = nexus_client::local_agents::probe::command(agent, version, true, deadline)?;
+    let Some((status, stdout)) = process::stdout_before(version, deadline) else {
         return Ok(None);
     };
     if !status.success() {

@@ -510,10 +510,8 @@ async fn run(options: Options, mut commands: UnboundedReceiver<Command>, events:
 }
 
 /// Kills the login's process group, then reaps it.
-async fn stop(child: &mut tokio::process::Child) {
-    process::kill(child.id());
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+async fn stop(child: &mut nexus_workbench::agent_sandbox::ProbeChild) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.kill()).await;
 }
 
 /// Sends what `line` says. True when Codex's browser login cannot serve its callback.
@@ -555,7 +553,8 @@ async fn attempt(
         Ok(spawn) => spawn,
         Err(error) => return Attempt::Done(Exit::NotStarted(error)),
     };
-    let mut child = match nexus_workbench::agent_sandbox::spawn_probe(&spawn, options.agent) {
+    let mut child = match nexus_workbench::agent_sandbox::spawn_probe(&spawn, options.agent, deadline.into_std()).await
+    {
         Ok(child) => child,
         Err(error) => return Attempt::Done(Exit::NotStarted(error.to_string())),
     };
