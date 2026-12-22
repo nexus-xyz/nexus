@@ -9,6 +9,7 @@
 //! - [`hello`]: the first frame each way, versions, features and limits.
 //! - [`error`]: the error object and its codes.
 //! - [`ops`]: the operation table, and [`args`] for each operation's arguments and answer.
+//! - [`prompt_events`]: what a prompt shows and which answers it takes, by its event.
 //! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
 //! - [`wire`]: the wire rules every type follows.
@@ -23,6 +24,7 @@ pub mod error;
 pub mod hello;
 pub mod lint;
 pub mod ops;
+pub mod prompt_events;
 pub mod rows;
 pub mod schema;
 pub mod session;
