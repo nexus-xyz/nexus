@@ -1096,6 +1096,7 @@ struct Turn {
     notice: bool,
     /// A terminal watch opened the turn or supplied its first input.
     watch_turn: bool,
+    /// Records who started the turn. Confirming input clears `spontaneous` but keeps this ownership.
     started_by_agent: bool,
     /// An agent opened the turn without an explicit prompt.
     spontaneous: bool,

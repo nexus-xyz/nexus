@@ -418,7 +418,7 @@ pub enum Out {
     Busy(crate::provider_retry::Busy),
     /// The agent started a turn on its own.
     OwnTurnStarted,
-    /// Settle the automatic turn if Workbench opened a row for it.
+    /// Settle the automatic turn if Workbench opened a row for it. Never closes a turn the person started.
     OwnTurnResult {
         duration_ms: u64,
         error: Option<String>,
