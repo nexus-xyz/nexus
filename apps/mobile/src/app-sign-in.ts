@@ -35,10 +35,18 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 /**
- * The sign-in the person tapped: Nexus UI starts Apple (the iPhone app only) or Google in the sheet, or
- * opens Clerk's email sign-in, including passwords for accounts that have one, such as the App Review account.
+ * The sign-in the person tapped: Nexus UI starts Apple or Google in the sheet, or opens the email sign-in, including
+ * passwords for accounts that have one, such as the App Review account.
  */
 export type Provider = "apple" | "google" | "email";
+
+/**
+ * The sign-in screen's buttons, in order. Every phone offers Apple: an account made with Apple on the iPhone has no
+ * other way in on Android. The iPhone keeps Apple first; Android puts Google first.
+ */
+export function signInMethods(os: string): Provider[] {
+  return os === "ios" ? ["apple", "google", "email"] : ["google", "apple", "email"];
+}
 
 /** Nexus Mobile's OAuth client id, as Rust's `nexus_types::oauth_clients::MOBILE`. */
 export const MOBILE_CLIENT_ID = "nxc_mobile";

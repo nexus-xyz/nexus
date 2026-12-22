@@ -71,6 +71,8 @@ mod linked_reports;
 pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
+#[path = "store/deleted_copies.rs"]
+pub(crate) mod deleted_copies;
 #[path = "store/mcp_commands.rs"]
 mod mcp_commands;
 #[path = "store/pushed_branches.rs"]
@@ -915,6 +917,7 @@ impl Store {
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
+        db.execute_batch(reach::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;

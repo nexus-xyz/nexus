@@ -540,6 +540,7 @@ pub(super) mod tests {
     pub(in crate::workspace) fn session(id: &str) -> CodeSession {
         CodeSession {
             profile_name: None,
+            profile_icon: None,
             saved_provider: false,
             linked: None,
             name: None,
