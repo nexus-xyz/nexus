@@ -145,7 +145,6 @@ export function PageCommentsSheet({
     if (!visible) return;
     setActing(null);
     resetReport();
-    setReplyTo(null);
     setFocused(initialThread);
     if (initialThread) setFilter("All");
     setProblem(null);
@@ -171,9 +170,16 @@ export function PageCommentsSheet({
       .catch((e: Error) => { haptic("error"); setProblem(e.message); })
       .finally(() => setBusy(false));
   };
+  const canReply = !replyTo || (replyTo.root.pageId === pageId && threads.some(({ root }) =>
+    root.pageId === pageId && root.id === replyTo.root.id && !root.resolvedAt));
+  const body = draft.trim();
+  // Keep a draft with its thread across versions. Cancel an empty reply on dismissal or if the thread disappears.
+  useEffect(() => {
+    if (!body && (!visible || !canReply)) setReplyTo(null);
+  }, [body, visible, canReply]);
+  const canSend = writable && !!body && !busy && canReply;
   const send = () => {
-    const body = draft.trim();
-    if (!writable || !body || busy) return;
+    if (!canSend) return;
     haptic("tap");
     run(async () => {
       await artifacts.createPageComment(pageId, { body, ...(replyTo ? { threadId: replyTo.root.id } : { version, ...anchor, pin: pinnedPoint }) });
@@ -286,8 +292,8 @@ export function PageCommentsSheet({
           />
           <Pressable
             onPress={send}
-            disabled={!draft.trim() || busy}
-            style={[styles.send, { backgroundColor: theme.primary }, (!draft.trim() || busy) && styles.idle]}
+            disabled={!canSend}
+            style={[styles.send, { backgroundColor: theme.primary }, !canSend && styles.idle]}
             hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel="Send"

@@ -60,6 +60,10 @@ pub fn host_source() -> Source {
     Source::app(HOST_VERSION, crate::updates::verification_key())
 }
 
+/// A cloud machine host's keep-awake read and change ([`Machines::keep_awake`]).
+const KEEP_AWAKE_READ: &str = "host_keep_awake";
+const KEEP_AWAKE_SET: &str = "host_keep_awake_set";
+
 /// A server's connection or what it holds changed: read [`Machines`] again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
@@ -1250,6 +1254,33 @@ impl Machines {
         self.runtime.spawn_boxed(async move {
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
+        });
+        answered
+    }
+
+    /// Cloud machine `machine`'s own keep-awake calls: with no `change`, `host_keep_awake` reads what holds it awake
+    /// now, and does not wake a sleeping machine (`nexus_remote::activity::NO_WAKE`); with one,
+    /// `host_keep_awake_set` applies it (`{"holdMinutes": n}`, `{"release": true}`, a session hold) and answers as the
+    /// read does.
+    pub fn keep_awake(&self, machine: &str, change: Option<Value>) -> oneshot::Receiver<Result<Value, String>> {
+        let (answer, answered) = oneshot::channel();
+        let remote = match self.caller(machine) {
+            Ok(remote @ Caller::Cloud(..)) => remote,
+            Ok(_) => {
+                let _ = answer.send(Err("Only a cloud machine keeps itself awake on request.".into()));
+                return answered;
+            }
+            Err(error) => {
+                let _ = answer.send(Err(error));
+                return answered;
+            }
+        };
+        let (call, args) = match change {
+            Some(change) => (KEEP_AWAKE_SET, change),
+            None => (KEEP_AWAKE_READ, json!({})),
+        };
+        self.runtime.spawn_boxed(async move {
+            let _ = answer.send(remote.call(call, args).await.map_err(String::from));
         });
         answered
     }

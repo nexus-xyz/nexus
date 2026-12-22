@@ -47,6 +47,8 @@ pub mod remote_control;
 mod saved_mcp;
 mod secrets;
 pub mod server;
+/// The boot service: a systemd unit or a launchd agent.
+#[cfg(unix)]
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
@@ -78,17 +80,29 @@ pub const VERSION: &str = env!("NEXUS_HOST_VERSION");
 
 /// The machine's name, as the approval page and the hello show it.
 pub fn machine_name() -> String {
+    host_name()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "this server".into())
+}
+
+#[cfg(unix)]
+fn host_name() -> Option<String> {
     nix::unistd::gethostname()
         .ok()
         .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "this server".into())
+}
+
+/// Windows names the computer in `COMPUTERNAME`.
+#[cfg(not(unix))]
+fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
 }
 
 /// How `serve` listens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Listen {
-    /// The private socket, `run/host.sock`.
+    /// The private socket, `run/host.sock`. Windows has no host socket yet: there the host listens on a free loopback
+    /// port instead, as `Port(0)` does, and every connection still needs the token.
     Socket,
     /// A loopback port (0: any free one, written to `run/host.port`), for an SSH that does not forward sockets.
     Port(u16),
@@ -238,6 +252,47 @@ fn configure_secret_files(
     }
     features.push(nexus_workbench::secret_files::ACTIVE_FEATURE.into());
     relay.write_secrets_in(location);
+}
+
+/// Where the host listens, and the task that accepts its connections until `stop`.
+type Listener = (Listening, tokio::task::JoinHandle<()>);
+
+/// The private socket ([`Listen::Socket`]), 0600 once bound.
+#[cfg(unix)]
+async fn listen_on_socket(paths: &Paths, server: Arc<Server>, stop: watch::Receiver<bool>) -> Result<Listener> {
+    let socket = paths.socket();
+    // Ours: we hold the lock, so a socket or port file left here is from a host that died. A stale port file
+    // would send `nexus-host status` to a dead port.
+    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_file(paths.port());
+    let listener = tokio::net::UnixListener::bind(&socket)
+        .map_err(|e| format!("Could not listen on {}: {e}", socket.display()))?;
+    files::set_mode(&socket, 0o600)?;
+    let accept = nexus_task::spawn(server::serve_unix(listener, server, stop));
+    Ok((Listening::Socket(socket), accept))
+}
+
+/// Windows has no host socket yet: [`Listen::Socket`] listens on a free loopback port, guarded by the token as
+/// [`Listen::Port`] is. A named pipe would take this place.
+#[cfg(not(unix))]
+async fn listen_on_socket(paths: &Paths, server: Arc<Server>, stop: watch::Receiver<bool>) -> Result<Listener> {
+    listen_on_port(0, paths, server, stop).await
+}
+
+/// A loopback port ([`Listen::Port`]), written to `run/host.port`.
+async fn listen_on_port(
+    port: u16,
+    paths: &Paths,
+    server: Arc<Server>,
+    stop: watch::Receiver<bool>,
+) -> Result<Listener> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| format!("Could not listen on 127.0.0.1:{port}: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    nexus_client::config::write_private(&paths.port(), format!("{port}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let accept = nexus_task::spawn(server::serve_tcp(listener, server, stop));
+    Ok((Listening::Port(port), accept))
 }
 
 /// [`serve`] as a server or as the desktop app's service. The service has no sign-in of its own: the app hands it
@@ -533,32 +588,8 @@ pub async fn serve_as(
     };
 
     let (listening, accept) = match listen {
-        Listen::Socket => {
-            let socket = paths.socket();
-            // Ours: we hold the lock, so a socket or port file left here is from a host that died. A stale port file
-            // would send `nexus-host status` to a dead port.
-            let _ = std::fs::remove_file(&socket);
-            let _ = std::fs::remove_file(paths.port());
-            let listener = tokio::net::UnixListener::bind(&socket)
-                .map_err(|e| format!("Could not listen on {}: {e}", socket.display()))?;
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|e| format!("Could not protect {}: {e}", socket.display()))?;
-            }
-            let accept = nexus_task::spawn(server::serve_unix(listener, server.clone(), stop.clone()));
-            (Listening::Socket(socket), accept)
-        }
-        Listen::Port(port) => {
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-                .await
-                .map_err(|e| format!("Could not listen on 127.0.0.1:{port}: {e}"))?;
-            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-            nexus_client::config::write_private(&paths.port(), format!("{port}\n").as_bytes())
-                .map_err(|e| e.to_string())?;
-            let accept = nexus_task::spawn(server::serve_tcp(listener, server.clone(), stop.clone()));
-            (Listening::Port(port), accept)
-        }
+        Listen::Socket => listen_on_socket(&paths, server.clone(), stop.clone()).await?,
+        Listen::Port(port) => listen_on_port(port, &paths, server.clone(), stop.clone()).await?,
     };
     let history_inputs = host.history_inputs();
     let credential_recorder =
@@ -582,22 +613,25 @@ pub async fn serve_as(
             if signed_in {
                 workbench.end_lost_sessions().await;
             }
-            loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                workbench.reap_idle();
-                // Shells an app left open and stopped reading.
-                if let Some(shells) = shells.clone() {
-                    let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
-                    if let Err(error) = reaped {
-                        eprintln!("nexus-host: reaping shells: {error}");
+            let ticks = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    workbench.reap_idle();
+                    // Shells an app left open and stopped reading.
+                    if let Some(shells) = shells.clone() {
+                        let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
+                        if let Err(error) = reaped {
+                            eprintln!("nexus-host: reaping shells: {error}");
+                        }
                     }
+                    // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
+                    // schedules' runs. The app's service also binds its webhooks' listener here.
+                    let now = nexus_workbench::now_ms();
+                    workbench.continue_at_resets(now).await;
+                    workbench.run_schedules(now).await;
                 }
-                // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
-                // schedules' runs. The app's service also binds its webhooks' listener here.
-                let now = nexus_workbench::now_ms();
-                workbench.continue_at_resets(now).await;
-                workbench.run_schedules(now).await;
-            }
+            };
+            tokio::join!(ticks, workbench.delete_copies_until_shutdown());
         }
     });
 
@@ -698,7 +732,9 @@ pub async fn serve_as(
 
     // Session sync, on a server behind its switch. The app's own service syncs as the app's computer, with the device
     // key the app hands it while the app's own sync would run ([`local_sync`]): the worker asks for it on each pass.
+    // Off in this build (`nexus_workbench::session_sync::AVAILABLE`): no sync worker, link host or `serve` socket.
     let syncing = match (&local, session_sync::enabled(), host.client()) {
+        _ if !nexus_workbench::session_sync::AVAILABLE => None,
         (Some(_), _, _) => {
             host.local_sync().keys_at(paths.session_sync_keys());
             Some((None, workbench.clone()))
@@ -765,6 +801,8 @@ pub async fn serve_as(
     } else {
         workbench.shutdown().await;
     }
+    // Windows has no recorder to close (`git_push`'s stand-in).
+    #[cfg_attr(not(unix), allow(clippy::drop_non_drop))]
     drop(credential_recorder);
     if let Some(shells) = shells {
         // Nothing an app left open outlives the host.

@@ -1,12 +1,33 @@
 //! What decides whether another session may reach a session that is not running (`linked::messages`): the account of
-//! its last signed-in run, and the session that took over its work after a handoff.
+//! its last signed-in run, the person that account signs in, and the session that took over its work after a handoff.
 
 use rusqlite::{OptionalExtension, params};
 
 use super::{Reader, Store, sql};
 use crate::Result;
 
+/// The person behind each sign-in this computer has used (`deleted_copies.rs` asks Gateway once for each). `identity`
+/// is a sign-in's fingerprint, never its token, and a new sign-in makes a new one. An empty `person`: the credential
+/// is no person's.
+pub(super) const SCHEMA: &str = "
+create table if not exists sign_in_people (
+  identity text primary key,
+  person text not null
+);
+";
+
 impl Store {
+    /// The sign-in `identity` is `person`'s, by their id in Gateway. None: no person's.
+    pub(crate) fn set_sign_in_person(&self, identity: &str, person: Option<&str>) -> Result<()> {
+        self.db
+            .execute(
+                "insert or replace into sign_in_people (identity, person) values (?1, ?2)",
+                params![identity, person.unwrap_or_default()],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
     /// Session `id`'s run started under `identity`: it keeps that account once the run ends.
     pub(crate) fn set_owner_identity(&self, id: &str, identity: &str) -> Result<()> {
         self.db
@@ -20,6 +41,32 @@ impl Store {
 }
 
 impl Reader {
+    /// The person the sign-in `identity` is of: None while Gateway has not said, Some(None) when it is no person's.
+    pub(crate) fn sign_in_person(&self, identity: &str) -> Result<Option<Option<String>>> {
+        self.with(|db| {
+            db.query_row(
+                "select nullif(person, '') from sign_in_people where identity = ?1",
+                [identity],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)
+        })
+    }
+
+    /// The person an earlier version stored session `id` in Gateway for, by their id there.
+    pub(crate) fn synced_owner(&self, id: &str, scope: &str) -> Result<Option<String>> {
+        self.with(|db| {
+            db.query_row(
+                "select owner from session_sync_threads where thread_id = ?1 and scope = ?2",
+                [id, scope],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)
+        })
+    }
+
     /// The account of session `id`'s last signed-in run in `scope`. None for a session that never ran signed in, or
     /// ran before Nexus kept it.
     pub(crate) fn owner_identity(&self, id: &str, scope: &str) -> Result<Option<String>> {

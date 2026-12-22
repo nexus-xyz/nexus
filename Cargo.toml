@@ -133,9 +133,11 @@ strip = "none"
 # The web app's build (`apps/web/scripts/build.sh`): optimized for size, since the browser downloads it. No debug info.
 [profile.web]
 inherits = "release"
+# "s", not "z": "z" saves 11% more download but costs about 45% more CPU per frame (apps/web/README.md, Loading).
 opt-level = "s"
-lto = "thin"
-codegen-units = 16
+# Fat LTO with one codegen unit: 3% less download than thin with 16 units, at a longer link.
+lto = "fat"
+codegen-units = 1
 debug = false
 strip = "debuginfo"
 panic = "abort"

@@ -51,6 +51,22 @@ pub fn maker_initial(maker: &str) -> String {
 
 /// The model in a session's toolbar, with its mark and name.
 pub fn chip(id: &'static str, maker: Option<&str>, label: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
+    chip_with_mark(
+        id,
+        maker.map(|maker| maker_mark(maker, 14., palette)),
+        label,
+        open,
+        palette,
+    )
+}
+
+fn chip_with_mark(
+    id: &'static str,
+    mark: Option<AnyElement>,
+    label: SharedString,
+    open: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::Button)
@@ -58,7 +74,7 @@ pub fn chip(id: &'static str, maker: Option<&str>, label: SharedString, open: bo
         .h(px(26.))
         .px(px(3.))
         .gap(px(5.))
-        .when_some(maker, |chip, maker| chip.child(maker_mark(maker, 14., palette)))
+        .children(mark)
         .rounded(px(6.))
         .text_size(px(13.))
         .text_color(palette.foreground)
@@ -92,7 +108,17 @@ pub struct ModelChipLook {
 /// The model chip of a session's strip, and of a bot's. Its caller adds the hover and what a click opens. The effort's
 /// debug selector is `{id}-effort`.
 pub fn model_chip(id: &'static str, look: ModelChipLook, palette: Palette) -> Stateful<Div> {
-    chip(id, Some(look.maker), look.model, look.open, palette)
+    let mark = maker_mark(look.maker, 14., palette);
+    model_chip_with_mark(id, look, mark, palette)
+}
+
+pub fn model_chip_with_mark(
+    id: &'static str,
+    look: ModelChipLook,
+    mark: AnyElement,
+    palette: Palette,
+) -> Stateful<Div> {
+    chip_with_mark(id, Some(mark), look.model, look.open, palette)
         .min_w_0()
         .flex_shrink(1.)
         .when_some(look.effort, |chip, effort| {
