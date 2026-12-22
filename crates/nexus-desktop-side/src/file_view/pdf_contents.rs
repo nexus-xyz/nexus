@@ -198,7 +198,7 @@ impl Render for ResizeContents {
 }
 
 impl FileView {
-    fn pdf_mut(&mut self) -> Option<&mut PdfPages> {
+    pub(super) fn pdf_mut(&mut self) -> Option<&mut PdfPages> {
         match &mut self.state {
             State::Ready {
                 body: Body::Pdf(pdf), ..

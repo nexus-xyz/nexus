@@ -158,6 +158,22 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             side::file_view::TogglePdfContents,
             Some("PdfContents"),
         ),
+        // Find in it, and its next and previous match, from the page and from the find bar's field, before the
+        // session's find.
+        KeyBinding::new(shortcut!("f"), side::file_view::FindInPdf, Some("PdfPage")),
+        KeyBinding::new(shortcut!("f"), side::file_view::FindInPdf, Some("PdfFind")),
+        KeyBinding::new(shortcut!("g"), side::file_view::FindNextInPdf, Some("PdfPage")),
+        KeyBinding::new(shortcut!("g"), side::file_view::FindNextInPdf, Some("PdfFind")),
+        KeyBinding::new(
+            shortcut!("shift-g"),
+            side::file_view::FindPreviousInPdf,
+            Some("PdfPage"),
+        ),
+        KeyBinding::new(
+            shortcut!("shift-g"),
+            side::file_view::FindPreviousInPdf,
+            Some("PdfFind"),
+        ),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",
@@ -755,6 +771,49 @@ mod tests {
                 .iter()
                 .all(|binding| !binding.action().partial_eq(&side::file_view::TogglePdfContents))
         );
+    }
+
+    /// ⌘F finds in a PDF, and ⌘G and ⇧⌘G go to its next and previous match (Ctrl off a Mac), from its page and from the
+    /// find bar's field, before the session's own find; outside a PDF the keys stay the session's.
+    #[test]
+    fn the_find_keys_find_in_a_pdf_from_its_page_and_its_find_bar_before_the_sessions_find() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let keys: [(&str, &dyn Action); 3] = [
+            (shortcut!("f"), &side::file_view::FindInPdf),
+            (shortcut!("g"), &side::file_view::FindNextInPdf),
+            (shortcut!("shift-g"), &side::file_view::FindPreviousInPdf),
+        ];
+        for (keys, action) in keys {
+            let stroke = [Keystroke::parse(keys).unwrap()];
+            for stack in [
+                &["Workspace", "FileView", "PdfPage"][..],
+                &["Workspace", "FileView", "PdfFind", "Input"],
+            ] {
+                let stack: Vec<KeyContext> = stack
+                    .iter()
+                    .map(|context| KeyContext::parse(context).unwrap())
+                    .collect();
+                let (bindings, pending) = keymap.bindings_for_input(&stroke, &stack);
+                assert!(!pending, "{keys} in {stack:?}");
+                assert!(
+                    bindings
+                        .first()
+                        .is_some_and(|binding| binding.action().partial_eq(action)),
+                    "{keys} in {stack:?} runs {:?}",
+                    bindings
+                        .iter()
+                        .map(|binding| binding.action().name())
+                        .collect::<Vec<_>>()
+                );
+            }
+            let outside = ["Workspace", "FileView"].map(|context| KeyContext::parse(context).unwrap());
+            let (bindings, _) = keymap.bindings_for_input(&stroke, &outside);
+            assert!(
+                bindings.iter().all(|binding| !binding.action().partial_eq(action)),
+                "outside a PDF {keys} is not the PDF's"
+            );
+        }
     }
 
     /// A real notification through GPUI's platform layer, for a person to see: run with
