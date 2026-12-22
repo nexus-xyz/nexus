@@ -2,7 +2,8 @@
 ; only, so it asks for no administrator rights: the app in %LOCALAPPDATA%\Programs\Nexus, a Start menu shortcut, and an
 ; uninstaller listed in Settings > Apps. Solid LZMA compression keeps the download small.
 ;
-; package.ps1 defines VERSION, STAGE (the folder with the exe and CEF's files), ICON and OUTFILE.
+; package.ps1 defines VERSION, STAGE (the folder with the exe and CEF's files), ICON and OUTFILE, and THIN for the thin
+; installer, whose STAGE has no CEF files.
 ;
 ; The app's updater (crates/nexus-desktop-services/src/updates/install.rs) runs it as `setup.exe /S /UPDATE` and quits.
 ; /UPDATE waits for that copy to close, then starts the new version when the install is done.
@@ -57,6 +58,16 @@ ShowUninstDetails nevershow
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+
+!ifdef THIN
+; The thin installer (package.ps1 defines THIN) lacks CEF's files. Until it can keep an installed CEF, it stops before
+; it changes anything.
+Function .onInit
+  MessageBox MB_ICONSTOP "This installer cannot install Nexus. Download the full installer." /SD IDOK
+  SetErrorLevel 2
+  Quit
+FunctionEnd
+!endif
 
 Function SkipUpdateFinish
   ; /UPDATE already starts Nexus from the install section.

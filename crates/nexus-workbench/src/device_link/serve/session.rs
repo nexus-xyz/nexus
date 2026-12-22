@@ -113,6 +113,7 @@ pub(super) async fn run(
 
 /// Serves an attached run's own sessions on the link host's socket (`link`, from the host's `serveDown` lines and to
 /// its `serveUp` lines), until the host closes it.
+#[cfg(unix)]
 pub(crate) async fn carried(computer: Arc<dyn Computer>, backend: Arc<dyn Backend>, link: Link) {
     serve(computer, backend, None, link, Arc::new(|| {}), None).await;
 }

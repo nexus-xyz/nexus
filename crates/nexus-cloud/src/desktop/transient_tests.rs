@@ -63,7 +63,7 @@ async fn a_failure_only_a_person_can_fix_is_retried_three_times_at_most() {
     let inner = &rig.cloud.inner;
     let owner = inner.owner().expect("signed in");
     coming_up(inner, &rig.id, CloudStep::Start);
-    let stopped = inner.stop(owner, &rig.id, CloudStep::Start, CloudError::OverBudget);
+    let stopped = inner.stop(owner, &rig.id, CloudStep::Start, role_refused());
     let live = inner.live_get(&rig.id).expect("live");
     assert_eq!(last(inner, &rig.id).retry, None, "the first failure is no retry");
     let wakes = || {
@@ -88,7 +88,7 @@ async fn a_failure_only_a_person_can_fix_is_retried_three_times_at_most() {
     let answer = rig.cloud.awake(&rig.id).await;
     assert_eq!(answer.err(), Some(stopped.message));
     assert_eq!(wakes(), before, "a call woke the machine after its last retry");
-    inner.stop(owner, &rig.id, CloudStep::Start, CloudError::OverBudget);
+    inner.stop(owner, &rig.id, CloudStep::Start, role_refused());
     assert_eq!(
         last(inner, &rig.id).retry,
         Some(AUTO_RETRIES),
@@ -97,6 +97,53 @@ async fn a_failure_only_a_person_can_fix_is_retried_three_times_at_most() {
 
     // Try again is the person's: the count starts over.
     rig.cloud.retry(&rig.id).expect("try again");
+    assert_eq!(live.retries.used(), 0);
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}
+
+/// A refusal a person can fix but that may change soon: an admin can grant the role.
+fn role_refused() -> CloudError {
+    CloudError::Api {
+        status: 403,
+        code: "forbidden".into(),
+        message: String::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spent_budget_is_not_woken_again_until_the_person_acts() {
+    let rig = still().await;
+    let inner = &rig.cloud.inner;
+    let owner = inner.owner().expect("signed in");
+    rig.cloud.sleep(&rig.id).await.expect("asleep");
+    rig.gateway.refuse_wakes(Some((402, "budget_exceeded")));
+    coming_up(inner, &rig.id, CloudStep::Start);
+    let stopped = inner.stop(owner, &rig.id, CloudStep::Start, CloudError::OverBudget);
+    assert!(!stopped.heals);
+    let live = inner.live_get(&rig.id).expect("live");
+    let wakes = || {
+        rig.gateway
+            .calls()
+            .iter()
+            .filter(|call| call.path.ends_with("/wake"))
+            .count()
+    };
+    let before = wakes();
+
+    // An hour on, when another failure's retries would be due, each call still answers the refusal at once.
+    let long_ago = Instant::now()
+        .checked_sub(Duration::from_secs(3600))
+        .expect("an earlier instant");
+    live.retries.failed(long_ago);
+    for _ in 0..=AUTO_RETRIES {
+        let answer = rig.cloud.awake(&rig.id).await;
+        assert_eq!(answer.err(), Some(stopped.message.clone()));
+    }
+    assert_eq!(wakes(), before, "a call woke the machine again after a spent budget");
+    assert_eq!(last(inner, &rig.id).code.as_deref(), Some("budget_exceeded"));
+
+    // The person's Wake asks Gateway once more.
+    rig.cloud.wake(&rig.id).expect("a wake");
     assert_eq!(live.retries.used(), 0);
     let _ = std::fs::remove_dir_all(&rig.env.data);
 }
