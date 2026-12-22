@@ -13,6 +13,9 @@ license = "MIT"
 [features]
 default = ["grok"]
 grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+copilot = ["nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
+vibe = ["nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
+muse = ["nexus-workbench/muse", "nexus-desktop-agents/muse", "nexus-desktop-setup/muse", "nexus-desktop-models/muse"]
 test-support = ["nexus-desktop-gateway/test-support", "nexus-desktop-services/test-support"]
 
 [dependencies]
