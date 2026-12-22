@@ -28,15 +28,11 @@ use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 
 /// The scenarios this host does not play, by name, and why.
 const SKIPPED: &[(&str, &str)] = &[
-    ("prompts", "commands are not here yet"),
-    ("subscription-ended", "commands are not here yet"),
     (
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",
     ),
-    ("idempotency", "commands are not here yet"),
-    ("turns", "commands are not here yet"),
-    ("commands-order", "commands are not here yet"),
+    ("idempotency", "the host does not keep the answers of keys yet"),
     ("token-expiry", "the host's token does not end"),
 ];
 
@@ -80,7 +76,7 @@ pub(super) struct Host {
     app: Option<App>,
     paused: bool,
     stop: watch::Sender<bool>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl Host {
@@ -133,7 +129,7 @@ impl Host {
             app: None,
             paused: false,
             stop: watch::channel(false).0,
-            _root: root,
+            root,
         }
     }
 
@@ -190,6 +186,7 @@ impl AsyncTarget for Host {
                 parent: text("parent"),
                 created_at: ms(row, "createdAt"),
                 updated_at: ms(row, "updatedAt"),
+                folder: self.root.path().to_path_buf(),
             };
             let events: Vec<WbEvent> = session.events.iter().map(event).collect();
             let workbench = self.server.api.workbench();
@@ -220,6 +217,11 @@ impl AsyncTarget for Host {
         let app = self.app.as_mut().expect("a connection");
         // A refused client can still write: what it reads next is the close.
         let _ = app.sink.send(Message::text(frame.to_string())).await;
+        if frame["call"] == "deleteSession" {
+            // The host looks again whether the agent ended after a moment.
+            self.settle().await;
+            tokio::time::advance(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     async fn receive(&mut self) -> Received {

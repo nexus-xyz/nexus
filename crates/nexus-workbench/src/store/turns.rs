@@ -105,3 +105,15 @@ impl Reader {
         })
     }
 }
+
+#[cfg(feature = "core-test-support")]
+impl super::Store {
+    /// The folder of the sessions that have no project, for a session a test plays.
+    pub(crate) fn set_folder_of_no_project(&self, folder: &std::path::Path) -> Result<()> {
+        let insert = "insert or replace into projects (id, name, path, added_at) values ('', '', ?1, 0)";
+        self.db
+            .execute(insert, [folder.to_string_lossy()])
+            .map(drop)
+            .map_err(sql)
+    }
+}

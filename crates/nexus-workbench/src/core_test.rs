@@ -1,6 +1,7 @@
 //! A session with an agent that a test plays, for the core protocol's scenarios (feature `core-test-support`). It has
 //! no agent process: the workbench's own code stores what the test makes the agent do.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -20,6 +21,8 @@ pub struct Facts {
     pub parent: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Where its agent works. The session has no project all the same.
+    pub folder: PathBuf,
 }
 
 /// One session, and its agent's side of it.
@@ -27,8 +30,7 @@ pub struct PlayedSession {
     workbench: Workbench,
     id: String,
     live: Arc<Live>,
-    /// What the agent is told. Kept open, so the session takes messages.
-    _told: mpsc::UnboundedReceiver<Input>,
+    told: mpsc::UnboundedReceiver<String>,
 }
 
 fn record(facts: &Facts, status: &str) -> Result<ThreadRecord> {
@@ -63,6 +65,7 @@ impl Workbench {
         let status = if running.is_some() { "running" } else { "idle" };
         {
             let store = self.store();
+            store.set_folder_of_no_project(&facts.folder)?;
             store.insert_thread(&record(facts, status)?)?;
             for event in events {
                 store.append(&facts.id, facts.updated_at, event)?;
@@ -85,7 +88,7 @@ impl Workbench {
             name: None,
         };
         let protocol = driver::protocol(SessionAgent::Claude, &start);
-        let (live, told) = test_live::live_in(protocol, &facts.scope);
+        let (live, mut input) = test_live::live_in(protocol, &facts.scope);
         {
             let mut state = live.state();
             state.spawned = true;
@@ -100,11 +103,25 @@ impl Workbench {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(facts.id.clone(), live.clone());
+        // The agent reads its input, and ends when that closes.
+        let (tells, told) = mpsc::unbounded_channel();
+        let (workbench, id) = (self.clone(), facts.id.clone());
+        nexus_task::spawn(async move {
+            while let Some(Input::Line(line)) = input.recv().await {
+                let _ = tells.send(line);
+            }
+            let mut agents = workbench
+                .inner
+                .live
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            agents.remove(&id);
+        });
         Ok(PlayedSession {
             workbench: self.clone(),
             id: facts.id.clone(),
             live,
-            _told: told,
+            told,
         })
     }
 }
@@ -131,6 +148,15 @@ fn asks(live: &Live, event: &WbEvent) {
 }
 
 impl PlayedSession {
+    /// The lines the agent was told since the last call.
+    pub fn told(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
+        while let Ok(line) = self.told.try_recv() {
+            lines.push(line);
+        }
+        lines
+    }
+
     /// The agent does this: its event goes in the session's log.
     pub fn does(&self, event: WbEvent) -> Result<()> {
         asks(&self.live, &event);

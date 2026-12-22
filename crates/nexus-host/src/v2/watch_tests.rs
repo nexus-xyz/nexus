@@ -17,7 +17,7 @@ fn session(id: &str) -> Value {
 }
 
 /// A host with `sessions`, and an app that said hello.
-async fn host(sessions: &[&str], limits: Value) -> Host {
+pub(super) async fn host(sessions: &[&str], limits: Value) -> Host {
     let sessions: Vec<Value> = sessions.iter().map(|id| session(id)).collect();
     let setup: Setup = serde_json::from_value(json!({"sessions": sessions, "limits": limits})).expect("a setup");
     let mut host = Host::new("t");
@@ -28,7 +28,7 @@ async fn host(sessions: &[&str], limits: Value) -> Host {
     host
 }
 
-async fn frame(host: &mut Host) -> Value {
+pub(super) async fn frame(host: &mut Host) -> Value {
     match host.receive().await {
         Received::Frame(frame) => frame,
         other => panic!("a frame, not {other:?}"),
@@ -40,7 +40,7 @@ async fn quiet(host: &mut Host) {
     assert!(matches!(next, Received::Quiet), "{next:?}");
 }
 
-async fn call(host: &mut Host, name: &str, args: Value) -> Value {
+pub(super) async fn call(host: &mut Host, name: &str, args: Value) -> Value {
     host.send(json!({"id": 1, "call": name, "args": args})).await;
     frame(host).await
 }

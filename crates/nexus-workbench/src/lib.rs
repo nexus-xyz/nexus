@@ -179,6 +179,7 @@ pub mod send_once;
 pub mod send_step;
 pub mod session_choice;
 pub use nexus_session_types::session_name;
+pub mod session_commands;
 pub mod session_feed;
 pub mod session_notices;
 pub mod session_pulls;

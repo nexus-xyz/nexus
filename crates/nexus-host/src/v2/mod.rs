@@ -12,6 +12,9 @@
 )]
 
 mod calls;
+mod commands;
+#[cfg(test)]
+mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
 mod watch;
@@ -262,11 +265,13 @@ pub(crate) async fn serve<Si, St>(
     }
     let (outbox, mut waiting) = mpsc::channel::<Out>(OUTBOX);
     let mut watches = watch::Watches::new(limits.subscriptions);
+    let mut lanes = commands::Lanes::default();
     let client = Arc::new(calls::Client {
         place: place(&server),
         server,
         peer,
         limits,
+        running: commands::Running::new(),
     });
     let mut pace = Pace {
         limit: limits.calls_per_minute.unwrap_or(u32::MAX),
@@ -321,6 +326,17 @@ pub(crate) async fn serve<Si, St>(
                                 // At once, so no push of this subscription follows the answer.
                                 let answer = watches.unwatch(call.args);
                                 text(&answered(call.id, answer))
+                            } else if commands::is_command(&call.call) {
+                                let mut turn = lanes.line_up(&call);
+                                nexus_task::spawn(async move {
+                                    turn.comes().await;
+                                    let runs = client.running.starts(&call);
+                                    let id = call.id;
+                                    let frame = answered(id, client.command(call).await);
+                                    let _ = outbox.send(Out::answer(frame)).await;
+                                    drop(runs);
+                                });
+                                continue;
                             } else {
                                 // Each call runs on its own, so one that waits holds back no other.
                                 nexus_task::spawn(async move {

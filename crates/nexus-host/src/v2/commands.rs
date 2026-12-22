@@ -1,0 +1,272 @@
+//! The operations that change a session. The commands of one session run in the order the app sent them, and so do the
+//! chunks of one upload; anything else waits for neither. A command the host took goes on when its app leaves.
+
+use std::collections::HashMap;
+
+use nexus_protocol::args::{
+    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, RewindSessionArgs, RowAnswer,
+    SendSessionMessageArgs, SessionCommandArgs, UpdateSessionArgs, UploadAttachmentAnswer, UploadAttachmentArgs,
+};
+use nexus_protocol::envelope::Call;
+use nexus_protocol::error::ErrorObject;
+use nexus_protocol::ops::{self, Operation};
+use nexus_workbench::session_commands::Refusal;
+use serde_json::Value;
+use tokio::sync::{oneshot, watch};
+
+use super::calls::{Answer, Client, args, failed, no_session, ok, read};
+
+/// The operations this host offers that change something.
+const OFFERED: &[&str] = &[
+    ops::SendSessionMessage::INFO.name,
+    ops::ChangeQueuedMessage::INFO.name,
+    ops::AnswerSessionPrompt::INFO.name,
+    ops::InterruptSession::INFO.name,
+    ops::ConfigureSession::INFO.name,
+    ops::RewindSession::INFO.name,
+    ops::UploadAttachment::INFO.name,
+    ops::StopSession::INFO.name,
+    ops::UpdateSession::INFO.name,
+    ops::DeleteSession::INFO.name,
+];
+
+/// These can wait for an agent to start or to stop, so the session's pushes do not wait for them.
+const SLOW: &[&str] = &[
+    ops::SendSessionMessage::INFO.name,
+    ops::ConfigureSession::INFO.name,
+    ops::RewindSession::INFO.name,
+];
+
+pub(super) fn is_command(name: &str) -> bool {
+    OFFERED.contains(&name)
+}
+
+/// What the calls of one order share.
+fn lane(call: &Call) -> String {
+    let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
+    if call.call == ops::UploadAttachment::INFO.name {
+        format!("{}\n{}", field("session"), field("upload"))
+    } else {
+        field("session").to_owned()
+    }
+}
+
+/// The order of one connection's commands.
+#[derive(Default)]
+pub(super) struct Lanes {
+    /// Ends when the lane's last command so far has ended.
+    last: HashMap<String, oneshot::Receiver<()>>,
+}
+
+/// A command's place in its lane. The next command starts when this is dropped.
+pub(super) struct Turn {
+    before: Option<oneshot::Receiver<()>>,
+    _ends: oneshot::Sender<()>,
+}
+
+impl Lanes {
+    pub(super) fn line_up(&mut self, call: &Call) -> Turn {
+        self.last
+            .retain(|_, last| matches!(last.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        let (ends, last) = oneshot::channel();
+        Turn {
+            before: self.last.insert(lane(call), last),
+            _ends: ends,
+        }
+    }
+}
+
+impl Turn {
+    pub(super) async fn comes(&mut self) {
+        if let Some(before) = self.before.take() {
+            let _ = before.await;
+        }
+    }
+}
+
+/// The sessions with a quick command under way on a connection. A watch holds its pushes for that long, so an app
+/// gets the answer to its command before what the command did.
+#[derive(Clone)]
+pub(super) struct Running(watch::Sender<HashMap<String, usize>>);
+
+pub(super) struct Runs {
+    running: Running,
+    session: Option<String>,
+}
+
+impl Running {
+    pub(super) fn new() -> Running {
+        Running(watch::Sender::new(HashMap::new()))
+    }
+
+    pub(super) fn starts(&self, call: &Call) -> Runs {
+        let session = call.args.get("session").and_then(Value::as_str).map(str::to_owned);
+        let quick = is_command(&call.call) && !SLOW.contains(&call.call.as_str());
+        let session = session.filter(|_| quick);
+        if let Some(session) = &session {
+            self.0
+                .send_modify(|running| *running.entry(session.clone()).or_default() += 1);
+        }
+        Runs {
+            running: self.clone(),
+            session,
+        }
+    }
+
+    /// Until every quick command on `session` has its answer.
+    pub(super) async fn answered(&self, session: &str) {
+        let _ = self
+            .0
+            .subscribe()
+            .wait_for(|running| !running.contains_key(session))
+            .await;
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        let Some(session) = &self.session else { return };
+        self.running.0.send_modify(|running| {
+            if let Some(count) = running.get_mut(session) {
+                *count -= 1;
+                if *count == 0 {
+                    running.remove(session);
+                }
+            }
+        });
+    }
+}
+
+fn refused(refusal: Refusal) -> ErrorObject {
+    match refusal {
+        Refusal::PromptNotOpen => {
+            ErrorObject::new("prompt_not_open", "The prompt is not open any more.").with_param("requestId")
+        }
+        Refusal::NoTurn => {
+            ErrorObject::new("turn_not_found", "The session has no message with this turn.").with_param("message")
+        }
+        Refusal::Argument(name, reason) => ErrorObject::new("invalid_request", reason).with_param(name),
+        Refusal::Confirm(reason) => ErrorObject::new("confirmation_required", reason),
+        // The same call gets the same answer, so it is no fault of the host's that an app would try again.
+        Refusal::Refused(reason) => ErrorObject::new("invalid_request", reason),
+    }
+}
+
+/// The key a retry of a command carries.
+fn keyed(call: &Call) -> Answer<()> {
+    match call.args.get("idempotencyKey") {
+        Some(Value::String(_)) => Ok(()),
+        _ => {
+            let message = format!("{} changes state: send idempotencyKey.", call.call);
+            Err(ErrorObject::new("idempotency_key_required", message).with_param("idempotencyKey"))
+        }
+    }
+}
+
+impl Client {
+    pub(super) async fn command(&self, call: Call) -> Answer {
+        self.reachable()?;
+        keyed(&call)?;
+        // The person is at work here: an idle machine stays up.
+        self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
+        self.run(call).await
+    }
+
+    async fn held(&self, session: &str) -> Answer<()> {
+        let id = session.to_owned();
+        read(self.workbench(), move |workbench| {
+            match workbench.holds_session(&id).map_err(failed)? {
+                true => Ok(()),
+                false => Err(no_session(&id)),
+            }
+        })
+        .await
+    }
+
+    async fn row(&self, session: String) -> Answer<RowAnswer> {
+        let place = self.place.clone();
+        read(self.workbench(), move |workbench| {
+            let now = workbench.session_now(&session, &place).map_err(failed)?;
+            Ok(RowAnswer {
+                row: now.ok_or_else(|| no_session(&session))?.row,
+            })
+        })
+        .await
+    }
+
+    async fn run(&self, call: Call) -> Answer {
+        let api = &self.server.api;
+        let done = Empty {};
+        match call.call.as_str() {
+            name if name == ops::SendSessionMessage::INFO.name => {
+                let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
+                self.held(&args.session).await?;
+                ok::<ops::SendSessionMessage>(&api.send_session_message(&args).await.map_err(refused)?)
+            }
+            name if name == ops::ChangeQueuedMessage::INFO.name => {
+                let args: ChangeQueuedMessageArgs = args::<ops::ChangeQueuedMessage>(call.args)?;
+                self.held(&args.session).await?;
+                api.change_queued_message(args).await.map_err(refused)?;
+                ok::<ops::ChangeQueuedMessage>(&done)
+            }
+            name if name == ops::AnswerSessionPrompt::INFO.name => {
+                let args: AnswerSessionPromptArgs = args::<ops::AnswerSessionPrompt>(call.args)?;
+                self.held(&args.session).await?;
+                api.answer_session_prompt(args).await.map_err(refused)?;
+                ok::<ops::AnswerSessionPrompt>(&done)
+            }
+            name if name == ops::InterruptSession::INFO.name => {
+                let SessionCommandArgs { session, .. } = args::<ops::InterruptSession>(call.args)?;
+                self.held(&session).await?;
+                api.interrupt(&session).map_err(|reason| refused(reason.into()))?;
+                ok::<ops::InterruptSession>(&done)
+            }
+            name if name == ops::StopSession::INFO.name => {
+                let SessionCommandArgs { session, .. } = args::<ops::StopSession>(call.args)?;
+                self.held(&session).await?;
+                api.stop(&session).map_err(|reason| refused(reason.into()))?;
+                ok::<ops::StopSession>(&done)
+            }
+            name if name == ops::RewindSession::INFO.name => {
+                let RewindSessionArgs { session, to, .. } = args::<ops::RewindSession>(call.args)?;
+                self.held(&session).await?;
+                let to = i64::try_from(to.0).unwrap_or(i64::MAX);
+                let rewound = api.rewind_message(&session, to).await;
+                rewound.map_err(|reason| refused(reason.into()))?;
+                ok::<ops::RewindSession>(&done)
+            }
+            name if name == ops::ConfigureSession::INFO.name => {
+                let args: ConfigureSessionArgs = args::<ops::ConfigureSession>(call.args)?;
+                self.held(&args.session).await?;
+                let session = args.session.clone();
+                api.configure_session(args).await.map_err(refused)?;
+                ok::<ops::ConfigureSession>(&self.row(session).await?)
+            }
+            name if name == ops::UpdateSession::INFO.name => {
+                let args: UpdateSessionArgs = args::<ops::UpdateSession>(call.args)?;
+                self.held(&args.session).await?;
+                let session = args.session.clone();
+                api.update_session(args).await.map_err(refused)?;
+                ok::<ops::UpdateSession>(&self.row(session).await?)
+            }
+            name if name == ops::DeleteSession::INFO.name => {
+                let SessionCommandArgs { session, .. } = args::<ops::DeleteSession>(call.args)?;
+                self.held(&session).await?;
+                api.delete_session(&session).await.map_err(refused)?;
+                ok::<ops::DeleteSession>(&done)
+            }
+            name if name == ops::UploadAttachment::INFO.name => {
+                let args: UploadAttachmentArgs = args::<ops::UploadAttachment>(call.args)?;
+                if let Some(session) = &args.session {
+                    self.held(session).await?;
+                }
+                let attachment = api.upload_attachment(args).await.map_err(refused)?;
+                ok::<ops::UploadAttachment>(&UploadAttachmentAnswer { attachment })
+            }
+            name => Err(ErrorObject::new(
+                "unknown_call",
+                format!("This Nexus host does not offer {name}."),
+            )),
+        }
+    }
+}

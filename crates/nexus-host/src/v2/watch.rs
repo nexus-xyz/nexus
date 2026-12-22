@@ -192,6 +192,9 @@ async fn session(
             }
             Err(error) => return Err(pushes.end(error).await),
         };
+        if next != Feed::Nothing {
+            client.running.answered(&session).await;
+        }
         match next {
             Feed::Events(events) => {
                 let session = session.clone();

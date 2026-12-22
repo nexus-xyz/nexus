@@ -26,6 +26,7 @@ pub(super) struct Client {
     pub(super) peer: Peer,
     pub(super) limits: Limits,
     pub(super) place: Place,
+    pub(super) running: super::commands::Running,
 }
 
 /// A call's arguments. A missing field gets `invalid_request` with its name.
