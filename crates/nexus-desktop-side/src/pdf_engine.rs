@@ -72,6 +72,7 @@ enum Job {
 /// The document as opened: each page's size in points (as drawn: crop box, rotation), known before any page draws.
 pub struct Opened {
     pub sizes: Vec<(f32, f32)>,
+    pub(crate) labels: super::pdf_labels::PageLabels,
 }
 
 pub struct Engine {
@@ -96,7 +97,7 @@ impl Engine {
     /// Open the PDF in `bytes` (slow-ish: run it off the UI thread) and start its render thread. The thread ends when
     /// the engine is dropped.
     pub fn open(bytes: Arc<Vec<u8>>) -> Result<(Engine, Opened, answers::UnboundedReceiver<Done>), String> {
-        let sizes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let pdf = Pdf::new(bytes.clone()).map_err(|error| match error {
                 hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
                 hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
@@ -105,7 +106,10 @@ impl Engine {
             if sizes.is_empty() {
                 return Err("It has no pages.".to_string());
             }
-            Ok(sizes)
+            Ok(Opened {
+                sizes,
+                labels: super::pdf_labels::PageLabels::read(&pdf),
+            })
         }))
         .unwrap_or_else(|_| Err("It could not be read.".into()))?;
         let (jobs, inbox) = mpsc::channel::<Job>();
@@ -124,7 +128,7 @@ impl Engine {
                 texts: HashSet::new(),
                 inline: None,
             },
-            Opened { sizes },
+            opened,
             answered,
         ))
     }

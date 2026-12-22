@@ -138,6 +138,7 @@ struct PdfPages {
     /// The page shown, from 1, and the count once the document has read.
     page: usize,
     pages: Option<usize>,
+    labels: super::pdf_labels::PageLabels,
     /// The pages drawn (one, or a spread), and their size together.
     drawn: Option<(Vec<super::pdf::Sheet>, (f32, f32))>,
     /// The shown page's text, for a screen reader.
@@ -179,6 +180,7 @@ impl PdfPages {
             bytes,
             page: 1,
             pages: None,
+            labels: Default::default(),
             drawn: None,
             text: SharedString::default(),
             error: None,
@@ -198,6 +200,24 @@ impl PdfPages {
             leaving: None,
             flip: None,
             _flip: None,
+        }
+    }
+
+    fn page_name(&self, page: usize) -> String {
+        self.labels
+            .printed(page)
+            .map(str::to_owned)
+            .unwrap_or_else(|| page.to_string())
+    }
+
+    fn indicator(&self) -> String {
+        let page = self.page;
+        let Some(pages) = self.pages else {
+            return format!("Page {page} of …");
+        };
+        match self.labels.printed(page) {
+            Some(label) if label != page.to_string() => format!("Page {label} ({page} of {pages})"),
+            _ => format!("Page {page} of {pages}"),
         }
     }
 
@@ -1628,7 +1648,7 @@ impl FileView {
         }
     }
 
-    /// Type a page number in place of "Page N": Enter goes there, leaving the field leaves the page as it is.
+    /// Enter follows a printed label or page number. Leaving the field cancels the jump.
     fn start_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -1636,20 +1656,21 @@ impl FileView {
         else {
             return;
         };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(pdf.page.to_string()));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(pdf.page_name(pdf.page)));
         let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
-            let typed = match event {
-                InputEvent::PressEnter { .. } => input.read(cx).value().trim().parse::<usize>().ok(),
+            let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &mut this.state
+            else {
+                return;
+            };
+            let page = match event {
+                InputEvent::PressEnter { .. } => pdf.labels.resolve(&input.read(cx).value()),
                 InputEvent::Blur => None,
                 _ => return,
             };
-            if let State::Ready {
-                body: Body::Pdf(pdf), ..
-            } = &mut this.state
-            {
-                pdf.goto = None;
-            }
-            if let Some(page) = typed {
+            pdf.goto = None;
+            if let Some(page) = page {
                 this.go_to(page, cx);
             }
             cx.notify();
@@ -1900,14 +1921,6 @@ fn page_text(text: &str) -> Option<accesskit::Node> {
         node.set_value(text);
         node
     })
-}
-
-/// "Page 2 of 5", or "Page 1 of …" before the document has read (`PdfPreview`).
-fn page_label(page: usize, pages: Option<usize>) -> String {
-    match pages {
-        Some(pages) => format!("Page {page} of {pages}"),
-        None => format!("Page {page} of …"),
-    }
 }
 
 fn message(text: impl Into<SharedString>, palette: Palette) -> Div {
@@ -2216,17 +2229,9 @@ impl Render for FileView {
             Body::Code { editor, .. } => code_view(editor, !saveable, palette),
             Body::Pdf(pdf) => {
                 let (page, pages) = (pdf.page, pdf.pages);
-                let (shown_first, shown_count) =
-                    super::reader::shown_with(page, pdf.spread_on((self.width - 2. * INSET).floor().max(100.)));
+                let (shown_first, shown_count) = super::reader::shown_with(page, pdf.mode == ReadMode::Book);
                 let first = pages.is_none() || shown_first == 1;
                 let last = pages.is_none_or(|pages| shown_first + shown_count > pages);
-                // "Pages 14–15 of 760" while a spread shows both.
-                let shown_label = match pages {
-                    Some(pages) if shown_count == 2 && shown_first < pages => {
-                        format!("Pages {shown_first}–{} of {pages}", shown_first + 1)
-                    }
-                    _ => page_label(page, pages),
-                };
                 // PDF reader: "Page N" is a field to type the page to go to.
                 let label = match &pdf.goto {
                     Some((input, _)) => h_flex()
@@ -2244,17 +2249,19 @@ impl Render for FileView {
                         .into_any_element(),
                     None => div()
                         .id("pdf-page-number")
+                        .min_w(px(0.))
                         .px(px(4.))
                         .text_size(px(12.))
                         .text_color(palette.foreground)
-                        .child(shown_label)
+                        .truncate()
+                        .child(pdf.indicator())
                         .when(pages.is_some(), |label| {
                             label
                                 .cursor_pointer()
-                                .rounded(px(4.))
+                                .rounded(px(crate::tokens::radius::INLINE))
                                 .hover(|style| style.bg(palette.menu_hover))
                                 // A text label shows no tooltip; its accessible name says what pressing it does.
-                                .aria_label("Go to page")
+                                .aria_label(format!("{}, go to page", pdf.indicator()))
                                 .on_click(cx.listener(|this, _, window, cx| this.start_goto(window, cx)))
                         })
                         .into_any_element(),
@@ -2271,13 +2278,14 @@ impl Render for FileView {
                             button.on_click(cx.listener(move |this, _, _, cx| this.turn(step, cx)))
                         })
                 };
-                column = column.child(
-                    actions(h_flex())
-                        .child(turn("pdf-previous", "Previous", first, -1))
-                        .child(label)
-                        .child(turn("pdf-next", "Next", last, 1))
-                        .child(reader_tools),
-                );
+                // In a narrow pane move the tools together before truncating the page label.
+                let navigation = h_flex()
+                    .min_w(px(0.))
+                    .gap_1()
+                    .child(turn("pdf-previous", "Previous", first, -1))
+                    .child(label)
+                    .child(turn("pdf-next", "Next", last, 1));
+                column = column.child(actions(h_flex()).flex_wrap().child(navigation).child(reader_tools));
                 if let Some(error) = &pdf.error {
                     column = column.child(message(format!("This PDF could not be displayed. {error}"), palette));
                 }
@@ -2304,7 +2312,7 @@ impl Render for FileView {
                         div()
                             .id("file-pdf-page")
                             .role(accesskit::Role::Image)
-                            .aria_label(format!("PDF page {page}"))
+                            .aria_label(format!("PDF page {}", pdf.page_name(page)))
                             .a11y_synthetic_children(move |builder| {
                                 if let Some(node) = page_text(&text) {
                                     builder.push_child(builder.synthetic_node_id("text"), node);
@@ -2525,8 +2533,11 @@ mod tests {
 
     #[test]
     fn the_pdf_page_line_reads_as_the_nexus_desktop() {
-        assert_eq!(page_label(1, None), "Page 1 of …");
-        assert_eq!(page_label(2, Some(5)), "Page 2 of 5");
+        let mut pdf = PdfPages::new(Arc::default());
+        assert_eq!(pdf.indicator(), "Page 1 of …");
+        pdf.page = 2;
+        pdf.pages = Some(5);
+        assert_eq!(pdf.indicator(), "Page 2 of 5");
     }
 
     #[test]

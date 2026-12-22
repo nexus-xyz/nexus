@@ -395,6 +395,74 @@ fn the_canvas_opens_the_pdf_lays_out_every_page_and_draws_the_ones_in_view(cx: &
     assert_eq!(view.read_with(cx, |view, _| rendered(view)), settled);
 }
 
+#[gpui_kit::test]
+fn the_pdf_page_field_follows_printed_labels_but_saves_file_positions(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let catalog = "/PageLabels << /Nums [0 << /S /r >> 2 << /S /r >> 14 << /S /D >>] >>";
+    let bytes = super::super::pdf::tests::pdf_built(72, "", catalog, "");
+    std::fs::write(dir.path().join("pages.pdf"), bytes).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = host.update_in(cx, |_, window, cx| {
+        cx.new(|cx| {
+            FileView::restore(
+                place(dir.path()),
+                FileViewState {
+                    path: "pages.pdf".into(),
+                    ..Default::default()
+                },
+                Arc::new(|| true),
+                window,
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        view.width = 640.;
+        view.draw_pdf(window, cx);
+    });
+    cx.run_until_parked();
+    for (mode, input, file_page, shown) in [
+        (super::ReadMode::Continuous, "56", 70, "Page 56 (70 of 72)"),
+        (super::ReadMode::Book, "57", 71, "Page 57 (71 of 72)"),
+        (super::ReadMode::OnePage, "iv", 6, "Page iv (6 of 72)"),
+        (super::ReadMode::Continuous, "#56", 56, "Page 42 (56 of 72)"),
+    ] {
+        view.update_in(cx, |view, window, cx| {
+            view.set_mode(mode, cx);
+            view.start_goto(window, cx);
+            let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &view.state
+            else {
+                panic!("expected a PDF")
+            };
+            pdf.goto.as_ref().unwrap().0.update(cx, |field, cx| {
+                field.set_value(input, window, cx);
+                cx.emit(super::InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                });
+            });
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &view.state
+            else {
+                panic!("expected a PDF")
+            };
+            assert!(pdf.goto.is_none());
+            assert_eq!(pdf.indicator(), shown);
+            assert_eq!(view.snapshot().pdf_page, Some(file_page));
+        });
+    }
+}
+
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
 fn one_page(view: &mut FileView) {
     if let State::Ready {
