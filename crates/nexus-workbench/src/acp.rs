@@ -648,7 +648,6 @@ impl Driver {
 
     #[cfg(feature = "vibe")]
     pub(crate) fn with_local_model_selection(mut self) -> Self {
-        self.required_launch_model = self.wanted_model.is_some();
         self.live_default_model = false;
         self
     }
@@ -1371,7 +1370,7 @@ impl Driver {
                 let mut out = match (request, error) {
                     (Some(request_id), error) => vec![Out::Ack { request_id, error }],
                     (None, None) => self.settled(),
-                    (None, Some(_)) if self.required_launch_model => {
+                    (None, Some(_)) if self.required_launch_model || !self.live_default_model => {
                         self.session = None;
                         self.deferred = None;
                         self.waiting.clear();

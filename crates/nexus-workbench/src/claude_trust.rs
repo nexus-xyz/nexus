@@ -287,8 +287,11 @@ pub fn project_instructions(folder: &Path) -> Option<String> {
 pub(crate) fn agents_md(folder: &Path) -> Option<String> {
     let folder = folder.canonicalize().ok()?;
     let file = folder.join("AGENTS.md").canonicalize().ok()?;
-    if !file.starts_with(&folder) || !file.is_file() || file.metadata().ok()?.len() > INSTRUCTIONS_CAP as u64 {
+    if !file.starts_with(&folder) || !file.is_file() {
         return None;
+    }
+    if file.metadata().ok()?.len() > INSTRUCTIONS_CAP as u64 {
+        return Some("This project's AGENTS.md is too long to pass on. Read it when you need it.".into());
     }
     std::fs::read_to_string(file)
         .ok()

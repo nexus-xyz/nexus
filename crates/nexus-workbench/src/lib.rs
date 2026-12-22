@@ -7186,6 +7186,7 @@ impl Workbench {
         }
         start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
+        // The Desktop host requests an MCP key before it checks the launch route.
         #[cfg(feature = "vibe")]
         if agent == SessionAgent::Vibe
             && let Err(error) = harness::harness(agent).launch_refusal(request.via, None)

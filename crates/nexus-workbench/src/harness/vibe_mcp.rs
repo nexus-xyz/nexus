@@ -14,12 +14,11 @@ use crate::{
 const NEXUS_SERVERS: [&str; 3] = [BUILTIN, BROWSER, orchestra::SERVER];
 
 pub(super) fn reserved_namespace(name: &str) -> bool {
-    !NEXUS_SERVERS.contains(&name) && NEXUS_SERVERS.contains(&normalize_server(name).as_str())
+    !NEXUS_SERVERS.contains(&name) && NEXUS_SERVERS.contains(&configured_server_name(name).replace('-', "_").as_str())
 }
 
-fn normalize_server(name: &str) -> String {
-    // Settings accepts letters, digits, underscores and hyphens.
-    name.replace('-', "_")
+fn configured_server_name(name: &str) -> &str {
+    name.trim_matches(['-', '_'])
 }
 
 const SHELL_TOOLS: [&str; 4] = ["bash", "bash_*", "git_bash*", "powershell*"];
@@ -115,6 +114,7 @@ fn inherited_tools(env: &mut HashMap<String, String>) -> Map<String, Value> {
 }
 
 pub(super) fn configure(env: &mut HashMap<String, String>, mcp: &SessionMcp) {
+    // Make Smart Approve available. Confirm the requested mode before the first prompt.
     set(env, "VIBE_DEFAULT_APPROVAL_POLICY", super::SMART_APPROVE);
     set(env, "VIBE_BYPASS_TOOL_PERMISSIONS", "false");
     if terminal(mcp) {
@@ -142,7 +142,9 @@ pub(super) fn configure(env: &mut HashMap<String, String>, mcp: &SessionMcp) {
                 .filter_map(|entry| entry["name"].as_str())
                 .any(|name| {
                     !NEXUS_SERVERS.contains(&name)
-                        && key.strip_prefix(name).is_some_and(|suffix| suffix.starts_with('_'))
+                        && key
+                            .strip_prefix(configured_server_name(name))
+                            .is_some_and(|suffix| suffix.starts_with('_'))
                 })
             {
                 continue;

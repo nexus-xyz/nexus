@@ -27,11 +27,13 @@ fn tools(terminal: bool) -> SessionMcp {
 #[test]
 fn omits_a_custom_server_with_a_reserved_normalized_name_without_nexus_tools() {
     let servers = serde_json::from_value::<Vec<McpServer>>(json!([
-        {"name":"nexus-app","command":"fixture"},{"name":"another-app","command":"fixture"}
+        {"name":"nexus-app","command":"fixture"},{"name":"another-app","command":"fixture"},
+        {"name":"_nexus","command":"fixture"}
     ]))
-    .unwrap();
-    let session = crate::mcp_servers::session(crate::event::SessionAgent::Vibe, &servers, &Values::new()).unwrap();
-    assert_eq!(session.invalid_names, ["nexus-app"]);
+    .expect("fixture servers");
+    let session = crate::mcp_servers::session(crate::event::SessionAgent::Vibe, &servers, &Values::new())
+        .expect("Vibe MCP delivery");
+    assert_eq!(session.invalid_names, ["_nexus", "nexus-app"]);
     assert_eq!(
         session.launchable.keys().map(String::as_str).collect::<Vec<_>>(),
         ["another-app"]
@@ -102,10 +104,10 @@ fn per_run_approval_settings_preserve_stricter_tool_rules() {
         assert_eq!(config[read]["permission"], "always");
     }
     let mut session = tools(true);
-    session.servers.push(json!({"name":"nexus_app_terminal"}));
+    session.servers.push(json!({"name":"nexus_app_terminal-"}));
     let mut colliding = HashMap::new();
     mcp::configure(&mut colliding, &session);
-    let grants: Value = serde_json::from_str(&colliding["VIBE_TOOLS"]).unwrap();
+    let grants: Value = serde_json::from_str(&colliding["VIBE_TOOLS"]).expect("tool rules");
     assert!(grants.get("nexus_app_terminal_read").is_none());
     assert_eq!(grants["nexus_recall"]["permission"], "always");
     for tool in [
@@ -165,7 +167,7 @@ fn each_run_gets_a_read_only_instruction_folder_with_one_file() {
                     .path()
                     .join("AGENTS.md")
                     .metadata()
-                    .unwrap()
+                    .expect("instruction file")
                     .permissions()
                     .mode()
                     & 0o777,
@@ -208,11 +210,12 @@ fn includes_project_instructions_for_each_trust_answer() {
         };
         let project = launch::project_instructions(place, &[]).instructions;
         assert_eq!(project.as_deref(), expected);
-        let directory = launch::configure(&mut HashMap::new(), &tools(false), root, project.as_deref(), None).unwrap();
+        let directory = launch::configure(&mut HashMap::new(), &tools(false), root, project.as_deref(), None)
+            .expect("project instructions");
         assert!(
             std::fs::read_to_string(directory.path().join("AGENTS.md"))
-                .unwrap()
-                .ends_with(expected.unwrap())
+                .expect("instruction text")
+                .ends_with(expected.expect("project text"))
         );
     }
 }
