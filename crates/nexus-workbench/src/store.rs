@@ -85,6 +85,8 @@ mod sent_messages;
 
 #[path = "store/queued_turns.rs"]
 mod queued_turns;
+#[path = "store/turns.rs"]
+mod turns;
 
 #[path = "store/inbox.rs"]
 mod inbox;
@@ -987,6 +989,7 @@ impl Store {
                     .map_err(sql)?;
             }
         }
+        reach::keep_earlier_sign_ins(&db)?;
         // Keep the existing order on upgrade, then preserve it through ordinary session updates.
         db.execute("update threads set listed_at = updated_at where listed_at is null", [])
             .map_err(sql)?;
@@ -2179,6 +2182,18 @@ impl Store {
         self.db
             .query_row(
                 "select coalesce(max(seq),0) from events where thread_id=?1",
+                [thread_id],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    pub(crate) fn has_claude_sandbox_notice(&self, thread_id: &str) -> Result<bool> {
+        self.db
+            .query_row(
+                "select exists(select 1 from events where thread_id = ?1
+                 and body like '{\"kind\":\"notice\",%'
+                 and json_extract(body, '$.noticeKind.type') = 'claudeSandboxDisabled')",
                 [thread_id],
                 |row| row.get(0),
             )

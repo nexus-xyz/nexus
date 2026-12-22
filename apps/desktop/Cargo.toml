@@ -65,6 +65,8 @@ nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session" }
 nexus-desktop-resources = { path = "../../crates/nexus-desktop-resources" }
 # The open Code session's scrollback and keys (`src/workspace/code_view.rs` before step 8).
 nexus-desktop-code-view = { path = "../../crates/nexus-desktop-code-view" }
+# The transcript's rows, shared with the browser app.
+nexus-desktop-transcript = { path = "../../crates/nexus-desktop-transcript" }
 # Rich Markdown: math and diagrams in a web view (`src/rich_text` before step 4).
 nexus-desktop-rich-text = { path = "../../crates/nexus-desktop-rich-text" }
 # The keep-awake worker (`src/keep_awake` before step 4).
@@ -168,6 +170,8 @@ tempfile = "=3.27.0"
 nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", features = ["test-support"] }
 nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", features = ["test-support"] }
 nexus-desktop-side = { path = "../../crates/nexus-desktop-side", features = ["test-support"] }
+# The contrast rule themes must pass, for the text colours the app sets itself.
+nexus-theme-rules = { path = "../../crates/nexus-theme-rules" }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).

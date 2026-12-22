@@ -72,6 +72,21 @@ pub fn local_tag(palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// A session on one of the person's servers, in a Gateway group: "On devbox" (design `pag_CAq2QUD3PExg`).
+pub fn server_tag(name: &str, palette: Palette) -> AnyElement {
+    h_flex()
+        .id("session-server-tag")
+        .debug_selector(|| "session-server-tag".into())
+        .flex_none()
+        .gap(px(4.))
+        .items_center()
+        .text_size(px(11.))
+        .text_color(palette.faint)
+        .child(glyph(Lucide::Server, palette.faint).size(px(12.)))
+        .child(tr("On {name}").replace("{name}", name))
+        .into_any_element()
+}
+
 /// "Deleted from Acme" on a folder's row under "On this computer", once its Gateway project left (design A1). Quiet:
 /// the notice said it once; the tag keeps saying why the row moved.
 pub fn left_tag(text: String, palette: Palette) -> AnyElement {

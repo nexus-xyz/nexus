@@ -11,10 +11,14 @@ use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, BackgroundExecutor, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::SessionFeed;
-use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs};
-use nexus_protocol::ops::{ChangeQueuedMessage, InterruptSession, Operation, SendSessionMessage};
+use nexus_protocol::args::{
+    ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs,
+};
+use nexus_protocol::ops::{ChangeQueuedMessage, ConfigureSession, InterruptSession, Operation, SendSessionMessage};
+use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client};
 use nexus_session_store::{Phase, SessionStore};
+use nexus_session_types::event::PermissionMode;
 use nexus_session_types::reply_reveal::ReplyStreaming;
 use nexus_view_models::session::{Input, SessionView, Status};
 
@@ -64,6 +68,10 @@ pub struct Conversation {
     outbox: Outbox,
     /// Why the last message did not go out.
     trouble: Option<SharedString>,
+    /// The session's machine did not answer the last change.
+    unreachable: bool,
+    /// The last event read: a new one says that the machine answers.
+    last: Seq,
     start: web_time::Instant,
     wake: Option<Task<()>>,
 }
@@ -78,6 +86,8 @@ impl Conversation {
             lines: Lines::default(),
             outbox: Outbox::default(),
             trouble: None,
+            unreachable: false,
+            last: Seq(0),
             start: cx.background_executor().now(),
             wake: None,
         }
@@ -169,7 +179,7 @@ impl Conversation {
         }
     }
 
-    fn store<'a>(&'a self, cx: &'a App) -> Option<&'a SessionStore> {
+    pub(crate) fn store<'a>(&'a self, cx: &'a App) -> Option<&'a SessionStore> {
         match &self.source {
             Source::Unborn => None,
             Source::Live { feed, .. } => Some(feed.read(cx).store()),
@@ -181,6 +191,62 @@ impl Conversation {
     pub fn lines(&self) -> impl Iterator<Item = Line> {
         let sent = |sent: &Sent| Line::new(Kind::Question, sent.text.clone());
         self.lines.iter().cloned().chain(self.outbox.on_their_way().map(sent))
+    }
+
+    /// The messages the transcript does not show yet.
+    pub fn on_their_way(&self) -> impl Iterator<Item = &Sent> {
+        self.outbox.on_their_way()
+    }
+
+    /// Names the message that the event `seq` tells of, in [`change_waiting`](Self::change_waiting). None: this page
+    /// did not send it, or it does not wait any more.
+    pub fn key_of(&self, seq: i64) -> Option<&str> {
+        self.outbox.logged(seq).map(|sent| sent.key.as_str())
+    }
+
+    /// The connection and the session's id, for a change of its own. None: it is not on the server.
+    pub fn client(&self, cx: &App) -> Option<(Client, String)> {
+        match &self.source {
+            Source::Live { client, feed, .. } => Some((client.clone(), feed.read(cx).store().session().to_owned())),
+            _ => None,
+        }
+    }
+
+    /// Whether the session's machine did not answer the last change. Its next answer or event ends that.
+    pub fn is_unreachable(&self) -> bool {
+        self.unreachable
+    }
+
+    /// Notes whether the machine answered a change.
+    pub fn heard<T>(&mut self, answer: &Result<T, CallError>) {
+        match answer {
+            Ok(_) => self.unreachable = false,
+            Err(CallError::Refused(error)) if notice::is_unreachable(error) => self.unreachable = true,
+            Err(_) => {}
+        }
+    }
+
+    /// The mode the session goes on in.
+    pub fn set_mode(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
+        let Some((client, session)) = self.client(cx) else {
+            return;
+        };
+        let args = ConfigureSessionArgs {
+            session,
+            agent: None,
+            model: None,
+            effort: None,
+            mode: Some(mode.as_str().to_owned()),
+            fast: None,
+            idempotency_key: Client::new_key(),
+        };
+        let answer = change::<ConfigureSession>(&client, args);
+        self.say_refused(answer, cx);
+    }
+
+    /// Why the last change did not go through.
+    pub fn refusal(&self) -> Option<SharedString> {
+        self.trouble.clone()
     }
 
     /// The answer as it streams, as much as shows now. None: nothing is being answered.
@@ -252,6 +318,7 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             this.update(cx, |this, cx| {
+                this.heard(&answer);
                 match answer {
                     Ok(answer) => {
                         this.outbox.accepted(&key, answer.turn, answer.queued);
@@ -317,8 +384,10 @@ impl Conversation {
             cx.notify();
         }
         cx.spawn(async move |this, cx| {
-            let Err(error) = answer.await else { return };
+            let answer = answer.await;
             this.update(cx, |this, cx| {
+                this.heard(&answer);
+                let Err(error) = answer else { return };
                 if back {
                     this.outbox.take_back(&message, false);
                 }
@@ -327,6 +396,13 @@ impl Conversation {
             .ok();
         })
         .detach();
+    }
+
+    /// Lets the held messages go, in order: the first one now, when nothing is being answered.
+    pub fn resume_waiting(&mut self, cx: &mut Context<Self>) {
+        for message in self.waiting().iter().filter(|message| message.held) {
+            self.change_waiting(&message.key, QueueChange::Hold { held: false }, cx);
+        }
     }
 
     /// Why a change was refused. One that came too late is no trouble: what it was about is over.
@@ -340,8 +416,14 @@ impl Conversation {
     /// Shows why a change was refused.
     fn say_refused<T: 'static>(&self, answer: LocalBoxFuture<'static, Result<T, CallError>>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let Err(error) = answer.await else { return };
-            this.update(cx, |this, cx| this.refused(&error, cx)).ok();
+            let answer = answer.await;
+            this.update(cx, |this, cx| {
+                this.heard(&answer);
+                if let Err(error) = answer {
+                    this.refused(&error, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -358,6 +440,10 @@ impl Conversation {
         self.lines.read(store.events());
         self.outbox.settle(store.events());
         self.outbox.queued(store.queue());
+        if self.last < store.after() {
+            self.last = store.after();
+            self.unreachable = false;
+        }
         self.wait_for_more(cx);
         cx.notify();
     }

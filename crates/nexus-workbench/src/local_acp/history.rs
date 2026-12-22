@@ -397,8 +397,21 @@ impl History<'_> {
         event: &WbEvent,
         status: ThreadStatus,
     ) -> std::result::Result<i64, AccessError> {
+        self.append_live_then(run, at, event, status, || {})
+    }
+
+    pub(super) fn append_live_then(
+        &self,
+        run: &Run,
+        at: i64,
+        event: &WbEvent,
+        status: ThreadStatus,
+        committed: impl FnOnce(),
+    ) -> std::result::Result<i64, AccessError> {
         self.with_run(run, |store, scope| {
             let seq = store.append_custom(scope, run.id(), run.token, at, event, status)?;
+            // History readers share this store lock. Finish admission before they can read the row.
+            committed();
             self.0.local_acp_history_changed();
             Ok(seq)
         })

@@ -22,6 +22,8 @@ use std::task::{Context, Poll, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::rows::{Org, Project};
+
 /// One scenario file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +87,12 @@ pub struct Setup {
     pub limits: Map<String, Value>,
     #[serde(default)]
     pub sessions: Vec<SetupSession>,
+    /// The person's organizations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orgs: Vec<Org>,
+    /// The projects the person can see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<Project>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
 }
@@ -551,6 +559,9 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "27-queue",
     "28-interrupt",
     "29-queue-words",
+    "30-stop-holds-queue",
+    "31-question-answers",
+    "32-account",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",

@@ -30,6 +30,7 @@ use crate::motion;
 use crate::palette::Palette;
 use crate::snooze;
 use crate::ui::tooltip::Tip as _;
+use nexus_desktop_sidebar::rows::handoff_caption;
 
 /// One retained handle keeps the original More button focusable after its dialog closes.
 pub(super) struct SessionAnchor {
@@ -375,9 +376,14 @@ impl Workspace {
             .map(|(mark, machine)| super::sidebar_machines::machine_state_mark(machine, mark, palette));
         // In a Gateway project's group, cloud is the default: a cloud session shows no cloud, and a session on this
         // computer is tagged "local" (P-154).
-        let gateway_here = self
-            .gateway_view(cx)
-            .and_then(|gateway| gateway.session_here(&session.id));
+        let gateway = self.gateway_view(cx);
+        let gateway_here = gateway.as_ref().and_then(|gateway| gateway.session_here(&session.id));
+        // One on a server of the person's is tagged with the server's name (design `pag_CAq2QUD3PExg`).
+        let on_server = gateway
+            .as_ref()
+            .and_then(|gateway| gateway.session_machine(&session.id))
+            .and_then(|machine| self.servers.iter().find(|server| server.id == machine))
+            .map(|server| server.name.to_string());
         // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
         let selecting = kind == RowKind::Listed && self.selecting(sb);
         let picked = selecting && sb.filter.picked.has(&session.id);
@@ -488,6 +494,7 @@ impl Workspace {
             })
             .children(pull)
             .when(local, |meta| meta.child(super::gateway_rows::local_tag(palette)))
+            .children(on_server.map(|name| super::gateway_rows::server_tag(&name, palette)))
             .children(machine_state);
         // Beside the pull request icon or a tag, an empty state slot and its gap would leave a blank at the row's end:
         // the slot folds away there and opens, at the hover pace, when a mark or the hover actions take it. A row with nothing else
@@ -601,15 +608,7 @@ impl Workspace {
         let row: AnyElement = match super::session_tree::handoff_line(session) {
             Some(line) => v_flex()
                 .child(row)
-                .child(
-                    div()
-                        .pl(px(indent + 24.))
-                        .h(px(super::session_tree::HANDOFF_CAPTION_HEIGHT))
-                        .line_height(px(super::session_tree::HANDOFF_CAPTION_HEIGHT))
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(line),
-                )
+                .child(handoff_caption(line, indent, palette))
                 .into_any_element(),
             None => row.into_any_element(),
         };

@@ -424,6 +424,11 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - A server that keeps the words of waiting messages lists them in `sessionLive`: `queue` holds `{turn, text, held}`, the next one first.
   After each change it sends the whole list again, in a `sessionQueue` push: `{session, queue}`.
   Without `queue`, the server does not say which messages wait. The row's `queued` still counts them.
+- In a chat, a stopped or failed answer holds what waits: each message is then `held` until a person lets it go.
+  `hold` with `held: false` lets one go. `sendNow` lets them all go, its own message first.
+  A message that a person held keeps its hold. A new message does not wait for the held ones.
+  In a code session the next message starts, however the turn ended.
+- When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
 - `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
   Whoever may read the session may read the queue. A change needs `sessions.steer`.
 - Every event inside a turn carries `turn`. `turnStart` and `turnEnd` events open and close it.
@@ -437,9 +442,16 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `waitMs` makes `getTurn` answer when the turn ends or the wait passes. It waits `limits.turnWaitMs` at most.
 - A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
+  `options` holds only the decisions that the agent takes. `allowSession` needs a rule of the agent's for the session.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
-- `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
+- `answerSessionPrompt` takes `session`, `requestId`, `decision`, an optional `message` and optional `answers`.
+- An agent that asks questions opens a prompt whose `approval` event has the `questions` in its `input`.
+  Answer it with `allow` and `answers`: each question's `id`, or its text when it has none, and a list of the choices.
+  The person's own words are one more entry in that list.
+  The server gives `answers` to the agent in the form the agent reads: a question with an `id` takes the list, and one
+  without takes the entries joined by a comma. `message` is what the log keeps for people.
+- `answers` with any other decision than `allow` gets `invalid_request`.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
 
 ## Workspace
