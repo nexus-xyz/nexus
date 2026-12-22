@@ -352,6 +352,21 @@ async fn a_long_first_message_ends_with_gateways_reason_when_gateway_ends_the_st
     assert_eq!(first_thread(&start, &run, QUICK.look, refused, live).await, Ok(()));
 }
 
+/// Gateway starts the thread itself, then stops the session, while the app's setup still runs: the start keeps that
+/// thread and does not ask for a new session.
+#[tokio::test]
+async fn a_first_message_keeps_the_thread_gateway_made_before_it_stopped() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let stopped = || async { Ok(session(State::Stopped, Some("th_1"), None)) };
+    let setup = async {
+        tokio::time::sleep(QUICK.look * 20).await;
+        Err::<(), String>("The machine stopped.".into())
+    };
+    assert_eq!(first_thread(&start, &run, QUICK.look, setup, stopped).await, Ok(()));
+    assert_eq!(run.timed_out(), None);
+}
+
 /// A reopened start reads its session, then the machine list. A session Gateway ended needs no list: a list that
 /// can't be read does not hide Gateway's reason. A live session still needs the list.
 #[tokio::test]

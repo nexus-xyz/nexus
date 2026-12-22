@@ -772,7 +772,9 @@ where
             tokio::time::sleep(look).await;
             if let Ok(session) = read().await {
                 keep_note(run, &session);
-                if session.ended() {
+                // A session whose thread Gateway named is no failed start, ended or not: `work` goes on, and the
+                // start opens that thread ([`thread_of`]).
+                if session.thread_id.is_none() && session.ended() {
                     return ended_why(start, run, &session);
                 }
             }
