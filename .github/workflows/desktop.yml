@@ -8,7 +8,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml", ".github/scripts/ci_changed.py"]
+    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
 
 permissions:
   contents: read
@@ -23,6 +23,15 @@ env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
   CI_PATHS: >-
     apps/desktop/** crates/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/desktop.yml .github/scripts/ci_changed.py
+    .github/scripts/queue_proof.py
+  # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
+  # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
+  # The three systems, as release.yml's green() reads a merge queue run. A push skipped on this proof is a green push
+  # run, which green() accepts without reading its jobs: the commit is then one green() accepts through the queue.
+  CI_QUEUE_PROOF: |-
+    desktop (ubuntu-latest)
+    desktop (macos-latest)
+    desktop (windows-latest)
   CARGO_TERM_COLOR: always
   # The app and the desktop crates split out of it, tested on each system. crates.yml tests them on Linux only.
   # nexus-host is here too: the desktop app's background service runs it on each system.
@@ -39,13 +48,17 @@ env:
 jobs:
   # Whether this change touches CI_PATHS (.github/scripts/ci_changed.py). The required checks must report on every pull
   # request and merge group, so those events have no `paths:` filter: this job decides, and a skipped job counts as
-  # passed. A push to main keeps its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run
+  # passed. A push to main keeps its `paths:` filter, and runs unless the merge queue already ran the three systems on the
+  # same commit (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run
   # is then empty). Unlike cli.yml and crates.yml, the decision stays a job: the matrix needs it before its three
   # systems start. This job and desktop (all systems) run for seconds, so they take the small machine,
   # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
   changes:
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the merge queue's run on this commit, read by the decision on a push
     outputs:
       run: ${{ steps.paths.outputs.run }}
     steps:
@@ -56,7 +69,10 @@ jobs:
           persist-credentials: false
       - id: paths
         env:
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          # A push's `before` is all zeros when it creates the branch: git cannot diff it, so the checks run.
+          BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
+          # Only a push asks the API whether the merge queue ran these checks (queue_proof.py).
+          CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
 
   desktop:
