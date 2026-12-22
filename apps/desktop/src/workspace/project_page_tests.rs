@@ -1043,7 +1043,10 @@ fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
     assert_eq!(here.locals, ["mine"], "the linked folder is the project's copy here");
     assert!(drawn(cx, "project-here-runs"));
     // No checked setup yet: new sessions still run in the cloud, and nothing blocks it.
-    assert_eq!(here.runs.map(|runs| (runs.cloud, runs.blocked)), Some((true, None)));
+    assert_eq!(
+        here.runs.map(|runs| (runs.at, runs.blocked)),
+        Some((crate::project_groups::RunAt::Cloud, None))
+    );
 }
 
 #[gpui_kit::test]

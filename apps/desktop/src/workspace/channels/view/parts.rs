@@ -1,6 +1,6 @@
 use super::*;
-use crate::ui::buttons::focusable;
 use crate::ui::tooltip::{self, Tip as _};
+use crate::workspace::sidebar::rail::focusable;
 
 pub(super) fn canvas_color(p: Palette) -> Hsla {
     if p.dark { p.background } else { p.raised }
