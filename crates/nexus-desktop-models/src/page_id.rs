@@ -43,6 +43,8 @@ pub enum PageId {
     Cloud,
     DesktopApp,
     KeepAwake,
+    /// Every scheduled session: this computer's, its servers' and cloud machines'.
+    Schedules,
     LocalSessions,
     SharedMemory,
     Privacy,
@@ -61,7 +63,7 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [PageId; 41] = [
+    pub const ALL: [PageId; 42] = [
         PageId::Overview,
         PageId::Usage,
         PageId::Agent,
@@ -90,6 +92,7 @@ impl PageId {
         PageId::Cloud,
         PageId::DesktopApp,
         PageId::KeepAwake,
+        PageId::Schedules,
         PageId::LocalSessions,
         PageId::SharedMemory,
         PageId::Privacy,
@@ -161,6 +164,7 @@ impl PageId {
             PageId::Cloud => "Cloud",
             PageId::DesktopApp => "Desktop app",
             PageId::KeepAwake => "Keep awake",
+            PageId::Schedules => "Schedules",
             PageId::LocalSessions => "Local sessions",
             PageId::SharedMemory => "Shared memory",
             PageId::Privacy => "Privacy",
@@ -214,6 +218,8 @@ impl PageId {
             PageId::Cloud => "settings/cloud",
             PageId::DesktopApp => "settings/this-computer",
             PageId::KeepAwake => "settings/keep-awake",
+            // Desktop only: the schedules run in this app.
+            PageId::Schedules => "settings/schedules",
             PageId::LocalSessions => "settings/local-sessions",
             PageId::SharedMemory => "settings/shared-memory",
             PageId::Privacy => "settings/privacy",

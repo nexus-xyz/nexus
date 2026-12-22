@@ -1,7 +1,7 @@
 /**
- * One session as an app holds it: its stored events, the text that streams, the open prompts and the turns. It is the
- * twin of the Rust store (crates/nexus-session-store), for apps that cannot run WebAssembly. Both play the same
- * fixtures.
+ * One session as an app holds it: its stored events, the text that streams, the open prompts, the turns and the
+ * messages that wait. It is the twin of the Rust store (crates/nexus-session-store), for apps that cannot run
+ * WebAssembly. Both play the same fixtures.
  *
  * Give it each item of `Client.watchSession`. It does no I/O and knows no UI toolkit.
  */
@@ -32,7 +32,7 @@ export class SessionStore {
   #partials = new Partials();
   #prompts: readonly OpenPrompt[] = [];
   #turns = new Turns();
-  #queue: readonly QueuedMessage[] | undefined;
+  #queue?: readonly QueuedMessage[];
   #phase: Phase = { kind: "catchingUp" };
 
   /** The last `seq` before the store's first event. */
@@ -135,7 +135,7 @@ export class SessionStore {
       case "sessionDelta":
         return this.#delta(payload.delta);
       case "sessionQueue":
-        return this.#wait(payload.queue);
+        return this.#waits(payload.queue);
       case "lagged":
         this.watchAgain();
         return "watchAgain";
@@ -172,9 +172,8 @@ export class SessionStore {
     return this.#phase.kind === "live" && this.#partials.apply(delta) ? "changed" : "unchanged";
   }
 
-  #wait(queue: readonly QueuedMessage[]): Applied {
-    // Before `sessionLive` the list is old or on its way: `queue` will carry it.
-    if (this.#phase.kind !== "live" || JSON.stringify(this.#queue) === JSON.stringify(queue)) return "unchanged";
+  #waits(queue: readonly QueuedMessage[]): Applied {
+    if (this.#phase.kind !== "live" || JSON.stringify(queue) === JSON.stringify(this.#queue)) return "unchanged";
     this.#queue = queue;
     return "changed";
   }
@@ -200,9 +199,10 @@ export class SessionStore {
         this.#prompts = this.#prompts.filter((prompt) => prompt.requestId !== requestId);
         return;
       case "turnStart":
-        if (typeof turnId === "string") this.#turns.start(turnId, stored);
+        if (typeof turnId !== "string") return;
+        this.#turns.start(turnId, stored);
         // Its message is in the events now. `sessionQueue` can say so a moment later.
-        this.#queue = this.#queue?.filter((message) => message.turn !== turnId);
+        this.#queue = this.#queue?.filter(({ turn }) => turn !== turnId);
         return;
       case "turnEnd":
         if (typeof turnId === "string") this.#turns.end(turnId, event, stored);

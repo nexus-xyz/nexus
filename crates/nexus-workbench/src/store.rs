@@ -83,6 +83,8 @@ mod pushed_branches;
 #[path = "store/reach.rs"]
 mod reach;
 
+#[path = "store/command_answers.rs"]
+mod command_answers;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
 
@@ -922,6 +924,7 @@ impl Store {
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
+        db.execute_batch(command_answers::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(reach::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;

@@ -1423,6 +1423,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
                     "maxRunsPerDay": 4, "catchUp": false } }),
         ),
         ("wb_schedule_delete", json!({ "scheduleId": "s_none" })),
+        ("wb_schedule_pause", json!({ "scheduleId": "s_none" })),
         ("wb_schedule_run", json!({ "scheduleId": "s_none" })),
         ("wb_schedule_webhook", json!({ "scheduleId": "s_none", "on": false })),
         (

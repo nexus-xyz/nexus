@@ -6942,6 +6942,7 @@ dependencies = [
  "nexus-client",
  "nexus-credentials",
  "nexus-desktop-core",
+ "nexus-protocol",
  "nexus-remote",
  "nexus-task",
  "nexus-workbench",
