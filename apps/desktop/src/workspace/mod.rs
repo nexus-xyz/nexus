@@ -12,6 +12,8 @@ mod agent_settings;
 mod agent_setup;
 mod agents_tool;
 use nexus_desktop_composer::answer_footer;
+#[cfg(test)]
+mod a11y_tree_tests;
 mod answer_links;
 mod api_keys_view;
 mod approval_keys;
@@ -41,6 +43,7 @@ mod clone_form;
 mod clones;
 mod cloud_accounts;
 mod cloud_asleep;
+mod cloud_awake_menu;
 mod cloud_check;
 mod cloud_codex;
 mod cloud_default;
