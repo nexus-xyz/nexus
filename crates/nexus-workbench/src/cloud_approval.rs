@@ -74,8 +74,10 @@ impl std::fmt::Debug for Event {
 /// How an approval ended without a token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
-    /// Claude ended without printing one: the person declined, or the page failed.
-    Failed,
+    /// The person declined on the approval page.
+    Declined,
+    /// Claude ended without a token for another reason: its last line on the screen, or empty when it printed none.
+    Failed(String),
     /// [`DEADLINE`] passed.
     TimedOut,
     /// [`Approval::cancel`], or the caller dropped it.
@@ -132,20 +134,19 @@ pub fn start(request: Request) -> (Approval, UnboundedReceiver<Event>) {
 
 fn run(request: Request, cancelled: &AtomicBool, events: &UnboundedSender<Event>) {
     let end = match approve(&request, cancelled, events) {
-        Ok(Some(token)) => Event::Approved(token),
-        Ok(None) if cancelled.load(Ordering::SeqCst) => Event::Ended(End::Cancelled),
-        Ok(None) => Event::Ended(End::Failed),
+        Ok(token) => Event::Approved(token),
+        Err(_) if cancelled.load(Ordering::SeqCst) => Event::Ended(End::Cancelled),
         Err(end) => Event::Ended(end),
     };
     // A receiver gone means nobody waits: the token is dropped here.
     let _ = events.unbounded_send(end);
 }
 
-/// Runs the approval until it prints a token (`Some`), ends without one (`None`), or stops early (`Err`).
-fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<Event>) -> Result<Option<String>, End> {
+/// Runs the approval until it prints a token, or answers how it ended without one.
+fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<Event>) -> Result<String, End> {
     let not_started = |error: &dyn std::fmt::Display| End::NotStarted(error.to_string());
     if cancelled.load(Ordering::SeqCst) {
-        return Ok(None);
+        return Err(End::Cancelled);
     }
     let mut spawn = Spawn {
         program: request.program.clone(),
@@ -196,7 +197,7 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
     }
     command.cwd(&spawn.cwd);
     if cancelled.load(Ordering::SeqCst) {
-        return Ok(None);
+        return Err(End::Cancelled);
     }
     let mut child = pair.slave.spawn_command(command).map_err(|error| not_started(&error))?;
     drop(pair.slave);
@@ -219,7 +220,7 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
     let mut link_sent = false;
     let outcome = loop {
         if cancelled.load(Ordering::SeqCst) {
-            break Ok(None);
+            break Err(End::Cancelled);
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             break Err(End::TimedOut);
@@ -234,7 +235,7 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
                 seen.extend_from_slice(&chunk);
                 let found = scan(&String::from_utf8_lossy(&seen));
                 if let Some(token) = found.token {
-                    break Ok(Some(token));
+                    break Ok(token);
                 }
                 if !link_sent && let Some(link) = found.link {
                     link_sent = true;
@@ -247,14 +248,14 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
                     while let Ok(chunk) = read.recv_timeout(Duration::from_millis(300)) {
                         seen.extend_from_slice(&chunk);
                     }
-                    break Ok(scan(&String::from_utf8_lossy(&seen)).token);
+                    break ended(&String::from_utf8_lossy(&seen));
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 if !sandboxed {
                     let _ = child.wait();
                 }
-                break Ok(scan(&String::from_utf8_lossy(&seen)).token);
+                break ended(&String::from_utf8_lossy(&seen));
             }
         }
     };
@@ -269,6 +270,29 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
     // The screen held the token: it goes with this buffer.
     seen.fill(0);
     outcome
+}
+
+/// How an approval whose program ended reads from its whole `screen`: the token, a decline, or a failure with the
+/// last line it printed.
+pub fn ended(screen: &str) -> Result<String, End> {
+    if let Some(token) = scan(screen).token {
+        return Ok(token);
+    }
+    let lower = without_escapes(screen).to_lowercase();
+    // Not a bare "denied": "permission denied" is a failure of this computer, not the person's answer.
+    if ["access_denied", "access denied", "declined", "denied by the user"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        return Err(End::Declined);
+    }
+    let last = screen
+        .lines()
+        .rev()
+        .map(|line| without_escapes(line).trim().to_string())
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    Err(End::Failed(last.chars().take(200).collect()))
 }
 
 /// What the approval's screen shows so far.
