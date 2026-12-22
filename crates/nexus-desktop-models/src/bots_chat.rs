@@ -233,11 +233,7 @@ impl Bots {
 
     /// Whether a page holds a watch on conversation bot `id`'s chat.
     fn watched(&self, id: &str) -> bool {
-        self.is_conversation(id)
-            && self
-                .chat_watches
-                .get(id)
-                .is_some_and(|watch| watch.strong_count() > 0)
+        self.is_conversation(id) && self.chat_watches.get(id).is_some_and(|watch| watch.strong_count() > 0)
     }
 
     /// While bot `id`'s chat has a live card, read it again after `wait`; while it is only watched, after

@@ -211,9 +211,11 @@ fn a_shown_conversation_reads_its_chat_while_idle_and_never_sends_anything(cx: &
         bots.open_chat("bot_a", cx);
         bots.watch_chat("bot_a", cx)
     });
-    f.gateway.answer(SESSIONS, Ok(json!({ "id": "bss_1", "botId": "bot_a" })));
+    f.gateway
+        .answer(SESSIONS, Ok(json!({ "id": "bss_1", "botId": "bot_a" })));
     cx.run_until_parked();
-    f.gateway.answer(SESSION, Ok(detail(vec![turn_card("brun_1", "done", Some(1), Some(2))])));
+    f.gateway
+        .answer(SESSION, Ok(detail(vec![turn_card("brun_1", "done", Some(1), Some(2))])));
     cx.run_until_parked();
     let reads = |f: &Fixture| f.gateway.paths().iter().filter(|path| *path == SESSION).count();
     assert_eq!(reads(&f), 1);
@@ -223,7 +225,8 @@ fn a_shown_conversation_reads_its_chat_while_idle_and_never_sends_anything(cx: &
     cx.executor().advance_clock(idle);
     cx.run_until_parked();
     assert_eq!(reads(&f), 2, "the idle chat reads again");
-    f.gateway.answer(SESSION, Ok(detail(vec![turn_card("brun_1", "done", Some(1), Some(2))])));
+    f.gateway
+        .answer(SESSION, Ok(detail(vec![turn_card("brun_1", "done", Some(1), Some(2))])));
     cx.run_until_parked();
 
     // The page went to another tab: the chat stops reading.
