@@ -1,0 +1,23 @@
+[package]
+name = "nexus-cron"
+description = "A bot schedule's five-field cron line in an IANA time zone: read it, say it in words, list its next runs. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT"
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+# The time zone database: a schedule's next runs in its own IANA zone, across daylight saving changes.
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"

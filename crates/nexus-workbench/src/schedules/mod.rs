@@ -17,6 +17,7 @@ pub mod agents;
 pub mod approval;
 pub mod elsewhere;
 pub mod local_bots;
+pub mod local_triggers;
 pub mod newer;
 pub mod to_bots;
 pub mod trigger;

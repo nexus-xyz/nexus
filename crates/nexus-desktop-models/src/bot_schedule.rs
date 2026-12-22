@@ -2,7 +2,7 @@
 //! mode saves one cron line ([`super::bot_cron`]), so the Gateway reads them all the same way. A schedule that runs
 //! more often than the bot's hourly limit is refused here: it would pause the bot within the hour.
 
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime, Utc};
 use nexus_client::bot_triggers::TriggerSchedule;
 
 use crate::bot_cron::{Cron, CronPart, stamp};
@@ -255,30 +255,58 @@ fn sunday(at: usize) -> NaiveDateTime {
         .unwrap_or_default()
 }
 
-/// What the editor shows over its fields: the plain words and the next three runs.
+/// What the editor shows over its fields: the plain words and the next three runs, in the schedule's zone and on this
+/// computer's clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
     pub title: String,
-    /// "Next: Wed, Dec 16, 09:00 · Thu, Dec 17, 09:00 · Fri, Dec 18, 09:00", or empty when no clock in the schedule's
-    /// zone is known here.
+    /// "Next: Wed, Dec 16, 09:00 · Thu, Dec 17, 09:00 · Fri, Dec 18, 09:00", in the schedule's zone. Empty when the
+    /// zone does not read, or the line never runs.
     pub next: String,
+    /// The same runs on this computer's clock: "Here (Europe/Lisbon): Wed, Dec 16, 14:00 · …". Empty when this
+    /// computer is in the schedule's zone, or its zone does not read.
+    pub here: String,
 }
 
-/// Read a checked schedule. `now`: the wall clock in the schedule's time zone, when this computer knows it.
-pub fn reading(cron: &Cron, now: Option<NaiveDateTime>) -> Reading {
-    let next = now
-        .map(|now| {
-            let runs: Vec<String> = cron.next_runs(now, 3).into_iter().map(|run| stamp(run, now)).collect();
-            if runs.is_empty() {
-                String::new()
-            } else {
-                format!("Next: {}", runs.join(" · "))
-            }
-        })
-        .unwrap_or_default();
+/// Read a checked schedule at `now`: its runs in `zone` (the schedule's IANA zone), and on the clock of `local`
+/// (this computer's).
+pub fn reading(cron: &Cron, zone: &str, local: &str, now: DateTime<Utc>) -> Reading {
+    let line = |label: String, runs: Vec<String>| {
+        if runs.is_empty() {
+            String::new()
+        } else {
+            format!("{label}: {}", runs.join(" · "))
+        }
+    };
+    let Ok(tz) = crate::bot_cron::zone(zone) else {
+        return Reading {
+            title: cron.words(),
+            next: String::new(),
+            here: String::new(),
+        };
+    };
+    let runs = cron.next_runs_in(tz, now, 3);
+    let there = now.with_timezone(&tz).naive_local();
+    let next = line(
+        "Next".into(),
+        runs.iter().map(|run| stamp(run.naive_local(), there)).collect(),
+    );
+    let here = match crate::bot_cron::zone(local) {
+        Ok(local_tz) if local_tz != tz => {
+            let clock = now.with_timezone(&local_tz).naive_local();
+            line(
+                format!("Here ({})", local_tz.name()),
+                runs.iter()
+                    .map(|run| stamp(run.with_timezone(&local_tz).naive_local(), clock))
+                    .collect(),
+            )
+        }
+        _ => String::new(),
+    };
     Reading {
         title: cron.words(),
         next,
+        here,
     }
 }
 

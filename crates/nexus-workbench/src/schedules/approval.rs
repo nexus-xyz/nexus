@@ -8,11 +8,16 @@
 //! card appeared stays off. An agent's change to what the person approved turns the schedule off again
 //! ([`keep_approval`]). After Not now, no agent asks about the same schedule again for [`NOT_NOW_MS`], unless it
 //! changed: the person can still turn it on in Settings › Schedules.
+//!
+//! An agent's cron schedule is a local bot's trigger ([`super::local_triggers`]), and the same card covers it: it
+//! shows the cron line and its IANA zone, the snapshot the person approves holds them, and Turn on turns on only the
+//! trigger as the card showed it.
 
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::local_triggers::{self, CronAt, LocalTrigger};
 use super::{Schedule, ScheduleView, TurnedOn, TurnedOnFrom, When};
 use crate::Workbench;
 use crate::event::{Effort, PermissionMode, SessionAgent, Via};
@@ -51,9 +56,33 @@ pub struct Approved {
     max_runs_per_day: u32,
     catch_up: bool,
     webhook: bool,
+    /// A local bot's trigger: its cron line and IANA zone, which say when it runs (`when` is unused then).
+    cron: Option<CronAt>,
 }
 
 impl Approved {
+    /// A local bot's trigger as its card shows it ([`trigger_card`]); None when its bot or filter does not say what a
+    /// run starts, or it is not a cron schedule.
+    pub fn of_trigger(trigger: &LocalTrigger) -> Option<Approved> {
+        let session = trigger.session()?;
+        Some(Approved {
+            project_id: session.project_id,
+            title: trigger.bot_name.clone(),
+            prompt: trigger.prompt.clone(),
+            agent: session.agent,
+            model: session.model,
+            permission_mode: session.permission_mode,
+            effort: session.effort,
+            via: session.via,
+            worktree: session.worktree.is_some(),
+            when: When::Manual,
+            max_runs_per_day: trigger.max_runs_per_day.unwrap_or(super::DEFAULT_RUNS_PER_DAY),
+            catch_up: trigger.catch_up,
+            webhook: false,
+            cron: Some(trigger.cron.clone()?),
+        })
+    }
+
     pub fn of(schedule: &Schedule) -> Approved {
         Approved {
             project_id: schedule.project_id.clone(),
@@ -69,6 +98,7 @@ impl Approved {
             max_runs_per_day: schedule.max_runs_per_day,
             catch_up: schedule.catch_up,
             webhook: schedule.webhook,
+            cron: None,
         }
     }
 }
@@ -103,6 +133,37 @@ pub struct ScheduleCard {
     pub max_runs_per_day: u32,
     pub catch_up: bool,
     pub webhook: bool,
+    /// A local bot's trigger: its cron line and IANA zone, which say when it runs (`when` is unused then). Its
+    /// `next_run` is in that zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<CronAt>,
+}
+
+/// The card for a local bot's cron trigger at `now`: its next run in the trigger's own zone. None when the trigger
+/// is not one an agent's card can show ([`Approved::of_trigger`]).
+pub fn trigger_card(trigger: &LocalTrigger, now: i64) -> Option<ScheduleCard> {
+    let session = trigger.session()?;
+    let cron = trigger.cron.clone()?;
+    let next = chrono::DateTime::from_timestamp_millis(now).and_then(|now| cron.next_runs(now, 1).into_iter().next());
+    let tz = nexus_cron::zone(&cron.timezone).ok()?;
+    let next_run_at = next.as_ref().map(|at| at.timestamp_millis());
+    Some(ScheduleCard {
+        schedule_id: trigger.id.clone(),
+        title: trigger.bot_name.clone(),
+        prompt: trigger.prompt.clone(),
+        agent: session.agent,
+        via: session.via,
+        model: session.model,
+        permission_mode: session.permission_mode,
+        worktree: session.worktree.is_some(),
+        when: When::Manual,
+        next_run_at,
+        next_run: next_run_at.and_then(|at| local_label(at, &tz, &cron.timezone)),
+        max_runs_per_day: trigger.max_runs_per_day.unwrap_or(super::DEFAULT_RUNS_PER_DAY),
+        catch_up: trigger.catch_up,
+        webhook: false,
+        cron: Some(cron),
+    })
 }
 
 impl ScheduleCard {
@@ -139,6 +200,7 @@ where
         max_runs_per_day: schedule.max_runs_per_day,
         catch_up: schedule.catch_up,
         webhook: schedule.webhook,
+        cron: None,
     }
 }
 
@@ -166,10 +228,15 @@ impl Workbench {
     /// The answer is `pending` with the card's request id, or `enabled` when it is on already. Only the person's Turn
     /// on turns it on ([`Self::answer_app_action`]). The caller must be allowed to schedule: no review session, no
     /// Plan mode, and the schedule must be on its project.
-    pub(crate) fn request_schedule_enable(&self, caller: &str, id: &str) -> Result<Value, OrchError> {
+    pub(crate) async fn request_schedule_enable(&self, caller: &str, id: &str) -> Result<Value, OrchError> {
         let record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_ENABLE)?;
         self.check_plan_mutation(&record, "turn schedules on")?;
+        if let Some((bot_id, trigger_id)) = local_triggers::parse_reference(id) {
+            return self
+                .request_trigger_enable(caller, &record.summary.project_id, bot_id, trigger_id)
+                .await;
+        }
         let schedule = self
             .schedule_in_scope(id)
             .ok()
@@ -198,6 +265,78 @@ impl Workbench {
             "next": "The person answers on a card in this session: Turn on or Not now. End your turn: the answer \
                      arrives as a message. Until then the schedule stays off.",
         }))
+    }
+
+    /// [`Self::request_schedule_enable`] for a local bot's cron trigger on project `project`: its card shows the cron
+    /// line and its zone, and the snapshot the person approves holds them ([`Approved::of_trigger`]).
+    async fn request_trigger_enable(
+        &self,
+        caller: &str,
+        project: &str,
+        bot_id: &str,
+        trigger_id: &str,
+    ) -> Result<Value, OrchError> {
+        let missing = || OrchError::new(OrchCode::BadInput, "No such schedule on this project.");
+        let gateway = self.local_bots_gateway().await.ok_or_else(missing)?;
+        let trigger = local_triggers::find_with(local_triggers::client_get(&gateway), bot_id, trigger_id)
+            .await
+            .ok()
+            .filter(|trigger| trigger.project_id.as_deref() == Some(project))
+            .ok_or_else(missing)?;
+        let id = trigger.id.clone();
+        if trigger.enabled {
+            return Ok(json!({"schedule_id": id, "status": "enabled"}));
+        }
+        let now = self.config().schedule_clock.now();
+        let (Some(approved), Some(card)) = (Approved::of_trigger(&trigger), trigger_card(&trigger, now)) else {
+            return Err(OrchError::new(
+                OrchCode::BadInput,
+                "That trigger is not a cron schedule an agent can ask about. The person can turn it on on its bot's page.",
+            ));
+        };
+        if self.chose_not_now(&id, &approved) {
+            return Err(OrchError::new(OrchCode::Declined, ASKED_ALREADY));
+        }
+        let request = self.ask_schedule_enable(caller, approved, card)?;
+        Ok(json!({
+            "schedule_id": id,
+            "status": "pending",
+            "request": request,
+            "next": "The person answers on a card in this session: Turn on or Not now. End your turn: the answer \
+                     arrives as a message. Until then the schedule stays off.",
+        }))
+    }
+
+    /// The person's Turn on for a local bot's trigger: it turns on, if it is still the one the card showed
+    /// (`approved`). Answers its next run, when it has one.
+    pub(crate) async fn turn_on_trigger_from_card(
+        &self,
+        bot_id: &str,
+        trigger_id: &str,
+        approved: &Approved,
+    ) -> crate::Result<Option<i64>> {
+        let gateway = self
+            .inner
+            .host
+            .bots_gateway()
+            .ok_or("Nexus is signed out, so the schedule stays off.")?;
+        let trigger = local_triggers::find_with(local_triggers::client_get(&gateway), bot_id, trigger_id).await?;
+        if Approved::of_trigger(&trigger).as_ref() != Some(approved) {
+            return Err("The schedule changed after the card showed it, so it stays off. Ask again.".into());
+        }
+        if !trigger.enabled {
+            let body = serde_json::to_value(trigger.on_request()).map_err(|error| error.to_string())?;
+            gateway
+                .put(&nexus_client::bot_triggers::trigger(bot_id, trigger_id), body)
+                .await
+                .map_err(|error| format!("Nexus could not turn it on: {error}"))?;
+        }
+        let now = chrono::DateTime::from_timestamp_millis(self.config().schedule_clock.now());
+        Ok(trigger
+            .cron
+            .as_ref()
+            .zip(now)
+            .and_then(|(cron, now)| cron.next_runs(now, 1).first().map(|at| at.timestamp_millis())))
     }
 
     /// The person's Turn on for the card session `session` showed: schedule `id` turns on, if it is still the one

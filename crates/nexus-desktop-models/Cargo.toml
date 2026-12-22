@@ -35,6 +35,8 @@ nexus-desktop-values = { path = "../nexus-desktop-values" }
 nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 # A bot run's events from Gateway's stored history (`bots_runs.rs`), read with its page type.
 nexus-cloud = { path = "../nexus-cloud" }
+# A bot schedule's cron line and its runs in its time zone (`bot_cron`), shared with the workbench.
+nexus-cron = { path = "../nexus-cron" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 futures = "=0.3.34"

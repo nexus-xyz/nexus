@@ -4,9 +4,18 @@
 //!
 //! Gateway reads numbers only, so [`Cron::parse`] first turns month and weekday names (`MON-FRI`, `JAN`) and the
 //! `@daily` shorthands into numbers: the line it keeps is the one to send. It also says the line in plain words and
-//! lists its next runs on a wall clock, for the schedule editor.
+//! lists its next runs: on a wall clock ([`Cron::next_runs`]), or in an IANA time zone across its daylight saving
+//! changes ([`Cron::next_runs_in`], [`zone`]).
+//!
+//! The desktop app's bot editor and the workbench (an agent's cron schedule, Settings › Schedules) both read lines
+//! here, so they read them the same way.
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
+mod zoned;
+
+pub use chrono_tz::Tz;
+pub use zoned::zone;
+
+use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Timelike};
 
 /// One of the five fields, for an error that names the part to fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,28 +248,24 @@ impl Cron {
 
     /// Its next `count` runs after `after`, on the wall clock of its time zone.
     pub fn next_runs(&self, after: NaiveDateTime, count: usize) -> Vec<NaiveDateTime> {
-        let mut runs = Vec::new();
-        let mut date = after.date();
-        // Nine years covers a leap day on a given weekday.
-        for _ in 0..366 * 9 {
-            if runs.len() >= count {
-                break;
-            }
-            if self.day_matches(date) {
-                for hour in &self.sets[1] {
-                    for minute in &self.sets[0] {
-                        let Some(at) = date.and_hms_opt(*hour, *minute, 0) else {
-                            continue;
-                        };
-                        if at > after && runs.len() < count {
-                            runs.push(at);
-                        }
-                    }
-                }
-            }
-            date += Duration::days(1);
-        }
-        runs
+        self.wall_runs_after(after).take(count).collect()
+    }
+
+    /// Every wall-clock time it names after `after`, in order, over nine years: enough for a leap day on a given
+    /// weekday.
+    fn wall_runs_after(&self, after: NaiveDateTime) -> impl Iterator<Item = NaiveDateTime> + '_ {
+        let start = after.date();
+        (0..366 * 9)
+            .map_while(move |day| start.checked_add_days(Days::new(day)))
+            .filter(move |date| self.day_matches(*date))
+            .flat_map(move |date| {
+                self.sets[1].iter().flat_map(move |hour| {
+                    self.sets[0]
+                        .iter()
+                        .filter_map(move |minute| date.and_hms_opt(*hour, *minute, 0))
+                })
+            })
+            .filter(move |at| *at > after)
     }
 
     /// The line in plain words: "Weekdays at 09:00", "Every 15 minutes", "On day 1, or on Mondays at 08:00".
@@ -401,5 +406,4 @@ pub fn stamp(at: NaiveDateTime, now: NaiveDateTime) -> String {
 }
 
 #[cfg(test)]
-#[path = "bot_cron_tests.rs"]
 mod tests;

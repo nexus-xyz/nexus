@@ -25,7 +25,7 @@ pub(super) fn rows(card: &ScheduleCard) -> Vec<(&'static str, String)> {
             "Runs in",
             pick(card.worktree, "A new worktree each run", "The project's folder"),
         ),
-        ("When", crate::pages::describe_when(&card.when)),
+        ("When", when(card)),
         (
             "Next run",
             card.next_run.clone().unwrap_or_else(|| "Only when started".into()),
@@ -37,6 +37,18 @@ pub(super) fn rows(card: &ScheduleCard) -> Vec<(&'static str, String)> {
         ),
         ("Webhook", pick(card.webhook, "On", "Off")),
     ]
+}
+
+/// When it runs: a local bot's cron line in words, with the line and its IANA zone, which the person approves as they
+/// are; else the schedule's times.
+fn when(card: &ScheduleCard) -> String {
+    let Some(cron) = &card.cron else {
+        return crate::pages::describe_when(&card.when);
+    };
+    match crate::models::bot_cron::Cron::parse(&cron.line) {
+        Ok(read) => format!("{} · {} · {}", read.words(), cron.line, cron.timezone),
+        Err(_) => format!("{} · {}", cron.line, cron.timezone),
+    }
 }
 
 /// The schedule under the card's question: its title, rows, folded prompt, and Settings.
@@ -125,6 +137,7 @@ mod tests {
             max_runs_per_day: 12,
             catch_up: true,
             webhook: false,
+            cron: None,
         }
     }
 
@@ -145,5 +158,20 @@ mod tests {
         let manual = rows(&card(false, None));
         assert_eq!(value(&manual, "Runs in"), "The project's folder");
         assert_eq!(value(&manual, "Next run"), "Only when started");
+    }
+
+    /// A local bot's trigger: the card says its cron line and its zone, which the person approves as shown.
+    #[test]
+    fn a_cron_trigger_shows_its_line_and_zone() {
+        let mut cron = card(true, Some("Mon 2 Nov 2026, 09:00 (America/Sao_Paulo, UTC-03:00)"));
+        cron.when = When::Manual;
+        cron.cron = Some(nexus_workbench::schedules::local_triggers::CronAt {
+            line: "0 9 * * 1-5".into(),
+            timezone: "America/Sao_Paulo".into(),
+        });
+        assert_eq!(
+            value(&rows(&cron), "When"),
+            "Weekdays at 09:00 · 0 9 * * 1-5 · America/Sao_Paulo"
+        );
     }
 }

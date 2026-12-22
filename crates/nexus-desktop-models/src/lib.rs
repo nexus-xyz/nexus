@@ -10,7 +10,8 @@
 pub use nexus_assistant::pane as agent;
 pub use nexus_desktop_transcript::agent_questions;
 pub mod attached_files;
-pub mod bot_cron;
+/// A bot schedule's cron line, shared with the workbench (`nexus-cron`).
+pub use nexus_cron as bot_cron;
 pub mod bot_github;
 pub mod bot_linear;
 pub mod bot_run_stops;

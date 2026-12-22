@@ -93,9 +93,10 @@ fn body_to_move(schedule: &Schedule) -> Result<Value, &'static str> {
     })
 }
 
-/// The trigger's body, in time zone `timezone` (an IANA name).
-pub fn trigger_body(schedule: &Schedule, timezone: &str) -> Value {
-    let workbench = json!({
+/// What a local run needs and the bot does not hold: the trigger's `filter.workbench`. `createdBy` names the session
+/// whose agent added it; the person's own has none.
+fn workbench_filter(schedule: &Schedule) -> Value {
+    let mut workbench = json!({
         "scheduleId": schedule.id,
         "projectId": schedule.project_id,
         "worktree": schedule.worktree,
@@ -103,10 +104,18 @@ pub fn trigger_body(schedule: &Schedule, timezone: &str) -> Value {
         "effort": schedule.effort,
         "via": schedule.via,
     });
+    if let Some(created_by) = &schedule.created_by {
+        workbench["createdBy"] = json!(created_by);
+    }
+    workbench
+}
+
+/// The trigger's body, in time zone `timezone` (an IANA name).
+pub fn trigger_body(schedule: &Schedule, timezone: &str) -> Value {
     let mut body = json!({
         "prompt": schedule.prompt,
         "maxRunsPerDay": schedule.max_runs_per_day,
-        "filter": { "workbench": workbench },
+        "filter": { "workbench": workbench_filter(schedule) },
         "enabled": schedule.enabled,
     });
     let every = |schedule: Value| json!({ "kind": "time", "schedule": schedule });
@@ -126,6 +135,24 @@ pub fn trigger_body(schedule: &Schedule, timezone: &str) -> Value {
         body["catchUp"] = json!(if schedule.catch_up { "latest" } else { "none" });
     }
     body
+}
+
+/// An agent's cron schedule as a trigger: `cron` in its own zone, off until the person turns it on. `schedule` holds
+/// the rest, checked as a Workbench schedule is; it is never saved as one, so `filter.workbench` names no schedule.
+pub fn cron_trigger_body(schedule: &Schedule, cron: &super::local_triggers::CronAt) -> Value {
+    let mut workbench = workbench_filter(schedule);
+    if let Some(filter) = workbench.as_object_mut() {
+        filter.remove("scheduleId");
+    }
+    json!({
+        "kind": "time",
+        "schedule": { "cron": cron.line, "timezone": cron.timezone },
+        "prompt": schedule.prompt,
+        "maxRunsPerDay": schedule.max_runs_per_day,
+        "catchUp": if schedule.catch_up { "latest" } else { "none" },
+        "filter": { "workbench": workbench },
+        "enabled": false,
+    })
 }
 
 /// This computer's time zone, as an IANA name; UTC when it can't be read. Settings › Schedules names it beside a time.

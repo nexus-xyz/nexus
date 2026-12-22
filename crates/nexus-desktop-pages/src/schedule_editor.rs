@@ -1,9 +1,8 @@
 //! A bot schedule's editor: Hourly, On days, Monthly or Cron, the time zone, and under them the schedule in plain words
-//! with its next three runs, or the one thing to fix. Every mode saves one cron line
+//! with its next three runs, in the schedule's zone and on this computer's clock, or the one thing to fix. Every mode saves one cron line
 //! ([`nexus_desktop_models::bot_schedule`]); a schedule above the bot's runs an hour can't be saved. New bot's trigger
 //! form and the bot's Overview both show it, and read [`ScheduleEditor::draft`] when they save.
 
-use chrono::NaiveDateTime;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -18,8 +17,8 @@ use crate::{palette, ui};
 /// The day chips, Sunday first as the draft keeps them.
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-/// The time zones a schedule offers: this computer's, UTC, and the schedule's own when it is another. Without a
-/// time-zone database here, only these show their next runs before the schedule is saved.
+/// The time zones a schedule offers: this computer's, UTC, and the schedule's own when it is another. Each shows its
+/// next runs in its own zone and on this computer's clock (`nexus_cron`'s time zone database).
 pub fn zone_choices(local: &str, current: &str) -> Vec<String> {
     let mut zones = vec![local.to_string()];
     for zone in ["UTC", current] {
@@ -28,17 +27,6 @@ pub fn zone_choices(local: &str, current: &str) -> Vec<String> {
         }
     }
     zones
-}
-
-/// The wall clock in `zone`, when this computer knows it: its own zone, or UTC.
-fn now_in(zone: &str, local: &str) -> Option<NaiveDateTime> {
-    if zone == "UTC" {
-        Some(chrono::Utc::now().naive_utc())
-    } else if zone == local {
-        Some(chrono::Local::now().naive_local())
-    } else {
-        None
-    }
 }
 
 pub struct ScheduleEditor {
@@ -222,9 +210,9 @@ impl Render for ScheduleEditor {
         let wrong = checked.as_ref().err().and_then(|error| error.part());
         let said = match &checked {
             Ok(cron) => {
-                let read = reading(cron, now_in(&draft.timezone, &self.local));
+                let read = reading(cron, &draft.timezone, &self.local, chrono::Utc::now());
                 let next = if read.next.is_empty() {
-                    "The next runs show here for this computer's zone or UTC.".to_string()
+                    format!("“{}” is not a time zone Nexus knows.", draft.timezone)
                 } else {
                     read.next
                 };
@@ -238,6 +226,9 @@ impl Render for ScheduleEditor {
                             .child(read.title),
                     )
                     .child(ui::footnote(next, palette))
+                    .when(!read.here.is_empty(), |said| {
+                        said.child(ui::footnote(read.here, palette))
+                    })
             }
             Err(error) => v_flex().child(ui::error_line(error.line(), palette)),
         };
