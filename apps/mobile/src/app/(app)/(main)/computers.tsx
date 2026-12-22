@@ -5,6 +5,7 @@ import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
 import { useAuth, useCore } from "@/auth";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
+import { shownPresence } from "@/computer-off";
 import { computerState, issueFix, issueText, linkStateText, linkStateWords, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS, trustContext } from "@/computer-status";
 import { listRemovalAvailable, removeComputer, removeFromList, useComputers } from "@/computers";
 import { haptic } from "@/haptics";
@@ -162,7 +163,7 @@ export default function Computers() {
         {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Remote control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online. Touch and hold a computer to remove it from this list, or to remove and revoke it.">
           {loading ? <Row label="Loading computers…" accessory={<ActivityIndicator color={theme.muted} />} /> : null}
           {computers.computers.map((computer) => {
-            const state = computerState(computer, computers.awake(computer));
+            const state = computerState(shownPresence(computer), computers.awake(computer));
             const actions = menu(computer, computer);
             // Its device link, once this phone opened one: online on the same network or through Nexus, asleep, or why not.
             const link = state === "off" ? undefined : computers.link(computer.computerId);

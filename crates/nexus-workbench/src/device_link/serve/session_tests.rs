@@ -321,6 +321,8 @@ fn state(account: Arc<Account>) -> State {
         },
         switch: true,
         enabled: true,
+        allows: true,
+        asks: false,
         untrusted: false,
     }
 }

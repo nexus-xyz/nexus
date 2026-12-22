@@ -265,6 +265,130 @@ fn a_withdrawal_while_the_queue_does_not_read_never_brings_the_apps_notes_back()
     assert!(!restarted.contains("From the app"), "{restarted}");
 }
 
+/// A queue at `root` that a test makes unreadable, on a disk that stops the host once armed, before it writes its stale
+/// mark or, with `clear`, before it clears it, and fails the next read of the mark while its last switch is on
+/// ([`fakes::StopBeforeMark`]).
+fn stopping(root: &std::path::Path, clear: bool) -> (MemoryQueue, Switch, Switch, Switch) {
+    let unreadable = Switch::default();
+    let armed = Switch::default();
+    let read_fails = Switch::default();
+    let changes = Box::new(fakes::Flaky {
+        queue: ChangeQueue::new(root.join("memory-queue.json")),
+        unreadable: unreadable.clone(),
+        crash_after_push: false,
+    });
+    let disk = fakes::StopBeforeMark {
+        armed: armed.clone(),
+        clear,
+        read_fails: read_fails.clone(),
+    };
+    (queue_on(root, changes, Arc::new(disk)), unreadable, armed, read_fails)
+}
+
+type Switch = Arc<std::sync::atomic::AtomicBool>;
+
+/// Sharing turned off, then on again, while the queue does not read, and the host stops right after it installs the
+/// new copy: after the restart, the earlier withdrawal does not hide that copy (#2353), and the changes that wait show
+/// on top of it.
+#[test]
+fn a_copy_sent_after_a_withdrawal_stays_when_the_host_stops_right_after_installing_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let (kept, unreadable, armed, _) = stopping(tmp.path(), false);
+    let (copy, _) = fresh(tmp.path());
+    kept.install(copy.clone()).expect("installed");
+    kept.answer("t1", &message("remember", json!({"text": "Waits"})), false)
+        .expect("kept");
+    set(&unreadable, true);
+    kept.install(CloudNotes::default())
+        .expect("the withdrawal takes effect");
+    assert!(shown(&kept).is_empty());
+
+    set(&armed, true);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(copy)));
+    assert!(stopped.is_err(), "the host stopped after the install");
+    let all = recalled(&queue(tmp.path()));
+    assert!(all.contains("From the app") && all.contains("Waits"), "{all}");
+}
+
+/// A copy of the app's alone misses every waiting change, also when an older mark names only some of them: after a
+/// stop before its `all` mark, each one shows again.
+#[test]
+fn a_copy_of_the_apps_alone_gets_every_waiting_change_over_an_older_mark() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let (kept, unreadable, armed, _) = stopping(tmp.path(), false);
+    let (copy, _) = fresh(tmp.path());
+    kept.install(copy.clone()).expect("installed");
+    for text in ["First", "Second"] {
+        kept.answer("t1", &message("remember", json!({"text": text})), false)
+            .expect("kept");
+    }
+    // The host stopped after it queued the second change, before the copy showed it.
+    let second = kept.queue.changes().expect("read")[1].id;
+    kept.mark(&Stale::Pending(vec![second])).expect("marked");
+
+    set(&unreadable, true);
+    set(&armed, true);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(copy)));
+    assert!(stopped.is_err(), "the host stopped after the install");
+    let all = recalled(&queue(tmp.path()));
+    assert!(
+        all.contains("From the app") && all.contains("First") && all.contains("Second"),
+        "{all}"
+    );
+}
+
+/// A copy is not published while an older host's withdrawal of every copy cannot be bound to the copies before it:
+/// that mark would withdraw it at the next repair.
+#[test]
+fn a_copy_is_not_published_while_an_older_hosts_withdrawal_cannot_be_bound() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = Box::new(ChangeQueue::new(tmp.path().join("memory-queue.json")));
+    let kept = queue_on(tmp.path(), changes, Arc::new(fakes::MarkFails));
+    std::fs::write(tmp.path().join("memory-queue.stale"), br#""withdrawn""#).expect("the older mark");
+    assert!(kept.install(fresh(tmp.path()).0).is_err());
+    assert_eq!(kept.copy.copy_mark(), None, "nothing was published");
+}
+
+/// The mark reads once while a copy is installed: a read that fails, then one that works, never give the copy a
+/// generation the withdrawal covers.
+#[test]
+fn a_copy_installed_while_the_mark_reads_only_once_stays_after_a_stop() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let (kept, unreadable, armed, read_fails) = stopping(tmp.path(), true);
+    let (copy, _) = fresh(tmp.path());
+    kept.install(copy.clone()).expect("installed");
+    // Withdrawn while the queue does not read: the mark stays, and covers the copies so far.
+    set(&unreadable, true);
+    kept.install(CloudNotes::default())
+        .expect("the withdrawal takes effect");
+    set(&unreadable, false);
+
+    set(&read_fails, true);
+    set(&armed, true);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(copy)));
+    assert!(stopped.is_err(), "the host stopped after the install");
+    let all = recalled(&queue(tmp.path()));
+    assert!(all.contains("From the app"), "{all}");
+}
+
+/// A withdrawal an older host marked covers every copy. A copy the app sends after it stays all the same when the
+/// host stops right after installing it (#2353).
+#[test]
+fn an_older_hosts_withdrawal_does_not_hide_a_copy_sent_after_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let (kept, _, armed, _) = stopping(tmp.path(), true);
+    let (copy, _) = fresh(tmp.path());
+    // The older host withdrew the copy and left its mark.
+    std::fs::write(tmp.path().join("memory-queue.stale"), br#""withdrawn""#).expect("the older mark");
+
+    // The host stops before it clears the mark.
+    set(&armed, true);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(copy)));
+    assert!(stopped.is_err(), "the host stopped after the install");
+    let all = recalled(&queue(tmp.path()));
+    assert!(all.contains("From the app"), "{all}");
+}
+
 /// A withdrawal whose removal did not finish (here, the mark is set and the copy still holds the app's notes) never
 /// comes back as those notes: not through the host's `recall`, and not after a restart.
 #[test]
@@ -274,7 +398,7 @@ fn a_withdrawal_that_did_not_finish_never_shows_the_apps_notes_again() {
     kept.install(fresh(tmp.path()).0).expect("installed");
     kept.answer("t1", &message("remember", json!({"text": "Waits"})), false)
         .expect("kept");
-    kept.mark(&Stale::Withdrawn).expect("marked");
+    kept.mark(&Stale::WITHDRAWN).expect("marked");
     set(&unreadable, true);
     let refused = recalled(&kept);
     assert!(!refused.contains("From the app"), "{refused}");

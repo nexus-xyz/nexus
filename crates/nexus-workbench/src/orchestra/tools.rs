@@ -408,8 +408,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
         json!({
             "name": SCHEDULES,
             "title": "List schedules",
-            "description": "Lists the schedules on this session's project: each one's prompt, times, next run, and \
-                            last runs with the sessions they started.",
+            "description": "Lists every schedule on this session's project, the person's and agents': each one's \
+                            prompt, times, whether it is on (enabled), its next run (nextRunAt, null while off), \
+                            who added it (addedBy), and last runs with the sessions they started. A schedule an agent \
+                            added waits off until the person turns it on in Settings › Schedules; no tool turns one on.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         }),
@@ -593,9 +595,7 @@ pub(crate) async fn call(
                 .and_then(|view| serde_json::to_value(view).map_err(|e| OrchError::from(e.to_string()))),
             Err(error) => Err(error),
         },
-        SCHEDULES => workbench
-            .schedules_for(caller)
-            .and_then(|views| serde_json::to_value(views).map_err(|e| OrchError::from(e.to_string()))),
+        SCHEDULES => workbench.listed_for(caller),
         UNSCHEDULE => string(args, "schedule_id").and_then(|id| {
             workbench
                 .unschedule_for(caller, &id)

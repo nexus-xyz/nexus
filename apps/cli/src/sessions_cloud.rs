@@ -252,6 +252,14 @@ struct Tail {
     events: Vec<WbEvent>,
 }
 
+/// Stored events in order, and the last stored number (`head`).
+#[derive(Default)]
+struct Page {
+    /// An event that Gateway did not keep, or of a kind this CLI does not know, has its number only.
+    events: Vec<(u64, Option<WbEvent>)>,
+    head: u64,
+}
+
 /// What a session's row says beside its turns.
 struct Facts {
     summary: Value,
@@ -292,6 +300,7 @@ pub(super) fn summary_of_row(row: &SessionRow) -> Value {
     json!({
         "id": row.id, "title": row.title, "cloud": row.place.kind == PlaceKind::Cloud, "agent": row.agent, "model": row.model,
         "project": row.project.as_ref().map(|id| json!({"id": id})), "parentId": row.parent,
+        "name": row.name.as_deref().filter(|name| !name.is_empty()), "permissionMode": row.mode,
         "archived": row.archived, "createdAt": row.created_at, "updatedAt": row.updated_at,
     })
 }
@@ -535,7 +544,7 @@ impl Cloud {
         let mut tail = match self.tail.take() {
             Some(tail) => tail,
             None => {
-                let (_, head) = self.page(id, facts, 0, 1)?;
+                let head = self.page(id, facts, 0, 1)?.head;
                 Tail {
                     from: head,
                     to: head,
@@ -550,7 +559,7 @@ impl Cloud {
 
     fn fill(&self, id: &str, facts: &Facts, tail: &mut Tail, count: usize) -> Result<()> {
         loop {
-            let (events, head) = self.page(id, facts, tail.to, PAGE)?;
+            let Page { events, head } = self.page(id, facts, tail.to, PAGE)?;
             let Some(last) = events.last().map(|(seq, _)| *seq) else {
                 break;
             };
@@ -569,7 +578,7 @@ impl Cloud {
             let (mut at, mut older) = (start, Vec::new());
             // A page of large events is shorter than it could be.
             while at < tail.from {
-                let (events, _) = self.page(id, facts, at, tail.from - at)?;
+                let events = self.page(id, facts, at, tail.from - at)?.events;
                 let Some(last) = events.last().map(|(seq, _)| *seq) else {
                     break;
                 };
@@ -584,12 +593,11 @@ impl Cloud {
         Ok(())
     }
 
-    /// The stored events after `after`, at most `limit`, and the last stored number. An event that Gateway did not keep,
-    /// or of a kind this CLI does not know, has its number only.
-    fn page(&self, id: &str, facts: &Facts, after: u64, limit: u64) -> Result<(Vec<(u64, Option<WbEvent>)>, u64)> {
+    /// The stored events after `after`, at most `limit`.
+    fn page(&self, id: &str, facts: &Facts, after: u64, limit: u64) -> Result<Page> {
         let Some((machine, thread)) = &facts.history else {
             let Some(link) = self.link() else {
-                return Ok((Vec::new(), 0));
+                return Ok(Page::default());
             };
             let args = ListSessionEventsArgs {
                 session: id.to_owned(),
@@ -603,16 +611,16 @@ impl Cloud {
                 EventBody::Omitted { .. } | EventBody::Unknown(_) => None,
             };
             let events = page.events.into_iter();
-            return Ok((
-                events.map(|stored| (stored.seq.0, event(stored.event))).collect(),
-                page.head.0,
-            ));
+            return Ok(Page {
+                events: events.map(|stored| (stored.seq.0, event(stored.event))).collect(),
+                head: page.head.0,
+            });
         };
         let path = agent_routes::cloud_history_events(machine, thread);
         let answer = match self.rest()?.get(&format!("{path}?after={after}&limit={limit}")) {
             Ok(answer) => answer,
             // Gateway has no event of this thread yet.
-            Err(Error::Core(error)) if error.status == 404 => return Ok((Vec::new(), 0)),
+            Err(Error::Core(error)) if error.status == 404 => return Ok(Page::default()),
             Err(error) => return Err(error),
         };
         if answer["enabled"] == false {
@@ -634,7 +642,8 @@ impl Cloud {
             })
             .collect();
         events.sort_by_key(|(seq, _)| *seq);
-        Ok((events, answer["lastSeq"].as_u64().unwrap_or(after)))
+        let head = answer["lastSeq"].as_u64().unwrap_or(after);
+        Ok(Page { events, head })
     }
 
     /// Waits up to `pause`, or until something happens in the session that can end a wait.

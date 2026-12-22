@@ -201,12 +201,16 @@ fn open(ctx: &Context, config: &Config, project: Option<&str>) -> Result<(Link, 
     Ok((link, project))
 }
 
-/// The session `word` names: its id, else its exact title.
+/// The session `word` names: its id, else its name in any case, else its exact title.
 fn find(sessions: &Cloud, word: &str) -> Result<String> {
     if word.starts_with(ID_PREFIX) {
         return Ok(word.to_owned());
     }
     let listed = sessions.list(true, TITLE_LIMIT as usize)?;
+    let named = |session: &&Value| s(session, "name").is_some_and(|name| name.eq_ignore_ascii_case(word));
+    if let Some(id) = listed.iter().find(named).and_then(|session| s(session, "id")) {
+        return Ok(id.to_owned());
+    }
     let titled = listed.iter().filter(|session| session["title"] == word);
     let ids: Vec<&str> = titled.filter_map(|session| s(session, "id")).collect();
     match ids.as_slice() {
