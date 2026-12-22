@@ -57,6 +57,7 @@ mod cloud_questions;
 mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
+mod cloud_slept;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -302,8 +303,12 @@ mod project_clone_here_folder;
 mod project_clone_here_setup;
 #[cfg(test)]
 mod project_clone_here_tests;
+mod project_clone_server;
 mod project_delete;
 mod project_files;
+mod project_settings_servers;
+#[cfg(test)]
+mod project_settings_servers_tests;
 use nexus_desktop_sidebar::project_list;
 mod project_match;
 mod project_memory_menu;

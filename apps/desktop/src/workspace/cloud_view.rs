@@ -19,7 +19,7 @@ use nexus_desktop_new_session::machine_menu::{DefaultPlace, SetDefault};
 use nexus_workbench::cloud_start::StepKind;
 use nexus_workbench::event::SessionAgent;
 
-use super::cloud_default::InProject;
+use super::cloud_default::{Follow, InProject};
 use super::cloud_ending::{self, Ending};
 use super::cloud_questions::{Question, Questions};
 use super::cloud_start_account::{self, StartOn};
@@ -41,6 +41,7 @@ use crate::machines::{CloudView, HistoryRead, NOT_HERE};
 use crate::pages::ui;
 use crate::pages::{CloudRevision, PageId};
 use crate::palette::Palette;
+use crate::project_groups::RunAt;
 use crate::session_key::{Hold, Known, Route, SessionKey};
 use crate::session_model::{CloudSessions, Event, Listed};
 use crate::ui::format::elapsed_clock;
@@ -1132,13 +1133,22 @@ impl Workspace {
             return;
         }
         let mode = self.org_scope.projects_mode.read(cx);
-        let Some((project, cloud)) = self.cloud_ui.default_move(mode, &self.groups.groups) else {
+        let at = self
+            .code_form
+            .project
+            .as_deref()
+            .and_then(|id| self.projects.iter().find(|folder| folder.id == id))
+            .and_then(|folder| folder.machine.as_deref());
+        let Some((project, follow)) = self.cloud_ui.default_move(mode, &self.groups.groups, at) else {
             return;
         };
         // What the person typed meanwhile follows the session: drafts are kept per place.
         self.carry_draft(
             |this, window, cx| {
-                if cloud {
+                if let Follow::Server(server) = &follow {
+                    this.leave_cloud(cx);
+                    this.follow_to_server(server, window, cx);
+                } else if follow == Follow::Cloud {
                     let here = this
                         .code_form
                         .project
@@ -1170,10 +1180,26 @@ impl Workspace {
         self.cloud_ui.default_chip(mode, &self.groups.groups)
     }
 
+    /// The session follows its project's default to server `server`: the project's copy there, else its set-up there
+    /// (design `pag_CAq2QUD3PExg`, board N2). The set-up is offered once: the default read again later leaves it.
+    fn follow_to_server(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.own_copy_on(Some(server), None, cx) {
+            Some(copy) => {
+                self.code_form.project = Some(copy);
+                self.code_form.plain = false;
+                self.code_form.use_project();
+            }
+            None => {
+                self.cloud_ui.run_picked = true;
+                self.set_up_on_server(server, window, cx);
+            }
+        }
+    }
+
     /// The person picked where the new session runs in Runs on (`CloudUi::pick_run`).
-    pub(super) fn run_picked(&mut self, cloud: bool, cx: &mut Context<Self>) {
+    pub(super) fn run_picked(&mut self, at: RunAt, cx: &mut Context<Self>) {
         let mode = self.org_scope.projects_mode.read(cx);
-        if self.cloud_ui.pick_run(cloud, mode, &mut self.groups.groups) {
+        if self.cloud_ui.pick_run(at, mode, &mut self.groups.groups) {
             self.save_groups();
         }
     }
@@ -1654,7 +1680,7 @@ impl Workspace {
             Some(start) => words::start_line(
                 machine.as_ref(),
                 pending.and_then(|pending| pending.failed.as_deref()),
-                start.run.reconnecting(),
+                start.run.reaching(),
                 now_ms(),
             ),
             None => words::machine_line(machine.as_ref()?, now_ms())?,

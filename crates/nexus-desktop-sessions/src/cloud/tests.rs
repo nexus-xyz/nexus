@@ -461,6 +461,7 @@ async fn an_end_before_a_thread_names_its_start_by_the_gateway_session() {
 
     // The host does not start: Gateway answered with a session and a machine, and no thread came.
     host.up.store(false, Ordering::SeqCst);
+    gateway.hold_threads(true);
     let plan = start(SESSION_5);
     assert!(project_start::start(&machines, &cloud, &settings, &plan).await.is_err());
     let session = plan.machine_session().expect("Gateway's session");
@@ -471,6 +472,31 @@ async fn an_end_before_a_thread_names_its_start_by_the_gateway_session() {
         plan.is_session(&named),
         "the start is found by it, so End ends its start"
     );
+}
+
+/// The app can't reach a machine that runs, and Gateway starts the session there once its wait for the app ends: the
+/// start answers that session, and never says the machine could not start while it runs (#2170). The machine's card
+/// still says which step failed here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_gateway_runs_without_the_app_is_no_failed_start() {
+    let dir = Scratch::new("gateway-runs");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    host.up.store(false, Ordering::SeqCst);
+    let plan = start(SESSION_3);
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    let session = plan.machine_session().expect("Gateway's session");
+    let thread = made.expect("no failed start while Gateway runs the session");
+    assert_eq!(
+        Some(thread.clone()),
+        gateway.thread(&session),
+        "the session Gateway runs"
+    );
+    assert_eq!(plan.thread(), Some(thread));
+    let progress = only(&machines).progress.expect("the step that failed here");
+    assert_eq!((progress.step, progress.error.is_some()), (CloudStep::Install, true));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -831,10 +857,13 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     gateway.refuse(None);
     assert!(machines.cloud().is_empty());
 
-    // The install fails: the step says why, the session's page shows it with Try again.
+    // The install fails and Gateway does not start the session either: the step says why, the session's page shows
+    // it with Try again.
     host.up.store(false, Ordering::SeqCst);
+    gateway.hold_threads(true);
+    // Gateway still holds the session for the app: it may yet run it, so the start is unconfirmed, not failed.
     let failed = project_start::start(&machines, &cloud, &settings, &start(SESSION_4)).await;
-    assert_eq!(failed, Err("Could not install nexus-host: the download failed.".into()));
+    assert_eq!(failed, Err(project_start::UNCONFIRMED.into()));
     let machine = only(&machines);
     let progress = machine.progress.clone().expect("the failed step");
     assert_eq!((progress.step, progress.error.is_some()), (CloudStep::Install, true));
@@ -847,6 +876,7 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
 
     // Try again: the same session resumes its machine from the step that failed.
     host.up.store(true, Ordering::SeqCst);
+    gateway.hold_threads(false);
     let plan = start(SESSION_4);
     let made = project_start::start(&machines, &cloud, &settings, &plan).await;
     assert!(made.is_ok(), "{made:?}");

@@ -172,12 +172,22 @@ async fn serve(args: &[String]) -> Result<(), String> {
     let home = home();
     // The server's own logins and their limits: Auto and rotation on this server read them.
     nexus_host::local::set_plans(nexus_host::gateway::host_plans(Shell::Login));
-    nexus_host::serve(
-        Paths::from_env(&home),
+    let paths = Paths::from_env(&home);
+    let kept = paths.clone();
+    #[cfg(not(target_os = "linux"))]
+    let _ = &kept;
+    let served = nexus_host::serve_locked(
+        nexus_host::Mode::Server,
+        paths,
         home,
         listen,
         stopped,
         Shell::Login,
+        || {
+            // A host whose folder was replaced under it stops serving beside this one (#2180).
+            #[cfg(target_os = "linux")]
+            nexus_host::one_host::end_replaced_hosts(&kept.dir, &kept.lock());
+        },
         |listening| {
             // The first line is for the app's bootstrap script: where to point the tunnel.
             match listening {
@@ -186,7 +196,64 @@ async fn serve(args: &[String]) -> Result<(), String> {
             }
         },
     )
-    .await
+    .await;
+    match served {
+        // A unit that restarts on failure would start this host again every few seconds while the other one serves.
+        #[cfg(target_os = "linux")]
+        Err(error)
+            if error == nexus_host::files::ALREADY_RUNNING
+                && nexus_host::one_host::started_by_systemd()
+                && another_serves(&kept).await =>
+        {
+            eprintln!("nexus-host: {error} It serves, so this start ends without an error.");
+            Ok(())
+        }
+        served => served,
+    }
+}
+
+/// How long a host that systemd started waits for the host that holds the lock to answer.
+#[cfg(target_os = "linux")]
+const HOLDER_ANSWER: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether another host holds the lock and answers on its socket: the same process, on the same lock file, before and
+/// after it answers. A host that holds the lock but fails before it listens lets go of the lock, and this says no, so
+/// systemd tries again.
+#[cfg(target_os = "linux")]
+async fn another_serves(paths: &Paths) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < HOLDER_ANSWER {
+        let Some(holder) = nexus_host::one_host::holder(&paths.lock()) else {
+            return false;
+        };
+        if let Ok(true) = tokio::time::timeout(LIVE_STATUS_TIMEOUT, answers(paths, holder.0)).await {
+            return nexus_host::one_host::holder(&paths.lock()) == Some(holder);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    false
+}
+
+/// Whether the process `pid` answers `host_status` on the host's socket: the socket's peer is that process. A host on a
+/// port cannot be told apart from another process on that port, so it never counts.
+#[cfg(target_os = "linux")]
+async fn answers(paths: &Paths, pid: i32) -> bool {
+    if paths.port().exists() {
+        return false;
+    }
+    let Ok(stream) = nexus_host::client::open_socket(&paths.socket()).await else {
+        return false;
+    };
+    if stream.peer_cred().ok().and_then(|peer| peer.pid()) != Some(pid) {
+        return false;
+    }
+    let Ok(token) = std::fs::read_to_string(paths.token()) else {
+        return false;
+    };
+    let Ok(mut connection) = nexus_host::client::connect(stream, token.trim()).await else {
+        return false;
+    };
+    connection.call("host_status", Value::Null).await.0.is_ok()
 }
 
 async fn login(args: &[String]) -> Result<(), String> {
