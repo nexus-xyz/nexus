@@ -240,6 +240,23 @@ async fn only_a_running_machine_waits_for_gateway_to_start_the_session() {
     let ended = || async { Ok(session(State::Failed, None, Some("setup failed"))) };
     let said = gateway_runs_it(&start, &run, failure(), true, QUICK, ended).await;
     assert!(said.is_err_and(|error| error.contains("setup failed")));
+
+    // Gateway's reads fail to the end: nothing says whether the session runs, so the start says that, not a failure.
+    // While it waits, the start reads as reaching its machine; after, it does not.
+    let reaching = std::cell::Cell::new(false);
+    let unanswered = || {
+        reaching.set(run.reaching());
+        async { Err(Error::Network("down".into())) }
+    };
+    assert_eq!(
+        gateway_runs_it(&start, &run, failure(), true, QUICK, unanswered).await,
+        Err(UNCONFIRMED.to_string())
+    );
+    assert!(
+        reaching.get(),
+        "the start reads as reaching its machine while Gateway may run it"
+    );
+    assert!(!run.reaching());
 }
 
 #[tokio::test]

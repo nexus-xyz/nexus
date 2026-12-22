@@ -101,6 +101,8 @@ struct RunState {
     files: Option<Waiting>,
     /// It was saved before Nexus closed, and its machine is not reached again yet.
     reconnecting: bool,
+    /// The app could not reach its machine, and it waits for Gateway to start the session there (`gateway_runs_it`).
+    gateway_runs: bool,
     /// What the start does and has done, for its row.
     steps: Steps,
 }
@@ -194,6 +196,12 @@ impl ProjectRun {
     /// Whether it goes on after a restart, and its machine is not reached again yet.
     pub fn reconnecting(&self) -> bool {
         self.with(|state| state.reconnecting)
+    }
+
+    /// Whether its message runs on its machine while the app is not reaching that machine: after a restart, or while
+    /// Gateway starts the session without the app. Its line says so, never that the machine failed.
+    pub fn reaching(&self) -> bool {
+        self.with(|state| state.reconnecting || state.gateway_runs)
     }
 
     /// The Gateway project it starts in, when it starts in one.
@@ -647,15 +655,17 @@ fn machine_up(machines: &Machines, id: &str) -> bool {
 /// The app could not reach a machine that runs (`up`), with `failure`: that alone is no failed start. Gateway starts
 /// the session's first turn on the machine's own host once its wait for the app ends, so the start waits for that
 /// thread ([`thread_of`]) and answers it, rather than say "could not start" while the session runs (#2170). It fails
-/// with `failure` when the machine is not up, or when Gateway does not start the session in time; with Gateway's own
-/// reason when it ended the session.
+/// with `failure` when the machine is not up, or when Gateway answered and had not started the session in time; with
+/// Gateway's own reason when it ended the session. When Gateway's last read failed, nothing says whether the session
+/// runs: the start says so ([`UNCONFIRMED`]) instead of a failure. While it waits, the start reads as reaching its
+/// machine ([`ProjectRun::reaching`]), not as failed.
 pub(super) async fn gateway_runs_it<F, Fut>(
     start: &CloudStart,
     run: &ProjectRun,
     failure: String,
     up: bool,
     patience: Patience,
-    read: F,
+    mut read: F,
 ) -> Result<String, String>
 where
     F: FnMut() -> Fut,
@@ -667,12 +677,30 @@ where
     log::warn!(
         "cloud start: the app could not reach its machine ({failure}); waiting for Gateway to start the session"
     );
-    match thread_of(start, run, patience, read).await {
+    let answered = std::cell::Cell::new(true);
+    let read = || {
+        let reading = read();
+        let answered = &answered;
+        async move {
+            let session = reading.await;
+            answered.set(session.is_ok());
+            session
+        }
+    };
+    run.with(|state| state.gateway_runs = true);
+    let waited = thread_of(start, run, patience, read).await;
+    run.with(|state| state.gateway_runs = false);
+    match waited {
         Ok(thread) => Ok(thread),
         Err(error) if error == ENDED || error.starts_with(ENDED_BEFORE) => Err(error),
+        Err(_) if !answered.get() => Err(UNCONFIRMED.into()),
         Err(_) => Err(failure),
     }
 }
+
+/// Why a start whose session Gateway may run says nothing surer: Gateway did not answer at the end of its wait.
+pub const UNCONFIRMED: &str =
+    "Nexus could not confirm the start. Check your sessions before you send the message again.";
 
 /// How [`ended_line`] begins.
 const ENDED_BEFORE: &str = "The session ended before it started";

@@ -1638,7 +1638,7 @@ impl Workspace {
             Some(start) => words::start_line(
                 machine.as_ref(),
                 pending.and_then(|pending| pending.failed.as_deref()),
-                start.run.reconnecting(),
+                start.run.reaching(),
                 now_ms(),
             ),
             None => words::machine_line(machine.as_ref()?, now_ms())?,
