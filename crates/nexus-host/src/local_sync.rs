@@ -32,6 +32,14 @@ impl LocalSync {
         *self.keys.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
     }
 
+    /// Whether the app handed over a device key: session sync is on.
+    pub fn on(&self) -> bool {
+        self.device
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
     /// The device key of the app's sign-in, as text; None when the app syncs nothing. A key that is not one counts as
     /// none.
     pub fn set_device(&self, text: Option<&str>) {
@@ -40,14 +48,6 @@ impl LocalSync {
             Some((Zeroizing::new(text.trim().to_string()), e2e::b64u(&key.fingerprint())))
         });
         *self.device.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = device;
-    }
-
-    /// Whether the app handed over a device key: session sync is on.
-    pub fn on(&self) -> bool {
-        self.device
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
     }
 
     /// The backend for the sign-in on `client` (`token`, in `scope`), or None: no device key, not yet resolved, or
