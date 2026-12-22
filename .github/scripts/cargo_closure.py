@@ -9,8 +9,8 @@ lets a change go untested.
 
 - It follows path dependencies of every kind (normal, dev, build), in every `[target.*]` table, optional or not, in
   every crate it reaches, and `workspace = true` through the root's `[workspace.dependencies]`.
-- A `[patch]` path is in when Cargo.lock reaches its crate from the package: the manifests do not show crates.io
-  dependencies, the lock does.
+- A `[patch]` or `[replace]` path is in when Cargo.lock reaches its crate from the package: the manifests do not
+  show crates.io dependencies, the lock does.
 - A manifest it cannot read, or a path dependency with no manifest, raises: the caller then runs the checks.
 
 Standard library only (tomllib, Python 3.11 or newer): the workflows run it before they install Rust.
@@ -93,15 +93,17 @@ def closure(package_dir: str) -> list[str]:
 
     start = norm(package_dir)
     walk([start])
-    patches = {
-        key: norm(spec["path"])
-        for registry in root.get("patch", {}).values()
-        for key, spec in registry.items()
+    # A crate's name: `package =` when the key renames it, the part before `:` for a `[replace]` key `name:version`.
+    tables = [*root.get("patch", {}).values(), root.get("replace", {})]
+    patches = [
+        (spec.get("package", key.split(":")[0]), norm(spec["path"]))
+        for table in tables
+        for key, spec in table.items()
         if isinstance(spec, dict) and "path" in spec
-    }
+    ]
     if patches:
         reached = lock_reaches(load("Cargo.lock"), load(f"{start}/Cargo.toml")["package"]["name"])
-        walk([folder for key, folder in patches.items() if key in reached])
+        walk([folder for name, folder in patches if name in reached])
     return sorted(seen)
 
 
