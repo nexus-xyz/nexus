@@ -127,6 +127,8 @@ pub struct NexusWeb {
     mirror: Option<crate::a11y::Mirror>,
     /// What is wrong now, in a sentence: the connection, else the open chat.
     pub(crate) error: Option<SharedString>,
+    /// Why the menu's Paste gave nothing (`paste.rs`).
+    pub(crate) paste_note: Option<SharedString>,
     pub(crate) composer: Entity<TextareaState>,
     /// The composer's placeholder as last set.
     pub(crate) placeholder: &'static str,
@@ -167,6 +169,7 @@ impl NexusWeb {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                 InputEvent::Change => {
+                    this.paste_note = None;
                     this.keep_drafts(cx);
                     cx.notify();
                 }
@@ -209,13 +212,14 @@ impl NexusWeb {
             #[cfg(target_family = "wasm")]
             mirror: Self::mirror(cx),
             error: None,
+            paste_note: None,
             composer,
             placeholder: ASK,
             composer_stacked: Rc::default(),
             drafts: Drafts::default(),
             transcript,
             wants_caret: false,
-            dock: DockHeight::default(),
+            dock: DockHeight::from_room(crate::chat::RESTING_DOCK),
             copied: None,
             _copied_reset: None,
             shell,
@@ -316,7 +320,9 @@ impl NexusWeb {
                 ..Snapshot::default()
             };
         }
-        let error = error.or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
+        let error = error
+            .or_else(|| self.paste_note.as_ref().map(|note| note.to_string()))
+            .or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
         Snapshot {
             title: self.open.title.clone(),
             new_chat: self.path(None),
@@ -555,6 +561,7 @@ impl NexusWeb {
     pub(crate) fn show_conversation(&mut self, chat: Entity<Conversation>, cx: &mut Context<Self>) {
         self._chat_changes = cx.observe(&chat, |this, _, cx| this.sync(cx));
         self.chat = chat;
+        self.paste_note = None;
         self.open = self.read_open(cx);
         self.transcript.show(self.open.rows());
         self.wants_caret = true;

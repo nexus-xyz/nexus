@@ -1,5 +1,6 @@
 // Networks and servers that fail.
 
+import { DEVTOOLS } from "../browser.mjs";
 const answered = (n) => (text) => text.messages.length >= n;
 const RAW = /JsValue|TypeError|undefined|\{"|panicked/;
 const cases = {};
@@ -182,7 +183,7 @@ Object.assign(cases, {
     t.check(text.messages.length === 2 && text.chats.length === 1, "the first message makes the first chat");
   },
 
-  async "a tab that slept"(t) {
+  "a tab that slept": { skip: DEVTOOLS, async run(t) {
     t.gateway.stream.gapMs = 60;
     const ctx = await t.context();
     const app = await t.open("/acme/sessions/cs_1", { ctx });
@@ -197,7 +198,7 @@ Object.assign(cases, {
     t.note({ alert: text.alert, messages: text.messages.length });
     t.check(text.messages.length === 14 && text.messages.at(-1).text.length > 200, "the whole answer, which Gateway finished, shows after waking");
     t.check(text.alert === "", `no stale error, got "${text.alert}"`);
-  },
+  } },
 
   async "no WebGPU"(t) {
     await t.browser("webgl2");
@@ -207,14 +208,14 @@ Object.assign(cases, {
     await app.quiet(); await t.shot("webgl2");
   },
 
-  async "no GPU at all"(t) {
+  "no GPU at all": { skip: { webkit: "WebKit has no switch for it" }, async run(t) {
     await t.browser("none");
     const app = await t.open("/acme", { ready: false });
     await app.wait(6000); await t.shot("none");
     const text = await app.page.evaluate(() => document.body.innerText);
     t.note({ text: text.slice(0, 200) });
     t.check(/reload/i.test(text) && !RAW.test(text), `says so in plain words, got "${text.slice(0, 120)}"`);
-  },
+  } },
 
   async "the GPU goes away and comes back"(t) {
     await t.browser("webgl2");

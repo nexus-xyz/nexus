@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, KeyBinding, Window, actions, div};
 
@@ -64,7 +64,11 @@ impl Drafts {
             self.kept.remove(chat).unwrap_or_default()
         };
         let next = join(std::mem::take(&mut self.returned), &next);
-        field.update(cx, |field, cx| field.set_value(next, window, cx));
+        let end = end_of(&next);
+        field.update(cx, |field, cx| {
+            field.set_value(next, window, cx);
+            field.set_cursor_position(end, window, cx);
+        });
     }
 
     /// The new chat got `id` with its first message. What is in the field now is for that chat.
@@ -109,6 +113,14 @@ impl Drafts {
             open: None,
             kept,
         }
+    }
+}
+
+/// The position after the last character of `text`, where the person goes on.
+fn end_of(text: &str) -> Position {
+    Position {
+        line: text.matches('\n').count() as u32,
+        character: text.rsplit('\n').next().unwrap_or("").chars().count() as u32,
     }
 }
 
