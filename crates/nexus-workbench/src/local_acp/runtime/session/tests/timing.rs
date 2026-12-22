@@ -19,6 +19,7 @@ pub async fn queued_allow_yields_to_the_buffered_tool_withdrawal() {
     let (unblock, release) = std_mpsc::channel();
     *fixture.host.2.lock().expect("install publication gate") = Some(OwnerGate {
         skip: 0,
+        ready: None,
         entered,
         release,
     });

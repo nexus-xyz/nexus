@@ -178,6 +178,7 @@ impl Agents<'_> {
                 installation: None,
                 login: None,
                 plan: None,
+                problem: None,
             };
         };
         let bin = nexus_client::agents::find_agent(known, &self.ctx.env, cfg!(windows), &self.ctx.cwd)
@@ -644,6 +645,7 @@ fn local_agent_of(local: &Value) -> Option<LocalAgent> {
         installation: None,
         login,
         plan: s(local, "plan").map(String::from),
+        problem: None,
     })
 }
 
@@ -661,6 +663,7 @@ mod tests {
             installation: None,
             login: Some(Login::Plan),
             plan: None,
+            problem: None,
         };
         agent_lines(&Style::new(false), &report(entry, &local, signed_in, Some(true), false))
             .into_iter()
@@ -736,6 +739,7 @@ mod tests {
             installation: None,
             login: None,
             plan: None,
+            problem: None,
         };
         let lines = agent_lines(&Style::new(false), &report(&entry, &local, true, None, false));
         assert!(lines.iter().any(|line| line.starts_with("  ● Gateway")), "{lines:?}");

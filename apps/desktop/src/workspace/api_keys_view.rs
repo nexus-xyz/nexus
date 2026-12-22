@@ -618,7 +618,7 @@ impl Workspace {
         );
         let key = app.key.clone();
         // Open, its sign-ins show under it in the card.
-        let header = ui::card_focusable(
+        let header = ui::focusable(
             lead(ui::card_edge(ui::card_row(), edge.above(open)))
                 .id(SharedString::from(format!("settings-app-{ix}")))
                 .cursor_pointer()

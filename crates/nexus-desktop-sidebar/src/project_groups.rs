@@ -126,6 +126,9 @@ pub struct Groups {
     /// cloud default, by id (`workspace/cloud_default.rs`). Only a pick the person made is kept.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     gateway_run_here: std::collections::BTreeSet<String>,
+    /// The server each project in `gateway_run_here` runs on, when it is one (`project_groups_run_at.rs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_run_on: BTreeMap<String, String>,
     /// A cloud machine Gateway started from a project here (`cloud/project_start.rs`), by the machine's id: its
     /// sessions show in that project's group. Gateway's lists do not name the project yet.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -419,11 +422,7 @@ impl Groups {
 
     /// Answers whether it changed.
     pub fn set_runs_here(&mut self, id: &str, here: bool) -> bool {
-        if here {
-            self.gateway_run_here.insert(id.to_string())
-        } else {
-            self.gateway_run_here.remove(id)
-        }
+        self.set_run_at(id, if here { RunAt::Here } else { RunAt::Cloud })
     }
 
     /// Whether Gateway project `id` is hidden on this computer.
@@ -628,7 +627,7 @@ pub use nexus_view_models::lists::{mixed, section_key};
 
 #[cfg(feature = "native")]
 fn file() -> Option<PathBuf> {
-    nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join("project-groups.json"))
+    nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join(nexus_desktop_services::groups_file::NAME))
 }
 
 #[cfg(feature = "native")]
@@ -671,12 +670,10 @@ pub fn save(org: &str, groups: &Groups) -> Result<Groups, String> {
 }
 
 #[cfg(feature = "native")]
-/// One read, merge and write of the groups file at a time, for every window of the app.
-static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(feature = "native")]
+/// One read, merge and write of the groups file at a time, for every window and an organization rename's move. It
+/// fails when a rename's move holds the file too long ([`nexus_desktop_services::groups_file::SAVE_WAIT`]).
 pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String> {
-    let _one = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one = nexus_desktop_services::groups_file::lock_for_save()?;
     let mut all = read_all(file)?;
     let mut saved = groups.clone();
     saved.merge_picks(&all.get(org).cloned().unwrap_or_default());
@@ -692,6 +689,10 @@ pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String
 #[path = "project_groups_server_links.rs"]
 mod server_links;
 
+#[path = "project_groups_run_at.rs"]
+mod run_at;
+pub use run_at::RunAt;
+
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }
@@ -699,6 +700,36 @@ fn is_zero(value: &u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2099: a save runs on the UI thread, so it waits for an organization rename's move only briefly. Then it fails,
+    /// writes nothing, and the next save goes through. It holds the process-wide lock as a move, so it needs nextest's
+    /// one process per test, as CI runs it: under `cargo test` another test's save could fail meanwhile.
+    #[test]
+    fn a_save_behind_a_long_rename_move_fails_soon_and_writes_nothing() {
+        use nexus_desktop_services::groups_file;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(groups_file::NAME);
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let mover = std::thread::spawn(move || {
+            let _move = groups_file::lock_for_move();
+            held.send(()).unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(5));
+        });
+        holding.recv().unwrap();
+        let mut groups = Groups::default();
+        groups.add("Q4 hiring", 1).unwrap();
+        let start = Instant::now();
+        let saved = save_at(&file, "org", &groups);
+        let waited = start.elapsed();
+        let _ = release.send(());
+        mover.join().unwrap();
+        assert!(saved.is_err(), "the save behind the move fails");
+        assert!(waited < Duration::from_secs(1), "the save waited {waited:?}");
+        assert!(!file.exists(), "the failed save wrote nothing");
+        assert!(save_at(&file, "org", &groups).is_ok(), "the next save goes through");
+    }
 
     #[test]
     fn a_chat_lives_in_one_place() {

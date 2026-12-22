@@ -19,7 +19,7 @@ use nexus_desktop_sidebar::rows::{ROW_TEXT, place_row};
 use nexus_desktop_sidebar::session_drop::Place;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
-use nexus_desktop_ui::buttons::{focusable_inside, glyph};
+use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::frost::{self, Frost, Look};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
@@ -205,13 +205,13 @@ impl NexusWeb {
         let name = if open { "Hide sidebar" } else { "Show sidebar" };
         let head = window_head::head(open, true, sidebar_width(window))
             .child(
-                focusable_inside(bar_button("toggle-sidebar", Lucide::PanelLeft, palette), palette)
+                focusable(bar_button("toggle-sidebar", Lucide::PanelLeft, palette), palette)
                     .aria_label(name)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
             )
             .when(!open, |head| {
                 head.child(
-                    focusable_inside(bar_button("title-new-chat", Lucide::SquarePen, palette), palette)
+                    focusable(bar_button("title-new-chat", Lucide::SquarePen, palette), palette)
                         .aria_label("New session")
                         .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
                 )
@@ -271,7 +271,7 @@ impl NexusWeb {
         );
         // Tab reaches each row, and Enter or Space presses it: the browser has none of Desktop's shortcuts yet.
         let places = vec![
-            focusable_inside(new_session, palette)
+            focusable(new_session, palette)
                 .on_click(sb.ask(SidebarEvent::NewSession))
                 .into_any_element(),
         ];
@@ -321,7 +321,7 @@ impl NexusWeb {
     fn render_general(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let folded = sb.folded_sections.contains(SECTION);
         let (chats, hidden) = self.listed(sb.section_show_all.contains(SECTION), cx);
-        let head = focusable_inside(chat_rows::section_head(SECTION, palette), palette)
+        let head = focusable(chat_rows::section_head(SECTION, palette), palette)
             .cursor_pointer()
             .on_click(sb.on(|sb, _, _, cx| {
                 let folded = sb.folded_sections.contains(SECTION);
@@ -342,7 +342,7 @@ impl NexusWeb {
                     at_ms: None,
                 };
                 let row = chat_rows::chat_row(sb, &summary, chat.open, answering, false, None, true, palette);
-                focusable_inside(row, palette)
+                focusable(row, palette)
                     .on_click(cx.listener({
                         let id = chat.id.clone();
                         move |this, event: &ClickEvent, _, cx| {
@@ -366,7 +366,7 @@ impl NexusWeb {
             })
             .collect::<Vec<_>>();
         let more = (hidden > 0 && !folded).then(|| {
-            focusable_inside(
+            focusable(
                 chat_rows::show_more_link("section-show-more-general".into(), palette),
                 palette,
             )
@@ -403,12 +403,12 @@ impl NexusWeb {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let row = focusable_inside(panel::person_row(name, self.shell.person_menu, palette), palette).on_click(
-            cx.listener(|this, _, _, cx| {
+        let row = focusable(panel::person_row(name, self.shell.person_menu, palette), palette).on_click(cx.listener(
+            |this, _, _, cx| {
                 this.shell.person_menu = !this.shell.person_menu;
                 cx.notify();
-            }),
-        );
+            },
+        ));
         let leave = if self.is_preview() {
             tr("Leave preview")
         } else {
@@ -416,12 +416,12 @@ impl NexusWeb {
         };
         panel::person_foot(row, div()).when(self.shell.person_menu, |foot| {
             let sign_out = nexus_desktop_sidebar::rows::menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
-            let menu = panel::person_menu(sidebar_width(window), palette).child(
-                focusable_inside(sign_out, palette).on_click(cx.listener(|this, _, _, cx| {
+            let menu = panel::person_menu(sidebar_width(window), palette).child(focusable(sign_out, palette).on_click(
+                cx.listener(|this, _, _, cx| {
                     this.shell.person_menu = false;
                     this.sign_out(cx);
-                })),
-            );
+                }),
+            ));
             foot.child(
                 div().absolute().top_0().left(px(8.)).child(
                     deferred(
@@ -489,7 +489,7 @@ fn travel_button(
     nav_button(id, icon, enabled, palette)
         .aria_label(name)
         .when(enabled, |button| {
-            focusable_inside(button, palette).on_click(move |_, _, _| {
+            focusable(button, palette).on_click(move |_, _, _| {
                 #[cfg(target_family = "wasm")]
                 crate::browser::travel(by);
             })

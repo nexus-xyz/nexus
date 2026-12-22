@@ -11,7 +11,7 @@
 //! A link is offered or opened only when it is https on a vendor's sign-in host ([`vetted`]). A pasted code goes to
 //! the login's stdin once, and Nexus keeps no copy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -497,9 +497,10 @@ async fn run(options: Options, mut commands: UnboundedReceiver<Command>, events:
     } else {
         Mode::Browser
     };
+    let mut queued = VecDeque::new();
     loop {
         let deadline = tokio::time::Instant::now() + options.deadline;
-        match attempt(&options, mode, deadline, &mut commands, &events).await {
+        match attempt(&options, mode, deadline, &mut commands, &mut queued, &events).await {
             Attempt::Restart => mode = Mode::DeviceCode,
             Attempt::Done(exit) => {
                 let _ = events.unbounded_send(Event::Exited(exit));
@@ -510,10 +511,8 @@ async fn run(options: Options, mut commands: UnboundedReceiver<Command>, events:
 }
 
 /// Kills the login's process group, then reaps it.
-async fn stop(child: &mut tokio::process::Child) {
-    process::kill(child.id());
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+async fn stop(child: &mut nexus_workbench::agent_sandbox::ProbeChild) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.kill()).await;
 }
 
 /// Sends what `line` says. True when Codex's browser login cannot serve its callback.
@@ -544,26 +543,57 @@ async fn drain<R: tokio::io::AsyncBufRead + Unpin>(
     port
 }
 
+async fn prepare_while_listening<T>(
+    prepare: impl Future<Output = T>,
+    commands: &mut UnboundedReceiver<Command>,
+    queued: &mut VecDeque<Command>,
+) -> Option<T> {
+    tokio::pin!(prepare);
+    loop {
+        tokio::select! {
+            biased;
+            command = commands.next() => match command {
+                Some(Command::Cancel) | None => return None,
+                Some(other) => queued.push_back(other),
+            },
+            prepared = &mut prepare => return Some(prepared),
+        }
+    }
+}
+
 async fn attempt(
     options: &Options,
     mode: Mode,
     deadline: tokio::time::Instant,
     commands: &mut UnboundedReceiver<Command>,
+    queued: &mut VecDeque<Command>,
     events: &UnboundedSender<Event>,
 ) -> Attempt {
     let spawn = match command(options, mode) {
         Ok(spawn) => spawn,
         Err(error) => return Attempt::Done(Exit::NotStarted(error)),
     };
-    let mut child = match process::spawn(&spawn) {
+    use nexus_workbench::agent_sandbox::{ProbeEnd, prepare_probe, spawn_prepared_probe};
+    let prepared = prepare_probe(
+        &spawn,
+        options.agent,
+        deadline.into_std(),
+        nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+    );
+    let prepared = match prepare_while_listening(prepared, commands, queued).await {
+        Some(Ok(prepared)) => prepared,
+        Some(Err(error)) => return Attempt::Done(Exit::NotStarted(error.to_string())),
+        None => return Attempt::Done(Exit::Cancelled),
+    };
+    let mut child = match spawn_prepared_probe(&prepared, deadline.into_std(), ProbeEnd::Immediate) {
         Ok(child) => child,
         Err(error) => return Attempt::Done(Exit::NotStarted(error.to_string())),
     };
     let _ = events.unbounded_send(Event::Started(mode));
     let fallback = nexus_desktop_agents::ui(options.agent).device_code() && mode == Mode::Browser;
-    let mut stdin = child.stdin.take();
-    let mut out = child.stdout.take().map(|out| BufReader::new(out).lines());
-    let mut err = child.stderr.take().map(|err| BufReader::new(err).lines());
+    let mut stdin = child.take_stdin();
+    let mut out = child.take_stdout().map(|out| BufReader::new(out).lines());
+    let mut err = child.take_stderr().map(|err| BufReader::new(err).lines());
     // A JSON response on one pipe can overlap a warning on the other.
     let mut stdout = Parser::default();
     let mut stderr = Parser::default();
@@ -583,7 +613,12 @@ async fn attempt(
                 },
                 _ => err = None,
             },
-            command = commands.next() => match command {
+            command = async {
+                match queued.pop_front() {
+                    Some(command) => Some(command),
+                    None => commands.next().await,
+                }
+            } => match command {
                 Some(Command::Code(code)) => {
                     let mut bytes = code.into_bytes();
                     bytes.push(b'\n');
@@ -624,3 +659,21 @@ async fn attempt(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_preparation_keeps_queued_commands_and_drops_the_pending_start() {
+        let (sender, mut commands) = unbounded();
+        let (release, preparation) = tokio::sync::oneshot::channel::<()>();
+        sender.unbounded_send(Command::DeviceCode).expect("queue device code");
+        sender.unbounded_send(Command::Cancel).expect("cancel sign-in");
+        let mut queued = VecDeque::new();
+        let prepared = prepare_while_listening(preparation, &mut commands, &mut queued).await;
+        assert!(prepared.is_none());
+        assert!(release.send(()).is_err(), "the cancelled preparation was dropped");
+        assert!(matches!(queued.pop_front(), Some(Command::DeviceCode)));
+    }
+}
