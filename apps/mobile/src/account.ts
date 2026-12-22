@@ -1,4 +1,4 @@
-import { EMAIL_PENDING, invitationsClosed, invitationsCount, invitationsNotice, type ReferralList, type ReferredPerson, referralInvitations, referralReward, referralTermsFor, referredErased, rewardsGrantedText } from "@nexus/kit";
+import { EMAIL_PENDING, invitationsClosed, invitationsCount, invitationsNotice, programProgress, programTerms, type ReferralList, type ReferredPerson, referralInvitations, referralProgram, referredErased } from "@nexus/kit";
 
 /**
  * Global and Account settings on the phone (brand v5's P96, P68): the words a key's row, the referral page and the
@@ -70,31 +70,41 @@ export const referredEmail = (person: Pick<ReferredPerson, "email" | "erased">) 
 /** "4 joined", or "50+ joined" while more pages are left: the Gateway gives no total. */
 export const joinedLine = (loaded: number, more: boolean) => `${more ? `${loaded}+` : loaded} joined`;
 
-/** The phone's reward words: no purchase condition and no link to the terms, which are on the web. */
-export const phoneRewardBody = (reward: string) => `Get ${reward} of promotional credit when a person who joined through your link qualifies.`;
-
-/** The invitation on iOS, with no reward: what the link does, and nothing it earns. */
+/** The invitation with no offer (iOS, or a Gateway that sends no program): what the link does, and nothing it earns. */
 export const INVITE_ONLY_OFFER = {
   title: "Invite people to Nexus",
   body: "Share your link. People who join through it show here.",
 } as const;
 
+/** The program's facts and your progress in it, as the referral page shows them. */
+export interface PhoneProgram {
+  /** "Founding User · tier 1", or "Tier 3". */
+  tier: string;
+  /** What you get: the credit per person, then the free month. */
+  facts: string[];
+  /** The credit you earned ("$4.50"). */
+  creditEarned: string;
+  /** The next free month, as "2 of 3". */
+  nextFreeMonth: string;
+}
+
 /**
- * The offer and sharing follow program state, independently of invitation allowance. The reward's words and amount
- * come from the kit (`referralTerms`): no amount while Nexus pays none. While sign-up is invite-only, a link
- * that admits nobody is hidden and the kit's notice takes the title: `usedUp` when the person used every
- * invitation, which the screen draws in the danger tone. `invites` is the count and the meter's share, as Nexus UI's.
+ * The offer and sharing follow program state, independently of invitation allowance. The offer's words and amounts
+ * come from the kit (`programTerms`) and the Gateway's `program`. A Gateway that sends no program gets no offer. While
+ * sign-up is invite-only, a link that admits nobody is hidden and the kit's notice takes the title: `usedUp` when the
+ * person used every invitation, which the screen draws in the danger tone. `invites` is the count and the meter's
+ * share, as Nexus UI's.
  *
- * `rewards: false` (iOS) leaves out every reward: no amount, no condition, no progress. The reward pays for a purchase
- * on the web, and App Review forbids pointing to one (3.1.1) or rewarding referrals in a way it can read as
- * manipulating them (5.6.3). The link, the invitations and who joined stay.
+ * The phone states facts only: no purchase condition, no link to a purchase and no button that pays (App Review
+ * 3.1.1). `rewards: false` (iOS) leaves out the whole offer, as App Review can read a referral reward as manipulating
+ * referrals (5.6.3). The link, the invitations and who joined stay.
  */
 export function referralOffer(
-  list: Pick<ReferralList, "enabled" | "code" | "handle" | "rewardProgress" | "rewardsGranted" | "invitesLeft" | "invitesAllowed" | "rewardsActive" | "rewardUsdDecimal">,
+  list: Pick<ReferralList, "enabled" | "code" | "handle" | "invitesLeft" | "invitesAllowed" | "program">,
   ui: string | null | undefined,
   rewards = true,
   handleLinks = HANDLE_LINKS,
-): { title: string; body: string; progress?: string; link?: string; invites?: { text: string; left: string | null; share: number | null }; usedUp: boolean } {
+): { title: string; body: string; program?: PhoneProgram; link?: string; invites?: { text: string; left: string | null; share: number | null }; usedUp: boolean } {
   if (list.enabled === false) {
     return rewards
       ? { title: "Referrals are paused", body: "Your referral history is still available. Sharing links and new rewards are paused.", usedUp: false }
@@ -103,29 +113,18 @@ export function referralOffer(
   const invites = referralInvitations(list);
   const notice = invitationsNotice(invites);
   const count = invitationsCount(invites);
-  if (!rewards) {
-    return {
-      ...(notice ?? INVITE_ONLY_OFFER),
-      link: ui && !invitationsClosed(invites) ? referralLink(ui, list.code) : undefined,
-      invites: count ? { text: count.text, left: count.left, share: count.share } : undefined,
-      usedUp: invites.kind === "used_up",
-    };
-  }
-  const progress = list.rewardProgress;
-  // The kit's words, the limit's at the limit, as Nexus UI and the desktop app say them.
-  const reward = referralReward(list);
-  const terms = referralTermsFor(reward, progress);
-  // The kit's reward condition is a purchase on the web, which the phone may not point to (App Review 3.1.1): it says
-  // only that the person qualifies. The kit's words stay for Nexus UI.
-  const paying = reward !== null && (!progress || progress.granted < progress.limit);
-  const body = paying ? phoneRewardBody(reward) : terms.body;
-  const offer = notice ?? { title: terms.title, body };
-  return {
-    ...offer,
-    // A staff account has no limit: only its count.
-    progress: progress ? `${progress.granted} of ${progress.limit} lifetime rewards` : list.rewardsGranted !== undefined ? rewardsGrantedText(list.rewardsGranted) : "Reward progress unavailable on this Gateway",
+  const shared = {
     link: ui && !invitationsClosed(invites) ? referralLink(ui, (handleLinks && list.handle) || list.code) : undefined,
     invites: count ? { text: count.text, left: count.left, share: count.share } : undefined,
     usedUp: invites.kind === "used_up",
+  };
+  const program = rewards ? referralProgram(list) : null;
+  if (!program) return { ...(notice ?? INVITE_ONLY_OFFER), ...shared };
+  const terms = programTerms(program, true);
+  const progress = programProgress(program);
+  return {
+    ...(notice ?? { title: terms.title, body: terms.invitee }),
+    program: { tier: terms.tier, facts: [terms.credit, terms.freeMonth], creditEarned: progress.creditEarned, nextFreeMonth: progress.nextFreeMonth },
+    ...shared,
   };
 }

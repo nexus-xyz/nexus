@@ -1,5 +1,4 @@
 // The clipboard, text input and selection.
-import { DEVTOOLS } from "../browser.mjs";
 const answered = (n) => (text) => text.messages.length >= n;
 
 export default {
@@ -14,7 +13,7 @@ export default {
     await app.page.evaluate(() => navigator.clipboard.writeText("(untouched)"));
     await app.drag(420, (first[0] + first[1]) / 2, 700, (last[0] + last[1]) / 2);
     await app.wait(200); await t.shot("selected");
-    await app.command("c"); await app.wait(150);
+    await app.page.keyboard.press("Control+c"); await app.wait(150);
     const copied = await app.clipboard();
     t.note({ copied: copied.slice(0, 80) });
     t.check(copied.split("\n").filter(Boolean).length > 2, `the answer's text is copied, got "${copied.slice(0, 60)}"`);
@@ -27,7 +26,7 @@ export default {
     await app.page.evaluate(() => navigator.clipboard.writeText("(untouched)"));
     await app.page.mouse.move(470, (top + bottom) / 2, { steps: 3 }); await app.wait(100);
     await app.page.mouse.dblclick(470, (top + bottom) / 2); await app.wait(150);
-    await app.command("c"); await app.wait(150);
+    await app.page.keyboard.press("Control+c"); await app.wait(150);
     const copied = await app.clipboard();
     t.check(/^\w+$/.test(copied.trim()), `one word, got "${copied.slice(0, 40)}"`);
   },
@@ -40,7 +39,7 @@ export default {
     const y = (top + bottom) / 2;
     await app.page.evaluate(() => navigator.clipboard.writeText("(untouched)"));
     await app.drag(870, y, 1100, y);
-    await app.command("c"); await app.wait(150);
+    await app.page.keyboard.press("Control+c"); await app.wait(150);
     await t.shot("own");
     const copied = await app.clipboard();
     t.check(copied !== "(untouched)" && "copy these exact words of mine please".includes(copied), `a person can copy what they wrote, got "${copied}"`);
@@ -52,40 +51,9 @@ export default {
     await app.focusComposer(); await app.quiet();
     await app.page.evaluate(() => navigator.clipboard.writeText("two\nlines"));
     await app.page.context().clearPermissions();
-    await app.command("v"); await app.page.keyboard.type(" typed at once");
+    await app.page.keyboard.press("Control+v"); await app.page.keyboard.type(" typed at once");
     await app.page.keyboard.press("Enter"); await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0] === "two\nlines typed at once", `the paste comes first, then the letters, got ${JSON.stringify(t.gateway.sent)}`);
-  },
-
-  /** The page takes this browser for a Mac's. Linux gives Cmd no meaning of its own, so what works here is the app's. */
-  "a Mac's keys": { skip: { firefox: "one browser is enough", webkit: "one browser is enough" }, async run(t) {
-    const app = await t.open("/acme/sessions/cs_1", { context: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36" } });
-    const clear = () => app.page.evaluate(() => navigator.clipboard.writeText("(untouched)"));
-    const press = async (...keys) => { for (const key of keys) { await app.page.keyboard.press(key); await app.wait(120); } };
-    await app.type("one two"); await clear(); await press("Meta+a", "Meta+c");
-    t.check((await app.clipboard()) === "one two", `Cmd+A and Cmd+C copy the message, got "${await app.clipboard()}"`);
-    await press("Meta+x", "Meta+z", "Meta+ArrowRight", "Alt+Backspace", "Meta+a", "Meta+c");
-    t.check((await app.clipboard()) === "one ", `Cmd+X, Cmd+Z and Option+Backspace edit it, got "${await app.clipboard()}"`);
-    await clear(); const [top, bottom] = (await app.lines({ x: 300, y: 200, width: 700, height: 380 })).at(-1);
-    await app.drag(420, (top + bottom) / 2, 700, (top + bottom) / 2); await app.wait(200); await press("Meta+c");
-    t.check(!["(untouched)", "one "].includes(await app.clipboard()), `Cmd+C copies what a drag selected in an answer, got "${await app.clipboard()}"`);
-  } },
-
-  /** The menu's Paste has to ask the browser for the clipboard. A person can refuse. */
-  async "the menu's Paste, refused"(t) {
-    const app = await t.open("/acme/sessions/cs_1");
-    await app.page.evaluate(() => { const { read, readText } = navigator.clipboard; window.allow = () => Object.assign(navigator.clipboard, { read, readText }); navigator.clipboard.read = navigator.clipboard.readText = async () => { throw new DOMException("refused", "NotAllowedError"); }; });
-    await app.focusComposer(); await app.page.keyboard.type("before"); await app.quiet();
-    const { x, y } = app.composer;
-    await app.click(x - 200, y, { button: "right" }); await app.wait(400); await app.quiet(); await t.shot("menu");
-    await app.page.keyboard.press("ArrowUp"); // Select All is the menu's last row, Paste the one over it.
-    await app.page.keyboard.press("ArrowUp"); await app.page.keyboard.press("Enter");
-    const { alert } = await app.until((text) => text.alert !== "", 4000); await app.quiet(); await t.shot("refused");
-    t.check(/clipboard/.test(alert) && /Ctrl\+V|⌘V/.test(alert), `the app says so, and names the way that works, got "${alert}"`);
-    await app.focusComposer(); await app.page.keyboard.type(" after"); await app.wait(300);
-    t.check((await app.text()).alert === "", "the sentence goes once the person types");
-    await app.page.evaluate(() => window.allow());
-    t.check((await app.draft()) === "before after", `the text stays, got "${await app.draft()}"`);
   },
 
   async "a large paste"(t) {
@@ -114,7 +82,7 @@ export default {
       const canvas = new OffscreenCanvas(64, 64); canvas.getContext("2d").fillRect(0, 0, 64, 64);
       await navigator.clipboard.write([new ClipboardItem({ "image/png": await canvas.convertToBlob({ type: "image/png" }) })]);
     });
-    await app.command("v"); await app.quiet(700);
+    await app.page.keyboard.press("Control+v"); await app.quiet(700);
     await t.shot("image");
     t.check((await count()) !== before, "the image shows as an attachment, or the app says it can't take one; nothing happens");
   } },
@@ -122,16 +90,16 @@ export default {
   async "cut, undo, redo and word keys"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     await app.type("alpha beta gamma");
-    await app.page.keyboard.press((await app.mac()) ? "Alt+Backspace" : "Control+Backspace");
+    await app.page.keyboard.press("Control+Backspace");
     t.check((await app.draft()) === "alpha beta ", "Ctrl+Backspace removes a word");
-    await app.command("a"); await app.command("x"); await app.wait(100);
+    await app.page.keyboard.press("Control+a"); await app.page.keyboard.press("Control+x"); await app.wait(100);
     t.check((await app.clipboard()) === "alpha beta ", "Ctrl+X cuts");
-    await app.command("z"); await app.wait(100);
+    await app.page.keyboard.press("Control+z"); await app.wait(100);
     const undone = await app.draft();
     t.check(undone === "alpha beta ", `Ctrl+Z brings it back, got "${undone}"`);
   },
 
-  "Japanese input": { skip: DEVTOOLS, async run(t) {
+  async "Japanese input"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     await app.focusComposer();
     const cdp = await app.page.context().newCDPSession(app.page);
@@ -151,7 +119,7 @@ export default {
     await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
     await app.wait(150);
     t.check((await app.draft()) === "", `a cancelled composition leaves the composer empty, got "${await app.draft()}"`);
-  } },
+  },
 
   async "emoji"(t) {
     const app = await t.open("/acme/sessions/cs_1");

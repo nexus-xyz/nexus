@@ -545,17 +545,18 @@ impl Runs {
         decision: Decision,
         message: Option<String>,
         suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
     ) -> oneshot::Receiver<Result<Value, String>> {
         if nexus_workbench::local_acp::is_custom_thread_id(&thread)
             && let Runs::Here(runner) = self
         {
-            return runner.approve_custom_request(thread, request, decision, message, suggestion);
+            return runner.approve_custom_request(thread, request, decision, message, suggestion, answers);
         }
         self.call(
             "wb_approve",
             json!({
                 "threadId": thread, "requestId": request, "decision": decision,
-                "suggestion": suggestion, "message": message, "answers": null,
+                "suggestion": suggestion, "message": message, "answers": answers,
             }),
         )
     }

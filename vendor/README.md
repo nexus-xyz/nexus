@@ -176,9 +176,6 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   record each painted box and text line with its bounds, style and source line; `window.rs` brackets each frame, and
   `view.rs` keeps what a cached view recorded and records it again on a frame that reuses the view's paint, so the
   view cache works while it records, as it does for a person. Off, each hook is one atomic load.
-- `gpui/src/text_system/reading_order.rs` (new) and `line_layout.rs`: a line with right-to-left text wraps in the order
-  of its text. Upstream cuts rows from left to right, so the last words came first. A right-to-left paragraph from
-  cosmic-text did not wrap at all and ran out of its column. `apps/web/src/reading_order_tests.rs` tests it.
 - Backdrop blur, ported from zui (Zeron's GPUI, <https://github.com/zeronsh/zui>, Apache-2.0, as GPUI is). The
   ported code keeps a comment that names zui.
   - `gpui/src/scene.rs` and `bounds_tree.rs`: `BackdropBlur` and the scene's `backdrop_blurs`. Batches split at
@@ -207,20 +204,13 @@ Nexus adds Linux notification regression tests. Every other change has a comment
     `framebufferOnly` off when a frame blurs. It turns it back on after 30 frames without a blur.
 - `gpui_renderer_wgpu/src/shared_texture.rs`: in WebAssembly, wgpu's device and queue are not `Send` or `Sync`, so the
   published device lives in a `thread_local` there in place of the `static Mutex`. Nothing on the web publishes one yet.
-- `gpui_renderer_wgpu/src/wgpu_context.rs` and `Cargo.toml` (`web-sys` features): when the browser takes the WebGPU
-  device away, the renderer dispatches `gpui-graphics-lost` on `window`. Nothing draws after that. `apps/web/web/boot.js`
-  shows its Reload panel. Upstream only writes to the console.
 - `gpui_platform_web/Cargo.toml`: GPUI's browser platform, for `apps/web`. Upstream pins `unicode-properties` to
   exactly 0.1.3; the copy takes any 0.1 from 0.1.3, so the workspace resolves with `nexus-theme-rules`, which needs
   0.1.5. `apps/web` turns off GPUI Kit's `web-threads` feature, so this crate builds without
   `wasm_thread` (nightly Rust only) and the page needs no cross-origin isolation headers.
-- `gpui_platform_web/src/events.rs`: with a field in focus, Ctrl+V (Cmd+V on a Mac) is left to the browser, whose `paste`
-  event carries the text. Upstream sends the key to the field, which reads the clipboard itself: the browser asks the
-  person's permission, and a letter typed before the answer drops the paste.
 - `gpui_platform_web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
   `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
   Reload button in place of the raw error text.
-  A link opens in a new tab with `noopener`, so the page it opens cannot reach the app through `window.opener`.
 - `gpui_platform_web/src/events.rs`: Ctrl + wheel, and a trackpad pinch (browsers send it as one), go to the browser, so
   page zoom works. Page zoom changes `devicePixelRatio`, and the window redraws at the new scale.
 - `gpui_platform_web/src/window.rs`: the scale is the canvas's device pixels per CSS pixel, not `devicePixelRatio`. They

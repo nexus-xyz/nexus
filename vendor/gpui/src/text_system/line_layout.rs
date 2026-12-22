@@ -624,12 +624,6 @@ impl WrappedLineLayout {
 
     /// Returns the pixel position for the given byte index.
     pub fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
-        // Nexus: in right-to-left text the first glyph of a row is not the first of its text (`reading_order.rs`).
-        if !self.wrap_boundaries.is_empty()
-            && let Some(position) = self.reordered_position_for_index(index, line_height)
-        {
-            return Some(position);
-        }
         let mut line_start_ix = 0;
         let line_end_indices = self
             .wrap_boundaries
@@ -873,14 +867,8 @@ impl LineLayoutCache {
         } else {
             drop(state);
             let text = SharedString::from(text);
-            let mut unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
-            // Nexus: right-to-left text wraps in reading order (`reading_order.rs`).
-            let reordered = wrap_width
-                .and_then(|width| unwrapped_layout.rows_in_reading_order(&text, width, max_lines));
-            let wrap_boundaries = if let Some((layout, boundaries)) = reordered {
-                unwrapped_layout = Arc::new(layout);
-                boundaries
-            } else if let Some(wrap_width) = wrap_width {
+            let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
+            let wrap_boundaries = if let Some(wrap_width) = wrap_width {
                 unwrapped_layout.compute_wrap_boundaries(
                     text.as_ref(),
                     wrap_width,

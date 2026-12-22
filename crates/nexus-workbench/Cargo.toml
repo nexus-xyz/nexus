@@ -45,7 +45,7 @@ opencode = ["nexus-client/mcp", "nexus-session-types/opencode"]
 grok = ["nexus-agents/grok", "nexus-session-types/grok"]
 memory-mcp = ["nexus-client/mcp"]
 # Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
-local-acp-test-support = ["dep:tempfile", "tokio/test-util"]
+local-acp-test-support = ["tokio/test-util"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -70,6 +70,8 @@ nexus-providers = { path = "../nexus-providers" }
 # The plain session data this crate reports: events, summaries, the session tree and names (src/event.rs re-exports
 # them at their old paths). It builds for the browser too.
 nexus-session-types = { path = "../nexus-session-types" }
+# The core protocol's own types for turns and prompts (src/turn_results.rs, src/open_prompts.rs).
+nexus-protocol = { path = "../nexus-protocol" }
 # What an agent run left behind, found by the mark in its environment (src/run_mark.rs).
 nexus-process-tree = { path = "../nexus-process-tree" }
 # A worktree's build output, and a command's process tree (src/resource_actions.rs).
@@ -101,14 +103,13 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 # This computer's IANA time zone, for a schedule moved to a bot's `time` trigger (`schedules::to_bots`).
 iana-time-zone = "=0.1.65"
 
-# Used by ACP fixtures when Desktop runs the tests from another crate.
-tempfile = { version = "=3.27.0", optional = true }
+# Private folders for browser requests and ACP fixtures.
+tempfile = "=3.27.0"
 
 [build-dependencies]
 serde_json = "=1.0.157"
 
 [dev-dependencies]
-tempfile = "=3.27.0"
 # RustCrypto AES-GCM exercises encrypted replay in tests. Production crypto stays in the shared client core.
 aes-gcm = "=0.11.1"
 tokio = { version = "=1.53.3", features = ["test-util"] }

@@ -21,17 +21,6 @@ pub struct WgpuContext {
     errors: Arc<DeviceErrorState>,
 }
 
-/// Nexus: a renderer in the browser cannot make a new device for its canvas, so the window stays as it was drawn last.
-/// The page can say so: it gets a `gpui-graphics-lost` event on `window`, at once and not at the next draw.
-#[cfg(target_family = "wasm")]
-fn announce_graphics_lost() {
-    if let Some(window) = web_sys::window()
-        && let Ok(event) = web_sys::Event::new("gpui-graphics-lost")
-    {
-        window.dispatch_event(&event).ok();
-    }
-}
-
 /// Errors reported by wgpu's device-wide callbacks.
 ///
 /// A device has exactly one lost callback and one uncaptured-error callback, so this
@@ -53,8 +42,6 @@ impl DeviceErrorState {
                 log::error!("wgpu device lost: reason={reason:?}, message={message}");
                 if reason != wgpu::DeviceLostReason::Destroyed {
                     errors.lost.store(true, Ordering::Relaxed);
-                    #[cfg(target_family = "wasm")]
-                    announce_graphics_lost();
                 }
             }
         });

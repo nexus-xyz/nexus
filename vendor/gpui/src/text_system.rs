@@ -3,7 +3,6 @@ mod font_features;
 mod line;
 mod line_layout;
 mod line_wrapper;
-mod reading_order;
 
 pub use font_fallbacks::*;
 pub use font_features::*;

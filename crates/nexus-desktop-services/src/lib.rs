@@ -37,6 +37,7 @@ pub mod feedback;
 pub mod frame_prefetch;
 pub mod gateway_call;
 pub mod gateway_identity;
+pub mod groups_file;
 #[cfg(any(test, feature = "test-support"))]
 pub mod guest;
 pub mod http;
@@ -58,6 +59,7 @@ pub mod managed;
 pub mod mcp;
 pub mod mcp_setup;
 pub mod measure;
+pub mod microphone_access;
 pub mod microphones;
 pub mod model;
 pub mod notify;

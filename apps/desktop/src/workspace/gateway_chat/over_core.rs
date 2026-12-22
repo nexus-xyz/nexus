@@ -80,6 +80,7 @@ impl State {
             session: session.clone(),
             text: text.to_owned(),
             attachments: Vec::new(),
+            turn: None,
             team,
             web_search: settings.then_some(choices.web_search),
             idempotency_key: Client::new_key(),

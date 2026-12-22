@@ -116,7 +116,13 @@ impl Workspace {
         // Share shows on a saved chat with messages; while an answer streams it stays in place, dimmed, so nothing
         // jumps when the answer ends.
         let streaming = self.chat_turns.asking.is_some();
-        crate::ui::window_head::chat_title()
+        h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .pl(px(16.))
+            .pr(px(4.))
+            .gap(px(4.))
+            .text_size(px(13.))
             .child(title)
             .child(div().flex_1())
             .when(saved && !self.open_chat.entries(cx).is_empty(), |row| {

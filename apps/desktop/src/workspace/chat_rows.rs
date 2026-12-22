@@ -12,10 +12,10 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::code_dock::menu_box;
-use super::sidebar::{ROW, ROW_TEXT, small_button};
+use super::sidebar::{ROW, ROW_TEXT, small_button, state_slot, status_mark, thread_row};
 use super::sidebar::{Sidebar, SidebarEvent};
 use super::{View, Workspace, glyph};
-use crate::code;
+use crate::code::{self, Status};
 use crate::gateway::Verb;
 use crate::model::SessionSummary;
 use crate::motion;
@@ -65,7 +65,9 @@ impl Workspace {
                 .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
-        let selected = matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&session.id);
+        // The new design lists chats beside the channels: a channel on screen is the one row selected.
+        let covered = crate::paths::new_design() && self.org_scope.active_board().is_some();
+        let selected = !covered && matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&session.id);
         let menu_open = self.overlay.row_menu().is_some_and(|menu| menu.id == session.id);
         let open_menu = {
             let id = session.id.clone();
@@ -101,17 +103,48 @@ impl Workspace {
                 move |this, _, cx| open_menu(this, cx),
             )
         };
+        let state = if self.chat_answering(&session.id, cx) {
+            Status::Running
+        } else {
+            Status::Idle
+        };
+        let actions_open = menu_open || sb.hovered_chat.as_deref() == Some(session.id.as_str());
+        // A chat at rest is done: no mark, as the canon's finished rows.
+        let tail = h_flex().flex_none().h_full().items_center().child(if actions_open {
+            more.into_any_element()
+        } else {
+            state_slot((state == Status::Running).then(|| status_mark(&session.id, state, palette))).into_any_element()
+        });
         let clicked = session.clone();
-        nexus_desktop_sidebar::chat_rows::chat_row(
-            sb,
-            session,
+        thread_row(
+            SharedString::from(format!("chat-{}", session.id)),
+            session.title.clone().into(),
+            None,
+            None,
+            None,
             selected,
-            self.chat_answering(&session.id, cx),
-            menu_open,
-            Some(more.into_any_element()),
-            indented,
+            false,
+            true,
+            None,
             palette,
         )
+        .on_hover({
+            let id = session.id.clone();
+            sb.on(move |sb, hovered: &bool, _, cx| {
+                if *hovered {
+                    sb.hovered_chat = Some(id.clone());
+                    // Reading the chat ahead is the window's work (`preload_chat`).
+                    cx.emit(SidebarEvent::PreloadChat(id.clone()));
+                } else if sb.hovered_chat.as_ref() == Some(&id) {
+                    sb.hovered_chat = None;
+                }
+                cx.notify();
+            })
+        })
+        .relative()
+        // Under a group's head the indent sits inside the row, so its pill runs the full width.
+        .when(indented, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
+        .child(tail)
         .on_click(sb.ask(SidebarEvent::OpenChat(clicked)))
         .on_mouse_down(
             MouseButton::Right,

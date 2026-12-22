@@ -17,9 +17,10 @@ use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, Socke
 use nexus_protocol_client::{BoxFuture, CallError, Client, Config, Runtime, Status, Watch, WatchItem};
 use serde_json::{Map, Value, json};
 
-/// The scenarios this target does not play yet: they need a subscription that is not a session's, or work that an app
-/// does for the agent. Take a name out when it does.
-const NOT_YET: [&str; 15] = [
+/// The scenarios the client cannot play yet: they need a subscription it does not offer, or work that an app does for
+/// the agent. Take a name out when it does.
+const NOT_YET: [&str; 16] = [
+    "computer-offline",
     "session-list",
     "terminal-shell",
     "terminal-resume",

@@ -10,18 +10,14 @@
 pub struct Snapshot {
     /// The open chat's title.
     pub title: String,
-    /// The address of an empty chat. None while there is nowhere to write.
-    pub new_chat: Option<String>,
     pub chats: Vec<Link>,
-    /// nexus.inc's pages the window's buttons lead to: Sign in, Sign out, ...
-    pub pages: Vec<Link>,
     /// The open chat's id. None: a new chat.
     pub chat: Option<String>,
     pub messages: Vec<Line>,
     pub error: Option<String>,
 }
 
-/// A chat in the list, or one of nexus.inc's pages.
+/// A chat in the list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     pub href: String,
@@ -33,7 +29,6 @@ pub struct Link {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub mine: bool,
-    /// As stored. An answer's Markdown becomes its words ([`plain`]) when the line joins the copy, not on each frame.
     pub text: String,
 }
 
@@ -110,14 +105,12 @@ mod dom {
     use wasm_bindgen::prelude::Closure;
     use web_sys::{Document, Element};
 
-    use super::{Line, Link, LogChange, Snapshot, log_change, plain};
+    use super::{Line, LogChange, Snapshot, log_change};
 
     /// The copy in the page.
     pub struct Mirror {
         document: Document,
-        new_chat: Element,
         chats: Element,
-        pages: Element,
         heading: Element,
         log: Element,
         alert: Element,
@@ -125,8 +118,7 @@ mod dom {
     }
 
     impl Mirror {
-        /// Calls `open` with the address of a chat link the person follows.
-        pub fn new(open: impl Fn(String) + 'static) -> Option<Mirror> {
+        pub fn new() -> Option<Mirror> {
             let document = web_sys::window()?.document()?;
             let root = element(&document, "div", &[("id", "nexus-a11y")])?;
             // Out of sight, still read and found: the usual visually-hidden pattern.
@@ -143,13 +135,7 @@ mod dom {
             }
             let nav = element(&document, "nav", &[("aria-label", "Chats")])?;
             let chats = element(&document, "ul", &[])?;
-            let new_chat = element(&document, "a", &[("hidden", "")])?;
-            new_chat.set_text_content(Some("New session"));
-            nav.append_child(&new_chat).ok()?;
             nav.append_child(&chats).ok()?;
-            let account = element(&document, "nav", &[("aria-label", "Account")])?;
-            let pages = element(&document, "ul", &[])?;
-            account.append_child(&pages).ok()?;
             let main = element(&document, "main", &[])?;
             let heading = element(&document, "h1", &[])?;
             let log = element(
@@ -163,14 +149,11 @@ mod dom {
             }
             root.append_child(&nav).ok()?;
             root.append_child(&main).ok()?;
-            root.append_child(&account).ok()?;
             document.body()?.append_child(&root).ok()?;
-            follow_links(&nav, open);
+            follow_links(&nav);
             Some(Mirror {
                 document,
-                new_chat,
                 chats,
-                pages,
                 heading,
                 log,
                 alert,
@@ -186,20 +169,18 @@ mod dom {
                 self.heading.set_text_content(Some(&next.title));
             }
             if next.chats != self.last.chats {
-                self.list(&self.chats, &next.chats);
-            }
-            if next.pages != self.last.pages {
-                self.list(&self.pages, &next.pages);
-            }
-            if next.new_chat != self.last.new_chat {
-                match &next.new_chat {
-                    Some(href) => {
-                        self.new_chat.set_attribute("href", href).ok();
-                        self.new_chat.remove_attribute("hidden").ok();
-                    }
-                    None => {
-                        self.new_chat.set_attribute("hidden", "").ok();
-                    }
+                self.chats.set_text_content(None);
+                for chat in &next.chats {
+                    let current = if chat.current { "page" } else { "false" };
+                    let (Some(item), Some(link)) = (
+                        element(&self.document, "li", &[]),
+                        element(&self.document, "a", &[("href", &chat.href), ("aria-current", current)]),
+                    ) else {
+                        continue;
+                    };
+                    link.set_text_content(Some(&chat.title));
+                    item.append_child(&link).ok();
+                    self.chats.append_child(&item).ok();
                 }
             }
             match log_change(&self.last, &next) {
@@ -219,22 +200,6 @@ mod dom {
             self.last = next;
         }
 
-        fn list(&self, list: &Element, links: &[Link]) {
-            list.set_text_content(None);
-            for link in links {
-                let current = if link.current { "page" } else { "false" };
-                let (Some(item), Some(anchor)) = (
-                    element(&self.document, "li", &[]),
-                    element(&self.document, "a", &[("href", &link.href), ("aria-current", current)]),
-                ) else {
-                    continue;
-                };
-                anchor.set_text_content(Some(&link.title));
-                item.append_child(&anchor).ok();
-                list.append_child(&item).ok();
-            }
-        }
-
         fn append(&self, lines: &[Line]) {
             for line in lines {
                 let Some(article) = element(&self.document, "article", &[]) else {
@@ -246,12 +211,7 @@ mod dom {
                 let text = element(&self.document, "p", &[("dir", "auto")]);
                 if let (Some(who), Some(text)) = (who, text) {
                     who.set_text_content(Some(if line.mine { "You" } else { "Nexus" }));
-                    // Answers are Markdown; a person's own text stays as they typed it.
-                    if line.mine {
-                        text.set_text_content(Some(&line.text));
-                    } else {
-                        text.set_text_content(Some(&plain(&line.text)));
-                    }
+                    text.set_text_content(Some(&line.text));
                     article.append_child(&who).ok();
                     article.append_child(&text).ok();
                 }
@@ -277,9 +237,10 @@ mod dom {
         Some(element)
     }
 
-    /// A chat link opens the chat in place, as a click on its row does: `open` gets its address.
-    fn follow_links(nav: &Element, open: impl Fn(String) + 'static) {
-        let listener = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
+    /// A chat link opens the chat in place, as a click on its row does: the address changes, and the app follows it as
+    /// it follows Back and Forward (`browser::on_history`).
+    fn follow_links(nav: &Element) {
+        let listener = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(|event: web_sys::MouseEvent| {
             let link = event
                 .target()
                 .and_then(|target| target.dyn_into::<Element>().ok())
@@ -291,7 +252,10 @@ mod dom {
                 return;
             }
             event.prevent_default();
-            open(href);
+            crate::browser::push(&href);
+            if let (Some(window), Ok(event)) = (web_sys::window(), web_sys::Event::new("popstate")) {
+                window.dispatch_event(&event).ok();
+            }
         });
         if nav
             .add_event_listener_with_callback("click", listener.as_ref().unchecked_ref())

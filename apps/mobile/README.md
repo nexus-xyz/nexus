@@ -503,9 +503,9 @@ What the App Store build declares, and what it shows in each storefront:
 - What the build tells Apple is true (guideline 5.6.2). Builds up to 0.1.1 (13) set `usesNonExemptEncryption: false`
   in `app.json`, which claims an exemption the app's own encryption may not have. The key is gone, as `ENCRYPTION.md`
   says, and `src/app-config.test.ts` keeps it out.
-- iOS shows no referral reward: Referrals keeps the link, the invitations and who joined, with no amount, condition
-  or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web (guidelines 3.1.1 and
-  5.6.3).
+- iOS shows no referral reward: Referrals keeps the link, the invitations, who joined and the missions, with no amount,
+  discount, condition or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web
+  (guidelines 3.1.1 and 5.6.3). Android states the program as facts only: no purchase link and no button that pays.
 - The app asks for no review in a prompt of its own (5.6.1). If it ever asks, use `expo-store-review`, Apple's prompt.
 
 ## App Review notes
@@ -814,13 +814,6 @@ Security answers declare encryption in transit, password and OAuth account creat
 its SDKs, enabled server features and the live policy. Change the form when those change.
 
 ## Computer sessions
-
-The phone shows no computer sessions now. It lists, opens and steers cloud sessions and chats only.
-One switch turns the rest off: `COMPUTER_SESSIONS_ON_PHONE` in `src/phone-sessions.ts`.
-With it off, the phone does not use Gateway's session server and never asks to enable Remote control.
-Pairing, approval, device recovery and the sealed reader are not reachable.
-Cloud sessions use their own list and screen, as described above.
-The rest of this section describes the code behind the switch until a later change removes it.
 
 The sidebar, Sessions history and new-session suggestions mix Chat with encrypted computer sessions. A session row,
 header and composer retain its origin. Search queries Chat messages through Gateway and matches computer titles

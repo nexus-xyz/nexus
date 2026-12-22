@@ -12,7 +12,7 @@ use futures::Stream;
 pub use http::Method;
 use serde_json::Value;
 
-use crate::error::{Result, Transport, failed_answer_after, parse_answer};
+use crate::error::{Result, failed_answer_after, parse_answer};
 
 /// A raw answer, for a caller that reads Gateway's answer itself (its status, headers and bytes) instead of as JSON.
 #[derive(Debug, Clone)]
@@ -64,12 +64,6 @@ pub async fn call<H: Http>(http: &H, method: Method, path: &str, body: Option<Va
         return Err(failed_answer_after(exchange.status, &text, retry_after(&exchange.headers)).into());
     }
     parse_answer(exchange.status, &text, &[])
-}
-
-/// A JSON answer read as `T`.
-pub(crate) fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value)
-        .map_err(|error| Transport::Other(format!("Nexus Gateway sent an unreadable answer ({error})")).into())
 }
 
 /// An answer's `Retry-After`, whatever the case of the header's name.

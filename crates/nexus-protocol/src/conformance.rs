@@ -65,6 +65,10 @@ pub enum Need {
     ThirdParty,
     /// `$var:guestToken`: the token of a person each session is shared with. `$var:token` is the owner's.
     Guest,
+    /// `setup.connectsOut`: the server is an engine that opened this connection itself, and the scenario is Gateway.
+    ConnectsOut,
+    /// Gateway's side of a person's computer: a session whose `where` has `online`, and an `emit` with `computer`.
+    Computer,
 }
 
 /// The fake server's state at the start.
@@ -87,6 +91,10 @@ pub struct Setup {
     pub sessions: Vec<SetupSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
+    /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
+    /// Gateway. `token` stays the one that apps on the computer use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connects_out: bool,
 }
 
 /// What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
@@ -115,6 +123,7 @@ pub struct SetupStart {
 
 /// A session the fake engine holds, with its stored events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupSession {
     /// A session row (`rows::SessionRow`).
     pub row: Value,
@@ -128,6 +137,9 @@ pub struct SetupSession {
     pub terminals: Vec<SetupTerminal>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<SetupTool>,
+    /// Remote control does not include it, such as one from before the switch: it stays on its computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_included: bool,
 }
 
 /// A tool the session's agent has.
@@ -229,7 +241,8 @@ pub enum Step {
     /// The engine acts in a session. `{session, event, turn?}` stores an event. `{session, file: {path, text}}` writes
     /// a file as an agent does, or deletes it when `text` is null. `{session, print: {terminal, text}}` is output (or
     /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal. `{session, ui: {id, feature, command,
-    /// args, summary, waitMs}}` is a tool that asks an app, and waits that long.
+    /// args, summary, waitMs}}` is a tool that asks an app, and waits that long. `{computer: {machine, online}}`
+    /// connects or drops a person's computer, and `{computer: {machine, off: true}}` turns its remote control off.
     Emit(Value),
     /// The engine streams text: `{session, delta}`.
     EmitDelta(Value),
@@ -552,7 +565,12 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "28-interrupt",
     "29-queue-words",
     "30-stop-holds-queue",
-    "31-chat-settings",
+    "33-chat-settings",
+    "computer/01-connects-out",
+    "computer/02-offline",
+    "computer/03-waiting-message",
+    "computer/04-switched-off",
+    "computer/05-owner-only",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",

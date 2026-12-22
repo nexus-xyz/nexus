@@ -3,7 +3,8 @@
 //!
 //! GPUI already shapes right-to-left runs within a line, so the letters join and read right to left. What it has no
 //! notion of is a paragraph's base direction, so every line would align left. The app decides per message, not per
-//! paragraph: gpui-base's Markdown view has no per-paragraph direction yet (README.md, "What is left").
+//! paragraph: gpui-base's Markdown view has no per-paragraph direction yet (README.md, "What is left"). A
+//! right-to-left paragraph that wraps still breaks at the wrong place: GPUI wraps glyphs in display order.
 
 /// Whether `text` reads right to left: its first strong character, skipping digits, punctuation, spaces and
 /// Markdown marks, is from a right-to-left script. Text with no letters reads left to right.

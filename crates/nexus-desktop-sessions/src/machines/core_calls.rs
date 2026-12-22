@@ -58,6 +58,7 @@ impl Machines {
             session,
             text: text.into(),
             attachments: Vec::new(),
+            turn: None,
             team: None,
             web_search: None,
             idempotency_key: id.into(),

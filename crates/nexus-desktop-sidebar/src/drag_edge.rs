@@ -51,7 +51,7 @@ pub fn scrolled(offset: f32, speed: f32, max: f32) -> f32 {
 /// is folded now. "Snoozed" springs even when open: resting there shows the snooze presets as targets.
 pub fn spring(target: &Target, folded: impl Fn(&Place) -> bool) -> Option<Place> {
     let place = target.place()?;
-    (folded(&place) || place == Place::Aside(nexus_session_types::code_sessions::Aside::Snoozed)).then_some(place)
+    (folded(&place) || place == Place::Aside(nexus_desktop_sessions::code::Aside::Snoozed)).then_some(place)
 }
 
 impl Sidebar {
@@ -81,7 +81,7 @@ impl Sidebar {
                         if this.folded(&place) {
                             this.unfold(&place, cx);
                         }
-                        if place == Place::Aside(nexus_session_types::code_sessions::Aside::Snoozed) {
+                        if place == Place::Aside(nexus_desktop_sessions::code::Aside::Snoozed) {
                             this.session_drag.presets = Some(nexus_desktop_ui::snooze::presets(chrono::Local::now()));
                             cx.notify();
                         }
@@ -192,7 +192,7 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
-    use nexus_session_types::code_sessions::Aside;
+    use nexus_desktop_sessions::code::Aside;
 
     #[test]
     fn the_list_scrolls_only_near_its_edges_and_faster_nearer_them() {

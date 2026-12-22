@@ -8,14 +8,13 @@ const WASM = new URL("__NEXUS_WASM__", import.meta.url);
 // The fallback fonts for scripts the bundled fonts lack, fetched on first need (src/fonts.rs).
 globalThis.__nexusFonts = new URL("assets/fonts/", import.meta.url).href;
 
-// The WebAssembly downloads while the glue script loads: two requests at once, not one after the other. web/index.html
-// starts it even before this file arrives.
-const wasm = globalThis.__nexusWasm ?? fetch(WASM, { credentials: "same-origin" });
+// The WebAssembly downloads while the glue script loads: two requests at once, not one after the other.
+const wasm = fetch(WASM, { credentials: "same-origin" });
 
 const dark = matchMedia("(prefers-color-scheme: dark)").matches;
 const colors = dark
-  ? { background: "#1c1c1e", sidebar: "#2c2c2e", edge: "0 0 0 1px #ffffff0f, 0 1px 3px #00000026", foreground: "#f2f2f4", muted: "#a1a1a6", button: "#f2f2f4", buttonText: "#111113" }
-  : { background: "#f4f4f6", sidebar: "#ffffff", edge: "0 0 0 1px #0000000d, 0 1px 3px #0000000d", foreground: "#1c1c1e", muted: "#5c5c60", button: "#111113", buttonText: "#ffffff" };
+  ? { background: "#18181a", sidebar: "#1c1c1e", border: "#2e2e30", foreground: "#f2f2f4", muted: "#a1a1a6", button: "#f2f2f4", buttonText: "#111113" }
+  : { background: "#fbfbfc", sidebar: "#f2f2f4", border: "#dcdcdf", foreground: "#1c1c1e", muted: "#5c5c60", button: "#111113", buttonText: "#ffffff" };
 
 function style(element, properties) {
   for (const [name, value] of Object.entries(properties)) element.style.setProperty(name, value);
@@ -40,13 +39,13 @@ function shell() {
   const narrow = innerWidth < 640;
   let element = document.getElementById("nexus-shell");
   if (!element) {
-    element = style(document.createElement("div"), { position: "fixed", inset: "0", background: colors.background });
+    element = style(document.createElement("div"), { position: "fixed", inset: "0", display: "flex", background: colors.background });
     element.id = "nexus-shell";
     element.setAttribute("aria-busy", "true");
     element.setAttribute("aria-label", "Opening Nexus");
+    // GPUI draws the border inside the 256 px (its last column, x = 255): border-box, or the edge sits 1 px right.
     element.append(style(document.createElement("div"), {
-      position: "absolute", top: "8px", bottom: "8px", left: "8px", width: "256px", "border-radius": "12px",
-      background: colors.sidebar, "box-shadow": colors.edge,
+      "box-sizing": "border-box", width: "256px", "flex-shrink": "0", background: colors.sidebar, "border-right": `1px solid ${colors.border}`,
     }));
     document.body.append(element);
   }
@@ -55,7 +54,7 @@ function shell() {
     if (home()) {
       // Inline styles win over a page's own `display: none` for narrow windows, so nexus.inc's shell follows too.
       element.setAttribute("data-list", "");
-      style(side, { display: "block", width: "auto", right: "8px" });
+      style(side, { display: "block", width: "100%", "box-sizing": "border-box" });
     } else {
       style(side, { display: "none" });
     }
@@ -112,14 +111,6 @@ addEventListener("gpui-graphics-unavailable", (event) => {
   console.error(event.detail);
   fatal("This browser can't draw Nexus", "Nexus needs WebGPU or WebGL2. Turn on hardware acceleration in your browser's settings, or try a current Chrome, Edge, Firefox or Safari.");
 });
-
-// The browser took the graphics device away: a driver reset, a computer that slept, too many tabs. GPUI cannot draw
-// into its canvas again. The first event is WebGPU's (vendor/gpui_renderer_wgpu, wgpu_context.rs), the second WebGL2's.
-function graphicsLost() {
-  fatal("Nexus lost its connection to the graphics card", "This can happen after your computer sleeps. Reload to keep going; your chats are saved.");
-}
-addEventListener("gpui-graphics-lost", graphicsLost);
-document.addEventListener("webglcontextlost", graphicsLost, true);
 
 const loading = shell();
 // The shell goes once GPUI has drawn its first frame into its canvas.
