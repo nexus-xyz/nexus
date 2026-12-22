@@ -68,8 +68,8 @@
 //! Agent checks, sign-in, sign-out and updates follow the same platform and agent exceptions as sessions.
 //! On Linux and macOS, every session's secrets folder stays closed during probes.
 //!
-//! Agent-written commands and agent-opened shells in the shared terminal use the session's Desktop sandbox.
-//! Windows sandboxed agents cannot start shared terminals. Ask the person to run terminal commands.
+//! On Linux and macOS, agent-written commands and agent-opened shells use the session's Desktop sandbox.
+//! On Windows, sandboxed agents run commands with their own tools inside the sandbox.
 //! Commands the person writes or edits and shells they open run outside it.
 //! Agents in the Desktop sandbox cannot send input to those processes.
 //! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.

@@ -78,7 +78,14 @@ impl Workbench {
         }
         let mode = record.summary.permission_mode;
         let agent = record.summary.agent;
-        let sandboxed = self.sandbox_policy(thread, agent) == crate::agent_sandbox::Policy::Desktop;
+        let policy = self.sandbox_policy(thread, agent);
+        if !human
+            && matches!(op, "run" | "open")
+            && !crate::agent_sandbox::shared_terminal_available(std::env::consts::OS, policy)
+        {
+            return Err("terminal_unavailable: This session runs commands with the agent's own tools.".into());
+        }
+        let sandboxed = policy == crate::agent_sandbox::Policy::Desktop;
         let sandbox_agent = sandboxed.then_some(agent);
         // Claude Code may have received a one-time allow before the switch to Auto.
         // Keep terminal review until that call returns.

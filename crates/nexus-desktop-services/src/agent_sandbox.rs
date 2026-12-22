@@ -292,7 +292,7 @@ fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) 
     #[cfg(windows)]
     if !configure_agent {
         return Err(io::Error::other(
-            "Shared terminals are unavailable in sandboxed Windows sessions. Ask the person to run the command.",
+            "Shared terminals are unavailable in sandboxed Windows sessions. Use the agent's own command tools.",
         ));
     }
     let home = home();

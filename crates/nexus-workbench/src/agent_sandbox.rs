@@ -40,23 +40,26 @@ pub(crate) fn installed() -> bool {
     HOOK.get().is_some()
 }
 
-fn policy(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
+pub(crate) fn policy(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
     HOOK.get()
         .map_or(Policy::Exempt, |(_, classify)| classify(agent, spawn))
 }
 
 pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: Option<&str>) -> io::Result<Cow<'a, Spawn>> {
-    launch(spawn, agent, thread).map(|(spawn, _)| spawn)
+    wrap_launch(spawn, agent, thread, policy(agent, Some(spawn)))
 }
 
-pub(crate) fn launch<'a>(
+pub(crate) fn wrap_launch<'a>(
     spawn: &'a Spawn,
     agent: SessionAgent,
     thread: Option<&str>,
-) -> io::Result<(Cow<'a, Spawn>, Policy)> {
-    let policy = policy(agent, Some(spawn));
-    let command = wrap(spawn, agent, thread, Use::Agent(policy))?;
-    Ok((command.map_or(Cow::Borrowed(spawn), Cow::Owned), policy))
+    policy: Policy,
+) -> io::Result<Cow<'a, Spawn>> {
+    Ok(wrap(spawn, agent, thread, Use::Agent(policy))?.map_or(Cow::Borrowed(spawn), Cow::Owned))
+}
+
+pub(crate) fn shared_terminal_available(platform: &str, policy: Policy) -> bool {
+    platform != "windows" || policy != Policy::Desktop
 }
 
 pub(crate) fn terminal(spawn: &Spawn, agent: SessionAgent, thread: &str) -> io::Result<Option<Spawn>> {

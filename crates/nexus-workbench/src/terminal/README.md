@@ -26,8 +26,8 @@ A failed spawn keeps a receipt with no exit code.
 
 ## Desktop agent sandbox
 
-With the Desktop sandbox on, an agent's `terminal_run` and `terminal_open` use the session's sandbox.
-Windows sandboxed agents cannot start shared terminals. Ask the person to run terminal commands.
+On Linux and macOS, `terminal_run` and `terminal_open` use the session's Desktop sandbox when enabled.
+On Windows, sandboxed agents run commands with their own tools inside the sandbox.
 Run approval keeps that sandbox. If the sandbox cannot start, Nexus starts no command.
 Commands the person writes or edits and shells they open run outside the sandbox.
 A sandboxed agent cannot send input to those processes, even after the person returns control.
