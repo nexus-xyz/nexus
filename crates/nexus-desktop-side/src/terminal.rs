@@ -1217,6 +1217,7 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
 mod tests {
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::Line as GridLine;
+    use alacritty_terminal::vte::ansi::{Color, NamedColor};
     use core::prelude::v1::test;
 
     use super::*;
