@@ -45,6 +45,8 @@ export class Gateway {
     this.boot = { v: 1, session: "/app/api/session", signOut: "/app/sign-out" };
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
+    /** Sign-ins ended early, on another device. Gateway tells the two apart by the close code. */
+    this.withdrawn = new Set();
     this.titles = ["Release plan", "Wasm size", "Trip to Lisbon", "Hiring loop"];
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
     this.sockets = new Set();
@@ -111,7 +113,7 @@ export class Gateway {
       return json(200, { token: `token-${this.token++}`, tenant: { name: "Acme", slug: body?.org ?? "acme" } });
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
-    if (!bearer || this.expired.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
+    if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
     if (route === "/v1/tenants/me") return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: "Acme", kind: "company" } });
     if (route === "/v1/chat/sessions" && req.method === "POST") {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };

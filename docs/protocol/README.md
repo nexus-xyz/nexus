@@ -566,7 +566,8 @@ An error is the object that Gateway's REST API returns under `error`:
 | --- | --- | --- |
 | 1000 | Normal close. | Nothing. |
 | 1001 | The server is shutting down. | Reconnect. |
-| 1008 | The hello was refused: token, origin, consent or too many connections. | Fix the cause first. |
+| 1008, before the server's hello | The hello was refused: token, origin, consent or too many connections. | Fix the cause first. |
+| 1008, after it | The token no longer signs the person in. | Get a new token, then reconnect. |
 | 1009 | A frame was too large. | Send smaller frames. |
 | 1011 | Server error. | Reconnect. |
 | 1012 | The server restarts. | Reconnect. |

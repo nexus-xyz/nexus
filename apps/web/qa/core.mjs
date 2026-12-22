@@ -128,7 +128,7 @@ export class Core {
     this.tick();
     if (frame.hello) {
       tab.token = frame.hello.token;
-      if (this.gateway.expired.has(tab.token) || !tab.token) {
+      if (this.gateway.expired.has(tab.token) || this.gateway.withdrawn.has(tab.token) || !tab.token) {
         tab.socket.send(JSON.stringify({ error: { type: "authentication_error", code: "invalid_token", message: "This sign-in has expired" } }));
         return tab.socket.close(1008);
       }
@@ -147,6 +147,7 @@ export class Core {
   flush() {
     for (const tab of this.tabs) {
       if (this.gateway.expired.has(tab.token)) { tab.socket.close(4001); continue; }
+      if (this.gateway.withdrawn.has(tab.token)) { tab.socket.close(1008); continue; }
       for (;;) {
         const next = this.fake.as(tab.app, () => this.fake.receive());
         if (next.frame) tab.socket.send(JSON.stringify(next.frame));
