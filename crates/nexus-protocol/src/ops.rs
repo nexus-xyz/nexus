@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::args::*;
+use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
 
@@ -186,6 +187,10 @@ operations! {
     GetTurn = "getTurn" (GetTurnArgs => crate::turns::Turn) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
     }
+    /// The agent's tools, and what each needs from an app.
+    ListSessionTools = "listSessionTools" (ListSessionToolsArgs => ListSessionToolsAnswer) {
+        scope: Some("sessions.read"), level: Beta, servers: Engine, feature: SESSIONS, changes_state: false, pushes: []
+    }
     /// The agents and models the person can pick.
     ListModels = "listModels" (Empty => ListModelsAnswer) {
         scope: Some("models.use"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
@@ -218,11 +223,13 @@ operations! {
     UploadAttachment = "uploadAttachment" (UploadAttachmentArgs => UploadAttachmentAnswer) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
+    /// The start for an intent, and the values this caller may pick. Changes nothing.
+    ResolveSessionStart = "resolveSessionStart" (StartIntent => ResolveSessionStartAnswer) {
+        scope: Some("sessions.start"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
+    }
     /// Starts a session from an intent.
-    // Beta until the start flow's types land. The spec makes it stable, with an intent that these arguments do not
-    // cover yet and an answer of `{row, start}`. Stable freezes a shape, so it waits for that one.
     CreateSession = "createSession" (CreateSessionArgs => CreateSessionAnswer) {
-        scope: Some("sessions.start"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+        scope: Some("sessions.start"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Ends a session. It stays readable.
     StopSession = "stopSession" (SessionCommandArgs => Empty) {
@@ -335,8 +342,8 @@ operations! {
 }
 
 /// Operations whose level is lower for now than the spec's, with the spec's level. Each has a shape that is not the
-/// spec's yet, and a stable shape cannot change. `protocol.json` calls the spec's level `becomes`.
-pub const BECOMES: &[(&str, Level)] = &[("createSession", Level::Stable)];
+/// spec's yet, and a stable shape cannot change. None now. `protocol.json` calls the spec's level `becomes`.
+pub const BECOMES: &[(&str, Level)] = &[];
 
 /// An operation the spec names that has no types yet. Servers answer `unknown_call` to it. The slice that builds it
 /// moves its row to [`TABLE`].
@@ -353,35 +360,15 @@ pub struct PlannedOp {
 }
 
 /// The operations the spec names that have no types yet.
-pub const PLANNED: &[PlannedOp] = &[
-    PlannedOp {
-        name: "listSessionTools",
-        after: "getTurn",
-        summary: "The agent's tools, and what each needs from an app.",
-        scope: Some("sessions.read"),
-        level: Level::Beta,
-        servers: Servers::Engine,
-        feature: SESSIONS,
-    },
-    PlannedOp {
-        name: "resolveSessionStart",
-        after: "uploadAttachment",
-        summary: "The start for an intent, and the values this caller may pick. Changes nothing.",
-        scope: Some("sessions.start"),
-        level: Level::Stable,
-        servers: Servers::Both,
-        feature: SESSIONS,
-    },
-    PlannedOp {
-        name: "signInEngine",
-        after: "answerUiRequest",
-        summary: "Signs the local engine in to an account.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Engine,
-        feature: None,
-    },
-];
+pub const PLANNED: &[PlannedOp] = &[PlannedOp {
+    name: "signInEngine",
+    after: "answerUiRequest",
+    summary: "Signs the local engine in to an account.",
+    scope: None,
+    level: Level::Internal,
+    servers: Servers::Engine,
+    feature: None,
+}];
 
 /// The pushes, with their payload schemas.
 pub const PUSHES: &[(&str, SchemaFn)] = &[

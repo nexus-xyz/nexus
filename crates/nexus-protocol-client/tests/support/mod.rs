@@ -10,33 +10,38 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt};
-use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Step, bundled};
+use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, Step, bundled};
 use nexus_protocol::session::{SessionPush, SubscriptionEnded};
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, Socket, Transport, pair};
 use nexus_protocol_client::{BoxFuture, CallError, Client, Config, Runtime, Status, Watch, WatchItem};
 use serde_json::{Map, Value, json};
 
-/// The scenarios the client cannot play yet: they need a subscription it does not offer. Take a name out when it does.
-const NOT_YET: [&str; 10] = [
+/// The scenarios the client cannot play yet: they need a subscription it does not offer, or work that an app does for
+/// the agent. Take a name out when it does.
+const NOT_YET: [&str; 14] = [
     "terminal-shell",
     "terminal-resume",
     "terminal-kept-bytes",
     "terminal-lagged",
     "terminal-exit",
     "terminal-shared-command",
+    "tools-list",
+    "ui-prompt",
+    "ui-ends",
+    "ui-who-answers",
     "workspace-watch-changes",
     "workspace-shared-repository",
     "workspace-shared-no-repository",
     "workspace-owner-only",
 ];
 
-/// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that open a subscription the client lacks.
+/// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that need what the client lacks.
 pub fn scenarios() -> Vec<Scenario> {
-    let (skipped, played): (Vec<Scenario>, Vec<Scenario>) = bundled()
-        .expect("scenarios")
-        .into_iter()
-        .partition(|scenario| scenario.steps.iter().any(opens_unknown_subscription));
+    let (skipped, played): (Vec<Scenario>, Vec<Scenario>) =
+        bundled().expect("scenarios").into_iter().partition(|scenario| {
+            scenario.needs.contains(&Need::Tools) || scenario.steps.iter().any(opens_unknown_subscription)
+        });
     let skipped: Vec<&str> = skipped.iter().map(|scenario| scenario.name.as_str()).collect();
     assert_eq!(skipped, NOT_YET);
     played
