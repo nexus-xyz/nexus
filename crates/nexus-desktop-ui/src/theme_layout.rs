@@ -7,8 +7,8 @@
 //! and its composer, Settings) are never in a hideable list. Anything unknown, repeated or unsafe refuses the whole
 //! layout, and Nexus's own arrangement stays.
 //!
-//! The browser may open at a web page, `https` only. The app opens it only once the person opened that domain from the
-//! palette (`theme_prefs.rs` keeps the domains).
+//! The browser may open at a web page, `https` only. A theme the person did not write opens it only once the person
+//! agreed on this computer (`nexus_theme_rules::page_notice`; `theme_prefs.rs` keeps the answers).
 //!
 //! Off unless `NEXUS_DESKTOP_THEMES=1` (`colour_theme::enabled`), and while the person keeps the theme's layout on.
 //!
@@ -24,6 +24,7 @@ pub use nexus_theme_rules::layout::{
     Focus, HIDEABLE_PLACES, HIDEABLE_TOOLS, Layout as ThemeLayout, PLACES, TOOLS, WIDTH_MAX, WIDTH_MIN, arrange,
     https_domain,
 };
+pub use nexus_theme_rules::page_notice::{self, Answer, Arrival, Decision, ThemePage};
 
 /// A layout from untrusted JSON (`{ focus?, sidePane?: { tabs }, sidebar? }`), or `None` when any part of it is not
 /// one the app takes.

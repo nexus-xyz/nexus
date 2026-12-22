@@ -3307,9 +3307,17 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|revoke] [--json]",
-            "Your devices: this computer and the others signed in to your account. Revoke a device here",
-            &["nexus devices", "nexus devices revoke dev_…"],
+            "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
+            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
+            &[
+                "nexus devices pair",
+                "nexus devices",
+                "nexus devices control",
+                "nexus devices trust gateway",
+                "nexus devices folders add ~/code/app",
+                "nexus devices serve --install",
+                "nexus devices revoke dev_…",
+            ],
         )
     }));
     commands.push(command(lit(
