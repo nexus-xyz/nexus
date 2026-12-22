@@ -265,6 +265,33 @@ fn a_withdrawal_while_the_queue_does_not_read_never_brings_the_apps_notes_back()
     assert!(!restarted.contains("From the app"), "{restarted}");
 }
 
+/// Sharing turned off, then on again, while the queue does not read, and the host stops right after it installs the
+/// new copy: the earlier withdrawal does not hide that copy after the restart (#2353).
+#[test]
+fn a_copy_sent_after_a_withdrawal_stays_when_the_host_stops_right_after_installing_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let unreadable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let changes = Box::new(fakes::Flaky {
+        queue: ChangeQueue::new(tmp.path().join("memory-queue.json")),
+        unreadable: unreadable.clone(),
+        crash_after_push: false,
+    });
+    let kept = queue_on(tmp.path(), changes, Arc::new(fakes::StopBeforeMark(armed.clone())));
+    let (copy, _) = fresh(tmp.path());
+    kept.install(copy.clone()).expect("installed");
+    set(&unreadable, true);
+    kept.install(CloudNotes::default())
+        .expect("the withdrawal takes effect");
+    assert!(shown(&kept).is_empty());
+
+    set(&armed, true);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(copy)));
+    assert!(stopped.is_err(), "the host stopped after the install");
+    let all = recalled(&queue(tmp.path()));
+    assert!(all.contains("From the app"), "{all}");
+}
+
 /// A withdrawal whose removal did not finish (here, the mark is set and the copy still holds the app's notes) never
 /// comes back as those notes: not through the host's `recall`, and not after a restart.
 #[test]
@@ -274,7 +301,7 @@ fn a_withdrawal_that_did_not_finish_never_shows_the_apps_notes_again() {
     kept.install(fresh(tmp.path()).0).expect("installed");
     kept.answer("t1", &message("remember", json!({"text": "Waits"})), false)
         .expect("kept");
-    kept.mark(&Stale::Withdrawn).expect("marked");
+    kept.mark(&Stale::WITHDRAWN).expect("marked");
     set(&unreadable, true);
     let refused = recalled(&kept);
     assert!(!refused.contains("From the app"), "{refused}");

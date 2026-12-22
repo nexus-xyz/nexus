@@ -507,7 +507,13 @@ async fn a_cloud_machine_keeps_the_notes_copy_and_a_server_refuses_it() {
     let notes = store.entries(None).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].text, "Run the tests with just test");
-    assert_eq!(store.copy_mark(), Some(nexus_agent_memory::CopyMark { left_out: 3 }));
+    assert_eq!(
+        store.copy_mark(),
+        Some(nexus_agent_memory::CopyMark {
+            left_out: 3,
+            generation: 0
+        })
+    );
 
     let removed = running
         .server

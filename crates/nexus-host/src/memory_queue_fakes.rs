@@ -39,6 +39,42 @@ impl Changes for Flaky {
 /// renamed into place.
 pub(crate) struct StopAfterMark(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
 
+/// The machine's own files, but once `armed`, the host stops (a panic, as a crash) right before it writes its stale
+/// mark: after whatever it did just before.
+pub(crate) struct StopBeforeMark(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Disk for StopBeforeMark {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        super::ports::Files.read(path)
+    }
+
+    fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        // The mark `memory-queue.stale` is written as `memory-queue.partial` first.
+        let mark = path.file_name().is_some_and(|name| name == "memory-queue.partial");
+        assert!(
+            !(mark && self.0.load(std::sync::atomic::Ordering::SeqCst)),
+            "the host stopped before its stale mark"
+        );
+        super::ports::Files.create(path, bytes)
+    }
+
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.sync(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        super::ports::Files.rename(from, to)
+    }
+
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        super::ports::Files.sync_folder(folder)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.remove(path)
+    }
+}
+
 impl Disk for StopAfterMark {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         super::ports::Files.read(path)
