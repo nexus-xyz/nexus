@@ -6,7 +6,7 @@ use nexus_client::agents::Route;
 use nexus_protocol::start::StartSource;
 use serde_json::Value;
 
-use crate::agent_models::levels;
+use crate::agent_models::{Model, levels};
 use crate::cloud_agent::cloud_agent;
 use crate::event::{Effort, PermissionMode, SessionAgent, Via};
 use crate::harness::{EVERY_MODE, harness};
@@ -86,6 +86,15 @@ pub fn saved_model(picks: &Value, defaults: &ProjectDefaults, agent: SessionAgen
         },
         model,
     }
+}
+
+/// Whether a start leaves out the saved `model`, with its effort: each of OpenCode's routes has its own models, and
+/// `route` lists those of the one that pays. An empty list is not known yet.
+pub fn drops_model(agent: SessionAgent, model: &str, route: &[Model]) -> bool {
+    agent.as_str() == "opencode"
+        && !levels::is_auto(model)
+        && !route.is_empty()
+        && !route.iter().any(|listed| listed.id == model)
 }
 
 /// Whether a start works in a new worktree: the project's choice, else the person's last one, else it does.

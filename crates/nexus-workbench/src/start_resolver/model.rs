@@ -5,7 +5,7 @@ use nexus_protocol::start::{Choice, StartIntent, StartSource, StartText};
 
 use super::facts::StartFacts;
 use super::payer::Payer;
-use super::rules::{SavedModel, saved_model};
+use super::rules::{SavedModel, drops_model, saved_model};
 use super::{refused, text};
 use crate::agent_models::{Model, levels};
 #[cfg(feature = "opencode")]
@@ -138,7 +138,7 @@ pub(super) fn resolve(
         // OpenCode's saved model may be of its other route: it runs OpenCode's default then.
         let drops = saved
             .as_deref()
-            .is_some_and(|id| agent.as_str() == "opencode" && !levels::is_auto(id) && !catalog.may(id));
+            .is_some_and(|id| drops_model(agent, id, &catalog.models));
         if drops {
             effort = None;
         }
