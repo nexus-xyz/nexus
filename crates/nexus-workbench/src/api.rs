@@ -273,6 +273,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_thread_create",
     "wb_pull_requests",
     "wb_worktree_bases",
+    "wb_start_resolve",
     "wb_files",
     "wb_file_read",
     "wb_file_preview",
@@ -894,6 +895,10 @@ impl Api {
         }
     }
 
+    pub(crate) fn machine(&self) -> &Arc<dyn Machine> {
+        &self.machine
+    }
+
     pub fn workbench(&self) -> &Workbench {
         &self.wb
     }
@@ -1262,6 +1267,7 @@ impl Api {
                 let a: ProjectArg = args_of(name, args)?;
                 json(self.worktree_bases(&a.project_id).await)
             }
+            "wb_start_resolve" => json(self.start_resolve(args_of(name, args)?).await),
             "wb_files" => {
                 let a: FilesArgs = args_of(name, args)?;
                 json(self.files(a.thread_id, a.project_id).await)

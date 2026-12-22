@@ -109,6 +109,7 @@ The server answers:
 - `features` names optional parts. A server sends a feature's messages only to an app that listed it.
   An app uses a server feature only when the server listed it.
 - A server lists `workspace` and `terminals` when it offers those operations.
+- A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
@@ -350,6 +351,12 @@ Rules:
 - An event that cannot be sent arrives with `kind` `omitted`, with its `seq`, its size and its `reason`.
   Nothing is cut without this mark.
 - An event `kind` your app does not know is still a numbered event.
+- A stored event never changes. A `tool` can come before its input is known, with an empty `input`.
+  It then comes again as a new event, with the same `id` and its whole input, before its `toolResult`.
+  Show one tool for each `id`: the later event counts.
+- A server that keeps a chat as messages sends `messageId` beside `seq`, `at` and `turn`.
+  A question is one message. Its whole answer is another.
+  An event that no stored message has yet leaves it out, such as a tool that only started.
 
 ### Lists
 
@@ -427,6 +434,11 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 ## Turns and prompts
 
 - `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
+- In a chat, `team` names the team that pays for the answer, by its slug. Without it, the person's default team pays.
+  `webSearch` says whether the model may search the web. It stays for later messages.
+  Both count from the start of the message's turn, not from its call.
+  When the person cannot use the team then, the message waits, `held`, with the reason in its `error`.
+  A code session answers `invalid_request` to either one, with its name in `param`.
 - A server that keeps the words of waiting messages lists them in `sessionLive`: `queue` holds `{turn, text, held}`, the next one first.
   After each change it sends the whole list again, in a `sessionQueue` push: `{session, queue}`.
   Without `queue`, the server does not say which messages wait. The row's `queued` still counts them.

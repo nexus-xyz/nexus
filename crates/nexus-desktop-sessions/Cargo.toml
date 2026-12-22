@@ -44,6 +44,8 @@ nexus-desktop-setup = { path = "../nexus-desktop-setup" }
 # Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
 nexus-desktop-web = { path = "../nexus-desktop-web" }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
+nexus-protocol.workspace = true
+nexus-protocol-client.workspace = true
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 # The session browser's rules (`src/side/browser/`, `src/web/handlers.rs`): the addresses it opens, the popup rule and

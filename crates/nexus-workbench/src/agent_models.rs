@@ -1,6 +1,7 @@
 //! The installed agents' model catalogs. Discovery sends no user prompt or inference request.
 
 mod cache;
+pub mod levels;
 
 use std::path::Path;
 

@@ -201,6 +201,7 @@ pub mod shell_pty;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
+pub mod start_resolver;
 mod start_timing;
 mod startup_memory;
 mod steered_notices;
@@ -506,6 +507,10 @@ pub trait Host: Send + Sync + 'static {
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
         None
+    }
+    /// Whether this computer is a cloud machine that Gateway started.
+    fn on_cloud_machine(&self) -> bool {
+        false
     }
     /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
     /// session this computer started.

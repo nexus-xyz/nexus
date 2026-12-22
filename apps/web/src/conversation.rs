@@ -256,6 +256,8 @@ impl Conversation {
             text: sent.text.to_string(),
             attachments: Vec::new(),
             turn: None,
+            team: None,
+            web_search: None,
             idempotency_key: key.clone(),
         };
         let answer = change::<SendSessionMessage>(client, args);

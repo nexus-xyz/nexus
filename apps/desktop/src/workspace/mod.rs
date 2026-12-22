@@ -2033,6 +2033,7 @@ impl Workspace {
                     .shown(&chat.id, chat.messages, self.open_chat.entries(cx));
                 self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
+                self.follow_gateway_chat(cx);
                 self.measure_opened(&chat.id, window, cx);
             }
             Event::Opened(Ok(_)) => {}
