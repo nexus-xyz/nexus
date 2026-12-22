@@ -2,7 +2,7 @@
 use super::*;
 use crate::api::AgentInfo;
 use crate::event::Effort;
-use nexus_client::local_agents::Login;
+use nexus_client::local_agents::{Login, remove_env_var};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -292,7 +292,7 @@ async fn agent_choices(
     };
     if let Some(client_agent) = agent.coding() {
         for name in client_agent.entry().billing.plan_overrides {
-            auth_env.remove(*name);
+            remove_env_var(&mut auth_env, name);
         }
     }
     let path = auth_env.get("PATH").map(String::as_str).unwrap_or_default();

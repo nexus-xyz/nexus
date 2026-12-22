@@ -3899,6 +3899,8 @@ pub mod tests {
     use super::*;
     use nexus_client::agent_entries::Agent as ClientAgent;
 
+    #[cfg(test)]
+    mod launch_environment;
     mod sign_in;
 
     #[tokio::test]
