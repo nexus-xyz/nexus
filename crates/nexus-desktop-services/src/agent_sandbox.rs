@@ -254,7 +254,7 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
     }
 }
 
-fn classify(agent: SessionAgent, _spawn: Option<&Spawn>) -> Policy {
+fn classify(agent: SessionAgent) -> Policy {
     sandbox_policy(policy::enabled(), Os::this(), agent)
 }
 

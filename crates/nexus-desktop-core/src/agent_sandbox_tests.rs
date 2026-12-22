@@ -393,7 +393,7 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
 fn claude_closes_the_secrets_base_only_in_its_shell_sandbox() {
     let home = Path::new("/home/a");
     let session = secrets_base(home).join("launching");
-    for os in [Os::Mac, Os::Linux, Os::Windows] {
+    for os in [Os::Linux, Os::Windows] {
         let plan = plan(os, home, &env(&[]), None, false, Some(&session), Some(1000));
         let mut args = Vec::new();
         with_claude_denies(&mut args, &plan, home, &[]);

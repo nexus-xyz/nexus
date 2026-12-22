@@ -118,7 +118,7 @@ async fn sandbox_policy_gates_nexus_routes_without_blocking_reports() {
     if case != "no-hook" {
         install(
             |_, _, _, _| Ok(None),
-            |agent, _| match agent {
+            |agent| match agent {
                 SessionAgent::Claude => Policy::Desktop,
                 _ => Policy::Exempt,
             },

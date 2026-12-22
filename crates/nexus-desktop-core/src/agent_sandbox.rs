@@ -94,10 +94,11 @@
 //! Requested-secret folders remain readable on Windows.
 //! Sandboxed Windows agents can still read the user's Credential Manager.
 //! On macOS, Codex keeps its own sandbox ([`left_out`]).
-//! On macOS, Desktop turns off Claude Code's Bash sandbox for launches that Desktop wraps.
-//! Claude Code's own sandbox rules do not apply in these sessions.
+//! On macOS, Desktop launch settings turn off Claude Code's Bash sandbox unless managed policy requires it.
+//! When Claude Code's sandbox is off, its own network and file rules do not apply.
 //! Desktop refuses the launch when local managed settings require Claude Code's sandbox.
-//! If remote managed settings require it, Claude Code's shell commands may fail inside the Desktop sandbox.
+//! Shell commands may fail when Claude Code requires its sandbox through remote settings Desktop cannot read.
+//! Desktop checks recognized cached policy and does not evaluate Claude Code's managed policy helper.
 //! Shared terminals and orchestration for the macOS Codex exception run without the Desktop sandbox.
 //! On macOS, sandboxed sessions can reach exempt agents, which can reach Nexus.
 //! A computer can apply this policy to queued sessions only when it knows the local session that started the tree.

@@ -316,6 +316,8 @@ const LINK_INDEX: &str = "create index if not exists threads_parent on threads (
 /// A file from before it fills it once, at its next start.
 const SETUP_INDEX: &str =
     "create index if not exists events_setup on events (thread_id, seq) where body like '{\"kind\":\"setup\"%';";
+const CLAUDE_SANDBOX_NOTICE_FILTER: &str = "body like '{\"kind\":\"notice\",%' and
+    json_extract(body, '$.noticeKind.type') = 'claudeSandboxDisabled'";
 /// Setup logs can outlive their thread. Leave logs owned by an unknown identity for a compatible reader.
 /// Match the partial index predicate so startup only scans setup events.
 const SETUP_EVENTS: &str = "select thread_id, body from events
@@ -1057,6 +1059,11 @@ impl Store {
         db.execute_batch(SEARCH_CLEANUP).map_err(sql)?;
         db.execute_batch(crate::page::LASTING_INDEX).map_err(sql)?;
         db.execute_batch(SETUP_INDEX).map_err(sql)?;
+        db.execute_batch(&format!(
+            "create index if not exists events_claude_sandbox_notice on events (thread_id)
+             where {CLAUDE_SANDBOX_NOTICE_FILTER};"
+        ))
+        .map_err(sql)?;
         db.execute_batch(LEDGER).map_err(sql)?;
         Ok(Store {
             db,
@@ -2188,12 +2195,11 @@ impl Store {
             .map_err(sql)
     }
 
-    pub(crate) fn has_notice(&self, thread_id: &str, text: &str) -> Result<bool> {
-        let body = serde_json::to_string(&WbEvent::notice(text)).map_err(sql)?;
+    pub(crate) fn has_claude_sandbox_notice(&self, thread_id: &str) -> Result<bool> {
         self.db
             .query_row(
-                "select exists(select 1 from events where thread_id = ?1 and body = ?2)",
-                params![thread_id, body],
+                &format!("select exists(select 1 from events where thread_id = ?1 and {CLAUDE_SANDBOX_NOTICE_FILTER})"),
+                [thread_id],
                 |row| row.get(0),
             )
             .map_err(sql)

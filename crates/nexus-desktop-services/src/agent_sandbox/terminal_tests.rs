@@ -152,7 +152,7 @@ async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
         return;
     }
     tool(None).expect("real sandbox launcher");
-    nexus_workbench::agent_sandbox::install(fixture_wrap, |_, _| Policy::Desktop);
+    nexus_workbench::agent_sandbox::install(fixture_wrap, |_| Policy::Desktop);
 
     let folder = tempfile::tempdir().expect("fixture folder");
     std::fs::create_dir_all(folder.path().join("private").join(WORKER)).expect("session folder");
@@ -289,7 +289,7 @@ async fn shared_terminal_preserves_sandbox_origin_through_review() {
             spawn.env.insert("SANDBOX_FIXTURE".into(), "1".into());
             Ok(Some(spawn))
         },
-        |_, _| Policy::Desktop,
+        |_| Policy::Desktop,
     );
     let folder = tempfile::tempdir().expect("fixture folder");
     let wb = workbench(folder.path());

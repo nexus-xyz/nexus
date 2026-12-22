@@ -4696,7 +4696,13 @@ impl Workbench {
                 if turn_count == 1 { "turn" } else { "turns" }
             ),
         };
-        let copied = events.iter().map(|stored| (stored.at, &stored.event));
+        let copied = events
+            .iter()
+            .filter(|stored| {
+                record.summary.agent == SessionAgent::Claude
+                    || stored.event.notice_kind() != Some(NoticeKind::ClaudeSandboxDisabled)
+            })
+            .map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
         let saved =
@@ -6641,7 +6647,7 @@ impl Workbench {
         let after = (!after.is_empty()).then(|| after.join("\n\n"));
         let inline_memory = memory.as_ref().and_then(startup_memory::LaunchMemory::before_launch);
         // Windows uses an agent-only policy so the prompt and grant can agree before the host builds the spawn.
-        let windows_policy = cfg!(windows).then(|| agent_sandbox::policy(record.summary.agent, None));
+        let windows_policy = cfg!(windows).then(|| agent_sandbox::policy(record.summary.agent));
         let terminal_guidance =
             windows_policy.is_none_or(|policy| agent_sandbox::shared_terminal_available(std::env::consts::OS, policy));
         let prompt = startup_memory::inline_prompt(
@@ -7319,11 +7325,13 @@ impl Workbench {
         let started = Instant::now();
         // The app's sandbox opens this session's secrets folder ([`agent_sandbox`]).
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
-        let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent, Some(&launch.spawn)));
+        let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent));
         live.state().sandbox = Some(sandbox);
         let mut sandbox_notice = None;
-        let spawned = agent_sandbox::wrap_launch(&launch.spawn, agent, Some(&thread_id), sandbox, &mut sandbox_notice)
-            .and_then(|start| {
+        let spawned = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox)
+            .await
+            .and_then(|(start, notice)| {
+                sandbox_notice = notice;
                 if live.saved_provider {
                     local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
                 } else {
@@ -7388,10 +7396,8 @@ impl Workbench {
             process::kill(child.id());
         }
         let saved = (|| {
-            if let Some(text) = sandbox_notice
-                && !self.store().has_notice(&thread_id, text)?
-            {
-                self.append(&thread_id, WbEvent::notice(text))?;
+            if let Some(text) = sandbox_notice {
+                self.record_claude_sandbox_notice(&thread_id, text)?;
             }
             if let Some(session) = &launch.nexus_session {
                 self.store().open_session(session, &thread_id, now_ms())?;
