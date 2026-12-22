@@ -391,6 +391,11 @@ impl Schedules {
         self.ask(move |api| async move { api.schedule_delete(id).await })
     }
 
+    /// Turn off (`wb_schedule_pause`): only `enabled` changes, so it works whatever the project's state.
+    pub fn pause(&self, id: String) -> Answer<ScheduleView> {
+        self.ask(move |api| async move { api.schedule_pause(id).await })
+    }
+
     /// Run now: a new session at once, counted against the day's cap. Answers with the session's id.
     pub fn run_now(&self, id: String) -> Answer<String> {
         self.ask(move |api| async move { api.schedule_run(&id).await.map(|thread| thread.id) })
@@ -891,6 +896,8 @@ impl CodeRunner {
             }),
             // A turn that quitting, a crash or an update cut goes on at the next start, as the service does.
             resume_cut_turns: true,
+            // A phone may ask to turn Remote control on while it is off: this window asks the person.
+            remote_control_asks: true,
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.

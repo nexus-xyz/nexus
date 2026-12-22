@@ -154,6 +154,7 @@ impl TryFrom<nexus_agents::Agent> for SessionAgent {
             nexus_agents::Agent::Opencode => Err(agent),
             #[cfg(not(feature = "grok"))]
             nexus_agents::Agent::Grok => Err(agent),
+            nexus_agents::Agent::Copilot | nexus_agents::Agent::Vibe | nexus_agents::Agent::Muse => Err(agent),
         }
     }
 }
@@ -1622,9 +1623,13 @@ mod tests {
     /// Every coding agent offered in a local session uses the same id as the catalog.
     #[test]
     fn coding_agents_round_trip_through_session_agents() {
-        use nexus_agents::Agent::{Grok, Opencode};
+        use nexus_agents::Agent::{Copilot, Grok, Muse, Opencode, Vibe};
 
         assert_eq!(SessionAgent::parse("cursor"), None);
+        for agent in [Copilot, Vibe, Muse] {
+            assert_eq!(SessionAgent::try_from(agent), Err(agent));
+            assert_eq!(SessionAgent::parse(agent.as_str()), None);
+        }
 
         #[cfg(not(feature = "opencode"))]
         {

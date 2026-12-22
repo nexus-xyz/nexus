@@ -62,7 +62,7 @@ fn runs_only_writable_matching_installations_and_never_runs_sudo() {
     for (method, runnable) in methods.into_iter().chain(system_methods) {
         for agent in Agent::ALL
             .into_iter()
-            .chain([Agent::Grok])
+            .chain([Agent::Grok, Agent::Copilot, Agent::Vibe, Agent::Muse])
             .collect::<std::collections::HashSet<_>>()
         {
             let readonly = plan(agent, &installation(method.clone()), None, false);

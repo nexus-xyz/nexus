@@ -1257,6 +1257,8 @@ impl Workspace {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
                 })
                 .when(project.pinned, |row| row.child(glyph(Lucide::Pin, palette.faint)))
+                // Its schedules: a clock, or "Off · waiting for you" for an agent's schedule nobody turned on.
+                .children(super::sidebar_schedules::mark(self, &project.id, &ids, palette, cx))
                 // In select mode the group's check takes the count's place.
                 .when_some(check, |row, check| row.child(check))
                 // A project with no sessions has no count, and no empty space for one next to the actions.
