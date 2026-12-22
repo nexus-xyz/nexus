@@ -1259,6 +1259,7 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         error: None,
         code: None,
         wake: false,
+        retry: None,
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
@@ -1340,6 +1341,33 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         Some(busy("Waking the machine · Connecting"))
     );
     assert_eq!(words::step_line(CloudStep::Connect), "Starting Nexus");
+
+    // A retry after a refusal says which one, and its failure how many ran; the last says they stopped.
+    let retrying = CloudProgress {
+        retry: Some(2),
+        wake: true,
+        ..progress.clone()
+    };
+    assert_eq!(
+        words::machine_line(&view(info(CloudState::Starting), Some(retrying)), now()),
+        Some(busy("Waking the machine · Retry 2 of 3"))
+    );
+    let refused = |retry| CloudProgress {
+        error: Some("over budget".into()),
+        code: Some("budget_exceeded".into()),
+        retry,
+        ..progress.clone()
+    };
+    assert_eq!(words::retries_note(Some(&refused(None))), None);
+    assert_eq!(
+        words::retries_note(Some(&refused(Some(1)))).as_deref(),
+        Some("Retried 1 of 3 times.")
+    );
+    assert_eq!(
+        words::retries_note(Some(&refused(Some(3)))).as_deref(),
+        Some("Stopped retrying after 3 tries. Fix the cause, then Try again.")
+    );
+    assert_eq!(words::retries_note(Some(&progress)), None, "no failure, no note");
 }
 
 /// A start waiting out an error that heals reads as busy, never as the red failure with Gateway's raw code.
@@ -1359,6 +1387,7 @@ fn a_start_that_waits_out_an_error_reads_as_reconnecting() {
             error: None,
             code: None,
             wake: false,
+            retry: None,
         }),
         read: false,
     };
@@ -1378,6 +1407,7 @@ fn a_running_or_waking_machine_never_reads_as_a_new_one() {
         error: None,
         code: None,
         wake,
+        retry: None,
     };
     let view = |state, status: Status, progress| CloudView {
         id: "cm_1".into(),
@@ -1441,6 +1471,7 @@ fn a_cloud_error_reads_in_plain_words_everywhere_it_shows() {
             error: Some(error.into()),
             code: None,
             wake: false,
+            retry: None,
         }),
         read: false,
     };

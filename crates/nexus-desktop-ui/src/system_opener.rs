@@ -98,4 +98,21 @@ mod tests {
         assert_eq!(run("sleep", "30", Duration::from_millis(200)), Ok(()));
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
+
+    /// Linux's opener with its real settle time: an `xdg-open` that hangs and opens nothing (no browser set, a desktop
+    /// helper that never answers) counts as opened after 3 s, so the sign-in screen never says the browser did not
+    /// open. The screen shows the link to copy either way. This pins today's behaviour; no spec rule covers it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hung_xdg_open_counts_as_opened_after_the_settle_time() {
+        let dir = std::env::temp_dir().join(format!("nexus-opener-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let opener = dir.join("xdg-open");
+        nexus_workbench::process::write_fake_script(&opener, "#!/bin/sh\nexec sleep 30\n");
+        let started = Instant::now();
+        assert_eq!(run(&opener.to_string_lossy(), LINK, SETTLE), Ok(()));
+        let took = started.elapsed();
+        assert!(took >= SETTLE && took < SETTLE + Duration::from_secs(2), "{took:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

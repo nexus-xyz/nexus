@@ -1,0 +1,29 @@
+//! The Nexus core protocol, version 2: the messages between a server (the engine, `nexus-host`, or Gateway) and every
+//! app that shows or drives its sessions. The spec is `docs/protocol/README.md`.
+//!
+//! These Rust types are the schema's source. [`schema::protocol_json`] turns them into `protocol.json`, and the
+//! TypeScript types come from that file. A change here is a change to a public contract: inside version 2, every change
+//! adds (an operation, an optional field, an enum value, an error code).
+//!
+//! - [`envelope`]: the four message shapes.
+//! - [`hello`]: the first frame each way, versions, features and limits.
+//! - [`error`]: the error object and its codes.
+//! - [`ops`]: the operation table, and [`args`] for each operation's arguments and answer.
+//! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
+//! - [`wire`]: the wire rules every type follows.
+
+pub mod args;
+pub mod envelope;
+pub mod error;
+pub mod hello;
+pub mod ops;
+pub mod rows;
+pub mod schema;
+pub mod session;
+pub mod turns;
+pub mod wire;
+
+pub use envelope::{Call, ClientFrame, Push, ServerFrame};
+pub use error::ErrorObject;
+pub use hello::{ClientHello, PROTOCOL_VERSION, ServerHello};
+pub use ops::Operation;

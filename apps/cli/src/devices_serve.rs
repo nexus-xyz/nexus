@@ -735,18 +735,14 @@ fn install_command(cmd: &Cmd) -> Result<i32> {
     Ok(0)
 }
 
-fn uninstall_command(cmd: &Cmd) -> Result<i32> {
+/// Stops the login item and removes its file. It needs no sign-in, and works after the command itself was removed.
+pub(crate) fn uninstall_command(cmd: &Cmd) -> Result<i32> {
     let ctx = cmd.ctx;
     let Some(manager) = install::Manager::here() else {
         return Err(CliError::new("Nothing to uninstall: starting at login is for macOS and Linux.").into());
     };
     let path = manager.path(&home(ctx));
-    let was = path.is_file();
-    if was {
-        let _ = install::stop(manager);
-        std::fs::remove_file(&path)
-            .map_err(|error| CliError::new(format!("Could not remove {}: {error}", path.display())))?;
-    }
+    let was = remove_service(&path, || drop(install::stop(manager)))?;
     if cmd.json {
         return Ok(cmd.print(&json!({ "installed": false, "removed": was, "path": path })));
     }
@@ -759,6 +755,17 @@ fn uninstall_command(cmd: &Cmd) -> Result<i32> {
         cmd.out(format!("{} `nexus devices serve` was not installed.", cmd.style.info));
     }
     Ok(0)
+}
+
+/// Stops the service and removes its file at `path`. Whether there was one.
+fn remove_service(path: &Path, stop: impl FnOnce()) -> Result<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    stop();
+    std::fs::remove_file(path)
+        .map_err(|error| CliError::new(format!("Could not remove {}: {error}", path.display())))?;
+    Ok(true)
 }
 
 /// `nexus devices folders [add|remove] [folder]`: the folders the phone may start sessions in.

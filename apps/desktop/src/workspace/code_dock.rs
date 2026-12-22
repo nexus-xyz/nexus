@@ -41,18 +41,17 @@ pub(super) use crate::agents::agent_name;
 
 pub(super) fn code_model_chip_label(
     session: &CodeSession,
-    model: Option<&str>,
+    picked: Option<&str>,
+    waiting: bool,
+    ran: Option<&str>,
     catalog: &[nexus_workbench::agent_models::Model],
 ) -> String {
     let agent_label = || super::session_peek::session_agent_label(session, nexus_workbench::driver::label).to_owned();
+    // A custom agent chooses its own model: the chip names the agent.
     if session.agent == SessionAgent::Acp {
         return agent_label();
     }
-    match model {
-        Some(id) => session_model_label(catalog, id),
-        // The model Default runs, else the agent while its models are read.
-        None => crate::code::default_model_name(catalog).unwrap_or_else(agent_label),
-    }
+    chip_model_label(catalog, picked, waiting, ran).unwrap_or_else(agent_label)
 }
 pub(super) use crate::models::agent_questions::{
     PLAN_TOOL, QUESTION_TOOL, Question, next_step, plan_of, question_answers, question_receipt, question_values,
@@ -68,14 +67,14 @@ pub(super) use crate::ui::dock_pieces::{action_button, queue_line};
 pub(super) use crate::models::effort::{self, EFFORTS};
 pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, QueueRow, plan_title};
 pub(super) use nexus_desktop_code_view::dock_parts::{
-    KEEP_PLANNING, ON_QUEUE_CAP, ON_QUEUE_LINE, PLAN_ANSWERS, SKIPPED, enter_hint, fast_hint, interrupt_title, keycap,
-    mode_note, mode_restart_hint, next_prompt_mode, on_queue_row, on_queue_words, session_model_label, step_mark,
-    todo_bar, todo_row,
+    KEEP_PLANNING, ON_QUEUE_CAP, ON_QUEUE_LINE, PLAN_ANSWERS, SKIPPED, chip_model_label, enter_hint, fast_hint,
+    interrupt_title, keycap, last_turn_model, mode_note, mode_restart_hint, next_prompt_mode, on_queue_row,
+    on_queue_words, step_mark, todo_bar, todo_row,
 };
 #[cfg(test)]
 pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
 pub(super) use nexus_desktop_composer::marks::chip;
-use nexus_desktop_composer::marks::{ModelChipLook, model_chip};
+use nexus_desktop_composer::marks::{ModelChipLook, model_chip_with_mark};
 
 /// A queue row's tooltip while its message waits for the session's machine. The row itself reads as any "On queue"
 /// row: the message waits behind another, which is what the person needs to see.
@@ -890,7 +889,8 @@ impl Workspace {
         // turn is in the transcript instead.
         let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
             self.cloud_ui
-                .outgoing
+                .sessions
+                .outgoing()
                 .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Queue)
         } else {
             Vec::new()
@@ -1217,7 +1217,7 @@ impl Workspace {
             .unwrap_or_default();
         let machine = self
             .cloud_ui
-            .outgoing
+            .held
             .held(&view.id)
             .map(|held| held.messages())
             .unwrap_or_default();
@@ -1233,7 +1233,10 @@ impl Workspace {
         };
         let shown = session.picker_values();
         let catalog = self.agent_catalog(session.agent);
-        let model_label: SharedString = code_model_chip_label(session, shown.model.as_deref(), &catalog).into();
+        // After a restart the agent's models are not read yet: the last turn still names the model, not the agent.
+        let ran = last_turn_model(&view.blocks, session.agent);
+        let model_label: SharedString =
+            code_model_chip_label(session, shown.model.as_deref(), shown.waiting_model, ran, &catalog).into();
         let efforts = self.session_efforts(session);
         let fast = self.session_has_fast(session);
         let effort_label: SharedString = match shown.effort {
@@ -1268,7 +1271,7 @@ impl Workspace {
                     .flex_shrink(1.)
                     .relative()
                     .child(
-                        model_chip(
+                        model_chip_with_mark(
                             "code-model-chip",
                             ModelChipLook {
                                 maker: super::model_menu::harness_mark(session.agent),
@@ -1278,6 +1281,7 @@ impl Workspace {
                                 waiting,
                                 open: open == Some(Menu::Model),
                             },
+                            super::model_menu::session_mark(session, 14., palette),
                             palette,
                         )
                         // The model and effort are words on the chip. Only what it shows without words gets a
