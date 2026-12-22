@@ -1,0 +1,139 @@
+// The clipboard, text input and selection.
+const answered = (n) => (text) => text.messages.length >= n;
+
+export default {
+  async "select and copy an answer"(t) {
+    // One answer of several lines fills the view, so the drag starts and ends on its text.
+    const lines = Array.from({ length: 6 }, (_, i) => `Line ${i + 1} of the answer has these words in it.`);
+    t.gateway.chats[0].messages = [{ role: "user", content: "hi" }, { role: "assistant", content: lines.join("\n\n") }];
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.until((page) => page.messages.length === 2); await app.quiet();
+    const drawn = await app.lines({ x: 300, y: 130, width: 560, height: 400 });
+    const [first, last] = [drawn.at(-4), drawn.at(-1)];
+    await app.page.evaluate(() => navigator.clipboard.writeText("(untouched)"));
+    await app.drag(420, (first[0] + first[1]) / 2, 700, (last[0] + last[1]) / 2);
+    await app.wait(200); await t.shot("selected");
+    await app.page.keyboard.press("Control+c"); await app.wait(150);
+    const copied = await app.clipboard();
+    t.note({ copied: copied.slice(0, 80) });
+    t.check(copied.split("\n").filter(Boolean).length > 2, `the answer's text is copied, got "${copied.slice(0, 60)}"`);
+  },
+
+  async "a double click selects a word"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.quiet();
+    const [top, bottom] = (await app.lines({ x: 300, y: 200, width: 900, height: 420 })).at(-1);
+    await app.page.evaluate(() => navigator.clipboard.writeText("(untouched)"));
+    await app.page.mouse.move(470, (top + bottom) / 2, { steps: 3 }); await app.wait(100);
+    await app.page.mouse.dblclick(470, (top + bottom) / 2); await app.wait(150);
+    await app.page.keyboard.press("Control+c"); await app.wait(150);
+    const copied = await app.clipboard();
+    t.check(/^\w+$/.test(copied.trim()), `one word, got "${copied.slice(0, 40)}"`);
+  },
+
+  async "copy the person's own message"(t) {
+    t.gateway.chats[0].messages = [{ role: "user", content: "copy these exact words of mine please" }, { role: "assistant", content: "ok" }];
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.quiet();
+    const [top, bottom] = (await app.lines({ x: 700, y: 56, width: 520, height: 560 }))[0];
+    const y = (top + bottom) / 2;
+    await app.page.evaluate(() => navigator.clipboard.writeText("(untouched)"));
+    await app.drag(870, y, 1100, y);
+    await app.page.keyboard.press("Control+c"); await app.wait(150);
+    await t.shot("own");
+    const copied = await app.clipboard();
+    t.check(copied !== "(untouched)" && "copy these exact words of mine please".includes(copied), `a person can copy what they wrote, got "${copied}"`);
+  },
+
+  async "a large paste"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.focusComposer();
+    const text = Array.from({ length: 4000 }, (_, i) => `line ${i} of a pasted log with some words in it`).join("\n");
+    const from = Date.now();
+    await app.paste(text); await app.quiet(300, 60_000);
+    t.note({ bytes: text.length, settledMs: Date.now() - from });
+    await t.shot("pasted");
+    const typed = Date.now();
+    await app.page.keyboard.type(" end"); await app.quiet(200, 60_000);
+    t.note({ typeAfterMs: Date.now() - typed });
+    await app.page.keyboard.press("Enter"); await app.wait(1500);
+    t.check(t.gateway.sent[0]?.length === text.length + 4, `all of it is sent, ${t.gateway.sent[0]?.length} of ${text.length + 4}`);
+    await app.quiet(); await t.shot("sent");
+  },
+
+  "paste an image": { missing: true, async run(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.focusComposer(); await app.quiet(700);
+    // Lines and not pixels: the caret blinks.
+    const count = async () => (await app.lines({ x: 420, y: 600, width: 660, height: 199 })).length;
+    const before = await count();
+    await app.page.evaluate(async () => {
+      const canvas = new OffscreenCanvas(64, 64); canvas.getContext("2d").fillRect(0, 0, 64, 64);
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": await canvas.convertToBlob({ type: "image/png" }) })]);
+    });
+    await app.page.keyboard.press("Control+v"); await app.quiet(700);
+    await t.shot("image");
+    t.check((await count()) !== before, "the image shows as an attachment, or the app says it can't take one; nothing happens");
+  } },
+
+  async "cut, undo, redo and word keys"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.type("alpha beta gamma");
+    await app.page.keyboard.press("Control+Backspace");
+    t.check((await app.draft()) === "alpha beta ", "Ctrl+Backspace removes a word");
+    await app.page.keyboard.press("Control+a"); await app.page.keyboard.press("Control+x"); await app.wait(100);
+    t.check((await app.clipboard()) === "alpha beta ", "Ctrl+X cuts");
+    await app.page.keyboard.press("Control+z"); await app.wait(100);
+    const undone = await app.draft();
+    t.check(undone === "alpha beta ", `Ctrl+Z brings it back, got "${undone}"`);
+  },
+
+  async "Japanese input"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.focusComposer();
+    const cdp = await app.page.context().newCDPSession(app.page);
+    await cdp.send("Input.imeSetComposition", { text: "にほ", selectionStart: 2, selectionEnd: 2 });
+    await app.wait(200); await t.shot("composing");
+    // Enter while composing accepts the word: the browser marks it isComposing (key code 229).
+    await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Process", code: "Enter", windowsVirtualKeyCode: 229 });
+    await app.wait(150);
+    t.check(t.gateway.sent.length === 0, "Enter inside the composition does not send");
+    await cdp.send("Input.imeSetComposition", { text: "日本", selectionStart: 2, selectionEnd: 2 });
+    await cdp.send("Input.insertText", { text: "日本語" });
+    await app.wait(200); await t.shot("committed");
+    await app.page.keyboard.press("Enter"); await app.wait(400);
+    t.check(t.gateway.sent[0] === "日本語", `sends the accepted word, got ${JSON.stringify(t.gateway.sent)}`);
+    // A composition given up leaves nothing behind.
+    await cdp.send("Input.imeSetComposition", { text: "かな", selectionStart: 2, selectionEnd: 2 });
+    await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+    await app.wait(150);
+    t.check((await app.draft()) === "", `a cancelled composition leaves the composer empty, got "${await app.draft()}"`);
+  },
+
+  async "emoji"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.focusComposer();
+    await app.paste("a👩‍👩‍👧‍👦👍🏽é🇧🇷"); await app.wait(200); await t.shot("emoji");
+    await app.page.keyboard.press("Backspace"); await app.page.keyboard.press("Backspace");
+    t.check((await app.draft()) === "a👩‍👩‍👧‍👦👍🏽", `Backspace takes one character as people count them, got "${await app.draft()}"`);
+    await app.page.keyboard.press("Backspace"); await app.page.keyboard.press("Backspace");
+    t.check((await app.draft()) === "a", `down to one letter, got "${await app.draft()}"`);
+  },
+
+  async "right-to-left"(t) {
+    t.gateway.chats[0].messages = [{ role: "user", content: "مرحبا، هل يمكنك تلخيص خطة الإصدار؟" }, { role: "assistant", content: "بالتأكيد. خطة الإصدار لها ثلاث خطوات: نبني الحزمة، نختبرها على المتصفحات، ثم ننشرها. كل خطوة تأخذ يوما واحدا تقريبا، ونراجع النتائج في نهاية الأسبوع مع الفريق كله قبل أن نقرر الموعد النهائي.\n\nMixed English then עברית inside." }];
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.wait(1500); await app.focusComposer(); await app.paste("שלום abc 123"); await app.quiet();
+    await t.shot("rtl");
+    const column = { x: 400, y: 130, width: 752, height: 400 };
+    t.check((await app.lines(column)).length >= 4, "a long paragraph wraps in its column");
+    t.check((await app.lines({ ...column, x: 272, width: 120 })).length === 0, "no text runs out of the column");
+    t.check((await app.draft()) === "שלום abc 123", `the composer keeps the order typed, got "${await app.draft()}"`);
+  },
+
+  async "Chinese, Korean and symbols draw"(t) {
+    t.gateway.chats[0].messages = [{ role: "user", content: "scripts" }, { role: "assistant", content: "中文测试 한국어 ✓ → ∑ Ελληνικά Українська ไทย" }];
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.wait(2000); await app.quiet(); await t.shot("scripts");
+  },
+};
