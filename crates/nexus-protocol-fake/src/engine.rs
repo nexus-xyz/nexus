@@ -133,7 +133,8 @@ impl Session {
                 }
             }
             "approval" => {
-                let summary = event.get("description").or_else(|| event.get("tool")).cloned();
+                let told = |field| event.get(field).filter(|said| !said.is_null());
+                let summary = told("description").or_else(|| told("tool")).cloned();
                 let mut prompt = json!({
                     "requestId": field("requestId"),
                     "kind": "approval",
