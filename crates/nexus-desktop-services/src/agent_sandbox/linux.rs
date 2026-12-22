@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, open, openat};
+use nix::fcntl::{OFlag, open, openat, readlinkat};
 use nix::sys::stat::{FileStat, Mode, SFlag, fstat, mkdirat};
 
 use super::{Plan, log_once, sandbox_start_error};
@@ -31,21 +31,23 @@ pub(super) fn prepare(plan: &Plan) -> io::Result<()> {
 
 pub(super) fn prepare_owned(plan: &Plan) -> io::Result<()> {
     for path in plan.closed.iter().chain(&plan.open) {
-        inspect(path, true)?;
+        resolve(path, true, Links::RootOnly)?;
     }
     for path in &plan.read_only {
-        existing(path, Some(SFlag::S_IFDIR), false)?;
+        existing(path, Some(SFlag::S_IFDIR), false, Links::RootOnly)?;
     }
     Ok(())
 }
 
 /// Inspect each path before passing it to Bubblewrap. Only optional entries may be missing.
 pub(super) fn checked_mounts(plan: &Plan) -> io::Result<Plan> {
-    fn paths(paths: &[PathBuf], kind: Option<SFlag>, required: bool) -> io::Result<Vec<PathBuf>> {
+    fn paths(paths: &[PathBuf], kind: Option<SFlag>, required: bool, links: Links) -> io::Result<Vec<PathBuf>> {
         let mut mounts = Vec::new();
         for path in paths {
-            if existing(path, kind, required)? {
-                mounts.push(path.clone());
+            if let Some(real) = existing(path, kind, required, links)?
+                && !mounts.contains(&real)
+            {
+                mounts.push(real);
             }
         }
         Ok(mounts)
@@ -53,20 +55,26 @@ pub(super) fn checked_mounts(plan: &Plan) -> io::Result<Plan> {
 
     let dirs = Some(SFlag::S_IFDIR);
     Ok(Plan {
-        closed: paths(&plan.closed, dirs, true)?,
-        open: paths(&plan.open, dirs, true)?,
-        read_only: paths(&plan.read_only, dirs, false)?,
-        files: paths(&plan.files, None, false)?,
-        runtime_dirs: paths(&plan.runtime_dirs, dirs, false)?,
+        closed: paths(&plan.closed, dirs, true, Links::RootOnly)?,
+        open: paths(&plan.open, dirs, true, Links::RootOnly)?,
+        read_only: paths(&plan.read_only, dirs, false, Links::RootOnly)?,
+        files: paths(&plan.files, None, false, Links::Any)?,
+        runtime_dirs: paths(&plan.runtime_dirs, dirs, false, Links::Any)?,
     })
 }
 
-fn existing(path: &Path, kind: Option<SFlag>, required: bool) -> io::Result<bool> {
-    match inspect(path, false)? {
-        Some(actual) if kind.map_or(actual != SFlag::S_IFDIR, |kind| actual == kind) => Ok(true),
+#[derive(Clone, Copy)]
+enum Links {
+    RootOnly,
+    Any,
+}
+
+fn existing(path: &Path, kind: Option<SFlag>, required: bool, links: Links) -> io::Result<Option<PathBuf>> {
+    match resolve(path, false, links)? {
+        Some(entry) if kind.map_or(entry.kind() != SFlag::S_IFDIR, |kind| entry.kind() == kind) => Ok(Some(entry.path)),
         Some(_) => Err(path_error(path, "Restore the expected file or folder.")),
         None if required => Err(path_error(path, "Restore the folder and try again.")),
-        None => Ok(false),
+        None => Ok(None),
     }
 }
 
@@ -74,19 +82,48 @@ fn path_error(path: &Path, remedy: &str) -> io::Error {
     sandbox_start_error(&format!("Nexus cannot cover {}. {remedy}", path.display()))
 }
 
-fn path_for_mount(path: &Path) -> io::Result<()> {
-    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-        return Err(path_error(path, "Use an absolute path without parent references."));
-    }
+fn check_utf8(path: &Path) -> io::Result<()> {
     if path.to_str().is_none() {
-        return Err(path_error(path, "Use a path with valid UTF-8."));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            path_error(path, "Use a path with valid UTF-8."),
+        ));
     }
     Ok(())
 }
 
-/// Walk from the root without following links, including when creating a directory under an existing parent.
-fn inspect(path: &Path, create: bool) -> io::Result<Option<SFlag>> {
+fn path_for_mount(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(path_error(path, "Use an absolute path without parent references."));
+    }
+    check_utf8(path)
+}
+
+struct Entry {
+    path: PathBuf,
+    fd: OwnedFd,
+    stat: FileStat,
+    // An agent must also be unable to replace a directory above the link's parent.
+    root_prefix: bool,
+}
+
+impl Entry {
+    fn kind(&self) -> SFlag {
+        SFlag::from_bits_truncate(self.stat.st_mode)
+    }
+}
+
+pub(super) fn root_controls_link_parent(owner: u32, mode: u32) -> bool {
+    owner == 0 && mode & 0o022 == 0
+}
+
+fn resolve(path: &Path, create: bool, links: Links) -> io::Result<Option<Entry>> {
     path_for_mount(path)?;
+    walk(path, create, links, 0)
+}
+
+/// Resolve each component through directory descriptors. Check link targets separately from their optional suffixes.
+fn walk(path: &Path, create: bool, links: Links, depth: usize) -> io::Result<Option<Entry>> {
     let error = |cause: Errno| {
         let remedy = format!("{cause}. Check this path and its parent folders.");
         io::Error::new(
@@ -95,33 +132,65 @@ fn inspect(path: &Path, create: bool) -> io::Result<Option<SFlag>> {
         )
     };
     let flags = OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    let mut current = open("/", flags, Mode::empty()).map_err(error)?;
-    let mut parts = path.components().skip(1).peekable();
-    while let Some(part) = parts.next() {
+    let root = open("/", flags, Mode::empty()).map_err(error)?;
+    let stat = fstat(&root).map_err(error)?;
+    let mut current = Entry {
+        path: PathBuf::from("/"),
+        root_prefix: root_controls_link_parent(stat.st_uid, stat.st_mode),
+        stat,
+        fd: root,
+    };
+    for part in path.components().skip(1) {
+        if current.kind() != SFlag::S_IFDIR {
+            return Err(path_error(&current.path, "Restore the expected folder."));
+        }
         let name = part.as_os_str();
-        current = match openat(&current, name, flags, Mode::empty()) {
+        let next = match openat(&current.fd, name, flags, Mode::empty()) {
             Ok(next) => next,
             Err(Errno::ENOENT) if create => {
-                mkdir_private(&current, name).map_err(error)?;
-                openat(&current, name, flags, Mode::empty()).map_err(error)?
+                mkdir_private(&current.fd, name).map_err(error)?;
+                openat(&current.fd, name, flags, Mode::empty()).map_err(error)?
             }
             Err(Errno::ENOENT) => return Ok(None),
             Err(cause) => return Err(error(cause)),
         };
-        let FileStat { st_mode, .. } = fstat(&current).map_err(error)?;
-        let kind = SFlag::from_bits_truncate(st_mode);
-        if kind == SFlag::S_IFLNK {
-            return Err(path_error(path, "Replace links in this path with their real paths."));
-        }
-        if create || parts.peek().is_some() {
-            if kind != SFlag::S_IFDIR {
-                return Err(path_error(path, "Restore the expected folder."));
-            }
+        let mut real = current.path.clone();
+        if part == Component::ParentDir {
+            real.pop();
         } else {
-            return Ok(Some(kind));
+            real.push(name);
+        }
+        let stat = fstat(&next).map_err(error)?;
+        let entry = Entry {
+            path: real,
+            root_prefix: current.root_prefix && root_controls_link_parent(stat.st_uid, stat.st_mode),
+            stat,
+            fd: next,
+        };
+        if entry.kind() == SFlag::S_IFLNK {
+            if matches!(links, Links::RootOnly) && !current.root_prefix {
+                let remedy = if settings_dir().as_deref() == Some(path) {
+                    "Set XDG_CONFIG_HOME to the real configuration parent folder."
+                } else {
+                    "Use the real folder in place of the link."
+                };
+                return Err(path_error(&entry.path, &format!("This component is a link. {remedy}")));
+            }
+            if depth == 40 {
+                return Err(path_error(&entry.path, "Resolve the chain of links and try again."));
+            }
+            let target = current.path.join(readlinkat(&entry.fd, "").map_err(error)?);
+            check_utf8(&target)?;
+            current = walk(&target, false, links, depth + 1)?
+                .ok_or_else(|| path_error(&entry.path, "Restore this link's target."))?;
+        } else {
+            current = entry;
         }
     }
-    Ok(Some(SFlag::S_IFDIR))
+    if create && current.kind() != SFlag::S_IFDIR {
+        return Err(path_error(&current.path, "Restore the expected folder."));
+    }
+    Ok(Some(current))
 }
 
 fn mkdir_private(parent: &OwnedFd, name: &OsStr) -> Result<(), Errno> {
@@ -131,41 +200,51 @@ fn mkdir_private(parent: &OwnedFd, name: &OsStr) -> Result<(), Errno> {
     }
 }
 
-/// Cover each named socket. An uncovered address blocks launches that rely on the Secret Service.
-pub(super) fn add_session_bus_paths(plan: &mut Plan, addresses: &OsStr, keyring: bool) -> io::Result<()> {
+/// Add reachable filesystem sockets and keep both spellings for Claude's rules.
+pub(super) fn add_session_bus_paths(
+    plan: &mut Plan,
+    aliases: &mut Vec<PathBuf>,
+    addresses: &OsStr,
+    keyring: bool,
+) -> io::Result<()> {
     let addresses = addresses
         .to_str()
         .ok_or_else(|| sandbox_start_error("DBUS_SESSION_BUS_ADDRESS is not valid UTF-8. Use a UTF-8 bus path."))?;
-    let mut uncovered = false;
     for address in addresses.split(';').filter(|address| !address.is_empty()) {
         let path = address
             .strip_prefix("unix:")
             .and_then(|options| options.split(',').find_map(|option| option.strip_prefix("path=")))
             .map(|path| PathBuf::from(OsString::from_vec(percent_encoding::percent_decode_str(path).collect())));
-        let Some(path) = path.filter(|path| path.is_absolute()) else {
-            uncovered = true;
-            continue;
-        };
-        match inspect(&path, false) {
-            Ok(Some(SFlag::S_IFSOCK)) => {
-                if !plan.files.contains(&path) {
-                    plan.files.push(path);
+        let problem = if let Some(path) = path.filter(|path| path.is_absolute()) {
+            match resolve(&path, false, Links::RootOnly) {
+                Ok(Some(entry)) if entry.kind() == SFlag::S_IFSOCK => {
+                    if path != entry.path {
+                        aliases.push(path);
+                    }
+                    if !plan.files.contains(&entry.path) {
+                        plan.files.push(entry.path);
+                    }
+                    continue;
                 }
+                Ok(None) => format!("The session bus socket at {} is missing.", path.display()),
+                Ok(Some(_)) => format!("The session bus path {} is not a socket.", path.display()),
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    format!("Nexus cannot read the session bus socket at {}.", path.display())
+                }
+                Err(_) => format!("Nexus cannot cover the session bus socket at {}.", path.display()),
             }
-            Ok(_) => uncovered = true,
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => uncovered = true,
-            Err(error) => return Err(error),
+        } else {
+            "The session bus has an address without a filesystem socket path.".into()
+        };
+        if keyring {
+            return Err(sandbox_start_error(&format!(
+                "Nexus is set to use the Linux keyring. {problem} Use a session bus with a reachable filesystem socket."
+            )));
         }
-    }
-    if uncovered && keyring {
-        return Err(sandbox_start_error(
-            "Nexus uses the Linux keyring and cannot cover the session bus. Use a session bus with a filesystem socket.",
-        ));
-    }
-    if uncovered {
         static UNCOVERED_BUS: OnceLock<()> = OnceLock::new();
         log_once(&UNCOVERED_BUS, || {
-            "agent sandbox: some session bus addresses cannot be covered and remain reachable".into()
+            format!("agent sandbox: {problem} The bus may remain reachable.")
         });
     }
     Ok(())

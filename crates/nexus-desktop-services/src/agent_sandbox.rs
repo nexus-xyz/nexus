@@ -125,8 +125,8 @@ fn remove_unless_linked(root: &Path, dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// This computer's plan, with `session` the launching session's secrets folder.
-fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>) -> Plan {
+/// This computer's plan before reopening the launching session's folders.
+fn plan_with_install(home: &Path, install: Option<&Path>) -> Plan {
     #[cfg(target_os = "linux")]
     let config = linux::settings_dir();
     let env = |name: &str| {
@@ -139,7 +139,8 @@ fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>
     #[cfg(target_os = "linux")]
     let (linux_uid, keyring) = (
         Some(nix::unistd::geteuid().as_raw()),
-        nexus_desktop_core::secrets::linux_keyring_on() || crate::keychain::uses_linux_keyring(),
+        nexus_desktop_core::secrets::linux_keyring_on()
+            || crate::keychain::uses_linux_keyring(&crate::keychain::vault()),
     );
     #[cfg(not(target_os = "linux"))]
     let (linux_uid, keyring) = (None, false);
@@ -149,7 +150,7 @@ fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>
         &env,
         sealed_dir().as_deref(),
         keyring,
-        session,
+        None,
         linux_uid,
     );
     if let Some(dir) = install.filter(|dir| *dir != home.join(".nexus")) {
@@ -199,7 +200,7 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 
 /// Create `~/.nexus` and `~/.nexus/pages` when missing so the sandbox can mount them or set their access.
 /// Refuse links and non-folders at `.nexus` and at its `pages`, `bin` and `lib` entries.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 fn ensure_folders(home: &Path, install: Option<&Path>) -> io::Result<()> {
     let nexus = home.join(".nexus");
     ensure_directory(&nexus, true)?;
@@ -225,7 +226,7 @@ fn check_install_folders(dir: &Path) -> io::Result<()> {
     ensure_directory(&dir.join("lib"), false)
 }
 
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn check_reopened_nexus_folders(nexus: &Path, create_pages: bool) -> io::Result<()> {
     for (name, create) in [("pages", create_pages), ("bin", false), ("lib", false)] {
         ensure_directory(&nexus.join(name), create)?;
@@ -354,7 +355,7 @@ fn wrap_with(
     let install = protected_install(home);
     #[cfg(not(target_os = "linux"))]
     ensure_folders(home, install.as_deref())?;
-    let mut plan = plan_with_install(home, None, install.as_deref());
+    let mut plan = plan_with_install(home, install.as_deref());
     #[cfg(target_os = "linux")]
     linux::prepare(&plan)?;
     let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
@@ -381,8 +382,13 @@ fn wrap_with(
             "The sandbox cannot open this session's secrets folder.",
         ));
     }
+    #[cfg(not(target_os = "linux"))]
     let mut spawn = spawn.clone();
+    #[cfg(target_os = "linux")]
+    let spawn = spawn.clone();
+    #[cfg(not(target_os = "linux"))]
     let own_sandbox = matches!(sandbox, Sandbox::Claude);
+    #[cfg(not(target_os = "linux"))]
     if configure_agent && agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
         #[cfg(target_os = "macos")]
         let (plan, shell_only) = if own_sandbox {
@@ -397,13 +403,24 @@ fn wrap_with(
         let shell_only: Vec<PathBuf> = Vec::new();
         policy::with_claude_denies(&mut spawn.args, &plan, home, own_sandbox, &shell_only);
     }
+    #[cfg(target_os = "linux")]
+    let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+    #[cfg(target_os = "linux")]
+    let keyring = crate::keychain::uses_linux_keyring(&crate::keychain::vault());
     match sandbox {
         #[cfg(windows)]
         Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install, thread.is_none()),
         #[cfg(target_os = "linux")]
-        Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool),
+        Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool, bus.as_deref(), keyring),
         #[cfg(target_os = "linux")]
-        Sandbox::Desktop(tool) => sandboxed_with(spawn, &plan, tool),
+        Sandbox::Desktop(tool) => sandboxed_with(
+            spawn,
+            &plan,
+            tool,
+            bus.as_deref(),
+            keyring,
+            (agent == SessionAgent::Claude && thread.is_some()).then_some(home),
+        ),
         #[cfg(not(any(target_os = "linux", windows)))]
         Sandbox::Desktop(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
         Sandbox::Claude => {
@@ -482,9 +499,11 @@ fn with_resolved_spellings(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
 
 #[cfg(all(test, unix))]
 fn sandboxed(spawn: Spawn, plan: &Plan) -> Spawn {
-    let wrapped = sandboxed_with(spawn, plan, tool(None).expect("sandbox available"));
+    let tool = tool(None).expect("sandbox available");
     #[cfg(target_os = "linux")]
-    let wrapped = wrapped.expect("checked Linux plan");
+    let wrapped = sandboxed_with(spawn, plan, tool, None, false, None).expect("checked Linux plan");
+    #[cfg(not(target_os = "linux"))]
+    let wrapped = sandboxed_with(spawn, plan, tool);
     wrapped
 }
 
@@ -544,7 +563,7 @@ fn tool(deadline: Option<std::time::Instant>) -> io::Result<SandboxTool> {
     for bwrap in candidates {
         let mut command = nexus_workbench::process::command(&bwrap);
         command
-            .args(policy::bwrap_args(&Plan::default(), &|_| false))
+            .args(policy::bwrap_args(&Plan::default()))
             .args(["--", "/bin/sh", "-c", ":"]);
         if probe_sandbox(command, deadline) {
             return Ok(bwrap);
@@ -607,12 +626,32 @@ fn protected_owner_mode(owner: u32, mode: u32, ancestor: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn sandboxed_with(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Result<Spawn> {
-    let mut plan = linux::checked_mounts(plan)?;
-    if let Some(address) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
-        linux::add_session_bus_paths(&mut plan, &address, crate::keychain::uses_linux_keyring())?;
+fn sandboxed_with(
+    mut spawn: Spawn,
+    requested: &Plan,
+    bwrap: PathBuf,
+    bus: Option<&std::ffi::OsStr>,
+    keyring: bool,
+    claude_home: Option<&Path>,
+) -> io::Result<Spawn> {
+    let mut plan = linux::checked_mounts(requested)?;
+    let mut bus_aliases = Vec::new();
+    if let Some(address) = bus {
+        linux::add_session_bus_paths(&mut plan, &mut bus_aliases, address, keyring)?;
     }
-    let mut args = policy::bwrap_args(&plan, &|_| true);
+    if let Some(home) = claude_home {
+        let mut rules = plan.clone();
+        rules.closed.extend(requested.closed.iter().cloned());
+        rules.open.extend(requested.open.iter().cloned());
+        rules.read_only.extend(requested.read_only.iter().cloned());
+        rules.runtime_dirs.extend(requested.runtime_dirs.iter().cloned());
+        rules.files.extend(requested.files.iter().cloned());
+        rules.files.extend(bus_aliases);
+        let secrets = policy::secrets_base(home);
+        let shell_only: Vec<_> = secrets.canonicalize().into_iter().collect();
+        policy::with_claude_denies(&mut spawn.args, &rules, home, false, &shell_only);
+    }
+    let mut args = policy::bwrap_args(&plan);
     for name in [
         "DBUS_SESSION_BUS_ADDRESS",
         "DBUS_STARTER_ADDRESS",
@@ -662,7 +701,13 @@ fn terminal_env() -> Option<&'static Path> {
 
 /// Keep terminal signals from ending the Bubblewrap monitor before the foreground command can handle them.
 #[cfg(target_os = "linux")]
-fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Result<Spawn> {
+fn sandboxed_terminal(
+    mut spawn: Spawn,
+    plan: &Plan,
+    bwrap: PathBuf,
+    bus: Option<&std::ffi::OsStr>,
+    keyring: bool,
+) -> io::Result<Spawn> {
     let env = terminal_env().ok_or_else(|| {
         io::Error::other("Nexus could not start the sandboxed terminal. Install GNU coreutils and restart Nexus.")
     })?;
@@ -674,7 +719,7 @@ fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Resu
     args.extend(spawn.args);
     spawn.args = args;
     spawn.program = env.into();
-    let wrapped = sandboxed_with(spawn, plan, bwrap)?;
+    let wrapped = sandboxed_with(spawn, plan, bwrap, bus, keyring, None)?;
     let mut args = vec![
         "--ignore-signal=INT,QUIT,TSTP".into(),
         "--".into(),
@@ -883,7 +928,7 @@ fn inner(command: Vec<String>) -> i32 {
 #[path = "agent_sandbox_tests.rs"]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_os = "linux")))]
 mod folder_tests {
     use super::*;
     use std::os::unix::fs::symlink;

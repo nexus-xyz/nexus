@@ -225,31 +225,17 @@ fn the_seatbelt_profile_denies_then_allows_again() {
 }
 
 #[test]
-fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
+fn bwrap_hides_closed_paths_and_binds_the_open_folders_back() {
     let plan = Plan {
         closed: vec![
             PathBuf::from("/home/a/.nexus"),
             PathBuf::from("/home/a/.config/xyz.nexus.desktop"),
         ],
         open: vec![PathBuf::from("/home/a/.nexus/pages")],
-        read_only: vec![
-            PathBuf::from("/home/a/.nexus/bin"),
-            PathBuf::from("/home/a/.nexus/missing"),
-        ],
-        files: [
-            "/home/a/.nexus/pages/runtime/bus",
-            "/home/a/.nexus/pages/runtime/missing",
-        ]
-        .map(PathBuf::from)
-        .to_vec(),
-        runtime_dirs: [
-            "/home/a/.nexus/pages/runtime/systemd",
-            "/home/a/.nexus/pages/runtime/missing",
-        ]
-        .map(PathBuf::from)
-        .to_vec(),
+        read_only: vec![PathBuf::from("/home/a/.nexus/bin")],
+        files: ["/home/a/.nexus/pages/runtime/bus"].map(PathBuf::from).to_vec(),
+        runtime_dirs: ["/home/a/.nexus/pages/runtime/systemd"].map(PathBuf::from).to_vec(),
     };
-    let exists = |path: &Path| !path.ends_with("missing") && !path.ends_with("xyz.nexus.desktop");
     let folders = [
         "--dev-bind",
         "/home",
@@ -257,8 +243,13 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         "--dev-bind",
         "/home/a",
         "/home/a",
+        "--dev-bind",
+        "/home/a/.config",
+        "/home/a/.config",
         "--tmpfs",
         "/home/a/.nexus",
+        "--tmpfs",
+        "/home/a/.config/xyz.nexus.desktop",
         "--bind",
         "/home/a/.nexus/pages",
         "/home/a/.nexus/pages",
@@ -281,7 +272,7 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         "/proc",
         "--die-with-parent",
     ];
-    assert_eq!(bwrap_args(&plan, &exists), [&isolation[..], &folders[..]].concat());
+    assert_eq!(bwrap_args(&plan), [&isolation[..], &folders[..]].concat());
 }
 
 #[test]
