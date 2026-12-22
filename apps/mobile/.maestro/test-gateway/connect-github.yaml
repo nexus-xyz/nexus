@@ -10,19 +10,20 @@ appId: ${APP_ID}
     file: ../common/open-link.yaml
     env:
       LINK: nexus://cloud-sessions/new
+# iOS reads the row as one element, "GitHub account, Automatic", so the text match takes what follows.
 - extendedWaitUntil:
-    visible: "GitHub account"
+    visible: "GitHub account.*"
     timeout: 30000
 
 # action: cloud.connect-github
-- tapOn: "GitHub account"
+- tapOn: "GitHub account.*"
 # The account choice opens under the prompt, below the fold.
 - scrollUntilVisible:
-    element: "Connect GitHub"
+    element: "Connect GitHub.*"
     direction: DOWN
     timeout: 30000
     centerElement: true
-- tapOn: "Connect GitHub"
+- tapOn: "Connect GitHub.*"
 - runFlow:
     file: ../common/page-opened.yaml
     env:
