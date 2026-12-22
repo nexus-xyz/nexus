@@ -733,6 +733,10 @@ impl CodeRunner {
         source_guard(&self.host)
     }
 
+    pub(crate) fn retry(&self, thread: &str) -> Option<crate::retries::Retry> {
+        self.host.retries.get("", thread)
+    }
+
     pub(crate) fn result_revision(&self, thread: &str, seq: i64) -> crate::services::browser_calls::Guard {
         self.host.result_revisions.watch("", thread, seq)
     }
@@ -834,6 +838,7 @@ impl CodeRunner {
             source_generation: std::sync::atomic::AtomicU64::new(0),
             draft_admission: Default::default(),
             result_revisions: Default::default(),
+            retries: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
             agent_models: Arc::default(),
@@ -1038,6 +1043,7 @@ impl CodeRunner {
             source_generation: std::sync::atomic::AtomicU64::new(0),
             draft_admission: Default::default(),
             result_revisions: Default::default(),
+            retries: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
             agent_models: Arc::default(),
@@ -2408,6 +2414,7 @@ pub struct GpuiHost {
     source_generation: std::sync::atomic::AtomicU64,
     draft_admission: draft_admission::Admission,
     result_revisions: crate::result_revisions::Revisions,
+    retries: crate::retries::Retries,
     /// Where Codex's catalog is written.
     data: PathBuf,
     prices: Arc<RwLock<Catalog>>,
@@ -3246,13 +3253,15 @@ impl GpuiHost {
 
     fn emit_from(&self, emit: Emit, source: LocalDraftSource) {
         if let Emit::Delta(delta) = &emit {
-            if self.admit_draft(source, delta) {
+            let resumed = self.retries.delta("", delta);
+            if self.admit_draft(source, delta) || resumed {
                 self.stream_changed();
             }
             return;
         }
         if let Emit::Event(stored) = &emit {
             self.result_revisions.event("", stored);
+            self.retries.event("", stored);
             self.settle_draft(source, stored);
         }
         self.notify(&emit);
@@ -3298,6 +3307,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         source_generation: std::sync::atomic::AtomicU64::new(0),
         draft_admission: Default::default(),
         result_revisions: Default::default(),
+        retries: Default::default(),
         data: PathBuf::new(),
         prices: Arc::default(),
         agent_models: Arc::default(),
@@ -3548,6 +3558,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
         use nexus_remote::machine::Status;
         if !matches!(status, Status::Connected { .. }) {
             self.host.result_revisions.disconnected("");
+            self.host.retries.disconnected("");
         }
         let (remote, generation) = {
             let mut shown = self.status.lock().unwrap_or_else(|error| error.into_inner());

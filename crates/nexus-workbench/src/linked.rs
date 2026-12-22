@@ -8,6 +8,7 @@
 mod caller_trust;
 pub(crate) mod child_interrupt;
 pub mod cloud;
+pub mod compare;
 pub mod cross_project;
 pub mod halts;
 pub(crate) use halts::is_refusal as is_halt_refusal;
@@ -419,6 +420,19 @@ impl<'a> ChildAdmission<'a> {
     }
 }
 
+/// Extra admission parameters shared by single starts and atomic compare batches.
+#[derive(Default, Clone, Copy)]
+pub(super) struct AdmitOptions<'a> {
+    /// Already-planned siblings in the same atomic batch, added to cumulative limit checks.
+    pub(super) batch_offset: usize,
+    /// Exact base commit or ref to pin on the child's worktree (`None` uses the repository default).
+    pub(super) base: Option<&'a str>,
+    /// Whether to arm `result_resume` on a live parent after inserting the child.
+    pub(super) arm_parent_resume: bool,
+    /// The comparison transaction inserts this new parent with its children.
+    pub(super) inserting_parent: bool,
+}
+
 /// The session a new one is linked to: its parent, who started it (`agent`, `person` or `crew`), and its group: the
 /// crew's request, or the parent's turn that started it (none for the person's own start).
 #[derive(Debug, Clone, PartialEq)]
@@ -489,7 +503,7 @@ fn refuse<T>(code: OrchCode, message: impl Into<String>) -> Result<T, OrchError>
 
 /// The built-in agent always uses Gateway. Coding agents inherit the parent's route, except those
 /// without a Gateway route, which use their own sign-in.
-pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
+pub fn child_via(agent: SessionAgent, parent: Via) -> Via {
     match agent.coding() {
         None => Via::Nexus,
         Some(coding) if coding.entry().billing.gateway.is_none() => Via::Subscription,
@@ -761,7 +775,7 @@ impl Workbench {
     /// one the parent's worktree was made from ([`crate::worktree_repo`]). The person names none, so with no worktree
     /// to tell by, the project's only repository is the child's ([`crate::worktree_source`]); with several, the start
     /// is refused with that refusal's text (it lists them) before any row, instead of a child that fails at once.
-    async fn person_child_repo(&self, parent: &ThreadSummary) -> Result<Option<String>, OrchError> {
+    pub(super) async fn person_child_repo(&self, parent: &ThreadSummary) -> Result<Option<String>, OrchError> {
         // A project gone is the admission's to refuse.
         let Ok(project) = self.project(&parent.project_id) else {
             return Ok(None);
@@ -880,7 +894,7 @@ impl Workbench {
 
     /// Shows a child [`Workbench::admit_in`] saved, and sets it up in the background: its worktree, then `prompt` from
     /// `from` (None: the person's, a crew's first prompt).
-    fn launch_child(
+    pub(super) fn launch_child(
         &self,
         record: ThreadRecord,
         checkout: ChildCheckout,
@@ -946,6 +960,33 @@ impl Workbench {
         link: Link,
         admission: ChildAdmission<'_>,
     ) -> Result<(ThreadRecord, ChildCheckout), OrchError> {
+        self.admit_in_with(
+            trees,
+            parent,
+            child,
+            id,
+            limits,
+            link,
+            admission,
+            AdmitOptions {
+                arm_parent_resume: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn admit_in_with(
+        &self,
+        trees: &mut HashMap<String, Tree>,
+        parent: &ThreadRecord,
+        child: StartChild,
+        id: Option<String>,
+        limits: &Limits,
+        link: Link,
+        admission: ChildAdmission<'_>,
+        options: AdmitOptions<'_>,
+    ) -> Result<(ThreadRecord, ChildCheckout), OrchError> {
         let p = &parent.summary;
         if !p.orchestration {
             return refuse(
@@ -989,7 +1030,10 @@ impl Workbench {
         // Each count is read only for a limit the person set.
         if let Some(max) = limits.max_live_children {
             let children = self.store().children(&p.id)?;
-            if reached(Some(max), children.iter().filter(|c| self.active(c)).count()) {
+            if reached(
+                Some(max),
+                children.iter().filter(|c| self.active(c)).count() + options.batch_offset,
+            ) {
                 return refuse(
                     OrchCode::ChildrenLimit,
                     format!("{max} of this session's subsessions are already at work. Wait for one to finish."),
@@ -998,7 +1042,10 @@ impl Workbench {
         }
         if let Some(max) = limits.max_live_linked {
             let linked = self.store().linked_threads()?;
-            if reached(Some(max), linked.iter().filter(|c| self.active(c)).count()) {
+            if reached(
+                Some(max),
+                linked.iter().filter(|c| self.active(c)).count() + options.batch_offset,
+            ) {
                 return refuse(
                     OrchCode::ChildrenLimit,
                     format!("{max} subsessions are already at work on this computer. Wait for one to finish."),
@@ -1016,7 +1063,7 @@ impl Workbench {
                     None => c.summary.status.busy(),
                 })
                 .count();
-            if reached(Some(max), worktrees) {
+            if reached(Some(max), worktrees + options.batch_offset) {
                 return refuse(
                     OrchCode::WorktreesLimit,
                     format!("This session's subsessions have {worktrees} worktrees. Remove some before starting more."),
@@ -1030,7 +1077,10 @@ impl Workbench {
             return refuse(OrchCode::Paused, PAUSED);
         }
         if let Some(max) = limits.max_starts
-            && reached(Some(max), trees.get(&root).map_or(0, |tree| tree.starts) as usize)
+            && reached(
+                Some(max),
+                trees.get(&root).map_or(0, |tree| tree.starts) as usize + options.batch_offset,
+            )
         {
             return refuse(
                 OrchCode::StartsLimit,
@@ -1061,6 +1111,7 @@ impl Workbench {
             CallerTrust::Free => (
                 self.child_project(p, child.project.as_deref(), approved_project, root_project)?,
                 NewWorktree {
+                    base: options.base.map(str::to_string),
                     repo: child.repo.clone(),
                     ..Default::default()
                 },
@@ -1123,7 +1174,9 @@ impl Workbench {
         }
 
         // Read again: the parent's row was read before this lock, and a halt may have landed since.
-        if let Some(refusal) = self.start_refusal(&p.id)? {
+        if !options.inserting_parent
+            && let Some(refusal) = self.start_refusal(&p.id)?
+        {
             return refuse(OrchCode::Halted, refusal);
         }
         let via = child_via(child.agent, p.via);
@@ -1210,7 +1263,8 @@ impl Workbench {
         if matches!(admission, ChildAdmission::Start { .. }) {
             self.store()
                 .insert_thread_with_account_pin(&record, admission.account().is_some())?;
-            if let Some(live) = self.live(&parent.summary.id)
+            if options.arm_parent_resume
+                && let Some(live) = self.live(&parent.summary.id)
                 && let Err(error) = self.arm_result_resume_in(trees, &root, &parent.summary.id, &live)
             {
                 eprintln!("nexus-workbench: {}: {error}", parent.summary.id);

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::event::{
-    Effort, LimitStop, PermissionMode, Project, SessionAgent, SetupStatus, StoredEvent, ThreadStatus, ThreadSummary,
-    Via, WbEvent,
+    Effort, LimitStop, NoticeKind, PermissionMode, Project, SessionAgent, SetupStatus, StoredEvent, ThreadStatus,
+    ThreadSummary, Via, WbEvent,
 };
 use crate::orchestra::grant::hash_token;
 use crate::schedules::Schedule;
@@ -352,6 +352,11 @@ const LAST_SEQS: &str = "select max(case when json_extract(body, '$.kind') = 'tu
                         max(case when json_extract(body, '$.kind') = 'turnStart' then seq end),
                         max(case when json_extract(body, '$.kind') = 'user' then seq end)
                  from events where thread_id = ?1 and at >= ?2";
+/// A session's typed notices (`WbEvent::Notice` carrying `noticeKind`), oldest first: avoids decoding the full log.
+const NOTICE_KINDS: &str = "select body from events
+                 where thread_id = ?1 and json_extract(body, '$.kind') = 'notice'
+                   and json_extract(body, '$.noticeKind') is not null
+                 order by seq";
 
 /// The messages search reads (`Reader::search`): what the person typed and the agent's main answers, one row per event.
 /// Trigrams, so any 3+ letters inside a word match, in any case, as the sidebar's title search does. Its rows go with
@@ -771,6 +776,27 @@ impl Reader {
         })
     }
 
+    /// The session's typed notices (`WbEvent::Notice` with a stored `noticeKind`), oldest first, read without decoding
+    /// the rest of the session's event log.
+    pub fn notice_kinds(&self, thread_id: &str) -> Result<Vec<NoticeKind>> {
+        self.with(|db| {
+            let mut statement = db.prepare_cached(NOTICE_KINDS).map_err(sql)?;
+            let rows = statement
+                .query_map([thread_id], |row| row.get::<_, String>(0))
+                .map_err(sql)?;
+            let mut kinds = Vec::new();
+            for row in rows {
+                let body = row.map_err(sql)?;
+                if let Ok(event) = serde_json::from_str::<WbEvent>(&body)
+                    && let Some(kind) = event.notice_kind()
+                {
+                    kinds.push(kind);
+                }
+            }
+            Ok(kinds)
+        })
+    }
+
     /// The scope's sessions whose prompts or answers hold every word of `typed` (3+ letters each, shorter ones are
     /// skipped), most recently active first, at most `limit`.
     pub fn search(&self, scope: &str, typed: &str, limit: usize) -> Result<Vec<SearchHit>> {
@@ -830,6 +856,15 @@ pub struct Store {
 }
 
 impl Store {
+    /// Keep recovery metadata beside the private database, outside the working tree.
+    pub(crate) fn keep_journal(&self, parent: &str) -> Option<PathBuf> {
+        let Target::File(path) = self.target.as_ref() else {
+            return None;
+        };
+        let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, parent.as_bytes());
+        Some(path.with_extension(format!("keep-{id}.json")))
+    }
+
     /// Continue ACP's usage indices from the previously recorded turns on this thread.
     pub(crate) fn subscription_usage_turns(&self, thread: &str) -> Result<u64> {
         self.db
@@ -3245,6 +3280,7 @@ mod tests {
         };
         for query in [
             EVENTS_AFTER,
+            NOTICE_KINDS,
             APPEND_EVENT,
             PROJECT_BY_ID,
             PROJECT_BY_PATH,
@@ -3811,6 +3847,55 @@ mod tests {
         assert_eq!(first.id, again.id);
         store.remove_project(&first.id)?;
         assert!(store.projects()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_only_typed_notices_in_order_and_skips_unknown_kinds() -> Result<()> {
+        use crate::event::{CompareKept, CompareUndone};
+
+        let store = Store::in_memory()?;
+        store.insert_thread(&record("a", "org1"))?;
+        store.insert_thread(&record("b", "org1"))?;
+        let kept = NoticeKind::CompareKept(CompareKept {
+            child: "c1".into(),
+            branch: "nexus/c1".into(),
+            into: "main".into(),
+            group: Some("g1".into()),
+            before_head: "h0".into(),
+            merge_commit: Some("h1".into()),
+            discarded: vec!["c2".into()],
+        });
+        let undone = NoticeKind::CompareUndone(CompareUndone {
+            child: "c1".into(),
+            group: Some("g1".into()),
+            before_head: "h0".into(),
+            merge_commit: Some("h1".into()),
+        });
+
+        store.append("a", 1, &user("hello"))?;
+        store.append(
+            "a",
+            2,
+            &WbEvent::Notice {
+                text: "plain notice".into(),
+                kind: None,
+            },
+        )?;
+        store.append("a", 3, &kept.clone().notice("Merged c1."))?;
+        store.append("b", 4, &NoticeKind::AgentRestarted.notice("Other thread."))?;
+        // A future build's unknown noticeKind must be skipped without breaking the query.
+        store
+            .db
+            .execute(
+                "insert into events (thread_id, seq, at, body) values ('a', 4, 5, ?1)",
+                [r#"{"kind":"notice","text":"future","noticeKind":{"type":"futureUnknown"}}"#],
+            )
+            .map_err(sql)?;
+        store.append("a", 6, &undone.clone().notice("Undid c1."))?;
+
+        assert_eq!(store.reader().notice_kinds("a")?, vec![kept, undone]);
+        assert_eq!(store.reader().notice_kinds("b")?, vec![NoticeKind::AgentRestarted]);
         Ok(())
     }
 }

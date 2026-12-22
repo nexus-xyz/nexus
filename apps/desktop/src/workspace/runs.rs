@@ -252,6 +252,7 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| {
                     if this.code_agents.is_empty() {
                         this.code_agents = agents;
+                        this.refresh_compare_picker_rows(cx);
                         cx.notify();
                     }
                 });
@@ -534,6 +535,7 @@ impl Workspace {
                     self.code_agents = agents;
                     self.default_to_installed_agent();
                     self.refresh_auto_route(cx);
+                    self.refresh_compare_picker_rows(cx);
                 }
                 // Read with the sign-in it names: another organization's answer, landing after a switch, is dropped.
                 CodeEvent::Access { credential, access } => {

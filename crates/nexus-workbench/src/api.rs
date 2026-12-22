@@ -300,14 +300,19 @@ pub const COMMANDS: &[&str] = &[
     "wb_worktree_cleanup",
     "wb_move_to_worktree",
     "wb_subsession_merge",
+    "wb_subsession_merge_preview",
     "wb_subsession_keep",
+    "wb_subsession_keep_checked",
+    "wb_subsession_keep_undo",
     "wb_subsession_discard",
+    "wb_subsession_discard_group",
     "wb_thread_delete",
     "wb_thread_fork",
     "wb_send_back",
     "wb_side_chat",
     "wb_side_chat_close",
     "wb_subsession_start",
+    "wb_subsession_compare",
     "wb_thread_events",
     "wb_thread_stream",
     "wb_thread_page",
@@ -565,6 +570,50 @@ struct ScheduleWebhookArgs {
 #[serde(rename_all = "camelCase")]
 struct ThreadArg {
     thread_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeepCheckedCommandArgs {
+    thread_id: String,
+    #[serde(flatten)]
+    args: crate::linked::merge::KeepCheckedArgs,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UndoKeepCommandArgs {
+    thread_id: String,
+    #[serde(flatten)]
+    args: crate::linked::merge::UndoKeepArgs,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscardGroupArgs {
+    thread_id: String,
+    group_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompareAttemptWire {
+    agent: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<Effort>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompareCommandArgs {
+    thread_id: Option<String>,
+    new_parent: Option<crate::linked::compare::CompareParent>,
+    prompt: String,
+    attempts: Vec<CompareAttemptWire>,
+    #[serde(default)]
+    request_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1360,13 +1409,29 @@ impl Api {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.wb.merge_subsession(&a.thread_id).await)
             }
+            "wb_subsession_merge_preview" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.preview_subsession_merge(&a.thread_id).await)
+            }
             "wb_subsession_keep" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.wb.keep_subsession(&a.thread_id).await)
             }
+            "wb_subsession_keep_checked" => {
+                let a: KeepCheckedCommandArgs = args_of(name, args)?;
+                json(self.wb.keep_subsession_checked(&a.thread_id, a.args).await)
+            }
+            "wb_subsession_keep_undo" => {
+                let a: UndoKeepCommandArgs = args_of(name, args)?;
+                json(self.wb.undo_subsession_keep(&a.thread_id, a.args).await)
+            }
             "wb_subsession_discard" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.wb.discard_subsession(&a.thread_id))
+            }
+            "wb_subsession_discard_group" => {
+                let a: DiscardGroupArgs = args_of(name, args)?;
+                json(self.wb.discard_compare_group(&a.thread_id, &a.group_id).await)
             }
             "wb_thread_delete" => {
                 let a: DeleteThreadArgs = args_of(name, args)?;
@@ -1413,6 +1478,39 @@ impl Api {
                 }
                 let a: Args = args_of(name, args)?;
                 json(self.subsession_start(&a.thread_id, &a.text).await)
+            }
+            "wb_subsession_compare" => {
+                let a: CompareCommandArgs = args_of(name, args)?;
+                let mut attempts = Vec::with_capacity(a.attempts.len());
+                for raw in a.attempts {
+                    crate::local_acp::require_builtin_wire(&raw.agent)?;
+                    let agent = SessionAgent::parse(&raw.agent)
+                        .ok_or_else(|| format!("Invalid arguments for {name}: unknown agent \"{}\".", raw.agent))?;
+                    attempts.push(crate::linked::compare::CompareAttemptSpec {
+                        agent,
+                        model: raw.model,
+                        effort: raw.effort,
+                    });
+                }
+                let thread_id = match (a.thread_id, &a.new_parent) {
+                    (Some(id), None) => id,
+                    (None, Some(_)) => crate::creation_thread_id(a.request_id.as_deref().unwrap_or_default())?,
+                    _ => return Err("Choose either a session or a new comparison project.".into()),
+                };
+                json(
+                    self.wb
+                        .start_compare_in(
+                            crate::linked::compare::CompareArgs {
+                                thread_id,
+                                prompt: a.prompt,
+                                attempts,
+                                request_id: a.request_id,
+                            },
+                            a.new_parent,
+                        )
+                        .await
+                        .map_err(|refusal| refusal.message),
+                )
             }
             "wb_thread_stream" => {
                 let a: EventsArgs = args_of(name, args)?;

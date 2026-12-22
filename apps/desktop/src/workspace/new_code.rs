@@ -20,9 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_task::SpawnBoxed;
 use nexus_workbench::driver::label;
-#[cfg(test)]
-use nexus_workbench::event::Via;
-use nexus_workbench::event::{Effort, PermissionMode, SessionAgent};
+use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 #[cfg(test)]
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 #[cfg(test)]
@@ -1731,8 +1729,12 @@ impl Workspace {
     /// Gateway's catalog under Gateway, sharing no id (`opencode_rows::split_rows`); every other agent lists its one set
     /// under its source.
     fn agent_groups(&self, agent: SessionAgent) -> Vec<PickerGroup> {
+        self.groups_for_route(agent, None)
+    }
+
+    fn groups_for_route(&self, agent: SessionAgent, child_route: Option<Via>) -> Vec<PickerGroup> {
         use super::code_picker::Source;
-        if agent == SessionAgent::Nexus && self.nexus_session_agent().is_some() {
+        if agent == SessionAgent::Nexus && (child_route.is_some() || self.nexus_session_agent().is_some()) {
             let models = self.gateway_models();
             return vec![PickerGroup {
                 default: default_name(&models),
@@ -1741,7 +1743,8 @@ impl Workspace {
             }];
         }
         if agent == SessionAgent::Opencode {
-            match self.opencode_sets() {
+            let sets = child_route.map_or_else(|| self.opencode_sets(), |_| super::opencode_rows::RowSets::Route);
+            match sets {
                 super::opencode_rows::RowSets::Gateway => {
                     let models = self.cloud_opencode_models();
                     if models.is_empty() {
@@ -1775,7 +1778,9 @@ impl Workspace {
                         },
                     ];
                 }
-                super::opencode_rows::RowSets::Route if self.opencode_on_gateway(agent) => {
+                super::opencode_rows::RowSets::Route
+                    if child_route.map_or_else(|| self.opencode_on_gateway(agent), |via| via == Via::Nexus) =>
+                {
                     let models = super::opencode_rows::gateway_models(&self.models);
                     return vec![PickerGroup {
                         default: default_name(&models),
@@ -1903,11 +1908,20 @@ impl Workspace {
 
     /// The catalogs `agent` lists under the picker, one per group.
     fn picker_catalogs(&self, agent: SessionAgent) -> Vec<super::code_picker::Catalog<SessionAgent>> {
+        self.picker_catalogs_for(agent, self.session_pick().is_none(), None)
+    }
+
+    fn picker_catalogs_for(
+        &self,
+        agent: SessionAgent,
+        allow_auto: bool,
+        child_route: Option<Via>,
+    ) -> Vec<super::code_picker::Catalog<SessionAgent>> {
         use super::code_picker::{Catalog, Model, with_auto};
         use crate::agents::modes::takes_auto;
         let installed = self.picker_agent_installed(agent);
-        let auto = self.session_pick().is_none() && self.account_gateway().is_some() && takes_auto(agent);
-        self.agent_groups(agent)
+        let auto = allow_auto && self.account_gateway().is_some() && takes_auto(agent);
+        self.groups_for_route(agent, child_route)
             .into_iter()
             .map(|group| {
                 let models: Vec<Model> = super::model_menu::listed_models(&group.models)
@@ -1977,6 +1991,100 @@ impl Workspace {
 
     pub(super) fn launch_rows(&self, cx: &App) -> Vec<LaunchRow> {
         self.launch_panel(cx).rows
+    }
+
+    /// Every built-in model row and whether catalogs are ready, ignoring composer model-menu search, favorites-only
+    /// folding, and `agent_switch::can_switch` so Compare models always offers every built-in agent supported on the
+    /// session's machine.
+    pub(super) fn compare_picker_rows(
+        &self,
+        parent_via: Via,
+        cx: &App,
+    ) -> (Vec<super::compare_picker::ComparePickerRow>, bool) {
+        let remote = self.picker_machine().is_some();
+        let ready = if remote {
+            !self.picker_harness_waiting() && self.picker_harness_error().is_none()
+        } else {
+            !self.code_agents.is_empty()
+        };
+        if !ready {
+            return (Vec::new(), false);
+        }
+        let mut catalogs = SessionAgent::ALL
+            .into_iter()
+            .filter(|agent| {
+                nexus_workbench::local_acp::require_builtin(*agent).is_ok()
+                    && self.lists_agent_here(*agent)
+                    && super::harness::offers_agent_on(*agent, remote)
+            })
+            .flat_map(|agent| {
+                self.picker_catalogs_for(
+                    agent,
+                    false,
+                    Some(nexus_workbench::linked::child_via(agent, parent_via)),
+                )
+            })
+            .collect::<Vec<_>>();
+        super::code_picker::order_by_source(&mut catalogs);
+        let panel = super::code_picker::panel_rows(&catalogs, true, None, &self.code_form.favorites(), "", true);
+        let org = self.org_label(cx);
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        let mut models = std::collections::HashMap::new();
+        for row in panel.rows {
+            if !super::compare_picker::valid_attempt(row.agent, row.model.as_deref()) {
+                continue;
+            }
+            if !seen.insert((row.agent, row.model.clone())) {
+                continue;
+            }
+            let model_label = row
+                .model
+                .as_deref()
+                .map(crate::code::model_label)
+                .unwrap_or_else(|| "Default".into());
+            rows.push(super::compare_picker::ComparePickerRow {
+                levels: effort::options(
+                    row.agent,
+                    models.entry(row.agent).or_insert_with(|| {
+                        let route = nexus_workbench::linked::child_via(row.agent, parent_via);
+                        self.groups_for_route(row.agent, Some(route))
+                            .into_iter()
+                            .flat_map(|g| g.models)
+                            .collect::<Vec<_>>()
+                    }),
+                    row.model.as_deref(),
+                ),
+                efforts: Default::default(),
+                agent: row.agent,
+                model: row.model,
+                agent_label: nexus_workbench::driver::label(row.agent).to_string(),
+                model_label,
+                payer: super::compare_picker::payer_label(row.agent, parent_via, &org),
+                disabled_reason: None,
+                count: 0,
+            });
+        }
+        for catalog in catalogs {
+            if catalog.installed || nexus_workbench::local_acp::require_builtin(catalog.agent).is_err() {
+                continue;
+            }
+            if !seen.insert((catalog.agent, None)) {
+                continue;
+            }
+            rows.push(super::compare_picker::ComparePickerRow {
+                levels: Vec::new(),
+                efforts: Default::default(),
+                agent: catalog.agent,
+                model: None,
+                agent_label: nexus_workbench::driver::label(catalog.agent).to_string(),
+                model_label: "Default".into(),
+                payer: super::compare_picker::payer_label(catalog.agent, parent_via, &org),
+                disabled_reason: Some("Not installed".into()),
+                count: 0,
+            });
+        }
+        (rows, true)
     }
 
     /// The model panel's list as it draws: its rows, the items that carry them, and what each row's name and check
@@ -3431,7 +3539,7 @@ pub(super) fn plan_payer_label(agent: SessionAgent) -> String {
 }
 
 /// `None` when nobody is paying: `Payer::None` and `Payer::Checking` must not name a payer that cannot pay.
-fn payer_name(payer: Payer, agent: SessionAgent, org: &str) -> Option<String> {
+pub(super) fn payer_name(payer: Payer, agent: SessionAgent, org: &str) -> Option<String> {
     match payer {
         Payer::None | Payer::Checking => None,
         Payer::Plan => Some(plan_payer_label(agent)),

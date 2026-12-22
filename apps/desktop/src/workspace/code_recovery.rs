@@ -367,6 +367,8 @@ impl Workspace {
                 this.settle_new_session(cx);
                 // The sessions are in: the launch's mark stops turning (`cold_start.rs`).
                 this.home_load.loaded();
+                this.validate_selected_diff();
+                super::compare_card::update_cards(this, cx);
                 if again {
                     this.refresh_code_overview(cx);
                 }
@@ -521,6 +523,7 @@ impl Workspace {
         self.agent_focus_changed(cx);
         // The Workbench follows what the agent did in the blocks (`navigation.rs`).
         self.workbench_navigation_changed(cx);
+        super::compare_card::update_cards(self, cx);
         if offered || previewed {
             cx.notify();
         } else {

@@ -1003,6 +1003,29 @@ impl Workspace {
                     this.attach_clipboard(cx);
                 })),
             )
+            .when(self.compare_offered(), |menu| {
+                let draft = self.composer.text.read(cx).value().to_string();
+                let empty = draft.trim().is_empty();
+                let parent_id = self.code_session().map(|session| session.id.clone());
+                menu.child(
+                    item("attach-compare", Lucide::ArrowRightLeft, "Compare models…".into(), None)
+                        .when(empty, |row| {
+                            row.opacity(0.45)
+                                .cursor_default()
+                                .tip_disabled("Type a prompt first to compare models")
+                        })
+                        .when(!empty, |row| {
+                            row.on_click(cx.listener(move |this, _, _, cx| {
+                                this.overlay.close_attach_menu();
+                                if let Some(parent_id) = parent_id.clone() {
+                                    this.open_compare_picker(parent_id, draft.clone(), true, cx);
+                                } else {
+                                    this.open_project_compare(draft.clone(), cx);
+                                }
+                            }))
+                        }),
+                )
+            })
     }
 
     /// The clipboard's images and files, as a paste in the prompt would take them.

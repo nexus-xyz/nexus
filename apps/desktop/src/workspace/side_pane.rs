@@ -725,6 +725,11 @@ impl SidePane {
         self.open && self.tool == tool
     }
 
+    #[cfg(test)]
+    pub(super) fn session_changes(&self) -> Option<Entity<Changes>> {
+        self.changes.clone()
+    }
+
     /// The page in full view: the Artifacts tab, maximized over the whole content area.
     pub(super) fn page_full(&self) -> bool {
         self.open && self.maximized && self.tool == Tool::Artifacts
@@ -1516,6 +1521,9 @@ impl Workspace {
     /// fields. They run when the Workspace changed or the window draws every view again (`screen`, `render_sync.rs`),
     /// and when a pending session opens here, since that changes the screen in this same frame.
     pub(super) fn follow_side(&mut self, screen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if screen {
+            self.validate_selected_diff();
+        }
         // The detached Files and Commands windows' registries retire a revoked source on their own timer, and every read
         // of them skips one that is no longer current, so a frame here has nothing to retire.
         self.restore_parked_browsers(window, cx);
@@ -1680,17 +1688,24 @@ impl Workspace {
         let can_commit = thread.as_deref().is_some_and(|thread| self.runs(thread).is_some());
         // The place reads the store and the folder's git files: only for a tool made now, never on every frame. Where it
         // is (here or a server) was settled with the scope (`self.side.server`).
-        if self.side.open && self.side.changes.is_none() {
+        if self.side.open && self.side.changes.is_none() && self.code_state.compare.selected_diff.is_none() {
             let place = self.scope_place(&scope);
             let thread = thread.clone();
             let changes = cx.new(|cx| Changes::new(thread, place, can_commit, window, cx));
             self.side._changes = Some(cx.subscribe_in(&changes, window, Self::on_changes_event));
             self.side.changes = Some(changes);
         }
+        let reason = self.account_control_reason();
         if let Some(changes) = &self.side.changes {
-            let reason = self.account_control_reason();
             changes.update(cx, |changes, cx| {
                 changes.set_can_commit(can_commit, cx);
+                changes.set_write_refusal(reason, cx);
+            });
+        }
+        if let Some(selected) = &self.code_state.compare.selected_diff {
+            let child_can_commit = self.runs(&selected.child_id).is_some();
+            selected.changes.update(cx, |changes, cx| {
+                changes.set_can_commit(child_can_commit, cx);
                 changes.set_write_refusal(reason, cx);
             });
         }
@@ -1771,6 +1786,9 @@ impl Workspace {
             self.side.read_blocks = None;
             self.side.clear_files(true, cx);
             self.side._changes = None;
+            if !matches!(scope, Scope::Session(id) if self.code_state.compare.active_diff_for(id).is_some()) {
+                self.code_state.compare.selected_diff = None;
+            }
             self.side.plus_menu = false;
             use crate::side::Place;
             let place = self.scope_place(scope);
@@ -1795,21 +1813,78 @@ impl Workspace {
         if let Some(changes) = &self.side.changes {
             changes.update(cx, |changes, cx| changes.refresh(cx));
         }
+        if let Some(selected) = &self.code_state.compare.selected_diff {
+            selected.changes.update(cx, |changes, cx| changes.refresh(cx));
+        }
         if let Some(files) = &self.side.files {
             files.update(cx, |files, cx| files.refresh(cx));
         }
+        self.force_refresh_compare_previews(cx);
     }
 
-    fn on_changes_event(
+    /// A commit outlives its diff. Only the originating entity may consume the result.
+    pub(super) fn observe_changes_commit(
+        &mut self,
+        changes: &Entity<Changes>,
+        answer: futures::channel::oneshot::Receiver<Result<nexus_workbench::GitState, String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = self.code_scope.clone();
+        let parent = match &self.view {
+            View::Code(view) => Some(view.id.clone()),
+            _ => None,
+        };
+        let origin = changes.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = answer.await.unwrap_or_else(|_| Err("The commit was cut off.".into()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.code_scope != scope {
+                    return;
+                }
+                this.validate_selected_diff();
+                if let Some(changes) = origin.upgrade()
+                    && (this.side.changes.as_ref() == Some(&changes)
+                        || this
+                            .code_state
+                            .compare
+                            .selected_diff
+                            .as_ref()
+                            .is_some_and(|s| s.changes == changes))
+                {
+                    changes.update(cx, |view, cx| view.finish_commit(result, window, cx));
+                } else if result.is_ok() && matches!(&this.view, View::Code(view) if Some(&view.id) == parent.as_ref())
+                {
+                    this.force_refresh_compare_previews(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn on_changes_event(
         &mut self,
         changes: &Entity<Changes>,
         event: &ChangesEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let thread = match self.side.scope.clone() {
-            Some(Scope::Session(thread)) => Some(thread),
-            _ => None,
+        self.validate_selected_diff();
+        let thread = if let Some(selected) = &self.code_state.compare.selected_diff
+            && &selected.changes == changes
+        {
+            Some(selected.child_id.clone())
+        } else if self.side.changes.as_ref() == Some(changes) {
+            // A hidden parent may finish its earlier commit. Only the visible diff accepts new actions.
+            if self.code_state.compare.selected_diff.is_some() && !matches!(event, ChangesEvent::Committed) {
+                return;
+            }
+            match self.side.scope.clone() {
+                Some(Scope::Session(thread)) => Some(thread),
+                _ => None,
+            }
+        } else {
+            return;
         };
         match event {
             ChangesEvent::Fix(key, fix) => self.run_setup_fix(key.clone(), fix.clone(), window, cx),
@@ -1818,8 +1893,9 @@ impl Workspace {
                     return;
                 };
                 let answer = runs.commit(thread, repo.clone(), message.clone());
-                changes.update(cx, |changes, cx| changes.committed(answer, window, cx));
+                self.observe_changes_commit(changes, answer, window, cx);
             }
+            ChangesEvent::Committed => self.force_refresh_compare_previews(cx),
             ChangesEvent::WriteIt { repo } => {
                 let work = thread
                     .and_then(|thread| self.write_draft(&thread, repo.clone(), nexus_workbench::draft::Kind::Commit));
@@ -2274,6 +2350,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.code_state.compare.selected_diff = None;
         self.pick_tool(Tool::Changes, window, cx);
         if let Some(changes) = &self.side.changes {
             changes.update(cx, |changes, cx| changes.focus(source, path, cx));
@@ -2381,7 +2458,19 @@ impl Workspace {
         match tool {
             // Commands in a window of their own keep their note here.
             Tool::Terminal => self.side.shared_terminal().is_some() || !self.side.has_commands(),
-            Tool::Changes => self.side.changes.as_ref().is_some_and(|view| view.read(cx).failed()),
+            Tool::Changes => {
+                let active = match &self.view {
+                    View::Code(view) => self
+                        .code_state
+                        .compare
+                        .active_diff_for(&view.id)
+                        .map(|selected| &selected.changes),
+                    _ => None,
+                };
+                active
+                    .or(self.side.changes.as_ref())
+                    .is_some_and(|view| view.read(cx).failed())
+            }
             Tool::Files => self.side.files.as_ref().is_some_and(|view| view.read(cx).failed()),
             Tool::Browser => self.side.browser().is_some_and(|browser| {
                 let (_, page) = browser.read(cx).tabs();
@@ -3070,7 +3159,9 @@ impl Workspace {
             asleep
         } else {
             match self.side.tool {
-                Tool::Changes => self.side.changes.clone().map(|view| view.into_any_element()),
+                Tool::Changes => self
+                    .render_selected_compare_diff(palette, cx)
+                    .or_else(|| self.side.changes.clone().map(|view| view.into_any_element())),
                 Tool::Files => Some(self.render_files_body(palette, cx)),
                 // A server's session shows its Commands when its host shares them, else its own shell or a note.
                 Tool::Terminal if self.side.has_commands() => Some(self.render_commands_body(palette, cx)),
