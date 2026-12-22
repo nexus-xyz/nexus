@@ -27,11 +27,15 @@
 //!   service passes their pull request tools' and `request_secret`'s calls here, and this build answers them as on its
 //!   own socket (`code_run.rs`'s `ServiceSink`). With session sync on, this build hands the service this computer's
 //!   device key in each sign-in, and the service syncs the sessions (nexus-host's `local_sync`).
+//! - Started with no app connected, the service signs in with what this build saved (`service/own_account.rs`).
 //! - Settings › App shows what the switch does now ([`note`]) and offers Restart now. Signing out stops the service
 //!   with its agents (`CodeRunner::signed_out`).
 //!
 //! The switch takes effect at the next start. Turned off while this build uses the service, the service stops when
 //! this build quits, with its agents.
+
+#[cfg(unix)]
+mod own_account;
 
 use std::path::Path;
 
@@ -138,6 +142,7 @@ fn serve_desktop(args: &[String]) -> i32 {
     nexus_host::local::set_plans(std::sync::Arc::new(|| {
         crate::code_run::app_hooks::read_plans().unwrap_or_default()
     }));
+    nexus_host::local::set_own_account(std::sync::Arc::new(own_account::SavedByApp));
     nexus_workbench::usage::install_service_usage_reader(crate::code_run::app_hooks::read_usage_report_plans);
     nexus_host::local::main(args)
 }

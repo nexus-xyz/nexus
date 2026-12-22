@@ -7,8 +7,9 @@
 //!
 //! - Its folder is the app's data folder, so it opens the app's own event log (`workbench.sqlite3`), plan accounts
 //!   and attachments. The app opens none of them while the service runs its sessions.
-//! - It has no sign-in of its own. The app hands it the app's Gateway sign-in in each hello, and again when the
-//!   person signs in to another organization (`host_sign_in`); the token stays in memory.
+//! - The app hands it the app's Gateway sign-in in each hello, and again when the person signs in to another
+//!   organization (`host_sign_in`); the token stays in memory. With no app connected, the service reads the sign-in the
+//!   app saved ([`crate::own_account`]).
 //! - It stops by itself once no app has been connected and no session has been busy for [`Options::idle_exit`], so a
 //!   service whose app is gone (uninstalled, or the switch turned off while it was away) does not stay forever.
 //! - Its agents get the built-in Nexus server, as the app's own do: the app's binary ([`Options::app_program`]) and
@@ -270,6 +271,18 @@ pub fn main(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// How the service signs in with no app connected: the app's binary sets it before [`main`]. A server's host sets none.
+static OWN_ACCOUNT: std::sync::OnceLock<Arc<dyn crate::own_account::Source>> = std::sync::OnceLock::new();
+
+/// Sets the source of the service's own sign-in, once, before [`main`].
+pub fn set_own_account(source: Arc<dyn crate::own_account::Source>) {
+    let _ = OWN_ACCOUNT.set(source);
+}
+
+pub(crate) fn own_account() -> Option<Arc<dyn crate::own_account::Source>> {
+    OWN_ACCOUNT.get().cloned()
 }
 
 /// Settings › Agents › Antigravity's Sandbox switch, as the app's binary reads it before [`main`] (its settings.json).
