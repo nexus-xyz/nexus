@@ -16,11 +16,12 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use nexus_desktop_models::code_sessions::Status;
-use nexus_desktop_ui::buttons::glyph;
-use nexus_desktop_ui::motion;
-use nexus_desktop_ui::palette::Palette;
-use nexus_workbench::crew_fold::AgentStatus;
+use nexus_session_types::code_sessions::Status;
+use nexus_session_types::crew::AgentStatus;
+
+use crate::buttons::glyph;
+use crate::motion;
+use crate::palette::Palette;
 
 /// Where the sidebar's pane put its moving marks the last time it drew, and the view that moves them.
 #[derive(Clone)]
@@ -240,7 +241,7 @@ fn orbit_mark(turn: f32, unread: bool, palette: Palette) -> impl IntoElement {
             let still = TransformationMatrix::unit();
             if let Err(error) = window.paint_svg(
                 sprite,
-                nexus_desktop_ui::assets::ORBIT_RING.into(),
+                crate::assets::ORBIT_RING.into(),
                 None,
                 still,
                 working.opacity(0.45),
@@ -256,14 +257,7 @@ fn orbit_mark(turn: f32, unread: bool, palette: Palette) -> impl IntoElement {
                 .translate(pivot.scale(scale))
                 .rotate(radians(turn * std::f32::consts::TAU))
                 .translate(pivot.scale(-scale));
-            if let Err(error) = window.paint_svg(
-                sprite,
-                nexus_desktop_ui::assets::ORBIT_DOT.into(),
-                None,
-                turned,
-                working,
-                cx,
-            ) {
+            if let Err(error) = window.paint_svg(sprite, crate::assets::ORBIT_DOT.into(), None, turned, working, cx) {
                 eprintln!("nexus-desktop-gpui: the background mark's dot was not drawn: {error:#}");
             }
         },
@@ -289,8 +283,8 @@ pub fn wake_mark(unread: bool, palette: Palette) -> impl IntoElement {
             let sprite = on_pixels(center, ORBIT_SPRITE, scale);
             let still = TransformationMatrix::unit();
             for (path, color, what) in [
-                (nexus_desktop_ui::assets::ORBIT_RING, info.opacity(0.45), "ring"),
-                (nexus_desktop_ui::assets::WAKE_HANDS, info, "hands"),
+                (crate::assets::ORBIT_RING, info.opacity(0.45), "ring"),
+                (crate::assets::WAKE_HANDS, info, "hands"),
             ] {
                 if let Err(error) = window.paint_svg(sprite, path.into(), None, still, color, cx) {
                     eprintln!("nexus-desktop-gpui: the scheduled mark's {what} were not drawn: {error:#}");
@@ -390,7 +384,7 @@ pub fn moving(id: &str, status: Status, palette: Palette) -> AnyElement {
                 SharedString::from(format!("needs-{id}")),
                 Animation::new(motion::PULSE)
                     .repeat_synced()
-                    .with_max_fps(nexus_desktop_ui::motion::LOOP_FPS)
+                    .with_max_fps(crate::motion::LOOP_FPS)
                     .with_easing(pulsating_between(0., 1.)),
                 move |mark, breath| mark.child(needs_mark(breath, palette)),
             )
@@ -403,7 +397,7 @@ pub fn moving(id: &str, status: Status, palette: Palette) -> AnyElement {
                     SharedString::from(format!("orbit-{id}")),
                     Animation::new(ORBIT_TURN)
                         .repeat_synced()
-                        .with_max_fps(nexus_desktop_ui::motion::LOOP_FPS),
+                        .with_max_fps(crate::motion::LOOP_FPS),
                     move |orbit, turn| orbit.child(orbit_mark(turn, unread, palette)),
                 )
                 .into_any_element()
@@ -505,7 +499,7 @@ mod tests {
 
     impl Render for Probe {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, window.appearance());
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, window.appearance());
             self.marks.clear();
             let status = self.status;
             let mark = self.marks.collect(|| super::status_mark("s", status, palette));
@@ -573,7 +567,7 @@ mod tests {
 
     impl Render for Folding {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, window.appearance());
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, window.appearance());
             self.marks.clear();
             let folding = self.folding;
             let mark = self.marks.collect(|| {
@@ -607,7 +601,7 @@ mod tests {
 
     impl Render for InlineSpinner {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, window.appearance());
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, window.appearance());
             super::status_mark("s", Status::Running, palette)
         }
     }
@@ -638,7 +632,7 @@ mod tests {
 
     impl Render for Row {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, window.appearance());
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, window.appearance());
             self.marks.clear();
             let status = self.status;
             let mark = self.marks.collect(|| super::status_mark("s", status, palette));

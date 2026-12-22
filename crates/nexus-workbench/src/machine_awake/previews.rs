@@ -162,6 +162,7 @@ impl Default for Previews {
     }
 }
 
-#[cfg(test)]
+// The tests build a `/proc` of their own with Unix symbolic links.
+#[cfg(all(test, unix))]
 #[path = "previews_tests.rs"]
 mod tests;

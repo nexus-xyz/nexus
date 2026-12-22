@@ -164,7 +164,7 @@ fn release_history(repo: &Path) {
 }
 
 /// Whether `dest`'s history fetch waits for its setup to end ([`HistoryAfterSetup`]).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn history_waits(dest: &Path) -> bool {
     AFTER_SETUP
         .lock()
@@ -993,7 +993,7 @@ pub fn project_setup(
 }
 
 /// The setup script run as the host's own user: tests of what does not depend on the user.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn run_project_setup(
     dest: &Path,
     others: &[PathBuf],
@@ -1011,7 +1011,7 @@ pub(crate) fn run_project_setup(
 }
 
 /// [`run_project_setup`] with the project's `secrets`; it also answers the failure report Gateway would get.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn run_project_setup_with(
     dest: &Path,
     home: &Path,
