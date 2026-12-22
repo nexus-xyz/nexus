@@ -94,6 +94,7 @@ impl Workbench {
     }
 
     /// Expires the row and refunds its turn. Returns its ID for the archiver's result or sends an expiry notice.
+    /// A notice or a message whose sender is gone expires without a report.
     fn inbox_expire(&self, row: &InboxRow, expiry: Expiry, archiver: Option<&str>) -> Option<i64> {
         let expired = match self.inbox_end(row, InboxStatus::Expired, expiry.reason()) {
             Ok(expired) => expired,
@@ -106,11 +107,11 @@ impl Workbench {
             return None;
         }
         self.inbox_refund(row);
-        if archiver == Some(row.sender_id.as_str()) {
-            return Some(row.id);
-        }
         if row.relation == InboxRelation::Notice || !matches!(self.reader().thread(&row.sender_id), Ok(Some(_))) {
             return None;
+        }
+        if archiver == Some(row.sender_id.as_str()) {
+            return Some(row.id);
         }
         let record = self.reader().thread(&row.thread_id).ok().flatten();
         let title = record.as_ref().map(|r| r.summary.title.clone()).unwrap_or_default();

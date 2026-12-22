@@ -357,8 +357,9 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "description": format!(
                 "{ALIAS} use inbox_status. Says how far a message this session sent with message_session got: queued \
                  (it waits in that session's inbox, and edit_message can still change it), delivered, read, \
-                 cancelled, or expired (nobody took it within 24 hours, or that session was archived; this session \
-                 also gets a notice). Its answer arrives as a message: never poll this to wait for it."
+                 cancelled, or expired (nobody took it within 24 hours, or that session was archived). \
+                 This session gets an expiry notice unless its archive_session result listed the message. \
+                 Its answer arrives as a message: never poll this to wait for it."
             ),
             "inputSchema": {
                 "type": "object",

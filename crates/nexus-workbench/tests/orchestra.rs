@@ -1432,11 +1432,11 @@ fn tool_answer(answer: &Answer) -> (bool, Value) {
 }
 
 #[tokio::test]
-async fn archiving_a_child_reports_only_the_callers_expired_message() {
+async fn archiving_a_child_reports_only_the_callers_expired_messages() {
     use nexus_workbench::MessageStatus;
     use nexus_workbench::event::{InboxRelation, InboxStatus};
 
-    let lead = lead("archive-inbox-http").await;
+    let lead = lead_with("archive-inbox-http", timing(), "relay").await;
     let s = &lead.s;
     let peer = root(s, new_root(&s.project, "Reviewer")).await;
     s.host
@@ -1459,12 +1459,35 @@ async fn archiving_a_child_reports_only_the_callers_expired_message() {
             .turns_left
     };
     let before = turns_left();
-    let send = json!({"session_id": worker.id, "text": "Check the build."});
-    let (error, sent) = tool_answer(&post(&lead.at, &tool_call("inbox_send", &send)).await);
-    assert!(!error, "{sent}");
-    assert_eq!(sent["status"], "pending");
-    let caller_message_id = sent["message_id"].as_i64().expect("the caller's message id");
-    assert_eq!(turns_left(), before.map(|n| n - 1));
+    let sent = s
+        .workbench
+        .message_session(&worker.id, &lead.id, "The build is ready.")
+        .await
+        .expect("send to the busy parent");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let child_message_id = sent.message_id.expect("the child's message id");
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the inbox store");
+    db.execute("update inbox set expires_at = 0 where id = ?1", [child_message_id])
+        .expect("age the child's message");
+
+    let mut caller_message_ids = Vec::new();
+    for text in ["Check the build.", "Run the tests."] {
+        let send = json!({"session_id": worker.id, "text": text});
+        let (error, sent) = tool_answer(&post(&lead.at, &tool_call("inbox_send", &send)).await);
+        assert!(!error, "{sent}");
+        assert_eq!(sent["status"], "pending");
+        caller_message_ids.push(sent["message_id"].as_i64().expect("the caller's message id"));
+    }
+    assert!(caller_message_ids[0] < caller_message_ids[1]);
+    assert_eq!(turns_left(), before.map(|n| n - 2));
+
+    let notice_id: i64 = db
+        .query_row(
+            "select id from inbox where thread_id = ?1 and sender_id = ?2 and relation = 'notice' and state = 'pending'",
+            [&worker.id, &lead.id],
+            |row| row.get(0),
+        )
+        .expect("the child's expiry notice is still waiting");
 
     let sent = s
         .workbench
@@ -1481,8 +1504,7 @@ async fn archiving_a_child_reports_only_the_callers_expired_message() {
     assert_eq!(turns_left(), before);
 
     let child_events = s.workbench.events(&worker.id, 0).expect("child log");
-    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the inbox store");
-    for id in [caller_message_id, peer_message_id] {
+    for id in caller_message_ids.iter().copied().chain([peer_message_id, notice_id]) {
         let state: (String, String) = db
             .query_row("select state, reason from inbox where id = ?1", [id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
@@ -1524,7 +1546,7 @@ async fn archiving_a_child_reports_only_the_callers_expired_message() {
     assert_eq!(
         archived,
         json!({"session_id": worker.id, "status": "archived", "was_running": true,
-               "expired_message_ids": [caller_message_id]})
+               "expired_message_ids": caller_message_ids})
     );
 
     let (error, archived_again) = tool_answer(&post(&lead.at, &archive).await);
