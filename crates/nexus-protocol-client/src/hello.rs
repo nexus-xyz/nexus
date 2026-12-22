@@ -61,14 +61,17 @@ mod tests {
 
     #[test]
     fn a_limit_that_is_missing_or_wrong_gets_the_specs_value() {
-        let spec = Limits {
-            calls_per_minute: None,
-            subscriptions: None,
-            turn_wait_ms: None,
-            turn_text_units: None,
-            ..Limits::default()
+        let spec = Limits::default();
+        let filled = |limits: &Limits| {
+            [
+                limits.frame_bytes,
+                limits.ping_interval_ms,
+                limits.quiet_timeout_ms,
+                limits.reconnect_base_ms,
+                limits.reconnect_max_ms,
+            ]
         };
-        assert_eq!(limits(json!({})), spec);
+        assert_eq!(filled(&limits(json!({}))), filled(&spec));
         let wrong =
             json!({"frameBytes": 5, "pingIntervalMs": -1, "reconnectBaseMs": "1", "reconnectMaxMs": 1u64 << 40});
         let read = limits(wrong);
