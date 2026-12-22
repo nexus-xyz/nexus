@@ -266,6 +266,12 @@ impl ProjectRun {
         self.with(|state| state.note = Some(text.into()));
     }
 
+    /// This start's machine is `machine`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn on_machine(&self, machine: &str) {
+        self.with(|state| state.machine = Some(machine.into()));
+    }
+
     /// Gateway's start deadline ended this start's session, as `reason` says.
     #[cfg(any(test, feature = "test-support"))]
     pub fn ended_at_deadline(&self, reason: &str) {
