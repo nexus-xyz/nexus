@@ -17,6 +17,15 @@ fn check_usage_definition_is_read_only_and_has_only_optional_filters() {
     if cfg!(feature = "grok") {
         agents.push("grok");
     }
+    if cfg!(feature = "copilot") {
+        agents.push("copilot");
+    }
+    if cfg!(feature = "vibe") {
+        agents.push("vibe");
+    }
+    if cfg!(feature = "muse") {
+        agents.push("muse");
+    }
     assert_eq!(
         *definition,
         json!({

@@ -127,6 +127,7 @@ impl Client {
                 let resolved = self.server.api.resolve_session_start(&intent).await;
                 ok::<ops::ResolveSessionStart>(&resolved.map_err(super::commands::not_started)?)
             }
+            name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

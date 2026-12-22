@@ -1621,7 +1621,8 @@ impl Workspace {
             return AsleepNote::Unread;
         };
         match self.machine_source.history(&machine.id, &view.id) {
-            Some(HistoryRead::Reading) => AsleepNote::Opening,
+            // Read (`Kept`) but not drawn yet, too: it has messages.
+            Some(HistoryRead::Reading | HistoryRead::Kept) => AsleepNote::Opening,
             // Not asked yet: the first read asks, once the cloud machines run here.
             None if self.machine_source.cloud_machines().is_some() => AsleepNote::Opening,
             Some(HistoryRead::Failed(error)) => AsleepNote::Failed(error.into()),

@@ -166,14 +166,18 @@ async fn concurrent_catalog_refreshes_share_discovery_and_leave_sessions_alone()
     assert_eq!(a.expect("first catalog"), b.expect("shared catalog"));
     let overview = s.api.overview().await.expect("overview");
     assert!(overview.projects.is_empty() && overview.threads.is_empty());
-    // All three reads refresh agent status and share the successful model discovery.
+    // All three reads refresh status for agents with discovery and share the successful model reads.
+    let readable = SessionAgent::ALL
+        .into_iter()
+        .filter(|agent| nexus_workbench::harness::harness(*agent).reads_model_catalog())
+        .collect::<Vec<_>>();
     assert_eq!(
         s.machine.calls.load(std::sync::atomic::Ordering::SeqCst),
-        3 * SessionAgent::ALL.len()
+        3 * readable.len()
     );
     assert_eq!(
         s.machine.discoveries.load(std::sync::atomic::Ordering::SeqCst),
-        SessionAgent::ALL.len() - 1
+        readable.into_iter().filter(|agent| agent.coding().is_some()).count()
     );
 }
 
@@ -233,6 +237,12 @@ impl Machine for SlowDiscovery {
                 SessionAgent::Opencode => Some(one_model("opencode-model")),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => panic!("unavailable agent reached model discovery"),
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => panic!("unavailable agent reached model discovery"),
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => panic!("unavailable agent reached model discovery"),
                 SessionAgent::Claude => Some(one_model("claude-model")),
                 SessionAgent::Nexus | SessionAgent::Acp => None,
             })
@@ -284,6 +294,23 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
         Some(vec!["gemini-9-pro".to_string()])
     );
     assert_eq!(models_of(&all, SessionAgent::Codex), Some(vec!["gpt-9".to_string()]));
+    for agent in [
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse,
+    ] {
+        let row = all
+            .iter()
+            .find(|info| info.agent == agent)
+            .expect("unavailable agent row");
+        assert!(
+            row.path.is_none() && row.models.is_none() && row.problem.is_none(),
+            "{row:?}"
+        );
+    }
     // The cache answers the next read with one list, and `agent_models` with the same catalog.
     let mut cached = 0;
     let again = api.agent_models_each(|_| cached += 1).await.expect("cached");
@@ -862,6 +889,12 @@ async fn overview_answers_as_the_code_page_reads_it() {
         json!({ "agent": "opencode", "path": null, "version": null }),
         #[cfg(feature = "grok")]
         json!({ "agent": "grok", "path": null, "version": null }),
+        #[cfg(feature = "copilot")]
+        json!({ "agent": "copilot", "path": null, "version": null }),
+        #[cfg(feature = "vibe")]
+        json!({ "agent": "vibe", "path": null, "version": null }),
+        #[cfg(feature = "muse")]
+        json!({ "agent": "muse", "path": null, "version": null }),
     ];
     assert_eq!(
         overview,

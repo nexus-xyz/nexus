@@ -1401,6 +1401,70 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(any(feature = "copilot", feature = "vibe", feature = "muse"))]
+    #[tokio::test]
+    async fn registered_agents_refuse_launch_before_gateway_or_process() {
+        let dir = tempfile::tempdir().expect("launch fixture");
+        let program = dir.path().join("agent");
+        let marker = dir.path().join("launched");
+        crate::process::write_fake_script(&program, "#!/bin/sh\nprintf launched > \"$LAUNCH_MARKER\"\n");
+        let env = HashMap::from([("LAUNCH_MARKER".into(), marker.to_string_lossy().into_owned())]);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let (url, server) = fake_gateway(move |_, _| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (404, json!({}))
+        })
+        .await;
+        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        for agent in [
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot,
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe,
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse,
+        ] {
+            let entry = agent.coding().expect("coding agent").entry();
+            let plan_refusal = format!("{} sessions are not available in this build.", entry.identity.name);
+            for (via, expected) in [
+                (Via::Nexus, entry.route_unsupported()),
+                (Via::Subscription, plan_refusal.clone()),
+            ] {
+                let request = crate::LaunchRequest {
+                    agent,
+                    ..auto_request(via)
+                };
+                let result = open_session(
+                    &client,
+                    &request,
+                    &program,
+                    env.clone(),
+                    None,
+                    None,
+                    &crate::provider::SessionFacts {
+                        usage_data: false,
+                        session_key_policy: SessionKeyPolicy::Local,
+                    },
+                )
+                .await;
+                assert_eq!(result.err().expect("launch refused"), expected);
+            }
+            let result = local_subscription(
+                SubscriptionAdmission(()),
+                &local_request(agent),
+                program.clone(),
+                env.clone(),
+                |_| panic!("refused launch reached process setup"),
+            )
+            .await;
+            assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+        }
+        server.abort();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(!marker.exists(), "a refused launch ran the agent");
+    }
+
     #[cfg(feature = "grok")]
     #[tokio::test]
     async fn grok_config_refusal_precedes_the_gateway_session_record() {

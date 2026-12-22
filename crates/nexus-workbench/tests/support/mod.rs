@@ -208,6 +208,12 @@ impl Host for TestHost {
             ),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => return Box::pin(async { Err("agent has no test process".into()) }),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => return Box::pin(async { Err("agent has no test process".into()) }),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => return Box::pin(async { Err("agent has no test process".into()) }),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
