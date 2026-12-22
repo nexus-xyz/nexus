@@ -99,6 +99,64 @@ fn a_copy_being_withdrawn_reads_as_off_for_every_reader() {
     assert_eq!(fs::read_dir(sibling(machine.root(), "v")).expect("versions").count(), 0);
 }
 
+/// A withdrawing mark that a publish did not clear (the host stopped right after the swap) covers only the copy it
+/// was about, never the one published after it.
+#[test]
+fn a_withdrawing_mark_never_covers_a_copy_published_after_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Old shared", "Old repository"))
+        .expect("installed");
+    mark(machine.root()).expect("marked");
+    let marked = fs::read(sibling(machine.root(), "withdrawn")).expect("the mark");
+
+    machine
+        .install_copy(&copy(tmp.path(), "New shared", "New repository"))
+        .expect("installed");
+    // The host stopped before the mark went.
+    fs::write(sibling(machine.root(), "withdrawn"), marked).expect("the mark again");
+    assert!(machine.enabled().expect("read"));
+    assert_eq!(shown(&machine), ["New repository", "New shared"]);
+}
+
+/// A removal that can neither mark the copy nor unlink it (here, the copy's parent folder is read-only) still turns
+/// the copy off for every reader.
+#[test]
+fn a_removal_that_cannot_unlink_the_copy_still_turns_it_off() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let host = tmp.path().join("host");
+    let machine = Store::new(host.join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Plan Zeta", "Plan Theta"))
+        .expect("installed");
+
+    set_mode(&host, 0o500);
+    let removed = machine.remove_copy();
+    let enabled = machine.enabled();
+    writable(tmp.path());
+    assert!(removed.is_err(), "the copy stays");
+    assert!(!enabled.expect("read"));
+}
+
+/// A reader that pinned a version for its call reads that whole version, also when a publish swaps the copy during
+/// the call.
+#[test]
+fn a_reader_reads_one_version_for_a_whole_call() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Old shared", "Old repository"))
+        .expect("installed");
+    let pinned = machine.pinned().expect("a published copy");
+
+    machine
+        .install_copy(&copy(tmp.path(), "New shared", "New repository"))
+        .expect("installed");
+    assert_eq!(shown(&pinned), ["Old repository", "Old shared"]);
+    assert_eq!(shown(&machine), ["New repository", "New shared"]);
+}
+
 /// A copy a host wrote in place, before this layout, is replaced the same way, and nothing of it stays.
 #[test]
 fn a_copy_written_in_place_is_replaced_whole() {
@@ -117,4 +175,5 @@ fn a_copy_written_in_place_is_replaced_whole() {
     assert_eq!(shown(&machine), ["New repository", "New shared"]);
     assert!(fs::symlink_metadata(&root).expect("there").file_type().is_symlink());
     assert_eq!(fs::read_dir(sibling(&root, "v")).expect("versions").count(), 1);
+    assert!(!sibling(&root, "next").exists(), "the old copy in place is gone");
 }

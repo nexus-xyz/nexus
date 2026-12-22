@@ -230,6 +230,10 @@ impl CloudNotes {
 impl Store {
     /// The notes of this read-only copy, to add queued changes to. Empty while the app sent none.
     pub fn copied_notes(&self) -> io::Result<CloudNotes> {
+        // Read as one version of the copy.
+        if let Some(pinned) = self.pinned() {
+            return pinned.copied_notes();
+        }
         match self.copy_mark() {
             Some(mark) if self.enabled()? => Ok(CloudNotes {
                 notes: self.all_entries()?.entries,

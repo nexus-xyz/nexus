@@ -98,6 +98,8 @@ enum ScopedEntryChange<'a> {
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    /// The copy's link, when this store reads one version of a cloud machine's copy (`Store::pinned`).
+    public: Option<PathBuf>,
     generation: Option<Uuid>,
     deadline: Option<Instant>,
     write_admission: Option<std::sync::Arc<dyn Fn() -> io::Result<()> + Send + Sync>>,
@@ -164,6 +166,7 @@ impl Store {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            public: None,
             generation: None,
             deadline: None,
             write_admission: None,
@@ -181,7 +184,7 @@ impl Store {
     pub fn enabled(&self) -> io::Result<bool> {
         // A cloud machine's copy that is being withdrawn reads as off, for every reader (#2340).
         #[cfg(unix)]
-        if cloud_publish::withdrawing(&self.root) {
+        if cloud_publish::withdrawing(self.public.as_deref().unwrap_or(&self.root)) {
             return Ok(false);
         }
         if let Some(generation) = self.generation {

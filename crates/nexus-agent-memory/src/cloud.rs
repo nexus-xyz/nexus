@@ -142,6 +142,19 @@ impl Store {
         }
     }
 
+    /// This copy as the one version it links to now, for a reader that reads it for a whole call: a publish during
+    /// the call never mixes two copies in what it reads. None when the store is not a published copy.
+    pub(crate) fn pinned(&self) -> Option<Store> {
+        #[cfg(unix)]
+        return crate::cloud_publish::version(&self.root).map(|version| Store {
+            root: version,
+            public: Some(self.root.clone()),
+            ..self.clone()
+        });
+        #[cfg(not(unix))]
+        None
+    }
+
     /// The copy's mark, when this store is a cloud session's read-only copy.
     pub fn copy_mark(&self) -> Option<CopyMark> {
         let bytes = std::fs::read(self.root.join(COPY_FILE)).ok()?;

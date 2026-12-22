@@ -2,22 +2,46 @@
 //!
 //! On Unix the copy's folder (`memory-copy`) is a symbolic link to one complete version in `memory-copy.v`. A publish
 //! writes the next version there, syncs every file and folder in it, and swaps the link with one rename. A removal
-//! unlinks the link. Each step syncs the folder it changed. A reader sees the old copy or the new one, never part of
-//! one, and a crash leaves one of them on disk. A copy in place (a host from before this layout) is moved aside first.
+//! unlinks the link. Each step syncs the folder it changed. A crash leaves the old copy or the new one on disk, never
+//! part of one. A copy in place (a host from before this layout) is swapped for the link in one step on Linux.
 //!
-//! A removal marks the copy as withdrawing first (`memory-copy.withdrawn`, [`withdrawing`]): until the removal is on
-//! disk, every reader finds the store off ([`crate::Store::enabled`]). The mark goes only once a removal or a later
-//! publish is on disk.
+//! A reader reads one version for a whole call ([`version`], `Store::pinned`). A publish keeps the version it
+//! replaced until the next one, so a reader that began on it still finds its files.
 //!
-//! Elsewhere the copy is rewritten in place, as before: cloud machines run Linux. This module is Unix-only.
+//! A removal first marks the copy it removes as withdrawing (`memory-copy.withdrawn`, [`withdrawing`]): until the
+//! removal is on disk, every reader finds that copy off (`Store::enabled`). The mark names the version it withdraws,
+//! so it never covers a copy published after it. A removal that cannot unlink the copy turns the copy off in place.
+//!
+//! Elsewhere than Unix, the copy is rewritten in place, as before: cloud machines run Linux.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Whether the copy at `root` is being withdrawn: a removal began and is not on disk yet.
+/// Whether the copy at `root` is being withdrawn: a removal of it began and is not on disk yet. The mark covers the
+/// version it names, or with no name, a copy in place. A mark that does not read covers every copy.
 pub(crate) fn withdrawing(root: &Path) -> bool {
-    sibling(root, "withdrawn").exists()
+    let named = match fs::read(sibling(root, "withdrawn")) {
+        Ok(named) => named,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    match linked(root) {
+        Some(version) => version.as_encoded_bytes() == named.as_slice(),
+        None => true,
+    }
+}
+
+/// The folder of the version the copy at `root` links to, if it is a link.
+pub(crate) fn version(root: &Path) -> Option<PathBuf> {
+    let target = fs::read_link(root).ok()?;
+    Some(root.parent()?.join(target))
+}
+
+/// The name of the version the copy at `root` links to.
+fn linked(root: &Path) -> Option<OsString> {
+    fs::read_link(root).ok()?.file_name().map(ToOwned::to_owned)
 }
 
 /// `root`'s sibling `<name>.<suffix>`.
@@ -52,8 +76,7 @@ fn hold(root: &Path) -> io::Result<Held> {
     Ok(Held(file))
 }
 
-/// Makes `root` the copy that `write` writes into an empty folder. On disk, with the withdrawing mark gone, once this
-/// returns Ok.
+/// Makes `root` the copy that `write` writes into an empty folder. On disk once this returns Ok.
 pub(crate) fn publish(root: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     let _held = hold(root)?;
     let folder = parent(root)?;
@@ -65,19 +88,52 @@ pub(crate) fn publish(root: &Path, write: impl FnOnce(&Path) -> io::Result<()>) 
     let version = staging.keep();
     sync_folder(&versions)?;
 
-    let name = version.file_name().expect("a version has a name");
+    let name = version.file_name().expect("a version has a name").to_owned();
+    let previous = linked(root);
     let link = sibling(root, "next");
-    remove_file(&link)?;
-    std::os::unix::fs::symlink(Path::new(versions.file_name().expect("named")).join(name), &link)?;
-    move_aside(root, &versions)?;
-    fs::rename(&link, root)?;
+    remove_any(&link)?;
+    std::os::unix::fs::symlink(Path::new(versions.file_name().expect("named")).join(&name), &link)?;
+    swap(&link, root, &versions)?;
     sync_folder(folder)?;
-    unmark(root)?;
-    // The new copy is on disk: an old version that stays only takes space, until the next publish or removal.
-    if let Err(error) = prune(&versions, Some(name)) {
+    // From here the new copy is on disk. A withdrawing mark names an older version, so it no longer covers the copy.
+    if let Err(error) = unmark(root) {
+        eprintln!("nexus-agent-memory: an old withdrawing mark stays on disk: {error}");
+    }
+    let keep: Vec<_> = [Some(name), previous].into_iter().flatten().collect();
+    if let Err(error) = prune(&versions, &keep) {
         eprintln!("nexus-agent-memory: an old version of the copy stays on disk: {error}");
     }
     Ok(())
+}
+
+/// Puts the link `link` at `root`. A folder at `root` (a copy in place, or one a reader made while there was no copy)
+/// is swapped with it in one step on Linux, then deleted.
+fn swap(link: &Path, root: &Path, versions: &Path) -> io::Result<()> {
+    let is_folder = || fs::symlink_metadata(root).is_ok_and(|found| found.is_dir());
+    for _ in 0..2 {
+        if !is_folder() {
+            match fs::rename(link, root) {
+                Ok(()) => return Ok(()),
+                // A reader made the folder in between: swap with it.
+                Err(_) if is_folder() => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+            renameat2(AT_FDCWD, link, AT_FDCWD, root, RenameFlags::RENAME_EXCHANGE).map_err(io::Error::from)?;
+            // The old folder is at `link` now.
+            if let Err(error) = fs::remove_dir_all(link) {
+                eprintln!("nexus-agent-memory: the old copy in place stays on disk: {error}");
+            }
+            return Ok(());
+        }
+        #[cfg(not(target_os = "linux"))]
+        move_aside(root, versions)?;
+    }
+    let _ = versions;
+    fs::rename(link, root)
 }
 
 /// Removes the copy at `root`. On disk once this returns Ok. Until then, every reader finds the store off.
@@ -88,33 +144,40 @@ pub(crate) fn remove(root: &Path) -> io::Result<()> {
     if let Err(error) = mark(root) {
         eprintln!("nexus-agent-memory: the copy is not marked as withdrawing: {error}");
     }
-    match fs::symlink_metadata(root) {
-        Ok(found) if found.is_dir() => move_aside(root, &versions)?,
-        Ok(_) => fs::remove_file(root)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    let unlinked = match fs::symlink_metadata(root) {
+        Ok(found) if found.is_dir() => move_aside(root, &versions),
+        Ok(_) => fs::remove_file(root).and_then(|()| sync_folder(folder)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = unlinked {
+        // The copy stays: it reads as off all the same, also if the mark did not go on disk.
+        if let Err(off) = turn_off(root) {
+            eprintln!("nexus-agent-memory: a withdrawn copy could not be turned off: {off}");
+        }
+        return Err(error);
     }
-    sync_folder(folder)?;
-    prune(&versions, None)?;
+    prune(&versions, &[])?;
     unmark(root)
 }
 
-/// A copy written in place at `root` goes into `versions`, to go with the other old versions.
-fn move_aside(root: &Path, versions: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(root) {
-        Ok(found) if found.is_dir() => {
-            fs::create_dir_all(versions)?;
-            let aside = tempfile::Builder::new().prefix("aside-").tempdir_in(versions)?.keep();
-            fs::remove_dir(&aside)?;
-            fs::rename(root, &aside)?;
-            sync_folder(parent(root)?)
-        }
-        _ => Ok(()),
-    }
+/// The copy at `root` reads as off: its `enabled` goes, on disk.
+fn turn_off(root: &Path) -> io::Result<()> {
+    remove_any(&root.join("enabled"))?;
+    sync_folder(root)
 }
 
-/// Deletes every version in `versions` but `keep`.
-fn prune(versions: &Path, keep: Option<&std::ffi::OsStr>) -> io::Result<()> {
+/// A folder at `root` goes into `versions`, to go with the other old versions.
+fn move_aside(root: &Path, versions: &Path) -> io::Result<()> {
+    fs::create_dir_all(versions)?;
+    let aside = tempfile::Builder::new().prefix("aside-").tempdir_in(versions)?.keep();
+    fs::remove_dir(&aside)?;
+    fs::rename(root, &aside)?;
+    sync_folder(parent(root)?)
+}
+
+/// Deletes every version in `versions` but those in `keep`.
+fn prune(versions: &Path, keep: &[OsString]) -> io::Result<()> {
     let entries = match fs::read_dir(versions) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -122,7 +185,7 @@ fn prune(versions: &Path, keep: Option<&std::ffi::OsStr>) -> io::Result<()> {
     };
     for entry in entries {
         let entry = entry?;
-        if Some(entry.file_name().as_os_str()) == keep {
+        if keep.contains(&entry.file_name()) {
             continue;
         }
         if entry.file_type()?.is_dir() {
@@ -134,21 +197,26 @@ fn prune(versions: &Path, keep: Option<&std::ffi::OsStr>) -> io::Result<()> {
     sync_folder(versions)
 }
 
+/// Marks the copy at `root` as withdrawing, on disk: the version it links to, or none for a copy in place.
 fn mark(root: &Path) -> io::Result<()> {
-    let marked = sibling(root, "withdrawn");
-    File::create(&marked)?.sync_all()?;
+    let named = linked(root).unwrap_or_default();
+    let partial = sibling(root, "withdrawn.partial");
+    let mut file = File::create(&partial)?;
+    io::Write::write_all(&mut file, named.as_encoded_bytes())?;
+    file.sync_all()?;
+    fs::rename(&partial, sibling(root, "withdrawn"))?;
     sync_folder(parent(root)?)
 }
 
 fn unmark(root: &Path) -> io::Result<()> {
-    if remove_file(&sibling(root, "withdrawn"))? {
+    if remove_any(&sibling(root, "withdrawn"))? {
         sync_folder(parent(root)?)?;
     }
     Ok(())
 }
 
-/// Whether there was a file to remove.
-fn remove_file(path: &Path) -> io::Result<bool> {
+/// Removes the file at `path`. Whether there was one.
+fn remove_any(path: &Path) -> io::Result<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
