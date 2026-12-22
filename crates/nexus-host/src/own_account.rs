@@ -12,6 +12,8 @@
 //! - **Offline, it tries again** until it knows the organization or an app connects. A sign-in Gateway refuses is not
 //!   tried again. While it tries, the service does not know its schedules, so with "Keep agents running" on it stays up
 //!   ([`crate::lifetime`]).
+//! - **A client waits for the first try**, for at most [`FIRST_TRY`]. A session started before the sign-in would belong
+//!   to no organization, and its agent would not start.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,6 +21,7 @@ use std::time::Duration;
 
 use nexus_client::error::Error;
 use serde_json::Value;
+use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use crate::server::{Server, SignInBody};
@@ -26,6 +29,9 @@ use crate::server::{Server, SignInBody};
 /// The waits between two tries to reach Gateway.
 const FIRST_WAIT: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2_000 });
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+/// How long a client waits for the service's first try, well inside the client's own limit for the hello.
+const FIRST_TRY: Duration = Duration::from_secs(5);
 
 /// A saved sign-in. It has no `Debug`, so it cannot reach a log.
 pub struct Saved {
@@ -87,6 +93,8 @@ enum Holder {
 pub struct OwnAccount {
     holder: Mutex<Holder>,
     trying: AtomicBool,
+    /// Whether the first try to sign in has yet to end.
+    first_try: watch::Sender<bool>,
 }
 
 impl OwnAccount {
@@ -95,6 +103,7 @@ impl OwnAccount {
         let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
         apply()?;
         *holder = Holder::App;
+        self.first_try_ended();
         Ok(())
     }
 
@@ -105,6 +114,7 @@ impl OwnAccount {
             clear();
         }
         *holder = Holder::App;
+        self.first_try_ended();
     }
 
     /// Applies the service's own sign-in with `apply`, unless an app came first.
@@ -116,6 +126,21 @@ impl OwnAccount {
         apply()?;
         *holder = Holder::Service;
         Ok(())
+    }
+
+    /// The service will sign itself in. Called before it takes a client, so that no client comes before.
+    pub(crate) fn begins(&self) {
+        self.first_try.send_replace(true);
+    }
+
+    fn first_try_ended(&self) {
+        self.first_try.send_replace(false);
+    }
+
+    /// Until the first try has ended, signed in or not, for at most [`FIRST_TRY`].
+    pub(crate) async fn first_try(&self) {
+        let mut first_try = self.first_try.subscribe();
+        let _ = tokio::time::timeout(FIRST_TRY, first_try.wait_for(|on| !*on)).await;
     }
 
     /// Whether nobody signed the service in yet: its own sign-in may still be trying.
@@ -146,6 +171,9 @@ pub(crate) async fn sign_in(server: Arc<Server>, source: Arc<dyn Source>) {
         eprintln!("nexus-host: the service's own sign-in: {error}");
     }
     trying(false);
+    if let Some(host) = &server.local {
+        host.own_account().first_try_ended();
+    }
 }
 
 async fn try_sign_in(server: &Server, source: Arc<dyn Source>) -> Result<(), String> {
@@ -186,7 +214,12 @@ async fn organization(server: &Server, saved: &Saved) -> Result<Option<Org>, Str
                 return Ok(Some(org));
             }
             Err(error) if refused(&error) => return Err("Gateway refused it. Sign in again in Nexus.".into()),
-            Err(_) => tokio::time::sleep(wait).await,
+            Err(_) => {
+                if let Some(host) = &server.local {
+                    host.own_account().first_try_ended();
+                }
+                tokio::time::sleep(wait).await;
+            }
         }
         wait = (wait * 2).min(LONGEST_WAIT);
     }

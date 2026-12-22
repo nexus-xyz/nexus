@@ -819,6 +819,13 @@ impl Server {
         host.own_account().own(|| self.apply_sign_in(host, body))
     }
 
+    /// Until the service has tried to sign itself in ([`crate::own_account`]); at once on any other host.
+    async fn own_first_try(&self) {
+        if let Some(host) = &self.local {
+            host.own_account().first_try().await;
+        }
+    }
+
     fn own_service(&self) -> Result<&Arc<crate::gateway::HeadlessHost>, String> {
         self.local
             .as_ref()
@@ -1250,7 +1257,8 @@ where
             }
             server.api.workbench().apply_account_choices(&accounts);
         }
-        None => {}
+        // A client that is not an app works on the service's own sign-in.
+        None => server.own_first_try().await,
     }
     let active = hello
         .hello
@@ -1370,7 +1378,10 @@ pub async fn serve_socket<S>(
     let (mut sink, source) = ws.split();
     let mut source = source.peekable();
     let hello = match crate::v2::speaks(&mut source).await {
-        Ok(true) => return crate::v2::serve(sink, source, server, stop, peer, crate::v2::limits()).await,
+        Ok(true) => {
+            server.own_first_try().await;
+            return crate::v2::serve(sink, source, server, stop, peer, crate::v2::limits()).await;
+        }
         Ok(false) => hello(&mut source, &server, peer).await,
         Err(_) => Err("No hello in time.".into()),
     };

@@ -639,6 +639,12 @@ pub async fn serve_locked(
         (quit, stop)
     };
 
+    // With no app to sign it in, the app's service signs in with what the app saved.
+    let own_source = local.as_ref().and_then(|_| local::own_account());
+    if let (Some(host), Some(_)) = (&server.local, &own_source) {
+        host.own_account().begins();
+    }
+
     let (listening, accept) = match listen {
         Listen::Socket => listen_on_socket(&paths, server.clone(), stop.clone()).await?,
         Listen::Port(port) => listen_on_port(port, &paths, server.clone(), stop.clone()).await?,
@@ -656,11 +662,7 @@ pub async fn serve_locked(
         });
     ready(&listening);
 
-    // With no app to sign it in, the app's service signs in with what the app saved.
-    let own_account = local
-        .as_ref()
-        .and_then(|_| local::own_account())
-        .map(|source| nexus_task::spawn(own_account::sign_in(server.clone(), source)));
+    let own_account = own_source.map(|source| nexus_task::spawn(own_account::sign_in(server.clone(), source)));
 
     let upkeep = nexus_task::spawn({
         let workbench = workbench.clone();

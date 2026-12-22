@@ -198,6 +198,8 @@ async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, 
     };
     let line = head.lines().next().unwrap_or_default().to_string();
     let (status, body) = if line.starts_with("GET /v1/tenants/me ") {
+        // Slow enough that a client always comes before the service knows its organization.
+        tokio::time::sleep(Duration::from_millis(700)).await;
         ("200 OK", r#"{"tenant":{"id":"t_1","slug":"acme"}}"#)
     } else if line.contains("/token ") || line.contains("tools-token ") {
         (
@@ -336,11 +338,8 @@ async fn a_plain_client_works_with_the_desktop_closed() {
         "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
         "effort": null, "via": "nexus", "text": "use a tool", "images": [], "worktree": null,
     });
-    // The service may still ask Gateway for its organization: until then it starts nothing on Nexus.
-    let session = eventually("a session on the saved sign-in", Duration::from_secs(20), async || {
-        cli.call("wb_thread_create", start.clone()).await.ok()
-    })
-    .await;
+    // The service still asks Gateway for its organization as the client connects.
+    let session = cli.call("wb_thread_create", start).await.expect("a session");
     let log = async |client: &Connection| -> Vec<Value> {
         let args = json!({ "threadId": session["id"], "afterSeq": 0 });
         let events = client.call("wb_thread_events", args).await.expect("log");
@@ -406,10 +405,7 @@ async fn an_older_app_and_the_service_take_turns_and_the_saved_sign_in_stays() {
             "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
             "effort": null, "via": "nexus", "text": "hello", "images": [], "worktree": null,
         });
-        eventually("a session", Duration::from_secs(20), async || {
-            client.call("wb_thread_create", session.clone()).await.ok()
-        })
-        .await;
+        client.call("wb_thread_create", session).await.expect("a session");
     };
     let last_open = async |count: usize| {
         eventually("the session's sign-in", Duration::from_secs(20), async || {

@@ -164,3 +164,38 @@ async fn an_app_that_works_signed_out_ends_it() {
     server.sign_in_own(&own).expect("does nothing");
     assert!(!state(&server).1, "it does not come back");
 }
+
+/// A session started before the sign-in would belong to no organization.
+#[tokio::test]
+async fn a_client_waits_for_the_first_try_and_no_longer() {
+    let own = body("https://gateway.test", TOKEN, "https://gateway.test|acme");
+    let server = local_service(true);
+    let account = server.local.as_ref().expect("service").own_account();
+    let soon = Duration::from_millis(50);
+    account.first_try().await;
+
+    account.begins();
+    assert!(tokio::time::timeout(soon, account.first_try()).await.is_err());
+    server.sign_in_own(&own).expect("its own");
+    account.first_try_ended();
+    account.first_try().await;
+
+    // An app that signs the service in ends the wait too.
+    account.begins();
+    server.sign_in(&own).expect("the app's");
+    account.first_try().await;
+}
+
+/// Offline, the service goes on trying, and a client gets to work.
+#[tokio::test]
+async fn offline_a_client_waits_for_one_try() {
+    let server = Arc::new(local_service(true));
+    let account = server.local.as_ref().expect("service").own_account();
+    account.begins();
+    let trying = nexus_task::spawn(sign_in(server.clone(), Store::at("http://127.0.0.1:1")));
+    tokio::time::timeout(Duration::from_secs(4), account.first_try())
+        .await
+        .expect("one try");
+    assert!(account.trying() && account.waits());
+    trying.abort();
+}
