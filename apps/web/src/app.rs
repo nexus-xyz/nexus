@@ -193,10 +193,9 @@ impl NexusWeb {
         let view = cx.entity().downgrade();
         let cx = cx.to_async();
         crate::a11y::Mirror::new(move |href| {
-            view.update(&mut cx.clone(), |this, cx| {
-                if let Some(id) = Route::parse(&this.base, &href).chat {
-                    this.open_chat(id, cx);
-                }
+            view.update(&mut cx.clone(), |this, cx| match Route::parse(&this.base, &href).chat {
+                Some(id) => this.open_chat(id, cx),
+                None => this.start_chat(cx),
             })
             .ok();
         })
@@ -257,19 +256,10 @@ impl NexusWeb {
         }
     }
 
-    /// The address of the open chat. None while nexus.inc has not named the org.
+    /// The address of the open chat.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     fn route_path(&self) -> Option<String> {
-        let org = if self.preview {
-            PREVIEW_ORG.to_string()
-        } else {
-            self.org.clone()?
-        };
-        let route = Route {
-            org: Some(org),
-            chat: self.open.id.clone(),
-        };
-        Some(route.path(&self.base))
+        self.path(self.open.id.clone())
     }
 
     /// The window's text for the accessibility copy (`a11y`).
@@ -280,6 +270,7 @@ impl NexusWeb {
         if self.phase != Phase::Ready {
             return Snapshot {
                 title: self.no_access_title().unwrap_or_else(|| "Nexus".into()),
+                pages: self.pages(),
                 error,
                 ..Snapshot::default()
             };
@@ -287,6 +278,8 @@ impl NexusWeb {
         let error = error.or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
         Snapshot {
             title: self.open.title.clone(),
+            new_chat: self.path(None),
+            pages: self.pages(),
             chats: self
                 .chats
                 .iter()
@@ -303,30 +296,51 @@ impl NexusWeb {
                 .iter()
                 .map(|message| {
                     let mine = message.role == "user";
-                    // Answers are Markdown; a person's own text stays as they typed it.
-                    let text = if mine {
-                        message.content.clone()
-                    } else {
-                        crate::a11y::plain(&message.content)
-                    };
-                    Line { mine, text }
+                    Line {
+                        mine,
+                        text: message.content.clone(),
+                    }
                 })
                 .collect(),
             error,
         }
     }
 
+    /// nexus.inc's pages this window's buttons lead to, for the accessibility copy.
+    #[cfg(target_family = "wasm")]
+    fn pages(&self) -> Vec<crate::a11y::Link> {
+        let pages = match self.phase {
+            Phase::Starting => vec![],
+            _ if self.preview => vec![],
+            Phase::SignedOut => vec![("Sign in", self.links.sign_in(&browser::here()))],
+            Phase::NoAccess => vec![
+                ("Go to your workspace", self.links.app()),
+                ("Choose an account", self.links.choose_account()),
+                ("Sign out", self.links.sign_out()),
+            ],
+            Phase::Ready => vec![("Sign out", self.links.sign_out())],
+        };
+        let link = |(title, href): (&str, String)| crate::a11y::Link {
+            href,
+            title: title.into(),
+            current: false,
+        };
+        pages.into_iter().map(link).collect()
+    }
+
     /// The address of chat `id`.
     fn chat_path(&self, id: &str) -> Option<String> {
+        self.path(Some(id.to_string()))
+    }
+
+    /// The address of a chat, or of a new one. None while nexus.inc has not named the org.
+    fn path(&self, chat: Option<String>) -> Option<String> {
         let org = if self.preview {
-            Some(PREVIEW_ORG.to_string())
+            PREVIEW_ORG.to_string()
         } else {
-            self.org.clone()
+            self.org.clone()?
         };
-        let route = Route {
-            org: Some(org?),
-            chat: Some(id.to_string()),
-        };
+        let route = Route { org: Some(org), chat };
         Some(route.path(&self.base))
     }
 
@@ -451,11 +465,15 @@ impl NexusWeb {
     }
 
     pub(crate) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_chat(cx);
+        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    fn start_chat(&mut self, cx: &mut Context<Self>) {
         self.new_chat_draft();
         self.set_address(true);
         self.list_open = false;
         self.error = None;
-        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         cx.notify();
     }
 
