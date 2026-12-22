@@ -27,6 +27,21 @@ use serde_json::{Map, Value, json};
 /// How long a command waits for the service to start or come back before it fails.
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
+/// How often a project links write that went to the service checks that its window is still there
+/// ([`Engine::revoke_on_leave`]).
+const LEAVE_POLL: Duration = Duration::from_millis(50);
+
+/// A token for one project links write sent to the service: unique for this app's run, and unlikely to repeat
+/// another app's ([`nexus_workbench::link_revokes`]).
+fn link_token() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_nanos());
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{started}-{next}", std::process::id())
+}
+
 /// A store read or write off the async threads, as `nexus_workbench::api` runs its own.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     nexus_task::spawn_blocking(work)
@@ -372,6 +387,29 @@ impl Engine {
             .await
             .map_err(|error| error.message().replace("this machine", "the background service"))?;
         serde_json::from_value(answer).map_err(|error| format!("The background service's answer to {call}: {error}"))
+    }
+
+    /// Waits for the service's answer to a project links `write`. If `valid` ends first, it revokes `token`, so the
+    /// write, still waiting for the service's store, writes nothing (#2427). An older service refuses the revoke; its
+    /// write then runs as before.
+    async fn revoke_on_leave<T>(
+        remote: &Remote,
+        write: impl std::future::Future<Output = Result<T, String>>,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+        token: String,
+    ) -> Result<T, String> {
+        tokio::pin!(write);
+        loop {
+            tokio::select! {
+                answer = &mut write => return answer,
+                () = tokio::time::sleep(LEAVE_POLL) => {
+                    if !valid() {
+                        let revoke = Self::relay::<Value>(remote, "wb_project_links_revoke", json!({ "token": token }));
+                        return tokio::join!(revoke, write).1;
+                    }
+                }
+            }
+        }
     }
 
     /// Arguments as JSON. The workbench's argument types all serialize.
@@ -1119,11 +1157,12 @@ impl Engine {
         valid: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<(), String> {
         match &self.service {
+            // The service asks for the token under its store's lock; it is revoked if the window leaves meanwhile.
             Some(remote) => {
-                let args = json!({ "gateway": gateway, "links": links, "drops": drops });
-                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(&*valid))
-                    .await
-                    .map(drop)
+                let token = link_token();
+                let args = json!({ "gateway": gateway, "links": links, "drops": drops, "token": token });
+                let write = Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(&*valid));
+                Self::revoke_on_leave(remote, write, &*valid, token).await.map(drop)
             }
             None if !valid() => Err("This command's original source authority expired.".into()),
             // Asked again on the database worker: the window may leave the account while the write waits for one.
@@ -1301,5 +1340,7 @@ impl Engine {
 
 #[cfg(test)]
 mod interrupt_tests;
+#[cfg(test)]
+mod project_links_relay_tests;
 #[cfg(test)]
 mod project_links_tests;
