@@ -324,13 +324,14 @@ They belong to the session, not to a device or a person. `listing` holds them:
 {"id": 9, "call": "watchSession", "args": {"session": "cs_…", "after": 120}}
 {"id": 9, "ok": {"sub": 3, "head": 142}}
 {"event": "sessionEvents", "sub": 3, "payload": {"session": "cs_…", "events": [{"seq": 121, "at": "…", "turn": "tu_…", "event": {"kind": "text", "id": "m_…", "text": "Done."}}]}}
-{"event": "sessionLive", "sub": 3, "payload": {"session": "cs_…", "head": 142, "partials": [], "prompts": [], "turn": null}}
+{"event": "sessionLive", "sub": 3, "payload": {"session": "cs_…", "head": 142, "partials": [], "prompts": [], "turn": null, "queue": []}}
 {"event": "sessionDelta", "sub": 3, "payload": {"session": "cs_…", "delta": {"id": "m_…", "text": " tests", "offset": 11}}}
 ```
 
 1. `after` is the last `seq` the app has, or 0 for none.
 2. The server sends the stored events after it, in pages.
-3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts` and the current turn.
+3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts`, the current turn
+   and the messages that wait, as `queue`.
 4. Then the server sends each new event and each delta, in the order the engine made them.
 
 Rules:
@@ -420,6 +421,16 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 ## Turns and prompts
 
 - `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
+- A server that keeps the words of waiting messages lists them in `sessionLive`: `queue` holds `{turn, text, held}`, the next one first.
+  After each change it sends the whole list again, in a `sessionQueue` push: `{session, queue}`.
+  Without `queue`, the server does not say which messages wait. The row's `queued` still counts them.
+- In a chat, a stopped or failed answer holds what waits: each message is then `held` until a person lets it go.
+  `hold` with `held: false` lets one go. `sendNow` lets them all go, its own message first.
+  A message that a person held keeps its hold. A new message does not wait for the held ones.
+  In a code session the next message starts, however the turn ended.
+- When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
+- `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
+  Whoever may read the session may read the queue. A change needs `sessions.steer`.
 - Every event inside a turn carries `turn`. `turnStart` and `turnEnd` events open and close it.
 - `getTurn` takes `session` and `turn`. It answers `state`: `queued`, `running`, `done`, `failed` or `interrupted`.
   A finished turn also answers `result`: the agent's last answer in that turn, its usage and its cost.
@@ -431,6 +442,7 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `waitMs` makes `getTurn` answer when the turn ends or the wait passes. It waits `limits.turnWaitMs` at most.
 - A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
+  `options` holds only the decisions that the agent takes. `allowSession` needs a rule of the agent's for the session.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.

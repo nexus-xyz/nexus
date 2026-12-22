@@ -36,12 +36,15 @@ pub(crate) fn stdio_args() -> Vec<String> {
 }
 
 static APP_HTTP: AppHttp = AppHttp {
+    #[cfg(not(feature = "grok"))]
+    prepare: None,
+    #[cfg(feature = "grok")]
     prepare: Some(|_, spawn| {
         Box::pin(async {
             let mut probe = super::acp_http::probe_spawn(spawn);
             nexus_local_agents::grok::subscription_env(&mut probe.env);
-            super::acp_http::check_http(&probe)
-                .await
+            super::acp_http::check_http(crate::event::SessionAgent::Grok, &probe)
+                .await?
                 .ok_or_else(|| crate::acp::app_http_unchecked("Grok"))
         })
     }),

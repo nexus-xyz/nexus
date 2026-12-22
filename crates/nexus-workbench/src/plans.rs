@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::event::SessionAgent;
-use crate::process::{self, Spawn};
+use crate::process::Spawn;
 
 /// How long a probe may take: the agent's start and one request to its vendor.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -217,7 +217,7 @@ pub(crate) async fn claude_with_tier(
         json!({"type": "control_request", "request_id": "usage", "request": {"subtype": "get_usage", "skip_behaviors": true}})
             .to_string(),
     ];
-    let mut usage = match ask(&spawn, &lines, &["init", "usage"], claude_answer).await {
+    let mut usage = match ask(SessionAgent::Claude, &spawn, &lines, &["init", "usage"], claude_answer).await {
         Ok(answers) => match answers.get("init") {
             Some(init) => read_claude(account, init, answers.get("usage")),
             None => PlanUsage::failed(SessionAgent::Claude, account, "Claude Code did not answer.".into()),
@@ -346,7 +346,7 @@ pub(crate) async fn codex_with_tier(
             json!({"id": 3, "method": "account/rateLimits/read"}),
         ],
     );
-    let usage = match ask(&spawn, &lines, &["2", "3"], codex_answer).await {
+    let usage = match ask(SessionAgent::Codex, &spawn, &lines, &["2", "3"], codex_answer).await {
         Ok(answers) => match answers.get("2") {
             Some(answer) => read_codex(account, answer, answers.get("3")),
             None => PlanUsage::failed(SessionAgent::Codex, account, "Codex did not answer.".into()),
@@ -373,7 +373,7 @@ pub async fn use_codex_reset(
         home.as_deref(),
         &[json!({"id": 2, "method": "account/rateLimitResetCredit/consume", "params": {"idempotencyKey": attempt}})],
     );
-    let answers = ask(&spawn, &lines, &["2"], codex_answer).await?;
+    let answers = ask(SessionAgent::Codex, &spawn, &lines, &["2"], codex_answer).await?;
     let answer = answers.get("2").ok_or("Codex did not answer.")?;
     if let Some(error) = error_text(answer) {
         return Err(format!("Codex could not use the reset ({error})."));
@@ -461,6 +461,7 @@ pub(crate) async fn antigravity_with_tier(
             )
         }
         Ok(Ok((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
+        Ok(Err(AntigravityUsageSkip::Sandbox(error))) => return usage.with_read_error(error),
         // Windows: the check never runs there (`local_agents::no_browser_dir`). The desktop says so; it is no failure.
         Ok(Err(_)) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
         Ok(Err(AntigravityUsageSkip::Failed)) if tier == TierUpdate::Skip => usage.unavailable = true,
@@ -472,7 +473,7 @@ pub(crate) async fn antigravity_with_tier(
             );
             usage.no_reading = Some(match skip {
                 AntigravityUsageSkip::OlderBuild => NoReading::Unsupported,
-                AntigravityUsageSkip::Failed => NoReading::Failed,
+                AntigravityUsageSkip::Failed | AntigravityUsageSkip::Sandbox(_) => NoReading::Failed,
             });
         }
         Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
@@ -535,17 +536,26 @@ fn group_name(name: &str) -> &str {
 }
 
 /// Starts `spawn`, writes `lines` to it, and reads its output until `answer` has found each of `ids` or the output
-/// ends; then closes its stdin and lets it end by itself ([`process::retire`]): it may be saving a renewed sign-in.
+/// ends; then closes its stdin and lets it end by itself ([`crate::agent_sandbox::ProbeChild::retire`]): it may be saving a renewed sign-in.
 /// Fails when it cannot start or takes longer than [`PROBE_TIMEOUT`].
 pub(crate) async fn ask(
+    agent: SessionAgent,
     spawn: &Spawn,
     lines: &[String],
     ids: &[&str],
     answer: fn(&Value) -> Option<(String, Value)>,
 ) -> Result<HashMap<String, Value>, String> {
-    let mut child =
-        process::spawn(spawn).map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let mut child = crate::agent_sandbox::spawn_probe(
+        spawn,
+        agent,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::RenewLogin,
+    )
+    .await
+    .map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
+    let (stdin, stdout) = (child.take_stdin(), child.take_stdout());
+    let stderr = child.take_stderr();
     let read = async move {
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
             return HashMap::new();
@@ -571,10 +581,21 @@ pub(crate) async fn ask(
         drop(stdin);
         found
     };
-    // A timed-out read is dropped with its stdin, so the probe sees its input end either way. It is never killed on
-    // the spot: a kill during a sign-in renewal costs the login.
-    let found = tokio::time::timeout(PROBE_TIMEOUT, read).await;
-    process::retire(child);
+    let drain = async {
+        if let Some(mut stderr) = stderr {
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let found = tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            answer = read => answer,
+            () = drain => unreachable!("the drain stays pending after EOF"),
+        }
+    })
+    .await;
+    // Leave room for the CLI to save a renewed token after either answer or timeout.
+    child.retire();
     found.map_err(|_| {
         format!(
             "{} did not answer within {} seconds.",
@@ -853,7 +874,13 @@ mod tests {
             .expect("runtime");
         let lines = ["{}".to_string(), "{}".to_string()];
         let answers = runtime
-            .block_on(ask(&spawn, &lines, &["init", "usage"], claude_answer))
+            .block_on(ask(
+                SessionAgent::Claude,
+                &spawn,
+                &lines,
+                &["init", "usage"],
+                claude_answer,
+            ))
             .expect("answers");
         assert_eq!(answers.len(), 2);
         // The answers come back at once; the probe goes on to save, with no runtime left to drive it.
@@ -864,6 +891,24 @@ mod tests {
         }
         assert!(saved.exists(), "the probe was stopped before it saved");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_probe_drains_stderr_before_its_answer() {
+        let spawn = Spawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"head -c 1048576 /dev/zero >&2; printf '%s\n' '{"id":1,"result":{"ready":true}}'"#.into(),
+            ],
+            env: std::env::vars().collect(),
+            cwd: std::env::temp_dir(),
+        };
+        let answers = ask(SessionAgent::Codex, &spawn, &[], &["1"], codex_answer)
+            .await
+            .expect("the answer follows the large stderr write");
+        assert_eq!(answers["1"]["ready"], true);
     }
 
     #[test]

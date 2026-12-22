@@ -375,7 +375,7 @@ use nexus_workbench::linked::cloud::words::start_refusal;
 pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     use super::{
         Step,
-        project_start::{NOT_STARTED, STOPPED},
+        project_start::{NOT_STARTED, STOPPED, UNCONFIRMED},
         stuck_error,
     };
     if start.thread().is_some() {
@@ -390,13 +390,14 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     match error {
         NOT_STARTED
         | STOPPED
+        | UNCONFIRMED
         | "The machine for this session was deleted."
         | "Nexus started the session but named no machine for it." => error,
         _ if error.starts_with("The session ended before it started") => {
             "The session ended before it started. Try again."
         }
         _ if start.run.machine().is_some() => "The cloud machine could not start. Try again.",
-        _ => "Nexus could not confirm the start. Check your sessions before you send the message again.",
+        _ => UNCONFIRMED,
     }
     .into()
 }
@@ -536,6 +537,47 @@ pub fn unpushed_text(title: &str, unpushed: &[String], end: End) -> String {
         "\u{201c}{title}\u{201d} has commits that aren\u{2019}t on GitHub: {}. {doing}.",
         unpushed.join("; ")
     )
+}
+
+/// The one question before a machine that could not be checked goes: it may hold work that is on no remote.
+pub fn unchecked_text(title: &str, why: super::Unchecked, end: End) -> String {
+    let because = match why {
+        super::Unchecked::NotRunning => "its machine isn\u{2019}t running",
+        super::Unchecked::NoAnswer => "its machine didn\u{2019}t answer",
+    };
+    let doing = match end {
+        End::Archive => "Archiving deletes its machine and anything on it",
+        End::Delete => "Deleting it deletes its machine and anything on it",
+    };
+    format!(
+        "Couldn\u{2019}t check \u{201c}{title}\u{201d} for commits that aren\u{2019}t on GitHub: {because}. {doing}."
+    )
+}
+
+/// The one question for `count` cloud sessions that may hold work on no remote, asked together: `unpushed` of them
+/// have such commits, the others could not be checked.
+pub fn many_unsure_text(count: usize, unpushed: usize, end: End) -> String {
+    let found = match (unpushed, count - unpushed) {
+        (0, _) => "none could be checked".to_string(),
+        (_, 0) => "all have commits that aren\u{2019}t on GitHub".to_string(),
+        (found, unchecked) => format!(
+            "{found} {} commits that aren\u{2019}t on GitHub, {unchecked} couldn\u{2019}t be checked",
+            if found == 1 { "has" } else { "have" }
+        ),
+    };
+    let doing = match end {
+        End::Archive => "Archiving deletes their machines and anything on them",
+        End::Delete => "Deleting them deletes their machines and anything on them",
+    };
+    format!("{count} cloud sessions may hold work that isn\u{2019}t on GitHub: {found}. {doing}.")
+}
+
+/// The many-session question's action: "Archive all anyway" or "Delete all anyway".
+pub fn all_anyway(end: End) -> &'static str {
+    match end {
+        End::Archive => "Archive all anyway",
+        End::Delete => "Delete all anyway",
+    }
 }
 
 /// The question's action: "Archive anyway" or "Delete anyway".

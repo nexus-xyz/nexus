@@ -165,7 +165,7 @@ fn shown(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
 
 fn listed(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
     app.read_with(cx, |app, cx| {
-        app.listed(true, cx).0.into_iter().map(|row| row.title).collect()
+        app.chats(true, cx).listed.iter().map(|row| row.title.clone()).collect()
     })
 }
 
@@ -319,7 +319,11 @@ fn a_chat_is_renamed_archived_restored_and_deleted(cx: &mut TestAppContext) {
     let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
     let archived = |app: &Entity<NexusWeb>, cx: &mut VisualTestContext| {
         app.read_with(cx, |app, cx| {
-            app.archived(cx).into_iter().map(|row| row.title).collect::<Vec<_>>()
+            app.chats(true, cx)
+                .archived
+                .iter()
+                .map(|row| row.title.clone())
+                .collect::<Vec<_>>()
         })
     };
     cx.update(|window, cx| {
@@ -382,19 +386,26 @@ fn messages_sent_while_an_answer_streams_wait_and_go_in_order(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn escape_stops_the_answer_and_what_waits_goes_on(cx: &mut TestAppContext) {
+fn escape_stops_the_answer_and_what_waits_waits_for_resume(cx: &mut TestAppContext) {
     let (app, mut server, cx) = two_wait(cx);
     server.stream("As far as it got", cx);
     cx.simulate_keystrokes("escape");
     server.settle(cx);
-    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got", "Second", "… "]);
+    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got"]);
     assert_eq!(error(&app, cx), None, "a stopped answer is no failure");
-    // Nothing waits after the last one: Escape ends the work.
-    for _ in 0..2 {
-        cx.simulate_keystrokes("escape");
-        server.settle(cx);
-    }
-    app.read_with(cx, |app, _| assert!(!app.open().stoppable));
+    app.read_with(cx, |app, _| {
+        assert!(!app.open().stoppable);
+        assert!(app.open().waiting.iter().all(|message| message.held));
+    });
+    assert_eq!(waiting(&app, cx), ["Second", "Third"]);
+    // Resume lets them go in order, one answer after the other.
+    app.update(cx, |app, cx| app.chat().update(cx, |chat, cx| chat.resume_waiting(cx)));
+    server.settle(cx);
+    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got", "Second", "… "]);
+    app.read_with(cx, |app, _| {
+        assert!(app.open().waiting.iter().all(|message| !message.held));
+    });
+    assert_eq!(waiting(&app, cx), ["Third"]);
 }
 
 #[gpui_kit::test]
@@ -415,4 +426,30 @@ fn a_waiting_message_is_taken_back_or_sent_now(cx: &mut TestAppContext) {
     assert_eq!(waiting(&app, cx), Vec::<String>::new());
     server.emit(end("tu_102", "completed", None), cx);
     assert_eq!(shown(&app, cx)[2..], ["First", "Third"]);
+}
+
+#[gpui_kit::test]
+fn what_waits_has_its_words_again_after_a_reload(cx: &mut TestAppContext) {
+    let (app, mut server, _, cx) = signed_in(None, cx);
+    server.emit(json!({"kind": "turnStart", "turnId": "tu_9"}), cx);
+    // Sent by a page that is gone: this one never had the words. Their answers name calls it did not make.
+    for (id, text) in [(9001, "Second"), (9002, "Third")] {
+        let args = json!({"session": "cs_1", "text": text, "idempotencyKey": text});
+        server
+            .fake
+            .send(json!({"id": id, "call": "sendSessionMessage", "args": args}));
+    }
+    app.update(cx, |app, cx| app.open_chat("cs_1".into(), cx));
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), ["Second", "Third"]);
+    app.update(cx, |app, cx| {
+        let key = app.open().waiting[0].key.clone();
+        app.chat()
+            .update(cx, |chat, cx| chat.change_waiting(&key, QueueChange::Cancel, cx));
+    });
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), ["Third"]);
+    server.emit(end("tu_9", "completed", None), cx);
+    assert_eq!(waiting(&app, cx), Vec::<String>::new());
+    assert_eq!(shown(&app, cx)[2..], ["Third", "… "]);
 }
