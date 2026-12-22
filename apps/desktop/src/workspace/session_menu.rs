@@ -468,6 +468,7 @@ impl Workspace {
                 let name =
                     super::session_peek::session_agent_label(session, |agent| crate::agents::ui(agent).short_name())
                         .to_owned();
+                let mark = super::model_menu::session_mark(session, 12., palette);
                 let selector = format!("session-agent-{}", session.id);
                 // In the state slot's box: on a row with no mark the slot folds and the logo ends the row, on the
                 // same centre as a moon or a working mark in the next row.
@@ -482,11 +483,7 @@ impl Workspace {
                             }
                         })
                         .tip_status(name)
-                        .child(super::model_menu::maker_mark(
-                            super::new_code::agent_maker(session.agent),
-                            12.,
-                            palette,
-                        )),
+                        .child(mark),
                 )
             })
             .children(pull)
@@ -827,6 +824,13 @@ impl Workspace {
                 page: MenuPage::Main,
                 in_title,
             }));
+            // A cloud session's menu shows what holds its machine: read it now, while the machine is awake.
+            if let Some(machine) = self
+                .cloud_machine_of_session(id)
+                .filter(|machine| !crate::cloud::words::is_asleep(&machine.info))
+            {
+                super::cloud_awake_menu::refresh(machine.id.clone(), cx);
+            }
         }
         cx.notify();
     }
@@ -1273,6 +1277,63 @@ impl Workspace {
                 }
                 agent.extend(title_stop);
 
+                // A cloud session's own machine: how long it stays awake, and sleep now (`cloud_awake_menu.rs`).
+                let mut machine_awake: Vec<AnyElement> = Vec::new();
+                let cloud_machine = offer
+                    .cloud_awake
+                    .then(|| self.cloud_machine_of_session(&id))
+                    .flatten()
+                    .filter(|_| !session.archived);
+                if let Some(machine) = cloud_machine {
+                    use super::cloud_awake_menu as awake;
+                    let machine_id = machine.id.clone();
+                    // The session's id on its machine: its own once read, else the one its start learned.
+                    let thread = if offer.read {
+                        id.clone()
+                    } else {
+                        machine.info.thread_id.clone().unwrap_or_else(|| id.clone())
+                    };
+                    let known = awake::known_for(&machine_id);
+                    machine_awake.push(
+                        div()
+                            .px(px(8.))
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child("Keep this machine awake")
+                            .into_any_element(),
+                    );
+                    for (key, choice) in awake::CHOICES {
+                        if !awake::offered(choice, known.as_ref()) {
+                            continue;
+                        }
+                        let (machine_id, thread_id) = (machine_id.clone(), thread.clone());
+                        machine_awake.push(
+                            item(key, None, awake::label(choice).into())
+                                .children(awake::hint(choice, known.as_ref()).map(|note| hint(note, palette)))
+                                .when(awake::checked(choice, &thread, known.as_ref()), |item| {
+                                    item.child(glyph(Lucide::Check, palette.foreground).size(px(14.)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    awake::choose(this, machine_id.clone(), thread_id.clone(), choice, cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    if !crate::cloud::words::is_asleep(&machine.info) {
+                        machine_awake.push(
+                            item("cloud-awake-sleep", None, "Put the machine to sleep".into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    awake::sleep(this, machine_id.clone(), cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                }
+
                 // Remove, last: Archive, then Delete in red. With open subsessions, Archive opens a page that asks
                 // whether they go too; otherwise it acts at once.
                 let archive_page = offer.read
@@ -1326,7 +1387,7 @@ impl Workspace {
                         .into_any_element()
                 };
                 body = body.children(with_separators(
-                    [select, open, organize, branch_out, agent, remove],
+                    [select, open, organize, branch_out, agent, machine_awake, remove],
                     sep,
                 ));
             }
