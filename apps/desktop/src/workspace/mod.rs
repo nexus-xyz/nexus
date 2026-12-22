@@ -305,6 +305,9 @@ mod project_clone_here_tests;
 mod project_clone_server;
 mod project_delete;
 mod project_files;
+mod project_settings_servers;
+#[cfg(test)]
+mod project_settings_servers_tests;
 use nexus_desktop_sidebar::project_list;
 mod project_match;
 mod project_memory_menu;
