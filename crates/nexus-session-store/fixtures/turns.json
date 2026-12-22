@@ -15,5 +15,11 @@
   ]},
   {"name": "the end of an earlier turn leaves the current one alone", "steps": [
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_2", "event": {"kind": "turnStart", "turnId": "tu_2"}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"turn": "tu_2", "turns": [["tu_1", "done"], ["tu_2", "running"]]}}
+  ]},
+  {"name": "a turn that ends with a status this app does not know has ended", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}]}}, "expect": {"turn": "tu_1"}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Part"}}}, "expect": {"partials": [["m_1", "Part"]]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "paused", "costUsd": null, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"turn": null, "partials": [], "turns": [["tu_1", "paused"]]}}
   ]}
 ]

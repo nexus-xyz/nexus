@@ -93,11 +93,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn swallowed_release_without_the_listener_keeps_selecting(cx: &mut TestAppContext) {
-        // What the listener fixes: without it the hover after the click selects text. This fails once GPUI Kit ends
-        // the drag where a click cannot stop it; then the listener can go.
+    fn the_kit_ends_a_swallowed_release_by_itself(cx: &mut TestAppContext) {
+        // GPUI Kit 1.0 ends the selection on a move with no button held (its capture phase), so the hover after the
+        // click selects nothing even without the listener. Up to 0.9 it selected text here. The listener now only
+        // ends the selection one event sooner, at the release; it can go in a change of its own.
         let cx = probe(false, cx);
-        assert_ne!(click_open_then_hover(cx), "");
+        assert_eq!(click_open_then_hover(cx), "");
     }
 
     #[gpui_kit::test]

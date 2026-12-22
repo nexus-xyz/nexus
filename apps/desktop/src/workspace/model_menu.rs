@@ -143,6 +143,26 @@ fn maker_of(model: &str) -> Option<&'static str> {
 
 pub(super) use nexus_desktop_composer::marks::maker_mark;
 
+pub(super) fn session_mark(
+    session: &crate::code::CodeSession,
+    size: f32,
+    palette: crate::palette::Palette,
+) -> AnyElement {
+    if session.agent == SessionAgent::Acp {
+        nexus_desktop_ui::profile_mark::mark(
+            session
+                .profile_name
+                .as_deref()
+                .unwrap_or(crate::code::CUSTOM_AGENT_LABEL),
+            session.profile_icon.as_ref(),
+            size,
+            palette,
+        )
+    } else {
+        maker_mark(harness_mark(session.agent), size, palette)
+    }
+}
+
 #[cfg(test)]
 #[path = "model_menu_tests.rs"]
 mod tests;

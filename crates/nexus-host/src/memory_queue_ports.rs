@@ -4,12 +4,12 @@
 use std::io;
 use std::path::Path;
 
-use nexus_agent_memory::{ChangeQueue, QueuedChange, Uuid};
+use nexus_agent_memory::{ChangeQueue, PushError, QueuedChange, Uuid};
 
 /// The changes that wait for the app: `nexus_agent_memory::ChangeQueue` on disk.
 pub(crate) trait Changes: Send + Sync {
     fn changes(&self) -> io::Result<Vec<QueuedChange>>;
-    fn push(&self, change: QueuedChange) -> Result<(), String>;
+    fn push(&self, change: QueuedChange) -> Result<(), PushError>;
     fn done(&self, id: Uuid) -> io::Result<()>;
 }
 
@@ -18,8 +18,8 @@ impl Changes for ChangeQueue {
         ChangeQueue::changes(self)
     }
 
-    fn push(&self, change: QueuedChange) -> Result<(), String> {
-        ChangeQueue::push(self, change)
+    fn push(&self, change: QueuedChange) -> Result<(), PushError> {
+        ChangeQueue::push_outcome(self, change)
     }
 
     fn done(&self, id: Uuid) -> io::Result<()> {
@@ -37,6 +37,7 @@ pub(crate) trait Disk: Send + Sync {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Puts `folder`'s file names on the disk, so a rename in it outlives a crash.
     fn sync_folder(&self, folder: &Path) -> io::Result<()>;
+    fn remove(&self, path: &Path) -> io::Result<()>;
 }
 
 /// The machine's own files.
@@ -59,7 +60,18 @@ impl Disk for Files {
         std::fs::rename(from, to)
     }
 
+    /// Windows opens no folder as a file to sync it ("Access is denied"), so there the folder is not synced.
+    #[cfg(unix)]
     fn sync_folder(&self, folder: &Path) -> io::Result<()> {
         std::fs::File::open(folder)?.sync_all()
+    }
+
+    #[cfg(not(unix))]
+    fn sync_folder(&self, _folder: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
     }
 }

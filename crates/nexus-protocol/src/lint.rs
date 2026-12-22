@@ -11,6 +11,9 @@ const KEYED_UNIONS: &[&str] = &["ClientFrame", "ServerFrame"];
 /// Definitions whose numeric `id` is a call's number on one connection, not an entity's id.
 const CALL_NUMBERS: &[&str] = &["Call", "ServerFrame"];
 
+/// Definitions whose `at` is a place in a byte stream, not a time.
+const BYTE_CURSORS: &[&str] = &["TerminalOutput"];
+
 /// Formats of whole numbers that always stay below 2^53.
 const SMALL_FORMATS: &[&str] = &["uint8", "int8", "uint16", "int16", "uint32", "int32"];
 
@@ -129,7 +132,8 @@ impl Ctx<'_> {
             self.findings.push(format!("{at}: an id is a string"));
         }
         let is_time = field == "at" || field == "now" || field.ends_with("At");
-        if is_time && !self.is_time(property) {
+        let is_cursor = field == "at" && BYTE_CURSORS.contains(&self.def);
+        if is_time && !is_cursor && !self.is_time(property) {
             self.findings
                 .push(format!("{at}: a time is an RFC 3339 string (wire::Time)"));
         }

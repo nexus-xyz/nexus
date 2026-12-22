@@ -1,5 +1,5 @@
 // Not `super::*`: that brings GPUI's `test` macro in over the standard one.
-use super::{MachineMenu, MachinePick, RunningRow, ServerRow, SetDefault, render_machine_menu};
+use super::{DefaultPlace, MachineMenu, MachinePick, RunningRow, ServerRow, SetDefault, render_machine_menu};
 use crate::test_host::FakeHost;
 use core::prelude::v1::test;
 use gpui_kit::prelude::*;
@@ -10,7 +10,24 @@ fn server(id: &str) -> ServerRow {
         id: id.into(),
         name: format!("{id} box"),
         hint: "Online · me@box".into(),
+        set_up: false,
     }
+}
+
+#[test]
+fn a_server_row_says_default_before_set_up() {
+    let not_set_up = ServerRow {
+        set_up: true,
+        ..server("s1")
+    };
+    let menu = MachineMenu::default();
+    assert_eq!(menu.server_tag(&not_set_up).as_deref(), Some("Set up…"));
+    assert_eq!(menu.server_tag(&server("s1")), None);
+    let tagged = MachineMenu {
+        default: Some(DefaultPlace::Server("s1".into())),
+        ..MachineMenu::default()
+    };
+    assert_eq!(tagged.server_tag(&not_set_up).as_deref(), Some("Default"));
 }
 
 fn menu() -> MachineMenu {
