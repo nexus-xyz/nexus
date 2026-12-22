@@ -187,7 +187,89 @@ fn a_session_with_local_memory_off_still_has_project_memory() {
     let off = tools
         .call("remember", &json!({"text": "fact", "scope": "shared"}))
         .expect_err("local memory is off");
-    assert_eq!(off, PROJECT_OFF);
+    assert_eq!(
+        off,
+        "Shared memory is off on this computer. Turn it on from the Memory page."
+    );
+}
+
+/// Build 370 note B: with local notes off and the project's memory off too, the answer gives each its own paragraph,
+/// names the switch that turned local notes off, and no longer says the session keeps local notes. Local notes are read
+/// at each call: a switch turned off after the session started counts.
+#[test]
+fn local_and_project_memory_both_off_answer_in_two_paragraphs() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    let cache = project_cache(tmp.path(), Access::Write);
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    handle.set_memory_off(generation).expect("off");
+    let project_off = "Project memory is off for this project (Atlas), so this session reads and saves no notes. \
+                       Its notes come back when the project turns memory on again.";
+
+    // The person's switch was off when the session started.
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("project tools");
+    let both = format!("Shared memory is off on this computer. Turn it on from the Memory page.\n\n{project_off}");
+    assert_eq!(tools.call("recall", &json!({})).expect_err("nothing to read"), both);
+    assert_eq!(
+        tools
+            .call("remember", &json!({"text": "fact"}))
+            .expect_err("nothing to save to"),
+        both
+    );
+
+    // The switch was off at the start, and is on now: still no local notes, and the answer says why.
+    store.set_enabled(true).expect("on since");
+    assert_eq!(
+        tools.call("recall", &json!({})).expect_err("nothing to read"),
+        format!(
+            "Shared memory was off on this computer when this session started. A new session will have local notes.\n\n{project_off}"
+        )
+    );
+
+    // The switch was on at the start, and turned off since.
+    let started_on = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    store.set_enabled(false).expect("off since");
+    assert_eq!(
+        started_on.call("recall", &json!({})).expect_err("nothing to read"),
+        both
+    );
+
+    // This project's choice turned local notes off, with the person's switch on.
+    store.set_enabled(true).expect("on");
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(store.root().display().to_string()),
+        AGENT_ENV => Some("codex".into()),
+        SESSION_ENV => Some("s3".into()),
+        SHARING_ENV => Some("off".into()),
+        PROJECT_CACHE_ENV => Some(cache.display().to_string()),
+        PROJECT_NAME_ENV => Some("Atlas".into()),
+        _ => None,
+    };
+    let chose_off = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    assert_eq!(
+        chose_off.call("recall", &json!({})).expect_err("nothing to read"),
+        format!("{PROJECT_OFF}\n\n{project_off}")
+    );
+
+    // This project's choice is off, and the switch was off at launch too: once the switch is on, the project's choice
+    // is what keeps local notes off, and a new session wouldn't have them either.
+    store.set_enabled(false).expect("off");
+    let both_off = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    store.set_enabled(true).expect("on since");
+    assert_eq!(
+        both_off.call("recall", &json!({})).expect_err("nothing to read"),
+        format!("{PROJECT_OFF}\n\n{project_off}")
+    );
+
+    // The switch turns off between the call's read of it and the store's own check: the store's refusal counts.
+    let mid_call = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let switch = store.clone();
+    crate::tools::AFTER_LOCAL_READ
+        .with(|hook| *hook.borrow_mut() = Some(Box::new(move || switch.set_enabled(false).expect("off mid-call"))));
+    let raced = mid_call.call("recall", &json!({}));
+    crate::tools::AFTER_LOCAL_READ.with(|hook| hook.borrow_mut().take());
+    assert_eq!(raced.expect_err("nothing to read"), both);
 }
 
 /// D100: a session started before the project's memory first synced has no project notes, and says so in each
@@ -217,6 +299,257 @@ fn a_session_started_before_the_first_sync_says_project_memory_was_not_ready() {
     let listed = tools.call("recall", &json!({})).expect("recall");
     let last = listed.as_array().and_then(|list| list.last()).expect("an entry");
     assert_eq!(last["message"], not_ready.as_str());
+}
+
+/// D155: while a sign-out's cleanup is unfinished, project memory is paused, and each answer says why: a running
+/// session's, and one launched while paused.
+#[test]
+fn a_paused_project_memory_says_why_in_each_answer() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    assert!(
+        tools.call("recall", &json!({"id": "p1"})).is_ok(),
+        "on before the sign-out"
+    );
+    std::fs::write(ProjectCache::sign_out_mark(tmp.path()), b"").expect("mark");
+    let refused = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect_err("no project notes");
+    assert_eq!(refused, PAUSED);
+    let saved = tools.call("remember", &json!({"text": "A fact"})).expect("saved here");
+    assert_eq!(saved["projectMemory"], PAUSED);
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(
+        !ids(&listed).contains(&"project:p1".to_string()),
+        "no project note shows"
+    );
+
+    // A session launched while paused says the same.
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(store.root().display().to_string()),
+        AGENT_ENV => Some("codex".into()),
+        SESSION_ENV => Some("s2".into()),
+        SHARING_ENV => Some("shared".into()),
+        PROJECT_PENDING_ENV => Some("Atlas".into()),
+        PROJECT_PAUSED_ENV => Some("1".into()),
+        _ => None,
+    };
+    let launched = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    let saved = launched
+        .call("remember", &json!({"text": "Another"}))
+        .expect("saved here");
+    assert_eq!(saved["projectMemory"], PAUSED);
+}
+
+/// D140: a session keeps its tools while the project's memory is off. Each answer says it is off, nothing reaches
+/// the project's notes, and they come back when it is on again.
+#[test]
+fn a_session_says_project_memory_is_off_and_works_again_once_it_is_on() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    handle.set_memory_off(generation).expect("off");
+
+    let saved = tools.call("remember", &json!({"text": "A fact"})).expect("saved here");
+    assert_ne!(saved["scope"], "project");
+    let off = saved["projectMemory"].as_str().expect("says why").to_owned();
+    assert!(off.starts_with("Project memory is off for this project (Atlas)"));
+    let refused = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect_err("no project notes");
+    assert_eq!(refused, off);
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(!ids(&listed).contains(&"project:p1".to_owned()));
+    assert_eq!(
+        listed.as_array().and_then(|list| list.last()).expect("an entry")["message"],
+        off.as_str()
+    );
+    assert_eq!(pending(&cache), 0);
+
+    handle.set_access(generation, Access::Write).expect("on again");
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(ids(&listed).contains(&"project:p1".to_owned()));
+    let saved = tools
+        .call("remember", &json!({"text": "Back", "scope": "project"}))
+        .expect("saved to the project");
+    assert_eq!(
+        (saved["scope"].as_str(), saved.get("projectMemory")),
+        (Some("project"), None)
+    );
+}
+
+/// Turn the cache's memory off, or on again with write access, as a sync pass does.
+fn toggle(cache: &Path, off: bool) -> Box<dyn FnOnce()> {
+    let cache = cache.to_owned();
+    Box::new(move || {
+        let mut handle = ProjectCache::open(&cache).expect("open");
+        let generation = handle.generation().expect("generation");
+        if off {
+            handle.set_memory_off(generation).expect("off");
+        } else {
+            handle.set_access(generation, Access::Write).expect("on");
+        }
+    })
+}
+
+/// #2062 item 4: memory toggles while a call runs. The answer's off notice follows what the operation's own
+/// transaction read, not the state after it: a save made while on says nothing of off, and a recall that found its
+/// notes hidden by off says so even when memory is on again before it answers.
+#[test]
+fn a_toggle_during_a_call_never_makes_its_answer_disagree_with_what_it_did() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let steps = |first: Box<dyn FnOnce()>, second: Box<dyn FnOnce()>| {
+        crate::tools::BETWEEN_STEPS.with(|steps| steps.borrow_mut().extend([first, second]));
+    };
+
+    // On for the save; off before the answer.
+    steps(Box::new(|| {}), toggle(&cache, true));
+    let saved = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect("saved to the project");
+    assert_eq!(
+        (saved["scope"].as_str(), saved.get("projectMemory")),
+        (Some("project"), None)
+    );
+    assert_eq!(pending(&cache), 1);
+
+    // On for the notice read; off for the recall; on again before the answer.
+    toggle(&cache, false)();
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(!ids(&listed).contains(&"project:p1".to_owned()));
+    let last = listed.as_array().and_then(|list| list.last()).expect("an entry");
+    assert!(
+        last["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Project memory is off for this project (Atlas)")),
+        "{listed}"
+    );
+
+    // Off between the notice read and the save: the refusal is the off notice, once.
+    steps(toggle(&cache, true), Box::new(|| {}));
+    let refused = tools
+        .call("remember", &json!({"text": "Another", "scope": "project"}))
+        .expect_err("refused while off");
+    assert!(
+        refused.starts_with("Project memory is off for this project (Atlas)"),
+        "{refused}"
+    );
+    assert_eq!(refused.matches("Project memory is off").count(), 1, "{refused}");
+
+    // Judge #2274 r1 item 1: a default-scope save routed to the local notes because memory was off, and memory on
+    // again before the answer: the answer still says why it stayed local.
+    toggle(&cache, false)();
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let saved = tools
+        .call("remember", &json!({"text": "Routed here"}))
+        .expect("saved here");
+    assert_ne!(saved["scope"], "project");
+    assert!(
+        saved["projectMemory"]
+            .as_str()
+            .is_some_and(|notice| notice.starts_with("Project memory is off for this project (Atlas)")),
+        "{saved}"
+    );
+
+    // The same for an unversioned forget of a project note that off hid: it goes to the local notes, and says why.
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let answer = match tools.call("forget", &json!({"id": "p1"})) {
+        Ok(answer) => answer.to_string(),
+        Err(error) => error,
+    };
+    assert!(
+        answer.contains("Project memory is off for this project (Atlas)"),
+        "{answer}"
+    );
+}
+
+/// Judge #2274 r1 item 2: project memory turns off during a call while local notes are off too. The answer the
+/// operation's own transaction decides never promises local notes: not a recall's success, nor a save's refusal.
+#[test]
+fn a_toggle_during_a_call_with_local_notes_off_promises_no_local_notes() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let project_off = "Project memory is off for this project (Atlas), so this session reads and saves no notes. \
+                       Its notes come back when the project turns memory on again.";
+    let steps = |first: Box<dyn FnOnce()>, second: Box<dyn FnOnce()>| {
+        crate::tools::BETWEEN_STEPS.with(|steps| steps.borrow_mut().extend([first, second]));
+    };
+
+    // This project's choice turned local notes off: the recall succeeds with no local notes.
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(store.root().display().to_string()),
+        AGENT_ENV => Some("codex".into()),
+        SESSION_ENV => Some("s4".into()),
+        SHARING_ENV => Some("off".into()),
+        PROJECT_CACHE_ENV => Some(cache.display().to_string()),
+        PROJECT_NAME_ENV => Some("Atlas".into()),
+        _ => None,
+    };
+    let chose_off = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let listed = chose_off.call("recall", &json!({})).expect("recall");
+    let last = listed.as_array().and_then(|list| list.last()).expect("an entry");
+    assert_eq!(last["message"], project_off, "{listed}");
+
+    // The person's switch is off: a project save refused by off says so once, with no local notes promised.
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    store.set_enabled(false).expect("off");
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let refused = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect_err("refused while off");
+    assert_eq!(refused, project_off);
+}
+
+/// The Memory page waits for an edit in review before it deletes (`ProjectCache::delete_confirmed`); an agent's forget
+/// doesn't: it still answers, on the version it recalled.
+#[test]
+fn forget_still_answers_while_an_edit_of_the_note_is_in_review() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let first = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    tools
+        .call(
+            "edit",
+            &json!({"id": "p1", "text": "Mine.", "version": first["version"]}),
+        )
+        .expect("edit");
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    for op in handle.claim_next().expect("claim") {
+        let changed = crate::project::Outcome::Conflict {
+            revision: Some(2),
+            deleted: false,
+        };
+        handle.settle(generation, &op.op_id, changed).expect("settle");
+    }
+    assert_eq!(handle.review().expect("review").len(), 1, "the edit waits for review");
+    let shown = handle.note("p1").expect("read").expect("shown").seen;
+    let refused = handle.delete_confirmed("p1", &shown).expect_err("the page waits");
+    assert_eq!(refused.to_string(), crate::project::IN_REVIEW);
+    drop(handle);
+    let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    let forgot = tools
+        .call("forget", &json!({"id": "p1", "version": read["version"]}))
+        .expect("forget answers, not a tool error");
+    assert!(forgot["deleted"].is_boolean(), "{forgot}");
 }
 
 #[test]

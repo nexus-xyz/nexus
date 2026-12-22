@@ -25,12 +25,14 @@ env:
     apps/desktop/** crates/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/desktop.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   # The app and the desktop crates split out of it, tested on each system. crates.yml tests them on Linux only.
+  # nexus-host is here too: the desktop app's background service runs it on each system.
   DESKTOP_CRATES: >-
-    -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
+    -p nexus-host -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
     -p nexus-desktop-agents -p nexus-desktop-voice -p nexus-desktop-chat-bar -p nexus-desktop-command-tray
     -p nexus-desktop-rich-text -p nexus-desktop-keep-awake -p nexus-desktop-setup -p nexus-desktop-gateway
     -p nexus-desktop-sessions -p nexus-desktop-pages -p nexus-desktop-side -p nexus-desktop-composer
     -p nexus-desktop-side-chat -p nexus-desktop-sidebar -p nexus-desktop-new-session -p nexus-desktop-code-view
+    -p nexus-desktop-protocol
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
 
@@ -84,8 +86,8 @@ jobs:
       - name: Install Rust
         shell: bash
         run: |
-          rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default 1.100
       # bubblewrap: the agent sandbox's Linux test runs commands under bwrap; it skips when the runner cannot make a user
       # namespace.
       - name: Linux packages GPUI needs
@@ -118,7 +120,7 @@ jobs:
         run: cargo nextest run --locked $DESKTOP_CRATES
       - name: Linux GPUI notification tests
         if: runner.os == 'Linux'
-        run: cargo nextest run --locked -p gpui-pre-linux -E 'test(system_notifications::)'
+        run: cargo nextest run --locked -p gpui_platform_linux -E 'test(system_notifications::)'
       # The version check of a beta build (packaging/above_stable.py), which release.yml's `plan` job runs.
       - name: Version script tests
         if: runner.os == 'Linux'

@@ -49,8 +49,8 @@ static APP_HTTP: AppHttp = AppHttp {
     prepare: Some(|_, spawn| {
         Box::pin(async {
             let probe = super::acp_http::probe_spawn(spawn);
-            super::acp_http::check_http(&probe)
-                .await
+            super::acp_http::check_http(crate::event::SessionAgent::Antigravity, &probe)
+                .await?
                 .ok_or_else(|| crate::acp::app_http_unchecked("Antigravity"))
         })
     }),
@@ -403,7 +403,11 @@ impl Harness for Antigravity {
             live_rename: false,
             reads_account: false,
             skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
@@ -427,7 +431,7 @@ impl Harness for Antigravity {
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
         match ceiling {
             Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
-            Some(Effort::Max | Effort::Ultra) => effort,
+            Some(Effort::Max | Effort::Ultra | Effort::Persistent) => effort,
             ceiling => effort_under(effort, ceiling),
         }
     }
@@ -452,6 +456,14 @@ impl Harness for Antigravity {
 
     fn native_model(&self, id: &str) -> String {
         self.provider_model_id(id)
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -571,6 +583,10 @@ impl Harness for Antigravity {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

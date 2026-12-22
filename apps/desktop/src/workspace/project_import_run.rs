@@ -25,7 +25,7 @@ use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::project_create::{
     LinkedRepo, Owner, Step, create_body, create_error, name_taken, new_key, parse_linked, step_call, step_error,
 };
-use crate::models::project_import::{Inputs, Outcome, Plan};
+use crate::models::project_import::{Choices, Inputs, Outcome, Plan, carry, row_pick};
 use crate::models::project_writes::StepState;
 use crate::models::projects_mode::ProjectsMode;
 
@@ -81,6 +81,8 @@ pub(super) struct ImportSheet {
     pub checked: HashSet<String>,
     /// A row's picked project, when its repository is in several.
     pub picks: HashMap<String, String>,
+    /// Rows whose picked project left the list in a refresh: they wait for a new pick (`Choices::repick`).
+    repick: HashSet<String>,
     /// A new project's owner, by local id; Company unless set.
     pub owners: HashMap<String, Owner>,
     pub runs: HashMap<String, RowRun>,
@@ -127,6 +129,7 @@ impl ImportSheet {
             plan: Plan::default(),
             checked: HashSet::new(),
             picks: HashMap::new(),
+            repick: HashSet::new(),
             owners: HashMap::new(),
             runs: HashMap::new(),
             names: HashMap::new(),
@@ -160,18 +163,25 @@ impl ImportSheet {
         !self.mode.read(cx).mode().gateway()
     }
 
-    /// A Link row's project: the pick, else its first choice.
+    /// A Link row's project (`project_import::row_pick`).
     pub fn pick(&self, local: &str) -> Option<String> {
-        self.picks.get(local).cloned().or_else(|| {
-            self.plan
-                .rows
-                .iter()
-                .find(|row| row.local == local)
-                .and_then(|row| match &row.outcome {
-                    Outcome::Link { choices } => choices.first().map(|(id, _)| id.clone()),
-                    _ => None,
-                })
-        })
+        let row = self.plan.rows.iter().find(|row| row.local == local)?;
+        row_pick(row, &self.picks, &self.repick)
+    }
+
+    /// Whether the window's loaded list differs from the one this sheet planned from, while it can still change.
+    pub fn list_changed(&self, projects: &[crate::models::project_store::ProjectSummary]) -> bool {
+        self.phase == Phase::Review && self.inputs.projects != projects
+    }
+
+    /// How many checked Link rows wait for the person to pick a project: Import waits for them.
+    pub fn unpicked(&self) -> usize {
+        self.plan
+            .rows
+            .iter()
+            .filter(|row| matches!(row.outcome, Outcome::Link { .. }) && self.checked.contains(&row.local))
+            .filter(|row| self.pick(&row.local).is_none())
+            .count()
     }
 
     pub fn failed(&self) -> usize {
@@ -198,10 +208,61 @@ impl ImportSheet {
         cx.notify();
     }
 
+    /// The window read the Gateway list again while the sheet is open (#2069 item 2). In Review, the plan is read
+    /// again from `inputs`: the person's checks and picks stay where their row and its choice still exist
+    /// (`project_import::carry`). Once Import runs, the rows it runs stay as they were.
+    pub fn refresh(&mut self, inputs: Inputs, cx: &mut Context<Self>) {
+        if self.phase != Phase::Review {
+            return;
+        }
+        self.inputs = inputs;
+        let Load::Ready(linked) = &self.linked else {
+            return;
+        };
+        let plan = self.inputs.plan(linked);
+        if plan == self.plan {
+            return;
+        }
+        let carried = carry(
+            &self.plan,
+            &plan,
+            &Choices {
+                checked: std::mem::take(&mut self.checked),
+                picks: std::mem::take(&mut self.picks),
+                repick: std::mem::take(&mut self.repick),
+            },
+        );
+        (self.checked, self.picks, self.repick) = (carried.checked, carried.picks, carried.repick);
+        let kept = |local: &String| plan.rows.iter().any(|row| &row.local == local);
+        self.owners.retain(|local, _| kept(local));
+        // A row that is a new project only now gets its name field at the next draw (`fill_names`).
+        self.names.retain(|local, _| kept(local));
+        self.plan = plan;
+        cx.notify();
+    }
+
+    /// Each new project's name field, holding its folder's name: it shows when the Gateway refuses that name. A row
+    /// that has one keeps it.
+    pub(super) fn fill_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for row in &self.plan.rows {
+            if !matches!(row.outcome, Outcome::New { .. }) || self.names.contains_key(&row.local) {
+                continue;
+            }
+            let name = row.name.clone();
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx);
+                state.set_value(name, window, cx);
+                state
+            });
+            self.names.insert(row.local.clone(), input);
+        }
+    }
+
     /// The plan with the linked repositories: what moves starts checked.
     fn take_linked(&mut self, linked: Vec<LinkedRepo>, window: &mut Window, cx: &mut Context<Self>) {
         self.plan = self.inputs.plan(&linked);
-        self.names = name_fields(&self.plan, window, cx);
+        self.names.clear();
+        self.fill_names(window, cx);
         self.checked = self
             .plan
             .rows
@@ -249,7 +310,7 @@ impl ImportSheet {
         if self.phase != Phase::Review {
             return;
         }
-        let Some(Outcome::Link { choices }) = self
+        let Some(Outcome::Link { choices, .. }) = self
             .plan
             .rows
             .iter()
@@ -258,9 +319,13 @@ impl ImportSheet {
         else {
             return;
         };
+        // Nothing picked yet: the first choice.
         let now = self.pick(local);
-        let at = choices.iter().position(|(id, _)| Some(id) == now.as_ref()).unwrap_or(0);
-        if let Some((next, _)) = choices.get((at + 1) % choices.len().max(1)) {
+        let next = match choices.iter().position(|(id, _)| Some(id) == now.as_ref()) {
+            Some(at) => (at + 1) % choices.len(),
+            None => 0,
+        };
+        if let Some((next, _)) = choices.get(next) {
             self.picks.insert(local.to_string(), next.clone());
         }
         cx.notify();
@@ -272,6 +337,9 @@ impl ImportSheet {
             return;
         }
         if self.phase == Phase::Running || self.checked.is_empty() {
+            return;
+        }
+        if self.phase == Phase::Review && self.unpicked() > 0 {
             return;
         }
         if self.phase == Phase::Review {
@@ -312,7 +380,7 @@ impl ImportSheet {
             return;
         };
         match &row.outcome {
-            Outcome::Link { choices } => {
+            Outcome::Link { choices, .. } => {
                 let pick = self.pick(&row.local);
                 let name = choices
                     .iter()
@@ -428,21 +496,4 @@ impl ImportSheet {
         }
         self.next_row(cx);
     }
-}
-
-/// Each new project's name field, holding its folder's name: it shows when the Gateway refuses that name.
-fn name_fields(plan: &Plan, window: &mut Window, cx: &mut Context<ImportSheet>) -> HashMap<String, Entity<InputState>> {
-    plan.rows
-        .iter()
-        .filter(|row| matches!(row.outcome, Outcome::New { .. }))
-        .map(|row| {
-            let name = row.name.clone();
-            let input = cx.new(|cx| {
-                let mut state = InputState::new(window, cx);
-                state.set_value(name, window, cx);
-                state
-            });
-            (row.local.clone(), input)
-        })
-        .collect()
 }

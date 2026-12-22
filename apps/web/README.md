@@ -1,0 +1,182 @@
+# Nexus in the browser (`nexus-web-gpui`)
+
+The desktop app is drawn with GPUI, a Rust UI framework. GPUI also runs in a browser: the app is compiled to
+WebAssembly and GPUI paints the whole page into one `<canvas>` with WebGPU, or WebGL2 when the browser has no WebGPU.
+This crate is the first step toward one codebase for Desktop and the web: the same framework, components (gpui-kit),
+fonts and colors as Desktop, running as nexus.inc's signed-in workspace (`nexus.inc/<org>`, `nexus.inc/<org>/sessions/<id>`).
+
+It is early. Today it does chats: the sidebar lists your chats, a chat opens with its messages, and a message streams
+its answer from Gateway. Everything else in Desktop is not here yet ("What is left" below).
+
+Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample chats"
+shows the interface with made-up chats and a written answer, no account needed. "Build and run" below opens it this
+way.
+
+## How it fits with nexus.inc
+
+```text
+browser ── nexus.inc/<org>/... ─────────── nexus.inc web app (Next.js)
+              │  sign-in, onboarding,          • signed out? sends you to /app/sign-in, then back
+              │  sign-out stay Next.js pages   • serves the page that loads the bundle
+              │                                • /app/gpui-bundle/* → this bundle's static host
+              │
+              ├─ POST /app/api/session ─────── nexus.inc trades its session cookie for a Gateway token
+              └─ /v1/chat/... ──────────────── nexus.inc forwards /v1/* to Gateway
+```
+
+- **Served from nexus.inc, not its own domain.** Gateway answers browsers on nexus.inc's origin only (no CORS), and
+  the session cookie belongs to nexus.inc. On that origin the app reuses both: no new sign-in flow, no Gateway change.
+- **Sign-in, onboarding and sign-out stay in nexus.inc.** Those flows already exist there (Clerk or Better Auth,
+  the onboarding pages, billing). Sign in opens `/app/sign-in?redirect_url=<this address>`, which comes back here.
+  Sign out opens the page the boot data names (below). Away from nexus.inc (the link above) both go to nexus.inc.
+  The app knows it is on nexus.inc's page by its `<meta name="nexus-base">` tag or its boot data, never by its host
+  or path. So a preview or a local run of nexus.inc's web app signs in and out on its own origin.
+- **Boot data.** nexus.inc's page puts JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
+  only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token) and `signOut`
+  (`src/route.rs`, `Boot` and `Links`). A page with no boot data under a base path (an older page) signs out at
+  `<base>/sign-out`.
+- **Single-threaded.** Multithreaded WebAssembly needs nightly Rust and cross-origin isolation headers on the page.
+  Single-threaded builds on the repo's pinned Rust and needs neither.
+- **No code highlighting.** gpui-kit's `tree-sitter-languages` feature does not build for WebAssembly yet, so this
+  crate depends on gpui-kit without it.
+
+## Build and run
+
+Once:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked   # the version Cargo.lock pins
+```
+
+Then:
+
+```sh
+apps/web/scripts/build.sh          # release bundle in apps/web/dist (14 MB, 3.3 MB with brotli)
+apps/web/scripts/build.sh --dev    # faster, larger, readable panics
+python3 -m http.server -d apps/web/dist 8765   # open http://127.0.0.1:8765
+```
+
+Served this way it has no nexus.inc session, so use "Look around with sample chats". To try it signed in, run
+nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and open a workspace, such as
+`http://localhost:3000/<org>`.
+
+## Addresses
+
+Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
+a chat (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
+the tab's title is the chat's. The sample chats use the org `preview`.
+
+The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
+such as `/app/gpui` from that path. Only nexus.inc's page has the tag: the bundle's own `web/index.html` has none. A page under `/app/gpui` with no tag (an older page) keeps that base. Every path under the base must serve the same page, or a reload on a
+chat's address finds nothing: `web/vercel.json` does this for the bundle's own host.
+
+## In the browser
+
+- Messages are Markdown, drawn with gpui-kit's `TextView`: select and copy (Ctrl or Cmd + C), links open in a new tab.
+- Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
+- Enter sends and Shift + Enter starts a line. Each chat keeps its own unsent text while the page is open
+  (`src/composer.rs`).
+- Tab moves between the composer and the sidebar's rows; Enter presses a row. Page Up, Page Down, Home and End scroll
+  the open chat.
+- A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
+  end shows.
+- The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
+  in the composer.
+- Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
+  opens on the list's column from the first frame; a chat's address on the chat.
+- An address that names someone else's organization says "You don't have access to <org>", with links to the
+  person's own workspace, the account picker and Sign out. A chat that is not there says "Chat not found" at the
+  same address.
+- Chinese, Japanese, Korean and emoji draw with the browser's fonts. Greek, Arabic, Hebrew, Thai, Devanagari,
+  Bengali, Tamil, rarer Latin and Cyrillic letters, arrows and symbols draw with Noto fallback fonts. The app fetches
+  each one the first time a page shows one of its characters (`src/fonts.rs`).
+- Arabic and Hebrew join and read right to left within a line. A message whose first letter is right to left aligns
+  right, as `dir="auto"` does in a browser (`src/direction.rs`). The whole message follows its first letter: GPUI Kit's
+  Markdown view has no direction per paragraph yet. A right-to-left paragraph longer than one line still wraps at
+  the wrong place: GPUI wraps the glyphs in display order, not reading order.
+- GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
+- A failed request or a dropped answer says so in one sentence (`src/notice.rs`).
+- Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
+  the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
+
+## Loading
+
+The page loads one script, `boot.js`. It names the content-hashed glue and WebAssembly under `assets/`.
+
+- **Caching.** `vercel.json` caches `assets/*` for a year (`immutable`): a new build has new names. `index.html` and
+  `boot.js` revalidate on every load, so a release reaches people on their next reload.
+- **Downloads at once.** `index.html` preloads the glue and starts the WebAssembly download itself. A page without that
+  script leaves it to `boot.js`, before it imports the glue. The WebAssembly has no `rel="preload"`: Safari downloads a
+  preloaded file again when a script fetches it. The browser compiles the WebAssembly while it streams in
+  (`instantiateStreaming`, which needs the `application/wasm` content type).
+- **One steady frame.** The page draws the workspace's empty frame (`#nexus-shell`) before any script runs. The app's
+  first frame is the same frame (`Phase::Starting` in `app.rs`), so nothing jumps or flashes. Under 640 px wide,
+  `boot.js` shows the chat list's empty column on a home address (`data-list`), as the app's first frame does.
+- **Failures.** `boot.js` shows a panel with a Reload button when the bundle can't load (offline, say), when the browser
+  has neither WebGPU nor WebGL2, or after a panic (`lib.rs` reports it).
+- **Size.** `profile.web` (root `Cargo.toml`) builds with fat LTO, one codegen unit and `opt-level = "s"`. Measured
+  on this bundle: fat LTO saves 3% of the brotli download over thin LTO; `"z"` saves 11% more but costs about 45% more
+  CPU per frame. `wasm-opt` shrinks the raw file but grows the brotli one by 4%, so the build skips it. GPUI's image
+  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui/Cargo.toml`).
+- **Fallback fonts.** Not part of the first load. `fonts/` holds Noto cut to a few Unicode blocks each (9 to 72 KB with
+  brotli), named by content hash. `fonts/fonts.txt` lists what each covers. `scripts/subset-fonts.sh` makes both from
+  a pinned Noto commit; `build.sh` copies them to `assets/fonts/`.
+
+Tests (how a failed call reads) run natively: `cargo test -p nexus-web-gpui`. CI (`.github/workflows/web.yml`)
+lints the WebAssembly build, runs them and builds the bundle.
+
+## Files
+
+| File | What it is |
+| --- | --- |
+| `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
+| `src/app.rs` | The one view and its state: the sign-in, the chats, the open chat. |
+| `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
+| `src/composer.rs` | The message field, and each chat's unsent text. |
+| `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
+| `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
+| `src/a11y.rs` | The hidden text copy for screen readers and find. |
+| `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
+| `src/direction.rs` | Which way a message reads: right-to-left messages align right. |
+| `src/notice.rs` | The sentences for failures. |
+| `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
+| `src/browser.rs` | The page's address and history (WebAssembly only). |
+| `src/gateway.rs` | The browser's `fetch` as `nexus-client-core`'s transport, and the nexus.inc session token. |
+| `src/preview.rs` | The sample chats. |
+| `src/platform.rs` | The browser as the ui's platform: no local machine, CEF or microphone (WebAssembly only). |
+| `src/saved.rs` | The ui's choices (zoom, chat width, language, ...) in the page's `localStorage`. |
+| `qa/` | Scripted runs of the built app in a browser, against a fake Gateway (`qa/README.md`). |
+| `web/` | `index.html`, `boot.js` and the static host's `vercel.json`. `build.sh` fills in the hashed names. |
+| `fonts/` | The fallback fonts, their list (`fonts.txt`) and their licence (SIL OFL 1.1). |
+
+## What is left for one codebase
+
+Each item below moves code from "Desktop only" to "shared". Items 1 and 2 are done.
+
+1. **Done: the Gateway client is shared.** `crates/nexus-client-core` holds the paths, answer types, errors, the SSE
+   decoder and the chat calls, with the transport behind its `Http` trait. `nexus-client` implements it with reqwest
+   for Desktop and the CLI; `gateway.rs` here implements it with `fetch`. Only nexus.inc's session stays web-only.
+2. **Done: the shared UI crate builds for WebAssembly.** Plain values (chat width, panel motion, the title bar's
+   double click) moved to `crates/nexus-desktop-values`. On WebAssembly, `nexus-desktop-ui` leaves out its Code
+   session modules (machine status, workbench rows), which need `nexus-remote` and `nexus-workbench`. This crate uses
+   Desktop's palette, tokens and buttons, and Desktop's chat message view (`chat_message`) draws each message. Left:
+   move the workbench and remote types down, so Code session views can follow.
+3. **Async without tokio.** Desktop's gateway backend runs on a tokio runtime. In the browser there is only GPUI's
+   executor. Code shared by both should run on GPUI's executor.
+4. **A platform trait for what browsers cannot do.** Processes and terminals, the filesystem, the keychain, SSH,
+   embedded web views (CEF), the tray, global shortcuts, the updater, voice. Desktop implements it natively; the web
+   either leaves the feature out or does it through Gateway. Code sessions in the browser would run on cloud machines
+   only.
+   Started: `nexus_desktop_ui::platform` names what the place offers, and its saved choices. `platform.rs` here is
+   the browser's. Next: views check `platform::capabilities()` before they show a local-only feature.
+5. **Product gaps to decide.** Accessibility beyond the text copy (GPUI's accessibility tree needs a web output: buttons,
+   focus, actions), scripts with no fallback font yet (Indic scripts beyond Devanagari, Bengali and Tamil; Ethiopic;
+   Armenian; Georgian), right-to-left direction per paragraph and list markers on the right (GPUI Kit's Markdown
+   view), and load time (3.3 MB to download before the first frame, once: it is cached).
+6. **Code highlighting.** tree-sitter grammars built for WebAssembly.
+
+What stays in Next.js: the public site, sign-in, onboarding, billing (Stripe) and the catalog and profile pages.
+They are pages search engines and screen readers need to read, and they already work. GPUI takes the signed-in
+workspace.

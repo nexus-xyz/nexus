@@ -8,11 +8,11 @@
  * direct path ({@link DirectPath}): `ws` dials `hello.direct` (`ws://`, iOS); `tls` dials only `hello.directTls`
  * (`wss://` with the computer's certificate pinned, section 10.9, Android), never `ws://`, and stays on the relay when
  * the computer sent no `directTls`; `off` stays on the relay. The direct address that answered is remembered as
- * `{url, cert}`. Every transport after the first asks to resume the session (section 10), so a dropped connection
- * loses nothing. A transport that drops is reopened with
- * backoff (1 s, doubling to 30 s, jittered, reset once a link stayed up 60 s; a refusal's `Retry-After` is honoured).
- * On a network change, the live transport is pinged (3 s) while a resuming replacement is dialled. A replacement that
- * opens always takes over: the computer moves a resumed session to its newest link and closes the old one with
+ * `{url, cert}`, and forgotten when a relay `hello` offers none: the computer's direct path is opt-in, and off by
+ * default, so the relay is the default route. Every transport after the first asks to resume the session (section
+ * 10), so a dropped connection loses nothing. A transport that drops is reopened with backoff (1 s, doubling to 30
+ * s, jittered, reset once a link stayed up 60 s; a refusal's `Retry-After` is honoured). On a network change, the
+ * live transport is pinged (3 s) while a resuming replacement is dialled. A replacement that opens always takes over: the computer moves a resumed session to its newest link and closes the old one with
  * `replaced`. With no replacement, the live transport stays only if it answered. Going to the background closes
  * transports gracefully; the foreground resumes.
  *
@@ -23,7 +23,7 @@
  *
  * Pure TypeScript with no React Native import, so vitest runs it. `use-computer-links.ts` gives it the platform.
  */
-import { endReason, LinkError, type LinkPeer, LinkSession, type LinkSocket, type LinkTransport, openLinkTransport, type TransportOptions, type WatchListener } from "@nexus/kit/link/device-link";
+import { endReason, LinkError, type LinkPeer, LinkSession, type LinkSocket, type LinkTransport, openLinkTransport, type TransportOptions, TURN_ON, type WatchListener } from "@nexus/kit/link/device-link";
 import { linkConnectHeaders } from "@nexus/kit/link/gateway-leg";
 import { certPin, type CommandState, directTlsUrl, directUrl, type LinkHello, type LinkScope, RELAY_CLOSE_CODES } from "@nexus/kit/link/protocol";
 
@@ -79,6 +79,9 @@ export type LinkProblem =
   | "revoked" | "remote_control_off" | "policy" | "computer_signed_out" | "taken_over" | "access_ended" | "phone_signed_out"
   | "forbidden" | "not_found" | "auth" | "approval_required" | "not_allowed";
 
+/** How a computer answered {@link ComputerLinks.askTurnOn}. */
+export type TurnOnAnswer = "asked" | "off" | "policy" | "on" | "unreachable";
+
 /** A computer's link as the person sees it (section 10.4). */
 export type LinkState =
   | { kind: "direct" | "relay" | "connecting" | "asleep" | "offline" }
@@ -94,6 +97,9 @@ export interface LinkPeerInfo {
   computer: LinkPeer;
 }
 
+/** A command's state on its way: a link's own, or `queued` when Gateway holds it for the computer. */
+export type CarriedState = CommandState | "queued";
+
 /**
  * Gateway's session server, when it serves this phone (`session-server-carrier.ts`). It carries every computer it
  * knows: requests, commands, control state and watches go through it, and a computer it knows counts as live. A direct
@@ -106,11 +112,13 @@ export interface LinkCarrier {
   linkless?(computerId: string): boolean;
   /** Gateway says the computer's own socket is up. */
   online(computerId: string): boolean;
+  /** The computer's name, as Gateway lists it. */
+  name?(computerId: string): string | undefined;
   /** The computer as the session server sees it, or why Gateway refused this phone; `undefined` when it says nothing. */
   state(computerId: string): LinkState | undefined;
   subscribe(listener: () => void): () => void;
   request(computerId: string, request: object, options?: { id?: string; timeoutMs?: number }): Promise<unknown>;
-  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void): { id: string; sent: boolean; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
+  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CarriedState, reason?: string) => void): { id: string; sent: boolean; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
   watch(computerId: string, threadId: string, after: number, listener: WatchListener): () => void;
   control(computerId: string, threadId: string): ReturnType<LinkSession["control"]>;
   /** Gateway holds the session: the computer uploaded its row, so the phone can open it. */
@@ -133,7 +141,7 @@ export interface ComputerLinksDeps {
    * The direct address that last worked, per computer, with its pin on the `tls` path (not secrets: a private network
    * address, and a hash the computer sends to any phone it links with).
    */
-  remembered: { get(computerId: string): DirectTarget | undefined; set(computerId: string, target: DirectTarget): void };
+  remembered: { get(computerId: string): DirectTarget | undefined; set(computerId: string, target: DirectTarget): void; forget(computerId: string): void };
   /** Gateway's clock now, for the proof's `issuedAt`. */
   gatewayNow(): number;
   verify: TransportOptions["verify"];
@@ -346,6 +354,11 @@ export class ComputerLinks {
     return this.status(computerId) === "live" || !!this.deps.carrier?.online(computerId) || (this.connected.has(computerId) && this.status(computerId) !== "offline");
   }
 
+  /** The computer's name, when Gateway's session server lists it. */
+  name(computerId: string): string | undefined {
+    return this.deps.carrier?.name?.(computerId);
+  }
+
   /** Gateway lists a live host connection for the computer (`GET /v1/computers/connected`). */
   listed(computerId: string): boolean {
     return this.connected.has(computerId);
@@ -457,6 +470,54 @@ export class ComputerLinks {
     }
   }
 
+  /**
+   * Asks a computer whose Remote control is off to ask its person to turn it on (LINK.md 10.10): one relay link whose
+   * `auth` carries the ask, answered by a `bye` alone. `asked`: the person sees the question now. `off`: the computer
+   * took the ask but shows nothing (its person put this phone off). `policy`: its organization does not allow remote
+   * control. `on`: it took this phone as a controller, so Remote control is on. `unreachable`: no answer, or an older
+   * computer with no ask path.
+   */
+  async askTurnOn(computerId: string): Promise<TurnOnAnswer> {
+    if (this.closed || this.deps.carrier?.linkless?.(computerId)) return "unreachable";
+    let peer: LinkPeerInfo | undefined;
+    try {
+      peer = await this.deps.peer(computerId);
+    } catch {
+      return "unreachable";
+    }
+    if (!peer) return "unreachable";
+    const open = this.deps.open ?? openLinkTransport;
+    try {
+      const proof = await linkConnectHeaders({ gatewayOrigin: peer.scope.gatewayOrigin, computerId, deviceId: peer.deviceId, now: this.deps.gatewayNow(), sign: peer.signText });
+      const transport = await open({
+        socket: this.deps.relay(computerId, proof),
+        scope: peer.scope,
+        phone: { deviceId: peer.deviceId, sign: peer.sign },
+        computer: peer.computer,
+        verify: this.deps.verify,
+        offerResume: false,
+        ask: TURN_ON,
+      });
+      transport.close();
+      return "on";
+    } catch (error) {
+      if (!(error instanceof LinkError)) return "unreachable";
+      const reason = endReason(error);
+      if (reason === "policy") return "policy";
+      if (reason === "remote_control_off") return error.detail.asked ? "asked" : "off";
+      return "unreachable";
+    }
+  }
+
+  /**
+   * The computer's presence changed since its link ended for Remote control off or a policy: try the link again now. It
+   * keeps its reason until a link opens.
+   */
+  reconnect(computerId: string) {
+    const slot = this.slots.get(computerId);
+    if (slot && slot.users > 0) this.revive(slot);
+  }
+
   /** Sign-out or another organization: every link closes for good. */
   close() {
     this.closed = true;
@@ -490,7 +551,7 @@ export class ComputerLinks {
    * A code command over the live link. `sent`: the command's frame went out (or waits in the session for a resume), so
    * it may run even if no result comes back; with no live link nothing was sent.
    */
-  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void) {
+  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CarriedState, reason?: string) => void) {
     const carrier = this.carrierFor(computerId);
     if (carrier) return carrier.command(computerId, input, onState);
     const session = this.liveSession(computerId);
@@ -701,10 +762,14 @@ export class ComputerLinks {
     slot.asleep = false;
     slot.stopped = false;
     if (opened.via === "direct" && opened.target) this.deps.remembered.set(slot.computerId, opened.target);
+    const offered = opened.via === "relay" ? directTargets(opened.transport.hello, this.path) : [];
+    // A relay `hello` with no direct address: the computer's same-network switch is off, so the remembered address
+    // would only fail on every reconnect. The relay alone carries the link until the computer offers one again.
+    if (opened.via === "relay" && !offered.length) this.deps.remembered.forget(slot.computerId);
     slot.session.attach(opened.transport);
     this.setStatus(slot, "live");
     this.changed(slot);
-    if (opened.via === "relay" && directTargets(opened.transport.hello, this.path).length) void this.upgrade(slot, opened.transport);
+    if (offered.length) void this.upgrade(slot, opened.transport);
   }
 
   /**

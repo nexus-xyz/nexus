@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_composer::status_marks::Marks;
-use nexus_desktop_sessions::code::Aside;
 use nexus_desktop_ui::folder_motion::Transition;
 use nexus_desktop_ui::motion;
+use nexus_desktop_ui::status_marks::Marks;
+use nexus_session_types::code_sessions::Aside;
 
 use crate::host::SidebarHost;
-use nexus_desktop_services::model::SessionSummary;
+use nexus_client_core::chat::SessionSummary;
 
 /// What the sidebar asks of its window. A click that changes more than the sidebar says so with one of these, and the
 /// Workspace does it (`on_sidebar_event`), after the sidebar's own update ends.
@@ -27,6 +27,12 @@ pub enum SidebarEvent {
     OpenInbox,
     /// The Artifacts row.
     OpenLibrary,
+    /// The classic sidebar's Board row.
+    OpenChannels,
+    /// The rail's Chat tab: the conversation last open, unless one is on screen.
+    ResumeChat,
+    /// The rail's Work tab: what a channel or direct message covered.
+    LeaveChannels,
     /// A bot's row (the app's `sidebar_bots.rs`), by the bot's id.
     OpenBot(String),
     /// The Bots group's "+", or its "Make a bot" row: the New bot dialog.
@@ -112,6 +118,10 @@ pub struct Sidebar {
     pub project_drag: crate::project_drag::ProjectDragState,
     /// Whether the "Archived" group is open.
     pub archived_open: bool,
+    /// Board's disclosure is independent of the active view and of the sidebar width.
+    pub board_folded: bool,
+    /// The new design's chats with Nexus, folded under the channels and direct messages.
+    pub chats_folded: bool,
     /// The project whose Delete asks first, in its menu's place or its archived row's (`project_delete.rs`).
     pub project_delete: Option<String>,
     /// The "Archived" group's fold, drawn as a project's (`project_fold_motion`).
@@ -165,6 +175,8 @@ impl Sidebar {
             session_drag: Default::default(),
             project_drag: Default::default(),
             archived_open: false,
+            board_folded: false,
+            chats_folded: false,
             project_delete: None,
             archived_fold_motion: Transition::settled(0.),
             open_aside: Default::default(),
@@ -287,6 +299,7 @@ impl Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "native")]
         nexus_desktop_services::measure::renders::sidebar();
         // The marks the sidebar shows now replace the ones it showed when it last drew.
         self.marks.clear();

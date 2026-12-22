@@ -69,15 +69,23 @@ pub enum WindowCommand {
     /// `{"project_id", "gateway_project_id", "was", "changed", "scope", "repo_key"}`: `was` is the project it was in
     /// before, and `repo_key` the repository of the link the window sends the store, when it lists the project.
     /// `restore` is an undo's: it puts back a pick whose project the window no longer lists.
+    /// `if_rev` is an undo's too: the window refuses unless the folder's pick or drop is still at that revision, so an
+    /// undo never puts back an old pick over a newer change. None: no check, as before.
     LinkFolder {
         project_id: String,
         gateway_project_id: String,
         #[serde(default)]
         restore: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_rev: Option<u64>,
     },
     /// Take local project `project_id` out of the Gateway project it is in. Answers `{"project_id", "was", "changed",
-    /// "scope"}`.
-    UnlinkFolder { project_id: String },
+    /// "scope"}`. `if_rev` as for [`WindowCommand::LinkFolder`].
+    UnlinkFolder {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_rev: Option<u64>,
+    },
 }
 
 impl WindowCommand {
@@ -264,36 +272,28 @@ pub(super) fn project_link_folder_args() -> Value {
     json!({"type": "object", "properties": {
         "project": {"type": "string", "description": "A project on this computer: its id from project.list, or its folder."},
         "gateway_project": {"type": "string", "description": "The Gateway project's id (prj_…)."},
-        "undo_token": {"type": "string", "description": "Undo only: the token an earlier link's undo step carries. It puts back a pick whose Gateway project is no longer listed."},
     }, "required": ["project", "gateway_project"], "additionalProperties": false})
 }
 
-/// The undo tokens a link or unlink gave, each for one folder and the project it goes back to. A token works once.
-/// Kept in memory: an undo after the app restarts checks the list as any link does.
-static UNDO_TOKENS: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+/// The step argument that names the revision a link or unlink left its folder at (None: no revision, an app from before
+/// them). Only the undo executor runs a step with it ([`Targets::undo_grant`]): its steps live as long as the undo, and
+/// run once ([`super::undo::KEEP`], [`super::undo::MAX_KEPT`]).
+const UNDO_REV: &str = "undo_rev";
 
-/// A token for the undo that puts `local` back in `gateway`.
-fn issue_undo(local: &str, gateway: &str) -> String {
-    let token = uuid::Uuid::new_v4().to_string();
-    if let Ok(mut tokens) = UNDO_TOKENS.lock() {
-        tokens.push((token.clone(), local.to_string(), gateway.to_string()));
+const ONLY_AN_UNDO: &str = "undo_rev belongs to an undo step: undo a change with app.undo and the token it gave.";
+
+/// An undo step's revision: `Some(if_rev)` for a step the undo executor runs, None for any other call. Refuses
+/// [`UNDO_REV`] from anyone else, so a caller can't skip the window's list check.
+fn undo_rev(targets: &dyn Targets, args: &Map<String, Value>) -> Result<Option<Option<u64>>, OrchError> {
+    match (targets.undo_grant().is_some(), args.get(UNDO_REV)) {
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(bad(ONLY_AN_UNDO)),
+        (true, None | Some(Value::Null)) => Ok(Some(None)),
+        (true, Some(rev)) => rev
+            .as_u64()
+            .map(|rev| Some(Some(rev)))
+            .ok_or_else(|| bad("undo_rev is a revision.")),
     }
-    token
-}
-
-/// Whether `token` was given for putting `local` back in `gateway`. It is used up.
-fn redeem_undo(token: &str, local: &str, gateway: &str) -> bool {
-    let Ok(mut tokens) = UNDO_TOKENS.lock() else {
-        return false;
-    };
-    let Some(at) = tokens
-        .iter()
-        .position(|(issued, folder, project)| issued == token && folder == local && project == gateway)
-    else {
-        return false;
-    };
-    tokens.swap_remove(at);
-    true
 }
 
 /// `project.link_folder`: a local project the caller may touch, and a Gateway project the window checks it lists.
@@ -306,20 +306,16 @@ pub(super) fn project_link_folder(
         .map(str::trim)
         .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
         .ok_or_else(|| bad("gateway_project is the Gateway project's id, such as prj_…."))?;
-    // Only an undo this action gave may skip the window's list check.
-    let restore = match text(args, "undo_token")? {
-        None => false,
-        Some(token) if redeem_undo(token, &project_id, gateway_project_id) => true,
-        Some(_) => {
-            return Err(bad(
-                "That undo_token is not one an earlier link gave for this folder, or was used.",
-            ));
-        }
+    // Only an undo step this action left may skip the window's list check, and only while the folder is as it left it.
+    let (restore, if_rev) = match undo_rev(targets, args)? {
+        None => (false, None),
+        Some(rev) => (true, rev),
     };
     Ok(WindowCommand::LinkFolder {
         project_id,
         gateway_project_id: gateway_project_id.to_string(),
         restore,
+        if_rev,
     })
 }
 
@@ -334,9 +330,9 @@ pub(super) fn project_unlink_folder(
     targets: &dyn Targets,
     args: &Map<String, Value>,
 ) -> Result<WindowCommand, OrchError> {
-    Ok(WindowCommand::UnlinkFolder {
-        project_id: local_project(targets, args)?,
-    })
+    let project_id = local_project(targets, args)?;
+    let if_rev = undo_rev(targets, args)?.flatten();
+    Ok(WindowCommand::UnlinkFolder { project_id, if_rev })
 }
 
 /// The id of the local project `project` names: its id, or its folder (`~/` for the home folder).
@@ -435,37 +431,61 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
                 args: json!({"key": key, "value": result["was"]}),
             }]
         }
-        // A link goes back to the project the folder was in before, even one no longer listed, or out of every project.
-        WindowCommand::LinkFolder { project_id, .. } | WindowCommand::UnlinkFolder { project_id }
-            if result["changed"] == true =>
-        {
-            match result["was"].as_str() {
-                Some(was) => vec![Step {
-                    id: "project.link_folder",
-                    args: json!({"project": project_id, "gateway_project": was, "undo_token": issue_undo(project_id, was)}),
-                }],
-                None => vec![Step {
-                    id: "project.unlink_folder",
-                    args: json!({ "project": project_id }),
-                }],
-            }
+        // A link goes back to the project the folder was in before, even one no longer listed, or out of every project,
+        // unless the folder changed since (`rev`, the revision this change left it at). An undo itself has none: the
+        // undo executor keeps no steps for an undo.
+        WindowCommand::LinkFolder {
+            project_id,
+            restore,
+            if_rev,
+            ..
+        } if result["changed"] == true && !restore && if_rev.is_none() => link_undo(project_id, result),
+        WindowCommand::UnlinkFolder { project_id, if_rev } if result["changed"] == true && if_rev.is_none() => {
+            link_undo(project_id, result)
         }
         _ => Vec::new(),
     }
 }
 
+/// The step that undoes a link or unlink of `project_id`, from its answer. It carries the revision the change left the
+/// folder at ([`UNDO_REV`]), which only the undo executor may send: the step is the only record of it, so it lasts and
+/// goes with the undo.
+fn link_undo(project_id: &str, result: &Value) -> Vec<Step> {
+    let rev = result["rev"].as_u64();
+    match result["was"].as_str() {
+        Some(was) => vec![Step {
+            id: "project.link_folder",
+            args: json!({"project": project_id, "gateway_project": was, UNDO_REV: rev}),
+        }],
+        None => vec![Step {
+            id: "project.unlink_folder",
+            args: json!({"project": project_id, UNDO_REV: rev}),
+        }],
+    }
+}
+
 /// What the store keeps of a window's change, written before the action answers. The window's own links reach the store
-/// later, through another queue, so each write carries its time and a drop wins over a link made before it
-/// ([`crate::project_links::drop_manual`]). An unlinked folder stops being its project's copy here
-/// ([`crate::project_links::own_copy`]): the window's next links leave out its pick, but the store keeps a pick until
-/// told to drop it.
+/// later, through another queue, so each write carries the revision the window's groups file gave the folder's pick or
+/// drop (`rev` in the answer), and the newer one wins in either order ([`crate::project_links`]). An unlinked folder
+/// stops being its project's copy here ([`crate::project_links::own_copy`]): the window's next links leave out its
+/// pick, but the store keeps a pick until told to drop it.
+///
+/// A write with a revision runs even when the window changed nothing: the same write again changes nothing, so a call
+/// sent again after a store write failed puts the store right. An answer with no revision (an app from before
+/// revisions) is written only when it changed something, at revision 0, by time.
 fn keep(workbench: &Workbench, command: &WindowCommand, result: &Value) -> Result<(), OrchError> {
-    let Some(scope) = result["scope"].as_str().filter(|_| result["changed"] == true) else {
+    let rev = result["rev"].as_i64().unwrap_or(0);
+    let Some(scope) = result["scope"]
+        .as_str()
+        .filter(|_| result["changed"] == true || rev > 0)
+    else {
         return Ok(());
     };
     match command {
-        WindowCommand::UnlinkFolder { project_id } => {
-            workbench.store().drop_manual_link(scope, project_id, crate::now_ms())?;
+        WindowCommand::UnlinkFolder { project_id, .. } => {
+            workbench
+                .store()
+                .drop_manual_link(scope, project_id, rev, crate::now_ms())?;
         }
         WindowCommand::LinkFolder {
             project_id,
@@ -479,6 +499,7 @@ fn keep(workbench: &Workbench, command: &WindowCommand, result: &Value) -> Resul
                     local_project_id: project_id.clone(),
                     manual: true,
                     linked_at: crate::now_ms(),
+                    rev,
                 };
                 workbench.store().put_manual_link(scope, &link)?;
             }
@@ -585,10 +606,14 @@ mod tests {
         );
     }
 
-    /// Projects `web` in /src/web and `api` in /src/api; `secret` is one the caller may not touch.
-    struct Folders;
+    /// Projects `web` in /src/web and `api` in /src/api; `secret` is one the caller may not touch. `.0`: the undo
+    /// executor's grant, when it runs the call.
+    struct Folders(Option<super::super::UndoGrant>);
 
     impl Targets for Folders {
+        fn undo_grant(&self) -> Option<&super::super::UndoGrant> {
+            self.0.as_ref()
+        }
         fn session(&self, _: &str) -> Result<crate::store::ThreadRecord, OrchError> {
             Err(bad("no sessions"))
         }
@@ -616,12 +641,23 @@ mod tests {
 
     fn link(args: Value) -> Result<WindowCommand, OrchError> {
         let Value::Object(args) = args else { unreachable!() };
-        project_link_folder(&Folders, &args)
+        project_link_folder(&Folders(None), &args)
     }
 
     fn unlink(args: Value) -> Result<WindowCommand, OrchError> {
         let Value::Object(args) = args else { unreachable!() };
-        project_unlink_folder(&Folders, &args)
+        project_unlink_folder(&Folders(None), &args)
+    }
+
+    /// Runs `step` as the undo executor does.
+    fn undo(step: &Step) -> Result<WindowCommand, OrchError> {
+        let Value::Object(args) = step.args.clone() else {
+            unreachable!()
+        };
+        match step.id {
+            "project.link_folder" => project_link_folder(&Folders(Some(super::super::undo::test_grant())), &args),
+            _ => project_unlink_folder(&Folders(Some(super::super::undo::test_grant())), &args),
+        }
     }
 
     #[test]
@@ -630,6 +666,7 @@ mod tests {
             project_id: project_id.into(),
             gateway_project_id: "prj_1".into(),
             restore: false,
+            if_rev: None,
         };
         assert_eq!(
             link(json!({"project": "web", "gateway_project": " prj_1 "})),
@@ -642,8 +679,13 @@ mod tests {
         assert_eq!(
             unlink(json!({"project": "/src/web"})),
             Ok(WindowCommand::UnlinkFolder {
-                project_id: "web".into()
+                project_id: "web".into(),
+                if_rev: None,
             })
+        );
+        assert_eq!(
+            unlink(json!({"project": "web", "undo_rev": 3})).map_err(|error| error.code),
+            Err(OrchCode::BadInput)
         );
         let refused = |args: Value| link(args).map_err(|error| error.code);
         // A project the caller may not touch stays refused as such.
@@ -658,8 +700,9 @@ mod tests {
             json!({"project": "web"}),
             json!({"project": "web", "gateway_project": "prj 1"}),
             json!({"project": "web", "gateway_project": 7}),
-            // A caller can't skip the list check with a token it made up (D145).
-            json!({"project": "web", "gateway_project": "prj_1", "undo_token": "made-up"}),
+            // A caller can't skip the list check with an undo step's argument (D145): only the undo executor sends it.
+            json!({"project": "web", "gateway_project": "prj_1", "undo_rev": null}),
+            json!({"project": "web", "gateway_project": "prj_1", "undo_rev": 3}),
         ] {
             assert_eq!(refused(odd.clone()), Err(OrchCode::BadInput), "{odd}");
         }
@@ -676,16 +719,29 @@ mod tests {
             project_id: "web".into(),
             gateway_project_id: "prj_2".into(),
             restore: false,
+            if_rev: None,
         };
         let unlinked = WindowCommand::UnlinkFolder {
             project_id: "web".into(),
+            if_rev: None,
         };
-        let out = Step {
-            id: "project.unlink_folder",
-            args: json!({"project": "web"}),
-        };
-        assert_eq!(undo_of(&linked, &json!({"changed": true, "was": null})), vec![out]);
-        // Going back to a project carries a token: it restores once, only that folder and project.
+        // Out of every project, with the revision the link left the folder at.
+        let steps = undo_of(&linked, &json!({"changed": true, "was": null, "rev": 7}));
+        assert_eq!((steps.len(), steps[0].id), (1, "project.unlink_folder"));
+        assert_eq!(steps[0].args["project"], "web");
+        assert_eq!(
+            undo(&steps[0]),
+            Ok(WindowCommand::UnlinkFolder {
+                project_id: "web".into(),
+                if_rev: Some(7),
+            })
+        );
+        // Sent by a caller instead of the undo executor, the same step is refused: it would skip the list check.
+        assert_eq!(
+            unlink(steps[0].args.clone()).map_err(|error| error.code),
+            Err(OrchCode::BadInput)
+        );
+        // Going back to a project restores the pick, though its project is no longer listed.
         let back = |command: &WindowCommand, was: &str| {
             let steps = undo_of(command, &json!({"changed": true, "was": was}));
             assert_eq!((steps.len(), steps[0].id), (1, "project.link_folder"));
@@ -693,35 +749,58 @@ mod tests {
                 (&steps[0].args["project"], &steps[0].args["gateway_project"]),
                 (&json!("web"), &json!(was))
             );
-            steps[0].args.clone()
+            steps.into_iter().next().expect("a step")
         };
-        let args = back(&linked, "prj_1");
-        let mut other = args.clone();
-        other["gateway_project"] = json!("prj_9");
-        assert_eq!(link(other).map_err(|error| error.code), Err(OrchCode::BadInput));
+        let step = back(&linked, "prj_1");
         assert_eq!(
-            link(args.clone()),
+            link(step.args.clone()).map_err(|error| error.code),
+            Err(OrchCode::BadInput)
+        );
+        assert_eq!(
+            undo(&step),
             Ok(WindowCommand::LinkFolder {
                 project_id: "web".into(),
                 gateway_project_id: "prj_1".into(),
                 restore: true,
+                if_rev: None,
             })
         );
+        // The revision the change left the folder at goes with the undo: the window refuses it once the folder moved.
+        let steps = undo_of(&unlinked, &json!({"changed": true, "was": "prj_2", "rev": 9}));
         assert_eq!(
-            link(args).map_err(|error| error.code),
-            Err(OrchCode::BadInput),
-            "used up"
-        );
-        assert!(link(back(&unlinked, "prj_2")).is_ok_and(|command| command
-            == WindowCommand::LinkFolder {
+            undo(&steps[0]),
+            Ok(WindowCommand::LinkFolder {
                 project_id: "web".into(),
                 gateway_project_id: "prj_2".into(),
                 restore: true,
-            }));
+                if_rev: Some(9),
+            })
+        );
+        // A change that changed nothing in the file has no undo, a link or an unlink (#2089).
         assert!(undo_of(&linked, &json!({"changed": false, "was": "prj_2"})).is_empty());
+        assert!(undo_of(&unlinked, &json!({"changed": false, "was": null, "rev": 4})).is_empty());
         let sent = serde_json::to_value(&linked).expect("encodes");
         assert_eq!(sent["command"], "link_folder");
+        assert!(
+            sent.get("if_rev").is_none(),
+            "an app from before if_rev reads the command as it did"
+        );
         assert_eq!(serde_json::from_value::<WindowCommand>(sent).ok(), Some(linked));
+        // An undo's own answer gives no step: the undo executor keeps none for it.
+        for undone in [
+            WindowCommand::LinkFolder {
+                project_id: "web".into(),
+                gateway_project_id: "prj_2".into(),
+                restore: true,
+                if_rev: Some(9),
+            },
+            WindowCommand::UnlinkFolder {
+                project_id: "web".into(),
+                if_rev: Some(9),
+            },
+        ] {
+            assert!(undo_of(&undone, &json!({"changed": true, "was": "prj_1", "rev": 10})).is_empty());
+        }
     }
 
     #[test]

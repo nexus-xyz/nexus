@@ -289,7 +289,10 @@ fn installed_models(
                     .enable_all()
                     .build()
                     .ok()?;
-                runtime.block_on(local(agent).models(bin, path_env, None, Some(env)))
+                runtime
+                    .block_on(local(agent).models(bin, path_env, None, Some(env)))
+                    .ok()
+                    .flatten()
             })
             .join()
             .ok()
@@ -1231,12 +1234,22 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Some(leader) => crate::grok_remote::tui_args(leader.socket(), &launch_args),
         None => launch_args,
     };
+    // With Phone control on, Antigravity's own TUI runs in a terminal the CLI owns, so the phone can type into it
+    // (`antigravity_remote.rs`). Otherwise, or when that terminal cannot be made, agy runs as before.
+    #[cfg(unix)]
+    let agy_host = match &log_start {
+        Some(start) if agent == Agent::Antigravity => {
+            crate::antigravity_remote::for_run(ctx, &core, &config.url, &launch_args, &start.agent_home)
+        }
+        _ => None,
+    };
     if let Some(start) = log_start.as_mut() {
         start.codex = codex_socket;
         #[cfg(unix)]
         {
             start.claude = claude_host.as_ref().map(|host| host.control());
             start.grok = grok_leader.as_ref().map(crate::grok_remote::Leader::client);
+            start.agy = agy_host.as_ref().map(crate::antigravity_remote::Host::control);
         }
         if let Some(server) = &opencode_server {
             start.opencode = Some(server.api());
@@ -1289,7 +1302,19 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                     run(&bin, plain, &launch_env, &cwd, ctx.interactive)
                 })
             }
-            None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
+            None => match &agy_host {
+                Some(host) => host
+                    .run(agent_command(&bin).args(&launch_args), &launch_env, &cwd)
+                    .unwrap_or_else(|why| {
+                        host.fell_back(&why, |line| {
+                            if !args.json {
+                                ctx.io.err(&style.dim(line));
+                            }
+                        });
+                        run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive)
+                    }),
+                None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
+            },
         };
         #[cfg(not(unix))]
         let ran = run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive);
@@ -1301,6 +1326,8 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     drop(claude_host);
     #[cfg(unix)]
     drop(grok_leader);
+    #[cfg(unix)]
+    drop(agy_host);
     activity.stop();
     beating.stop();
     let (result, launch_error) = match ran {
@@ -1657,6 +1684,8 @@ fn session_log_start(
         claude: None,
         #[cfg(unix)]
         grok: None,
+        #[cfg(unix)]
+        agy: None,
     })
 }
 
@@ -1779,6 +1808,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 installation: None,
                 login: Some(login),
                 plan: None,
+                problem: None,
             };
             let relogin = setup_steps(
                 &catalog,

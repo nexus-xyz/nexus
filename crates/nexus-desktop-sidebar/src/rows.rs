@@ -7,14 +7,14 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_composer::status_marks::{MARK, status_mark};
-use nexus_desktop_sessions::code::Status;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::menu_item_hover;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::status_marks::{MARK, status_mark};
 use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_desktop_ui::{motion, tokens};
+use nexus_session_types::code_sessions::Status;
 
 /// A picked row's fill: the primary tone, soft enough to keep the text readable, stronger than the open row's grey.
 /// Moved from the app's `workspace/sidebar_select.rs`.
@@ -54,6 +54,10 @@ pub fn place_row_with(
     h_flex()
         .id(id)
         .debug_selector(|| id.into())
+        // A screen reader, and the QA driver, find the row by its name.
+        .role(gpui_kit::accesskit::Role::Button)
+        .aria_label(label.clone())
+        .aria_selected(selected)
         .h(px(ROW))
         .px(px(8.))
         .gap(px(8.))
@@ -306,23 +310,7 @@ pub fn state_text(status: Status, waiting: usize) -> Option<SharedString> {
 /// working, working outranks work left in the background, and that outranks a wake-up. None when none of them works,
 /// waits or is scheduled.
 pub fn loudest(statuses: impl IntoIterator<Item = Status>) -> Option<Status> {
-    let rank = |status: Status| match status {
-        Status::NeedsYou => 4,
-        Status::Running => 3,
-        Status::Background | Status::BackgroundUnread => 2,
-        Status::Scheduled | Status::ScheduledUnread => 1,
-        Status::Failed | Status::Idle => 0,
-    };
-    statuses
-        .into_iter()
-        .filter(|status| rank(*status) > 0)
-        .max_by_key(|status| rank(*status))
-        // A folded group says only that something runs behind it, not that a reply waits in one of its sessions.
-        .map(|status| match status {
-            Status::BackgroundUnread => Status::Background,
-            Status::ScheduledUnread => Status::Scheduled,
-            status => status,
-        })
+    nexus_session_types::attention::loudest(statuses.into_iter().map(Status::mark)).map(Status::from)
 }
 
 /// A place's shortcut at its row's end (canon `.nx-navrow .end`): one run of mono text, 12px, faint, with no space
@@ -489,7 +477,7 @@ pub fn render_skeleton(palette: Palette, rows: usize) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::{compact_keys, loudest, row_mark, state_text};
-    use nexus_desktop_sessions::code::Status;
+    use nexus_session_types::code_sessions::Status;
 
     #[test]
     fn a_folded_project_shows_its_loudest_session() {

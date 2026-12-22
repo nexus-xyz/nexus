@@ -1,8 +1,8 @@
 //! The This computer tab (design `pag_8x0WthVvlrT8`, board S5): the person's own settings for the project here, admin
 //! or not. Its folder (the project's own copy) with which repositories are cloned in it, where its new sessions run,
 //! the setup each new session's worktree runs here (`computer_setup.rs`, boards TC2 and TC3), whether agents trust the
-//! folder and share memory from it, and how the sidebar shows it. The window reads and changes them
-//! (`project_settings_here.rs`); the page only draws them.
+//! folder and share memory from it. Pinning and hiding the project stay in the sidebar's menu. The window reads and
+//! changes them (`project_settings_here.rs`); the page only draws them.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -12,9 +12,9 @@ use gpui_kit::*;
 use super::super::glyph;
 use super::super::project_memory_menu::{CHOICES, radio};
 use super::super::project_settings_here::Here;
+use super::ProjectPage;
 use super::general::{card_row, icon_button, section, section_head};
 use super::view::{list, small_button};
-use super::{ProjectPage, Target};
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
 
@@ -37,23 +37,23 @@ impl ProjectPage {
                 element.into_any_element()
             }
         };
-        let mut column = v_flex().max_w(px(super::view::COLUMN));
+        let mut column = super::view::column();
         column = column.child(arrive(self.render_folder(&here, palette, cx), "here-arrive-folder"));
         if here.locals.is_empty() && gateway {
-            // Nothing here yet: only the way to set it up, then how the sidebar shows it.
-            return column
-                .child(self.render_sidebar_part(&here, palette, cx))
-                .into_any_element();
+            // Nothing here yet: only the way to set it up.
+            return column.into_any_element();
         }
-        if let Some(runs) = here.runs {
-            column = column.child(arrive(self.render_runs(runs, palette, cx), "here-arrive-runs"));
+        if let Some(runs) = here.runs.clone() {
+            column = column.child(arrive(
+                self.render_runs(runs, "project-here-runs", palette, cx),
+                "here-arrive-runs",
+            ));
         }
         if let (true, Some(local)) = (gateway, here.locals.first()) {
             column = column.child(arrive(self.render_here_setup(local, palette, cx), "here-arrive-setup"));
         }
         column
             .child(arrive(self.render_agents(&here, palette, cx), "here-arrive-agents"))
-            .child(self.render_sidebar_part(&here, palette, cx))
             .into_any_element()
     }
 
@@ -64,7 +64,8 @@ impl ProjectPage {
                 return div();
             };
             if let Some(setting_up) = &here.setting_up {
-                return self.render_setting_up(setting_up, palette, cx);
+                let head = super::computer_choices::choice_words(super::computer_choices::Place::Here, 0).setting_up;
+                return self.render_setting_up(setting_up, head, palette, cx);
             }
             return self.render_folder_choices(here, id, palette, cx);
         };
@@ -172,96 +173,6 @@ impl ProjectPage {
         )
     }
 
-    fn render_runs(
-        &self,
-        runs: super::super::project_settings_here::RunsHere,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let id = self.gateway_id().unwrap_or_default().to_string();
-        let option = |key: &'static str, icon: Lucide, label: &'static str, on: bool, enabled: bool| {
-            h_flex()
-                .id(key)
-                .debug_selector(move || if on { format!("{key}-on") } else { key.to_string() })
-                .h(px(30.))
-                .px(px(12.))
-                .gap(px(6.))
-                .rounded_full()
-                .text_size(px(12.5))
-                .when(on, |option| {
-                    option
-                        .bg(palette.raised)
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_color(palette.strong)
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .when(!on, |option| option.text_color(palette.muted))
-                .when(!enabled, |option| option.opacity(0.4))
-                .when(enabled && !on, |option| {
-                    option
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(palette.foreground))
-                })
-                .child(glyph(icon, if on { palette.foreground } else { palette.icon }).size(px(14.)))
-                .child(label)
-        };
-        let (here_id, cloud_id) = (id.clone(), id);
-        let on_here = option(
-            "project-here-runs-here",
-            Lucide::Laptop,
-            "On this computer",
-            !runs.cloud,
-            true,
-        )
-        .on_click(cx.listener(move |this, _, window, cx| {
-            let id = here_id.clone();
-            this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                Here::set_runs(workspace, &id, false, cx)
-            });
-        }));
-        let segmented = h_flex()
-            .debug_selector(|| "project-here-runs".into())
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded_full()
-            .bg(palette.hover)
-            .child({
-                let enabled = runs.blocked.is_none();
-                option(
-                    "project-here-runs-cloud",
-                    Lucide::Cloud,
-                    "In the cloud",
-                    runs.cloud,
-                    enabled,
-                )
-                .when(enabled, |option| {
-                    option.on_click(cx.listener(move |this, _, window, cx| {
-                        let id = cloud_id.clone();
-                        this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                            Here::set_runs(workspace, &id, true, cx)
-                        });
-                    }))
-                })
-            })
-            .child(on_here);
-        section(
-            section_head("New sessions run", None, None, palette),
-            None,
-            v_flex()
-                .items_start()
-                .child(segmented)
-                .children(runs.blocked.map(|why| {
-                    div()
-                        .mt(px(8.))
-                        .text_size(px(12.5))
-                        .text_color(palette.muted)
-                        .child(why)
-                })),
-            palette,
-        )
-    }
-
     fn render_agents(&self, here: &Here, palette: Palette, cx: &mut Context<Self>) -> Div {
         let trust_locked = here.trusted.is_none() || here.trust_saving;
         let trusted = here.trusted.unwrap_or(false);
@@ -358,49 +269,6 @@ impl ProjectPage {
             section_head("Agents in this folder", None, None, palette),
             None,
             list(vec![trust.into_any_element(), memory.into_any_element()], palette),
-            palette,
-        )
-    }
-
-    fn render_sidebar_part(&self, here: &Here, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let pinned = here.pinned;
-        let pin = card_row("project-here-pin-row", Lucide::Pin, "Pin to the top", None, palette).child(
-            crate::pages::ui::switch("project-here-pin", pinned, false, palette).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.here_do(window, cx, move |workspace, row, gateway, _, cx| {
-                        Here::set_pinned(workspace, row, gateway, !pinned, cx)
-                    });
-                },
-            )),
-        );
-        let mut rows = vec![pin.into_any_element()];
-        if let (Some(hidden), Target::Gateway { id }) = (here.hidden, &self.target) {
-            let id = id.clone();
-            rows.push(
-                card_row(
-                    "project-here-hide-row",
-                    Lucide::EyeOff,
-                    "Hide on this computer",
-                    Some("It waits under Archived. Nothing changes for anyone else.".into()),
-                    palette,
-                )
-                .child(
-                    crate::pages::ui::switch("project-here-hide", hidden, false, palette).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            let id = id.clone();
-                            this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                                workspace.hide_gateway_project(&id, !hidden, cx)
-                            });
-                        },
-                    )),
-                )
-                .into_any_element(),
-            );
-        }
-        section(
-            section_head("Sidebar", None, None, palette),
-            None,
-            list(rows, palette),
             palette,
         )
     }

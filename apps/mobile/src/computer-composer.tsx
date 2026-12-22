@@ -16,6 +16,7 @@ import { Composer } from "./conversation-composer";
 import { ComposerSend, composerControls, INPUT_PAD } from "./composer-controls";
 import { linesOf } from "./composer-text";
 import { ProviderMark } from "./provider-mark";
+import { chipModelName } from "./model-label";
 import { TextInput } from "./controls";
 import { HistorySuggestions } from "./history-suggestions";
 import { NativeSessionHeader, SessionDetails } from "./native-session-header";
@@ -24,7 +25,7 @@ import { isComputerAgent } from "@nexus/kit/computer-sessions";
 import { Icon } from "./icon";
 import { agentName } from "./code-sessions";
 import { failureTitle } from "./connection-errors";
-import { issueText, linkStateText, linkStateWords } from "./computer-status";
+import { issueText, linkStateText, linkStateWords, offText, offWords } from "./computer-status";
 import { useComputerLinkState } from "./use-computer-links";
 import { greeting } from "./greeting";
 import { haptic } from "./haptics";
@@ -75,7 +76,8 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const reach = computer ? session.reach(computer) : "offline";
   const awake = reach === "awake";
   const linkWords = reach !== "off" && link ? linkStateWords(link) : undefined;
-  const reachText = linkWords ?? (awake ? "Awake" : reach === "off" ? "Remote control off" : "Offline");
+  const off = reach === "off" && computer ? session.offReason(computer) : undefined;
+  const reachText = linkWords ?? (awake ? "Awake" : reach === "off" ? offWords(off) : "Offline");
   const linkProblem = reach !== "off" && link && (link.kind === "asleep" || link.kind === "error") ? linkStateText(link, computer?.name ?? "this computer") : undefined;
   useEffect(() => {
     if (!state.loaded || initialized.current === session) return;
@@ -124,7 +126,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const shownBranches = branches?.filter(nameContains);
   const choiceValid = !selection || !!project && validSelection(project, state.agents, selection);
   const disabled = prefilling || state.unreadable || !state.loaded || !awake || !project || !state.draft.trim() || busy || !choiceValid || blocked || branchBlocked;
-  const unreachable = !computer && state.problem ? issueText(state.problem) : linkProblem ? linkProblem : reach === "off" ?`Turn on Remote control on ${computer?.name ?? "this computer"}.` : "Waiting for this computer. Reconnects automatically when Nexus is available.";
+  const unreachable = !computer && state.problem ? issueText(state.problem) : linkProblem ? linkProblem : reach === "off" ? offText(computer?.name ?? "this computer", off, state.asked) : "Waiting for this computer. Reconnects automatically when Nexus is available.";
   const notice = state.unreadable ? "This phone couldn't open its saved draft for this computer. Discard it to start again. A request it held may already have run." : state.error ?? state.notice ?? (!awake ? unreachable : branchBlocked ? "Review your starting branch before sending." : !choiceValid ? "Choices changed. Review Who pays and Model before starting." : blocked ? "This project’s reasoning effort is set on the computer. Choose a reasoning effort before starting." : null);
   const projectNotice = prefilling && !busy && state.projects.length
     ? state.projects.some((project) => project.name.trim() === startProject)
@@ -138,15 +140,15 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
   useFocusOnOpen(input, state.loaded && !state.unreadable && !busy && picker === null && screenFocused, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
   const projectName = prefilling ? startProject : project?.name;
-  const modelName = selectedModel?.name ?? selection?.model ?? settings?.model ?? "Default model";
+  const modelName = chipModelName(selectedModel?.name ?? selection?.model ?? settings?.model ?? "Default model");
   return <ScreenKeyboardAvoidingView style={[styles.screen, { backgroundColor: theme.screen }]} behavior="padding">
-    <NativeSessionHeader title="New session" origin={computer?.name ?? "Computer"} status={reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); chip("summary"); }} />
+    {/* The composer's chip names the computer; the header says its state only when it can't take a session. */}
+    <NativeSessionHeader title="New session" origin="" status={awake ? null : reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); chip("summary"); }} />
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
       {/* Assembled 40 pt under its place, the middle of the mark and the words under it. */}
       <View style={styles.mark}><OpeningMark opening={opening} size={40} lift={40} /></View>
       <Reanimated.View style={wordsArrive}>
         <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header">{greeting(name)}</Text>
-        <Text style={[styles.description, { color: theme.muted }]}>{computer?.name ?? "Your computer"} · {reachText}</Text>
       </Reanimated.View>
       <HistorySuggestions />
     </ScrollView>
@@ -182,7 +184,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
     <Sheet visible={picker !== null} onClose={() => setPicker(null)}><SheetTitle>{picker === "project" ? "Saved project" : picker === "branch" ? "Starting branch" : picker === "model" ? "Model" : picker === "effort" ? "Reasoning effort" : picker === "payer" ? "Who pays" : "New session settings"}</SheetTitle>
       <ScrollView key={picker} style={{ maxHeight: height * 0.7 }} keyboardShouldPersistTaps="handled">
       {picker !== "summary" && fromSummary ? <RemoteChoice icon="back" bare label="New session settings" onPress={() => setPicker("summary")} /> : null}
-      {picker === "summary" ? <><SessionDetails title="New session" origin={computer?.name ?? "Computer"} project={project?.name} agent={settings ? agentName(settings.agent) : undefined} />
+      {picker === "summary" ? <><SessionDetails title="New session" origin={computer?.name ?? "Computer"} connection={reachText} project={project?.name} agent={settings ? agentName(settings.agent) : undefined} />
         {!awake ? <SettingsNote icon="offline">{unreachable}</SettingsNote> : null}
         <RemoteChoice leading={<ProviderMark model={selection?.model ?? settings?.model ?? "nexus"} size={17} />} label="Model" detail={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Computer default"} opens disabled={busy} onPress={() => step("model")} />
         <RemoteChoice leading={<EffortMeter effort={kept ? null : selection?.effort ?? null} />} label="Reasoning effort" detail={kept ? COMPUTER_EFFORT : effortLabel(selection?.effort ?? null)} opens disabled={busy || (!selectedModel?.efforts.length && !blocked)} onPress={() => step("effort")} />
@@ -250,9 +252,9 @@ const styles = StyleSheet.create({
   pickerSearch: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, marginHorizontal: 16, marginVertical: 6, paddingHorizontal: 12, borderRadius: 14 },
   pickerInput: { ...text.base, fontFamily: font.regular, flex: 1, minHeight: 44 },
   branchLoading: { paddingVertical: 12 },
-  screen: { flex: 1 }, body: { flexGrow: 1, justifyContent: "center", paddingVertical: 32 }, title: { ...text.xl, fontFamily: font.display, textAlign: "center", marginHorizontal: 32 },
+  screen: { flex: 1 }, body: { flexGrow: 1, justifyContent: "center", paddingVertical: 32 }, title: { ...text.xl, fontFamily: font.display, textAlign: "center", marginHorizontal: 32, marginBottom: 28 },
   mark: { alignSelf: "center", marginBottom: 18 },
-  description: { ...text.body, fontFamily: font.regular, textAlign: "center", marginVertical: 12 }, heading: { ...text.body, fontFamily: font.medium }, note: { ...text.secondary, fontFamily: font.regular, padding: 20, textAlign: "center" },
+  heading: { ...text.body, fontFamily: font.medium }, note: { ...text.secondary, fontFamily: font.regular, padding: 20, textAlign: "center" },
   toolbar: composerControls.toolbar,
   label: { ...text.secondary, fontFamily: font.medium, flexShrink: 1 },
   sourceRow: { flexDirection: "row", alignItems: "center", gap: 4, paddingRight: 10 }, destination: { flexShrink: 1, minWidth: 0, maxWidth: "46%" }, projectChip: { flexShrink: 1, minWidth: 0 }, choices: composerControls.choices, status: { minHeight: 24, flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 24, paddingVertical: 8 }, noticeIcon: { width: 16, height: 20, alignItems: "center", justifyContent: "center" }, notice: { ...text.secondary, fontFamily: font.regular, flex: 1 }, actions: { flexDirection: "row", gap: 8, paddingHorizontal: 24, paddingBottom: 8 }, action: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center" },

@@ -145,6 +145,9 @@ impl Workspace {
                 step: None,
             }];
         }
+        if !super::acp_picker::uses_desktop_launch_setup(self, cx) {
+            return Vec::new();
+        }
         if self.is_local() && (self.code_form.provider_loading() || self.code_form.provider_validation.is_some()) {
             return vec![Item {
                 title: "Loading your local provider…".into(),
@@ -460,13 +463,15 @@ impl Workspace {
     }
 
     pub(super) fn start_blocked(&self, cx: &App) -> bool {
-        self.plan_login_waiting()
-            || self.auto_agent_pending()
-            || self.plans_off_stops_start()
+        (super::acp_picker::uses_desktop_launch_setup(self, cx)
+            && (self.plan_login_waiting() || self.auto_agent_pending() || self.plans_off_stops_start()))
             || !self.start_blocker_items(cx).is_empty()
     }
 
     pub(super) fn render_start_blockers(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !super::acp_picker::uses_desktop_launch_setup(self, cx) && self.code_form.agent != SessionAgent::Acp {
+            return None;
+        }
         let items = self.start_blocker_items(cx);
         if items.is_empty() {
             let waiting = if self.plan_login_waiting() {
@@ -827,6 +832,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::Plan),
                 plan: None,
+                problem: None,
             }]));
             // No answer yet: nothing blocks.
             assert!(workspace.start_blocker_items(cx).is_empty());
@@ -928,6 +934,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
+                problem: None,
             };
             workspace.readiness.local = Some(Ok(vec![local.clone()]));
             workspace
@@ -1051,6 +1058,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::ApiKey),
                 plan: None,
+                problem: None,
             };
             workspace.readiness.local = Some(Ok(vec![agy]));
             let items = workspace.start_blocker_items(cx);
@@ -1074,6 +1082,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
+                problem: None,
             }]));
             let items = workspace.start_blocker_items(cx);
             assert_eq!(items[0].step, Some(AgentStep::SignIn { team_api: false }));
@@ -1126,6 +1135,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::Plan),
                 plan: None,
+                problem: None,
             }]));
             assert!(workspace.start_blocker_items(cx).is_empty());
             workspace.cloud_ui.on = true;

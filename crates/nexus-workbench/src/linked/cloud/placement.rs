@@ -1,34 +1,12 @@
 //! Where `start_session` runs a subsession: `location` (`auto`, `cloud`, `local`) and `device`. `auto` follows the
 //! parent's project's Runs on default ([`crate::project_defaults::RunsOn`]); with none, this computer.
 
-use serde::{Deserialize, Serialize};
-
 use super::ChildTransport;
 use crate::Workbench;
 use crate::linked::{OrchCode, OrchError, refuse};
 use crate::project_defaults::RunsOn;
 
-/// `start_session`'s `location`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Location {
-    /// The project's Runs on default.
-    #[default]
-    Auto,
-    Cloud,
-    Local,
-}
-
-impl Location {
-    pub fn parse(value: &str) -> Option<Location> {
-        match value {
-            "auto" => Some(Location::Auto),
-            "cloud" => Some(Location::Cloud),
-            "local" => Some(Location::Local),
-            _ => None,
-        }
-    }
-}
+pub use nexus_session_types::placement::Location;
 
 /// Where a start asked to run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -2,6 +2,44 @@ use super::*;
 
 pub(super) const ACCOUNT: &str = "gateway|person|org";
 
+thread_local! {
+    /// What runs in [`ProjectCache::open_fenced`] between the open and its second look at the sign-out mark.
+    static AFTER_OPEN: std::cell::RefCell<Option<Box<dyn FnMut()>>> = std::cell::RefCell::new(None);
+}
+
+pub(super) fn after_open() {
+    AFTER_OPEN.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook();
+        }
+    });
+}
+
+/// #2083 items 3 and 4: a sign-out that starts while a session's tools or the Memory page open a cache, and whose
+/// removal then fails, leaves the old cache on disk. The open sees the mark after it opened, and drops the cache
+/// unread. Without a sign-out the same open works.
+#[test]
+fn a_cache_a_sign_out_marks_while_it_opens_is_dropped_unread() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    feed(&mut cache, &[upsert("a", 1, "secret")]);
+    drop(cache);
+    assert!(ProjectCache::open_fenced(&path(&dir)).expect("open").is_some());
+
+    let mark = ProjectCache::sign_out_mark(dir.path());
+    let marked = mark.clone();
+    AFTER_OPEN.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || std::fs::write(&marked, b"").expect("mark")));
+    });
+    let opened = ProjectCache::open_fenced(&path(&dir)).expect("open");
+    AFTER_OPEN.with(|hook| hook.borrow_mut().take());
+    assert!(opened.is_none(), "the old cache is dropped unread");
+    assert!(path(&dir).exists(), "its removal had not run yet");
+    assert!(ProjectCache::open_fenced(&path(&dir)).expect("open").is_none());
+    std::fs::remove_file(&mark).expect("unmark");
+    assert!(ProjectCache::open_fenced(&path(&dir)).expect("open").is_some());
+}
+
 pub(super) fn note(id: &str, revision: i64, body: &str) -> ProjectNote {
     ProjectNote {
         id: id.into(),
@@ -459,7 +497,7 @@ fn caches_set_aside_in_the_same_second_keep_their_own_copies() {
     let file = path(&dir);
     std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
     for _ in 0..2 {
-        let db = connect(&file).expect("raw");
+        let db = connect(&file, super::BUSY).expect("raw");
         db.execute_batch(EARLIER_LAYOUT).expect("earlier layout");
         db.execute(
             "insert into outbox (op_id, seq, note_id, kind, created_at) values ('op', 1, 'a', 'delete', 1)",
@@ -488,7 +526,7 @@ fn a_cache_that_cant_be_copied_aside_exactly_keeps_its_queued_edits() {
     let folder = dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
     std::fs::create_dir_all(&folder).expect("folder");
     let file = folder.join("project.sqlite");
-    let db = connect(&file).expect("raw");
+    let db = connect(&file, super::BUSY).expect("raw");
     db.execute_batch(EARLIER_LAYOUT).expect("earlier layout");
     db.execute(
         "insert into outbox (op_id, seq, note_id, kind, created_at) values ('op', 1, 'a', 'delete', 1)",
@@ -498,7 +536,7 @@ fn a_cache_that_cant_be_copied_aside_exactly_keeps_its_queued_edits() {
     drop(db);
 
     assert!(ProjectCache::open(&file).is_err());
-    let db = connect(&file).expect("the old file is still there");
+    let db = connect(&file, super::BUSY).expect("the old file is still there");
     let queued: i64 = db
         .query_row("select count(*) from outbox", [], |row| row.get(0))
         .expect("count");

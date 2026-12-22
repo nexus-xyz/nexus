@@ -24,7 +24,9 @@ mod carry;
 mod plan;
 mod session;
 
-pub(crate) use session::{account, carried};
+pub(crate) use session::account;
+#[cfg(unix)]
+pub(crate) use session::carried;
 
 /// Where the `serve` socket stands, in `link_settings`: `up`, `connecting`, `store_full`, `refused:<code>` or
 /// `down:<reason>`, for the account it dialled as ([`tagged`]). Empty while the socket is not wanted.
@@ -71,19 +73,17 @@ impl crate::Workbench {
         self.account_setting(STATE_KEY, identity)
     }
 
-    /// The sync ids of the sessions the session server holds, which sealed sync leaves alone: no upload, key copy,
-    /// backfill, key wave, archive or deletion check. A session counts once Gateway confirmed it holds it
-    /// ([`crate::store::Kept::confirmed`]). While Gateway's store is full, only a session whose sealed copy is gone
-    /// counts: the rest go on sealed sync, so none is left on neither. While this computer may not serve them (the
-    /// person's answer or Remote control is off, or Gateway refused the socket, as for an end-to-end org), every one
-    /// goes back to sealed sync first ([`crate::store::Store::release_served`]), and the set is empty. Until Gateway
-    /// says every phone reads the session server ([`Self::viewers_ready`]), the set is empty too: sealed sync goes on
-    /// beside the session server, and a session whose sealed copy went seals again, whole, under a new id.
+    /// The sync ids of the served sessions whose sealed copy an earlier version deleted. Sealed sync leaves them alone:
+    /// Gateway keeps that deletion. Every other session goes on sealed sync, which uploads only usage for a session
+    /// that is not a team session in an organization that is not end-to-end (`session_sync::Workbench::sealed_policy`).
+    /// While this computer may not serve them (the person's answer or Remote control is off, or Gateway refused the
+    /// socket, as for an end-to-end org), every one goes back to sealed sync first
+    /// ([`crate::store::Store::release_served`]), and the set is empty.
     pub(crate) fn held_sessions(&self, backend: &dyn crate::session_sync::Backend) -> HashSet<String> {
         let identity = backend.identity();
-        let state = self.session_server_state(identity);
-        let refused = state.as_deref().is_some_and(|state| state.starts_with("refused:"));
-        let full = state.as_deref() == Some("store_full");
+        let refused = self
+            .session_server_state(identity)
+            .is_some_and(|state| state.starts_with("refused:"));
         if !self.serves_sessions(backend) || refused {
             if let Ok(released) = self.store().release_served(identity)
                 && released > 0
@@ -92,19 +92,11 @@ impl crate::Workbench {
             }
             return HashSet::new();
         }
-        if !self.viewers_ready(identity) {
-            if let Ok(resealed) = self.store().reseal_served(identity)
-                && resealed > 0
-            {
-                eprintln!("nexus-workbench: session server: {resealed} sessions seal again");
-            }
-            return HashSet::new();
-        }
         self.store()
             .kept(identity)
             .unwrap_or_default()
             .into_iter()
-            .filter(|kept| kept.sealed_deleted || (kept.confirmed && !full))
+            .filter(|kept| kept.sealed_deleted)
             .map(|kept| kept.sync_id)
             .collect()
     }
@@ -171,9 +163,6 @@ pub(super) async fn delete_old_copies_once(computer: &dyn super::host::Computer,
 /// Gateway's word on whether an account's organization keeps end-to-end encrypted sessions, in `link_settings`: `1` or
 /// `0` from `GET /v1/computers/consent`, for the account Gateway answered ([`tagged`]). Absent until it answered.
 pub(crate) const END_TO_END_KEY: &str = "session_server_end_to_end";
-/// Gateway's last word on whether every phone on an account reads the session server (`viewersReady`), in
-/// `link_settings`: `1` or `0` from the `serve` socket or `GET /v1/computers/consent`, for that account ([`tagged`]).
-const VIEWERS_READY_KEY: &str = "session_server_viewers_ready";
 /// How long after a failed read Gateway's record is read again.
 const ASK_AGAIN: Duration = Duration::from_secs(60);
 /// How often an end-to-end organization's record is read again: an admin can turn the setting off.
@@ -196,22 +185,10 @@ impl crate::Workbench {
 
     /// Keeps Gateway's word on whether `identity`'s organization keeps end-to-end encrypted sessions.
     pub(crate) fn set_end_to_end_org(&self, identity: &Identity, end_to_end: bool) {
-        let word = if end_to_end { "1" } else { "0" };
-        let _ = self.store().set_link_setting(END_TO_END_KEY, &tagged(identity, word));
-    }
-
-    /// Whether Gateway last said every phone on `identity`'s account reads the session server: only then may a served
-    /// session's sealed copy go. False until Gateway says so; a lost socket keeps the last word.
-    pub(crate) fn viewers_ready(&self, identity: &Identity) -> bool {
-        self.account_setting(VIEWERS_READY_KEY, identity).as_deref() == Some("1")
-    }
-
-    /// Keeps Gateway's last word on `viewersReady` for `identity`'s account.
-    pub(crate) fn set_viewers_ready(&self, identity: &Identity, ready: bool) {
-        let value = tagged(identity, if ready { "1" } else { "0" });
+        let value = tagged(identity, if end_to_end { "1" } else { "0" });
         let store = self.store();
-        if store.link_setting(VIEWERS_READY_KEY).ok().flatten() != Some(value.clone()) {
-            let _ = store.set_link_setting(VIEWERS_READY_KEY, &value);
+        if store.link_setting(END_TO_END_KEY).ok().flatten() != Some(value.clone()) {
+            let _ = store.set_link_setting(END_TO_END_KEY, &value);
         }
     }
 }
@@ -246,7 +223,6 @@ pub(super) async fn ask_gateway(host: Arc<Host>) {
                 asked = Some((identity.clone(), Instant::now()));
                 if let Ok(record) = state.backend.remote_control_record().await {
                     wb.set_end_to_end_org(identity, record.end_to_end);
-                    wb.set_viewers_ready(identity, record.viewers_ready);
                 }
             }
         }
@@ -313,14 +289,16 @@ impl nexus_link::serve::Computer for ServeLeg {
     }
 
     fn state(&self, state: State) {
-        if state == State::Refused(nexus_link::serve::END_TO_END_ORG.into())
-            && let Some(host) = self.0.state()
-        {
-            // Kept until Gateway's record says otherwise (`ask_gateway`): the question is not asked meanwhile.
-            self.0
-                .computer
-                .workbench()
-                .set_end_to_end_org(host.backend.identity(), true);
+        if let Some(host) = self.0.state() {
+            let wb = self.0.computer.workbench();
+            let identity = host.backend.identity();
+            if state == State::Refused(nexus_link::serve::END_TO_END_ORG.into()) {
+                // Kept until Gateway's record says otherwise (`ask_gateway`): the question is not asked meanwhile.
+                wb.set_end_to_end_org(identity, true);
+            } else if state == State::Up {
+                // Gateway opens the socket only for an organization that is not end-to-end.
+                wb.set_end_to_end_org(identity, false);
+            }
         }
         self.show(&server_state(&state));
     }

@@ -105,6 +105,8 @@ pub(super) struct SettingsState {
     pub found_tune: super::found_mark_setting::FoundTune,
     /// Language's picker: its menu, and "Back to …" after a change (`language_picker.rs`).
     pub language: super::language_picker::Picker,
+    /// The colour theme picked whose web page waits for Apply or Cancel (`theme_layout::on_pick`).
+    pub theme_page_ask: Option<nexus_desktop_ui::theme_layout::ThemePage>,
     _subscription: Subscription,
 }
 
@@ -141,6 +143,7 @@ impl SettingsState {
             tune: Default::default(),
             found_tune: Default::default(),
             language: Default::default(),
+            theme_page_ask: None,
             _subscription: subscription,
         }
     }
@@ -250,12 +253,41 @@ impl Workspace {
         }
     }
 
-    /// Wear the colour theme `id` at once, then keep it on the account (`PUT /v1/theme`), or on this computer only when
-    /// theme sync is off. A save that fails leaves it worn until Nexus quits, and the row says so.
+    /// Pick the colour theme `id`. A theme whose page the person has not agreed to on this computer asks first, under
+    /// the cards (`theme_layout::on_pick`); any other is worn at once.
     pub(super) fn set_colour_theme(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(mut account) = colour_theme_account::known() else {
+        let Some(account) = colour_theme_account::known() else {
             return;
         };
+        self.settings.theme_page_ask = match super::theme_layout::on_pick(&account, id) {
+            (nexus_desktop_ui::theme_layout::Decision::Ask, page) => page,
+            _ => None,
+        };
+        if self.settings.theme_page_ask.is_some() {
+            cx.notify();
+            return;
+        }
+        self.wear_colour_theme(account, id, cx);
+    }
+
+    /// The question's Apply (`agreed`) or Cancel.
+    pub(super) fn answer_theme_page(&mut self, agreed: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.settings.theme_page_ask.take() else {
+            return;
+        };
+        cx.notify();
+        if !agreed {
+            return;
+        }
+        super::theme_layout::agree(&page);
+        if let Some(account) = colour_theme_account::known() {
+            self.wear_colour_theme(account, &page.theme, cx);
+        }
+    }
+
+    /// Wear the colour theme `id` at once, then keep it on the account (`PUT /v1/theme`), or on this computer only when
+    /// theme sync is off. A save that fails leaves it worn until Nexus quits, and the row says so.
+    fn wear_colour_theme(&mut self, mut account: Account, id: &str, cx: &mut Context<Self>) {
         let Some(theme) = account.theme_of(id) else {
             return;
         };
@@ -454,11 +486,34 @@ impl Workspace {
                 None,
                 cx,
             ))
+            .children(self.render_theme_page_ask(palette, cx))
             .children(self.row_status_tag("colour-theme", palette).map(|tag| tag.mt(px(8.))))
             .children(
                 self.row_failure("colour-theme")
                     .map(|why| error_line(why, palette).mt(px(8.))),
             )
+    }
+
+    /// The question before a theme with a web page is worn: where it goes, with Apply and Cancel.
+    fn render_theme_page_ask(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let page = self.settings.theme_page_ask.as_ref()?;
+        Some(
+            h_flex()
+                .mt(px(8.))
+                .max_w(px(720.))
+                .gap(px(8.))
+                .text_size(px(13.))
+                .text_color(palette.foreground)
+                .child(div().flex_1().min_w(px(0.)).child(super::theme_layout::question(page)))
+                .child(
+                    ui::button("colour-theme-page-cancel", tr("Cancel"), palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_theme_page(false, cx))),
+                )
+                .child(
+                    ui::primary_button("colour-theme-page-apply", tr("Apply"), palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_theme_page(true, cx))),
+                ),
+        )
     }
 
     pub(super) fn render_appearance(
@@ -975,7 +1030,7 @@ impl Workspace {
                     .gap(px(2.))
                     .child(div().text_size(px(13.)).child(tr("New design")))
                     .child(note(
-                        tr("Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts."),
+                        tr("Show a column of tabs beside the selected list in the sidebar."),
                         palette,
                     )),
             )

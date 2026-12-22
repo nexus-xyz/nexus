@@ -76,6 +76,14 @@ pub struct ProjectStore {
     writes: HashMap<String, Task<()>>,
     /// The links last written to the workbench store, with the scope they were written for.
     sent: Option<(String, Vec<AutoLink>)>,
+    /// The groups file's drops (folder, revision) when `sent` was returned: a new drop is a change too, so it reaches
+    /// the store.
+    sent_drops: Vec<(String, u64)>,
+    /// `sent` changed while nothing could write the store (no runner yet): the next chance writes it.
+    unwritten: bool,
+    /// The store refused `sent`: it stays pending but isn't sent again until the links change. Each refusal refreshes
+    /// the window, which would otherwise send it again at once, in a loop.
+    held: bool,
     /// The next refresh.
     next: Option<Task<()>>,
     /// Each linked local project's folder, read once.
@@ -335,7 +343,9 @@ impl ProjectsMode {
     /// scope they are for, when they changed since the last ones returned. The window writes them to the workbench,
     /// which keeps them; the sidebar places sessions by the same rule, so a store that cannot be written (the Nexus app
     /// holds it) changes nothing on screen. `folder` reads a linked local project's folder, once each. `picks` is the
-    /// Gateway project the person put a local project in (Import), by the local project's id.
+    /// Gateway project the person put a local project in (Import), by the local project's id, and `rev` its revision
+    /// (0 before its first save). `drops` are the groups file's drops (folder, revision): the window sends them with the
+    /// links, and a change of a pick's revision or of the drops alone counts as a change.
     /// The links [`Self::link`] last returned, with their scope.
     pub fn links(&self) -> Option<(&str, &[AutoLink])> {
         self.store
@@ -348,10 +358,15 @@ impl ProjectsMode {
         &mut self,
         local: &[CodeProject],
         picks: &dyn Fn(&str) -> Option<String>,
+        rev: &dyn Fn(&str) -> u64,
+        drops: Vec<(String, u64)>,
         folder: impl Fn(&str) -> Option<SharedString>,
     ) -> Option<(String, Vec<AutoLink>)> {
         let scope = self.scope.clone()?;
-        let links = auto_links(&self.gateway_projects()?.projects, local, picks);
+        let mut links = auto_links(&self.gateway_projects()?.projects, local, picks);
+        for link in links.iter_mut().filter(|link| link.manual) {
+            link.rev = rev(&link.local_project_id);
+        }
         for link in &links {
             if !self.store.folders.contains_key(&link.local_project_id) {
                 let path = folder(&link.local_project_id);
@@ -363,10 +378,124 @@ impl ProjectsMode {
             .sent
             .as_ref()
             .is_some_and(|(sent, old)| *sent == scope && *old == links)
+            && self.store.sent_drops == drops
         {
             return None;
         }
         self.store.sent = Some((scope.clone(), links.clone()));
+        self.store.sent_drops = drops;
+        self.store.unwritten = false;
+        self.store.held = false;
         Some((scope, links))
+    }
+
+    /// The links [`Self::link`] returned could not be written: no runner held the store yet. The next
+    /// [`Self::take_unwritten`] gives them again.
+    pub fn mark_unwritten(&mut self) {
+        self.store.unwritten = self.store.sent.is_some();
+    }
+
+    /// The store didn't take `links` for `scope`, or the write was dropped because the window left that account. When
+    /// they are still the last links returned they stay pending, held: they go again only once they change, or whole
+    /// when the window comes back to Gateway mode or that account ([`Self::take_unwritten`]).
+    pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
+        let last = self
+            .store
+            .sent
+            .as_ref()
+            .is_some_and(|(sent, last)| sent == scope && last == links);
+        if last {
+            self.store.unwritten = true;
+            self.store.held = true;
+        }
+    }
+
+    /// The write of `links` for `scope` was dropped because the window left that account or visit. When they are still
+    /// the last links returned they are forgotten as sent, so the window's next links there are written whole.
+    pub fn forget_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
+        if self
+            .store
+            .sent
+            .as_ref()
+            .is_some_and(|(sent, last)| sent == scope && last == links)
+        {
+            self.store.sent = None;
+            self.store.unwritten = false;
+            self.store.held = false;
+        }
+    }
+
+    /// The last links returned, once, when they were never written ([`Self::mark_unwritten`]), and not when the store
+    /// refused them. None once the window left Gateway mode or that account: links pending then are dropped, and
+    /// forgotten as sent, so the window's next links in Gateway mode are written whole.
+    pub fn take_unwritten(&mut self) -> Option<(String, Vec<AutoLink>)> {
+        if !self.store.unwritten {
+            return None;
+        }
+        let (scope, links) = self.store.sent.clone()?;
+        if !self.mode().gateway() || self.scope.as_deref() != Some(scope.as_str()) {
+            self.store.unwritten = false;
+            self.store.sent = None;
+            return None;
+        }
+        if self.store.held {
+            return None;
+        }
+        self.store.unwritten = false;
+        Some((scope, links))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects_mode::Mode;
+
+    /// Links the store didn't take stay pending but aren't given again until they change. Leaving Gateway mode or the
+    /// account drops them and forgets them as sent.
+    #[test]
+    fn links_the_store_did_not_take_wait_until_gateway_mode_or_the_account_ends() {
+        let links = vec![AutoLink {
+            gateway_project_id: "web".into(),
+            repo_key: "github.com/acme/web".into(),
+            local_project_id: "l-web".into(),
+            manual: true,
+            rev: 1,
+        }];
+        let mut mode = ProjectsMode {
+            scope: Some("s".into()),
+            mode: Mode::Gateway,
+            ..Default::default()
+        };
+        let sent = |mode: &mut ProjectsMode| {
+            mode.store.sent = Some(("s".into(), links.clone()));
+            mode.store.unwritten = false;
+            mode.store.held = false;
+        };
+        sent(&mut mode);
+        // A refusal refreshes the window: sending them again then would loop.
+        mode.mark_unwritten_if_sent("s", &links);
+        assert_eq!(mode.take_unwritten(), None, "held until they change");
+        // A failed write of links since replaced: the newer ones went anyway.
+        sent(&mut mode);
+        mode.mark_unwritten_if_sent("s", &[]);
+        assert_eq!(mode.take_unwritten(), None);
+        // A write dropped because the window left: forgotten, so the next links there are written whole.
+        mode.forget_if_sent("s", &links);
+        assert_eq!(mode.links(), None);
+        // Gateway mode ended, or another account: dropped, and forgotten as sent (D167, #2092 major 3), so the same
+        // links are written again once the window is back.
+        for leave in [
+            |mode: &mut ProjectsMode| mode.mode = Mode::Local,
+            |mode: &mut ProjectsMode| mode.scope = Some("t".into()),
+        ] {
+            mode.mode = Mode::Gateway;
+            mode.scope = Some("s".into());
+            sent(&mut mode);
+            mode.mark_unwritten_if_sent("s", &links);
+            leave(&mut mode);
+            assert_eq!(mode.take_unwritten(), None);
+            assert_eq!(mode.links(), None);
+        }
     }
 }

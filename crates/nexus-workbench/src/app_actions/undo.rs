@@ -15,7 +15,7 @@ use crate::linked::{OrchCode, OrchError};
 /// How long an undo stays: longer than the notice shows, so an agent can still undo after it.
 pub const KEEP: Duration = Duration::from_secs(30 * 60);
 /// The most undos kept: the oldest goes first.
-const MAX_KEPT: usize = 100;
+pub(super) const MAX_KEPT: usize = 100;
 
 /// What a window shows when an agent changed the app (`wb:app_action`): one line that names the session, and the
 /// token its Undo sends back (`wb_app_action_undo`), when the change has one.
@@ -30,6 +30,17 @@ pub struct Notice {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
+}
+
+/// Proof that the undo executor runs a call, for a step it kept and has just taken out ([`super::Targets::undo_grant`]).
+/// Its field is private and only this module makes one, so no other code, in this crate or another, can grant itself
+/// an undo's rights.
+pub struct UndoGrant(());
+
+/// A grant for a test that runs an undo step as the executor does.
+#[cfg(test)]
+pub(super) fn test_grant() -> UndoGrant {
+    UndoGrant(())
 }
 
 struct Kept {
@@ -73,6 +84,12 @@ pub fn done_text(id: &str, result: &Value) -> String {
     };
     let on = |key: &str| result[key].as_bool().unwrap_or(true);
     match id {
+        super::acp_setup::REVOKE_PROFILE => {
+            format!(
+                "revoked the custom ACP profile “{}”",
+                result["name"].as_str().unwrap_or_default()
+            )
+        }
         "session.archive" => format!("archived {}", some(count("archived"), "session")),
         "session.restore" => format!("restored {}", some(count("restored"), "session")),
         "session.pin" if on("pinned") => format!("pinned {}", some(count("changed"), "session")),
@@ -183,19 +200,26 @@ impl Workbench {
     /// Undoes the change `token` names, once: for the session that made it (`caller`), or for the person (None). Each
     /// step runs as an action of its own, so a session the person no longer owns is refused.
     pub fn undo_app_action(&self, token: &str, caller: Option<&str>) -> Result<Value, OrchError> {
+        let targets = Owned::for_undo(self, UndoGrant(()));
         let kept = {
             let mut undos = self.app_undos();
-            let usable = undos.kept.get(token).is_some_and(|kept| {
-                kept.at.elapsed() < KEEP
-                    && self.in_scope(&kept.scope)
-                    && caller.is_none_or(|caller| caller == kept.caller)
-            });
-            if !usable {
-                return Err(gone());
+            let kept = undos
+                .kept
+                .get(token)
+                .filter(|kept| {
+                    kept.at.elapsed() < KEEP
+                        && self.in_scope(&kept.scope)
+                        && caller.is_none_or(|caller| caller == kept.caller)
+                })
+                .ok_or_else(gone)?;
+            if let Some(caller) = caller {
+                let record = self.record(caller)?;
+                for step in &kept.steps {
+                    targets.check_sandbox(&record, step.id, &step.args)?;
+                }
             }
             undos.kept.remove(token).ok_or_else(gone)?
         };
-        let targets = Owned::new(self);
         let mut undone = Vec::with_capacity(kept.steps.len());
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;

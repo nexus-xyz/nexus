@@ -74,6 +74,8 @@ pub fn reach(event: &CodeEvent) -> Reach {
     match event {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
+        | CodeEvent::LocalAcpAdmissionChanged
+        | CodeEvent::LocalAcpHistoryChanged
         | CodeEvent::Sent { .. }
         | CodeEvent::SendStep(_)
         | CodeEvent::Agents(_)
@@ -125,17 +127,11 @@ impl<W: Copy + PartialEq> Registry<W> {
     /// The window an agent's command goes to: of those that `show` its session, the one focused last; else the window
     /// focused last. None with no window open.
     pub fn target(&self, show: impl Fn(W) -> bool) -> Option<W> {
-        self.target_matching(show, |_| true)
+        self.latest_matching(show).or_else(|| self.front())
     }
 
-    fn target_matching(&self, show: impl Fn(W) -> bool, eligible: impl Fn(W) -> bool) -> Option<W> {
-        let mut matching = self.open.iter().rev().copied().filter(|window| eligible(*window));
-        let front = matching.next()?;
-        if show(front) {
-            Some(front)
-        } else {
-            matching.find(|window| show(*window)).or(Some(front))
-        }
+    fn latest_matching(&self, eligible: impl Fn(W) -> bool) -> Option<W> {
+        self.open.iter().rev().copied().find(|window| eligible(*window))
     }
 
     /// The open windows, the one focused last at the end.
@@ -307,7 +303,7 @@ fn install_quit_handler(machines: Arc<crate::machines::Machines>, cx: &mut App) 
 /// A window's options: centred, its app_id named after the launcher entry.
 fn options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx)),
         window_min_size: Some(size(px(720.), px(480.))),
         // The Wayland app_id (and the X11 WM_CLASS), named after the launcher entry
         // (`packaging/linux/install.sh`): custom installs must use their own entry, or KWin shows another copy's icon.
@@ -589,7 +585,7 @@ fn open_app_window(primary: bool, cx: &mut App) -> Option<(AnyWindowHandle, Enti
     let (arrive, arrivals) = unbounded();
     // Frost: a main window lets the desktop show through, blurred, at the chosen transparency (`frost.rs`).
     let options = crate::frost::main_window(options(cx));
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         cx.new(|cx| Workspace::new(gateway, events, arrivals, false, window, cx))
     });
     let (window, workspace) = match opened {
@@ -770,7 +766,7 @@ pub fn open_panel(options: WindowOptions, cx: &mut App) -> Option<(AnyWindowHand
         None => shell.gateway.window(),
     };
     let (arrive, arrivals) = unbounded();
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         cx.new(|cx| Workspace::new(gateway, events, arrivals, true, window, cx))
     });
     let (window, workspace) = match opened {
@@ -1318,17 +1314,14 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_prefers_its_session_and_only_falls_back_to_a_matching_account() {
+    fn latest_matching_selects_only_eligible_windows() {
         let mut registry = Registry::default();
         for window in [1, 2, 3] {
             registry.opened(window);
         }
-        let matching = |window| window != 3;
-        assert_eq!(registry.target_matching(|window| window == 1, matching), Some(1));
-        assert_eq!(registry.target_matching(|window| window == 3, matching), Some(2));
-        registry.focused(1);
-        assert_eq!(registry.target_matching(|_| false, matching), Some(1));
-        assert_eq!(registry.target_matching(|_| true, |_| false), None);
+        assert_eq!(registry.latest_matching(|window| window == 1), Some(1));
+        assert_eq!(registry.latest_matching(|window| window != 3), Some(2));
+        assert_eq!(registry.latest_matching(|_| false), None);
     }
 
     #[test]

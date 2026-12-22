@@ -596,19 +596,43 @@ fn install_writes_a_launchd_agent_and_a_systemd_user_unit_under_home() {
 }
 
 #[test]
+fn uninstall_stops_the_login_item_and_removes_its_file() {
+    let home = std::env::temp_dir().join(format!("nexus-serve-home-{}", uuid::Uuid::new_v4()));
+    let service = install::Service {
+        program: Path::new("/usr/local/bin/nexus"),
+        env: vec![],
+        log: Path::new("/tmp/serve.log"),
+    };
+    for manager in [install::Manager::Launchd, install::Manager::Systemd] {
+        let path = install::write(manager, &home, &service).expect("installed");
+        let mut stops = 0;
+        assert!(remove_service(&path, || stops += 1).expect("removed"));
+        assert!(!install::installed(manager, &home));
+        assert!(!remove_service(&path, || stops += 1).expect("already gone"));
+        assert_eq!(stops, 1, "nothing stops when nothing is installed");
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
 fn the_status_says_how_to_start_it_and_when_it_has_no_folder() {
     let style = Style::new(false);
     let off = Status {
         installed: false,
         running: false,
         folders: 0,
+        desktop: false,
     };
     assert_eq!(off.lines(&style).len(), 1);
-    assert!(off.lines(&style)[0].contains("nexus devices serve --install"));
+    // A yes to Remote control starts it: no step by hand.
+    assert!(off.lines(&style)[0].contains("run `nexus devices control on`"));
+    let desktop = Status { desktop: true, ..off };
+    assert!(desktop.lines(&style)[0].contains("desktop app starts sessions"));
     let running = Status {
         installed: true,
         running: true,
         folders: 0,
+        desktop: false,
     };
     let lines = running.lines(&style);
     assert!(lines[0].contains("This computer answers your phone"));

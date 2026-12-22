@@ -1,6 +1,7 @@
 use super::{OwnerEpoch, Preview, Proposal, ProposalReview, SubmitError, resolve};
+use crate::acp_profile::ProfileConflict;
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     sync::{Mutex, MutexGuard},
 };
 use uuid::Uuid;
@@ -8,11 +9,12 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticket(Uuid);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveError {
     Stale,
     PreviewChanged,
     Retryable(&'static str),
+    Conflict(ProfileConflict),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,8 +61,8 @@ impl<O> Pending<O> {
     }
 }
 
-pub(super) enum Decision {
-    Saved,
+enum Decision {
+    Completed,
     Declined,
 }
 
@@ -70,7 +72,8 @@ pub(super) const MAX_DECISIONS_PER_EPOCH: usize = 64;
 pub(super) struct State<O> {
     owner: Option<OwnerEpoch>,
     pending: Option<Pending<O>>,
-    decisions: BTreeMap<[u8; 32], Decision>,
+    declined: BTreeSet<[u8; 32]>,
+    decision_count: usize,
 }
 
 impl<O> State<O> {
@@ -78,7 +81,8 @@ impl<O> State<O> {
         Self {
             owner,
             pending: None,
-            decisions: BTreeMap::new(),
+            declined: BTreeSet::new(),
+            decision_count: 0,
         }
     }
 
@@ -97,9 +101,15 @@ impl<O> State<O> {
         Ok(pending)
     }
 
-    pub fn finish(&mut self, decision: Decision) -> O {
+    fn finish(&mut self, decision: Decision) -> O {
         let pending = self.pending.take().expect("checked pending review");
-        self.decisions.insert(pending.proposal.digest, decision);
+        match decision {
+            Decision::Completed => self.decision_count += 1,
+            Decision::Declined => {
+                self.declined.insert(pending.proposal.digest);
+                self.decision_count += 1;
+            }
+        }
         pending.origin
     }
 }
@@ -116,14 +126,14 @@ impl<O> Default for Proposals<O> {
 /// The live guard can reserve a save once. Dropping it restores the review on failure.
 pub(in crate::acp_profile) struct Reservation<'a, O: Clone> {
     queue: &'a Proposals<O>,
-    saved: bool,
+    decision: Option<Decision>,
     owner: OwnerEpoch,
     generation: Generation,
 }
 
 impl<O: Clone> Reservation<'_, O> {
-    pub(in crate::acp_profile) fn saved(mut self) {
-        self.saved = true;
+    pub(in crate::acp_profile) fn completed(mut self) {
+        self.decision = Some(Decision::Completed);
     }
 }
 
@@ -140,8 +150,8 @@ impl<O: Clone> Drop for Reservation<'_, O> {
         else {
             return;
         };
-        if self.saved {
-            state.finish(Decision::Saved);
+        if let Some(decision) = self.decision.take() {
+            state.finish(decision);
         } else {
             pending.start_review(self.generation);
         }
@@ -166,7 +176,7 @@ impl<O: Clone> Proposals<O> {
             queue: self,
             owner,
             generation,
-            saved: false,
+            decision: None,
         })
     }
 
@@ -186,10 +196,8 @@ impl<O: Clone> Proposals<O> {
         if state.owner != Some(owner) {
             return Err(SubmitError::Unavailable);
         }
-        match state.decisions.get(&proposal.digest) {
-            Some(Decision::Saved) => return Err(SubmitError::Duplicate),
-            Some(Decision::Declined) => return Err(SubmitError::Declined),
-            None => {}
+        if state.declined.contains(&proposal.digest) {
+            return Err(SubmitError::Declined);
         }
         if let Some(pending) = &state.pending {
             return Err(if pending.proposal.digest == proposal.digest {
@@ -198,7 +206,7 @@ impl<O: Clone> Proposals<O> {
                 SubmitError::Conflict
             });
         }
-        if state.decisions.len() >= MAX_DECISIONS_PER_EPOCH {
+        if state.decision_count >= MAX_DECISIONS_PER_EPOCH {
             return Err(SubmitError::Capacity);
         }
 
@@ -273,13 +281,19 @@ impl<O: Clone> Proposals<O> {
         resolve: impl FnOnce(&super::Profile) -> Result<super::Declaration, &'static str>,
     ) -> Result<ProposalReview, SaveError> {
         let ReviewReservation { owner, generation } = reservation;
-        let profile = self.state().current(owner, generation)?.proposal.profile.clone();
+        let (profile, submitted_json) = {
+            let mut state = self.state();
+            let proposal = &state.current(owner, generation)?.proposal;
+            (proposal.profile.clone(), proposal.submitted_json.clone())
+        };
         let preview = Preview {
             owner,
             name: profile.name().to_owned(),
+            submitted_json,
             environment_names: profile.environment_names().to_vec(),
             requested_groups: profile.0.nexus_tools.groups.clone(),
             declaration: resolve(&profile),
+            icon: super::super::IconPreview::load(profile.icon_path()),
         };
         self.state().current(owner, generation)?;
         Ok(ProposalReview { generation, preview })

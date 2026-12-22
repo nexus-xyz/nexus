@@ -42,6 +42,11 @@ each disk image with `package.sh` (`CARGO_BUILD_TARGET` picks the arch). Each Ma
 universal app would carry CEF twice. `feed.py` refuses a release without every package, and the Homebrew cask gives
 each arch its own `url` and `sha256` (`on_arm`, `on_intel`).
 
+Each package also has a thin package, `nexus-desktop-<version>-<platform>-thin.<ext>`: the same package without CEF's
+files. It is signed, listed in `SHA256SUMS` and in `latest.json` under `thin`, with the CEF id it needs. Builds with
+thin updates take it when their installed CEF has that id. Older builds ignore it and read `platforms`, the full
+package. No person installs a thin package by hand.
+
 Each package also has a debug file: its binary's line tables and symbols, split off before the binary is stripped.
 They name a crash's or a hang's frames without a rebuild. They are signed and listed in `SHA256SUMS`, but they are
 not in `latest.json`, and no installer holds them.
@@ -182,6 +187,18 @@ release. A run that fails before the `publish` job posts nothing; its page shows
 The repository variable `NEXUS_DESKTOP_CLIENT_ID` is Nexus's OAuth client for the app. The `build` job reads it, so
 it is a repository variable, not an environment one. Without it, a build signs in as the shared client of builds
 from source, so the `plan` job refuses a beta or stable run while it is not set. A rehearsal goes on without it.
+
+Board is optional in beta. Set both Actions variables for the Desktop build to include one organization.
+The app reads the organization ID from the signed-in account.
+
+- Set `NEXUS_DESKTOP_BETA_BOARD_ORIGIN` to the HTTPS origin of the production Board API, without a trailing slash.
+  Use a production service under `prod.factory.nexus.xyz`. Omit the workspace path.
+- Set `NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256` to the hexadecimal SHA-256 of the permanent organization ID, without a newline.
+
+The origin and the digest are public build inputs. Never put a token or the raw ID in either variable.
+The service authorizes each request. Remove either variable to disable Board in subsequent betas.
+Restrict access at the service to stop installed versions immediately.
+Stable and rehearsal builds ignore both settings.
 
 The `release` job installs minisign 0.12 from its GitHub release and checks the archive's SHA-256 before it runs it.
 

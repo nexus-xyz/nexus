@@ -23,6 +23,7 @@
 #[cfg(feature = "fake")]
 pub mod boat;
 pub mod desktop;
+pub use desktop::LocalHostError;
 #[cfg(feature = "fake")]
 pub mod fake;
 #[cfg(feature = "fake")]
@@ -60,6 +61,8 @@ pub enum Error {
     Unauthorized(String),
     /// The provider could not be reached, or answered something that is not its API.
     Network(String),
+    /// The local host this build must upload is unavailable.
+    LocalHost(LocalHostError),
     /// Anything else: a timeout waiting for a state, a local file, `ssh-keygen`.
     Other(String),
 }
@@ -91,6 +94,7 @@ impl fmt::Display for Error {
             ),
             Error::NotFound => write!(f, "This cloud machine no longer exists."),
             Error::Unauthorized(message) => write!(f, "{message}"),
+            Error::LocalHost(cause) => f.write_str(cause.message()),
             Error::Network(message) | Error::Other(message) => write!(f, "{message}"),
         }
     }
@@ -121,7 +125,7 @@ impl Error {
                         | "sandbox_direct_failed"
                         | "idempotency_in_progress"
                 ) || *status == 502
-                    || (*status == 503 && code != "cloud_unavailable")
+                    || (*status == 503 && !UNUSABLE.contains(&code.as_str()))
             }
             Error::Network(_) => true,
             _ => false,
@@ -137,14 +141,20 @@ impl Error {
             Error::Api { status, code, .. } => {
                 self.is_retryable()
                     || matches!(status, 408 | 409 | 429)
-                    || (*status >= 500 && code != "cloud_unavailable")
+                    || (*status >= 500 && !UNUSABLE.contains(&code.as_str()))
             }
             Error::RateLimited { .. } | Error::Network(_) => true,
-            Error::DataExpired | Error::OverBudget | Error::NotFound | Error::Unauthorized(_) => false,
+            Error::LocalHost(_) | Error::DataExpired | Error::OverBudget | Error::NotFound | Error::Unauthorized(_) => {
+                false
+            }
             Error::Other(message) => nexus_remote::machine::heals(message),
         }
     }
 }
+
+/// Gateway's 503s that no wait fixes: it has no cloud provider account (`cloud_unavailable`), or the provider refuses
+/// its key (`cloud_misconfigured`). An operator must act, so nothing retries them.
+pub(crate) const UNUSABLE: [&str; 2] = ["cloud_unavailable", "cloud_misconfigured"];
 
 /// Gateway's refusals that last hours or until a person acts: a connect stops on them
 /// instead of asking again every 30 seconds, and each ask would count as a start.
@@ -154,6 +164,12 @@ const LASTING: [&str; 4] = [
     "cloud_machine_limit",
     "snapshot_data_expired",
 ];
+
+/// Whether Gateway's refusal `code` stands until the person acts or the period resets: a spent budget
+/// (`budget_exceeded`) or one of [`LASTING`]. Nothing tries it again by itself.
+pub(crate) fn lasts(code: &str) -> bool {
+    code == "budget_exceeded" || LASTING.contains(&code)
+}
 
 impl Error {
     /// Gateway's code for this refusal, so the app can word it.
@@ -391,6 +407,7 @@ mod tests {
             api(403, "cloud_not_enabled"),
             api(400, "bad_request"),
             api(503, "cloud_unavailable"),
+            api(503, "cloud_misconfigured"),
             api(429, "cloud_trial_limit"),
             api(429, "cloud_daily_starts"),
             api(429, "cloud_machine_limit"),

@@ -15,9 +15,19 @@ struct Cursor {
     wire_through: i64,
     /// Applied ranges outside the durable prefix that a push can still encounter.
     applied: Vec<RangeInclusive<i64>>,
+    /// Reading a lost row back failed on this connection: the next connection's catch-up reads it.
+    heal_failed: bool,
 }
 
 impl Cursor {
+    /// The host held no other row up to `last`: every row up to it is in the durable prefix now.
+    fn complete_through(&mut self, last: i64) {
+        if last > self.durable_through {
+            let rows = self.merge_applied(self.durable_through.saturating_add(1), last);
+            self.durable_through = *rows.end();
+        }
+    }
+
     fn apply(&mut self, first: i64, last: i64) {
         if self.durable_through == 0 {
             self.history_start = first;
@@ -93,6 +103,29 @@ impl Transcript {
             // The old queue is gone. Sparse applied rows still sit beyond the next catch-up cursor.
             cursor.wire_through = cursor.durable_through;
             cursor.applied.retain(|rows| *rows.end() > cursor.durable_through);
+            cursor.heal_failed = false;
+        }
+    }
+
+    /// Where to read `thread` again from, when a live row passed a row that never arrived. The host pushes a session's
+    /// rows in order on one connection, so that row was lost on the way, and no later push brings it.
+    pub(super) fn hole(&self, thread: &str) -> Option<i64> {
+        let cursor = self.0.get(thread)?;
+        (cursor.wire_through > cursor.durable_through && !cursor.heal_failed).then_some(cursor.durable_through)
+    }
+
+    /// The read from [`Transcript::hole`] ended. `read`: the last row the host held, when it answered; then no other
+    /// row exists up to the live position, and the hole closes even if the host no longer holds its rows.
+    pub(super) fn healed(&mut self, thread: &str, read: Result<Option<i64>, ()>) {
+        let Some(cursor) = self.0.get_mut(thread) else {
+            return;
+        };
+        match read {
+            Ok(last) => {
+                let through = last.unwrap_or(0).max(cursor.wire_through);
+                cursor.complete_through(through);
+            }
+            Err(()) => cursor.heal_failed = true,
         }
     }
 
@@ -105,7 +138,8 @@ impl Transcript {
 
     pub(super) fn observe(&mut self, thread: &str, seq: i64, source: Source) -> Delivery {
         let cursor = self.0.entry(thread.to_owned()).or_default();
-        if seq <= cursor.wire_through {
+        // A read-back row ([`Transcript::hole`]) is below the live position: only whether it was applied decides.
+        if matches!(source, Source::Wire) && seq <= cursor.wire_through {
             return Delivery::Skip;
         }
         let applied = cursor.has_applied(seq);

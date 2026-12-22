@@ -29,6 +29,15 @@ pub(super) fn gateway_id(key: &str) -> Option<&str> {
     key.strip_prefix(GATEWAY_KEY)
 }
 
+/// The Gateway project whose own copy on machine `machine` is its project `project`: the folder the person set up or
+/// chose on a server (`project_groups_server_links.rs`), else, on a cloud machine Gateway started from a project here,
+/// that project.
+fn server_link<'g>(groups: &'g Groups, machine: &str, project: &str) -> Option<&'g str> {
+    groups
+        .gateway_server_link(machine, project)
+        .or_else(|| groups.gateway_machine(machine))
+}
+
 /// The Gateway projects (Gateway mode, with a list) with this computer's groups and Code projects.
 pub(super) struct GatewayGroups<'a> {
     mode: &'a ProjectsMode,
@@ -75,7 +84,7 @@ impl<'a> GatewayGroups<'a> {
         let groups = self.groups;
         let picks = |local: &str| match project.machine.as_deref() {
             None => groups.gateway_link(local).map(str::to_string),
-            Some(machine) => groups.gateway_machine(machine).map(str::to_string),
+            Some(machine) => server_link(groups, machine, local).map(str::to_string),
         };
         folder_owner(&self.listed.projects, project, &picks)
             .map(|(owner, _)| owner)
@@ -90,7 +99,7 @@ impl<'a> GatewayGroups<'a> {
     pub(super) fn own_copy(&self, member: &CodeProject, id: &str) -> bool {
         match member.machine.as_deref() {
             None => self.groups.gateway_link(&member.id) == Some(id),
-            Some(machine) => self.groups.gateway_machine(machine) == Some(id),
+            Some(machine) => server_link(self.groups, machine, &member.id) == Some(id),
         }
     }
 
@@ -125,6 +134,16 @@ impl<'a> GatewayGroups<'a> {
         })?;
         self.owner(project)?;
         Some(project.machine.is_none() && own.machine.is_none())
+    }
+
+    /// For a session in a Gateway group: the machine it runs on, None on this computer or outside a Gateway group.
+    pub(super) fn session_machine(&self, session: &str) -> Option<&str> {
+        let (project, own) = self.projects.iter().find_map(|project| {
+            let own = project.sessions.iter().find(|own| own.id == session)?;
+            Some((project, own))
+        })?;
+        self.owner(project)?;
+        own.machine.as_deref().or(project.machine.as_deref())
     }
 
     /// Whether a shown Gateway project, the only one to list it, has repository `key` (`host/owner/name`).
@@ -279,8 +298,7 @@ impl<'a> GatewayGroups<'a> {
             plain: self.groups.projects.clone(),
             projects: self.listed.projects.clone(),
             placed: here
-                .filter(|project| self.owner(project).is_some())
-                .map(|project| project.id.clone())
+                .filter_map(|project| self.owner(project).map(|owner| (project.id.clone(), owner)))
                 .collect(),
             hidden: self
                 .listed

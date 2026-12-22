@@ -750,6 +750,21 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return notices::notices_command(&rest, ctx, config, style, json, args);
     }
 
+    // Removing the login item of `devices serve` asks Gateway nothing, so it works signed out too.
+    if (command == "devices" || command == "device") && rest0 == Some("serve") {
+        let cmd = Cmd {
+            core: cli_client(&config.url, config.api_key.as_deref()),
+            style,
+            json,
+            args,
+            ctx,
+            config,
+        };
+        if crate::devices_serve::only_uninstalls(&cmd) {
+            return crate::devices::devices_command(&rest, &cmd);
+        }
+    }
+
     let Some(api_key) = &config.api_key else {
         // Without an account (NEXUS_BYO_PROVIDERS): chat says how to get one or use an agent instead; any other
         // command says it needs an account, and where to make one.
@@ -808,7 +823,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 .unwrap_or_else(|| ui_url(&config.url, &ctx.env_fn()));
             return search::search_command(&rest, &cmd, &ui);
         }
-        "analytics" => return teams::analytics_command(&cmd, None),
+        "analytics" => {
+            // The Usage tabs beside Overview and Breakdown: Coding agents, Cloud, Artifacts and Adoption.
+            if let Some(code) = rest.first().and_then(|tab| crate::usage_tabs::tab_command(tab, &cmd)) {
+                return code;
+            }
+            return teams::analytics_command(&cmd, None);
+        }
         "budget" => return teams::budget_command(&rest, &cmd),
         "budgets" => return budgets::budgets_command(&rest, &cmd),
         // Billing (Rust gateway, owners): the card on file through Stripe Checkout, an unpaid month, the statements.
@@ -861,7 +882,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "agents" | "agent" if agent_share => return agent_share::agent_share_command(&rest[1..], &cmd),
         "agents" | "agent" => {
             let format = exports::format(&cmd)?.unwrap_or("csv");
-            let query = exports::filters(&cmd, exports::SESSION_FILTERS, None);
+            let query = exports::filters(&cmd, exports::SESSION_FILTERS, None, None);
             return exports::write_file(&cmd, "/v1/agents/sessions/export", format, &query);
         }
         "spend" => {
@@ -1500,8 +1521,8 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                     ctx.io.out("");
                     if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
                         ctx.io.out(&line);
-                        // Under Gateway's trust the phone can reach this computer now: one line says how it starts
-                        // sessions here. Nothing is installed.
+                        // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
+                        // Remote control, and a yes makes this computer start sessions for the phone.
                         let trusted = matches!(
                             &registered,
                             Ok(crate::this_computer::Registered {
@@ -1515,12 +1536,6 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                                 ..
                             })
                         );
-                        if let Some(hint) = trusted
-                            .then(|| crate::devices_serve::sign_in_hint(ctx, style))
-                            .flatten()
-                        {
-                            ctx.io.out(&hint);
-                        }
                         if trusted {
                             ctx.io.out("");
                             crate::remote_control::after_sign_in(ctx, &saved, &|line| ctx.io.out(&style.dim(line)));
@@ -2261,7 +2276,8 @@ fn spend_lines(style: &Style, spend: &Value, manifests: &[Value], person: Option
     let limit = person.and_then(|person| n_opt(person, "limitUsd"));
     let mine = person.map(|person| n(person, "spentUsd")).unwrap_or(0.0);
     let your_limit = limit.map(|limit| {
-        let share = if limit != 0.0 { mine / limit } else { 1.0 };
+        // Spent and held, as `nexus budgets` and the web draw it.
+        let share = person.and_then(crate::budgets::limit_share).unwrap_or(0.0);
         kv(
             "Your limit",
             format!(

@@ -34,10 +34,30 @@
     { "name": "credentials in the address", "input": { "focus": { "tool": "browser", "url": "https://user:pass@arxiv.org" } }, "expect": { "ok": false, "code": "bad_url" } },
     { "name": "a script address", "input": { "focus": { "tool": "browser", "url": "javascript:alert(1)" } }, "expect": { "ok": false, "code": "bad_url" } },
     { "name": "a page for a tool that is not the browser", "input": { "focus": { "tool": "terminal", "url": "https://arxiv.org" } }, "expect": { "ok": false, "code": "url_not_browser" } },
+    { "name": "an international host in Unicode letters", "input": { "focus": { "tool": "browser", "url": "https://bücher.example/katalog" } }, "expect": { "ok": true, "json": { "focus": { "tool": "browser", "url": "https://bücher.example/katalog" } } } },
+    { "name": "an international host in punycode", "input": { "focus": { "tool": "browser", "url": "https://xn--bcher-kva.example" } }, "expect": { "ok": true, "json": { "focus": { "tool": "browser", "url": "https://xn--bcher-kva.example" } } } },
+    { "name": "an international host in another script", "input": { "focus": { "tool": "browser", "url": "https://日本.example" } }, "expect": { "ok": true } },
+    { "name": "an empty user name before the host", "input": { "focus": { "tool": "browser", "url": "https://@bücher.example" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a percent-encoded host", "input": { "focus": { "tool": "browser", "url": "https://b%C3%BCcher.example" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a punycode label with nothing after its prefix", "input": { "focus": { "tool": "browser", "url": "https://xn--.example" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a symbol in the host", "input": { "focus": { "tool": "browser", "url": "https://☃.example" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "an empty label", "input": { "focus": { "tool": "browser", "url": "https://bücher..example" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a short IPv4 form", "input": { "focus": { "tool": "browser", "url": "https://127.1" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a backslash after the host", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org\\path" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a scheme without slashes", "input": { "focus": { "tool": "browser", "url": "https:arxiv.org" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a backslash in the path", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org/list\\3c" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a tab in the path", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org/list\t" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a control character in the path", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org/list\u0001" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a space in the query", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org/find?q=a b" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "white space before the page", "input": { "focus": { "tool": "browser", "url": " https://arxiv.org" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a null character after the page", "input": { "focus": { "tool": "browser", "url": "https://arxiv.org\u0000" } }, "expect": { "ok": false, "code": "bad_url" } },
     {
       "name": "a focused tool the layout hides",
       "input": { "focus": { "tool": "browser" }, "sidePane": { "tabs": ["artifacts", "agents", "side-chat"] } },
       "expect": { "ok": false, "code": "focus_hidden" }
-    }
+    },
+    { "name": "each tab in turn: an unknown id before a non-string is the unknown id", "input": { "sidePane": { "tabs": ["radio", 5] } }, "expect": { "ok": false, "code": "unknown_id", "at": "sidePane.tabs.radio" } },
+    { "name": "each tab in turn: a non-string before an unknown id is the bad list", "input": { "sidePane": { "tabs": [5, "radio"] } }, "expect": { "ok": false, "code": "bad_list" } },
+    { "name": "each place in turn: a twice-named place before a number is the duplicate", "input": { "sidebar": ["inbox", "inbox", 7] }, "expect": { "ok": false, "code": "duplicate_id" } }
   ]
 }

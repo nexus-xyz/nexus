@@ -19,9 +19,12 @@ mod cache;
 mod outbox;
 mod reconcile;
 
-pub use cache::{Access, NextRead, NoteView, ReviewPage, Reviewed, SyncState, WRITE_FORBIDDEN, is_stale, stale};
+pub use cache::{
+    Access, NextRead, NoteView, ReviewPage, Reviewed, SyncState, WRITE_FORBIDDEN, is_memory_off, is_stale, stale,
+};
 pub use outbox::{
-    Draft, GENERATION_CHANGED, Kept, NOT_SYNCED, Op, OpKind, OpState, Outcome, Request, SEND_WINDOW_SECS, Seen,
+    Draft, GENERATION_CHANGED, IN_REVIEW, Kept, NOT_SYNCED, Op, OpKind, OpState, Outcome, Request, SEND_WINDOW_SECS,
+    Seen,
 };
 pub use reconcile::Reconciled;
 
@@ -256,10 +259,10 @@ fn set_aside(db: Connection, path: &Path, queued: i64, now: u64) -> io::Result<(
     Ok(())
 }
 
-fn connect(path: &Path) -> io::Result<Connection> {
+fn connect(path: &Path, busy: std::time::Duration) -> io::Result<Connection> {
     let db = Connection::open(path).map_err(sql)?;
     // The person's app and each session's tools open the same file.
-    db.busy_timeout(BUSY).map_err(sql)?;
+    db.busy_timeout(busy).map_err(sql)?;
     db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
     // A deleted note's text is overwritten, not left in free pages.
     db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
@@ -278,7 +281,40 @@ impl ProjectCache {
         Self::account_dir(root, account).join(format!("{}.db", crate::hash(project)))
     }
 
+    /// The mark a sign-out leaves under the memory root until every cache there is gone. While it is there, no cache
+    /// opens: a cache that would not go never comes back.
+    pub fn sign_out_mark(root: &Path) -> PathBuf {
+        root.join("sign-out-pending")
+    }
+
+    /// Where the mark goes when the memory root takes no file: beside the root, outside it.
+    pub fn sign_out_mark_beside(root: &Path) -> PathBuf {
+        root.with_extension("sign-out-pending")
+    }
+
+    /// Whether a sign-out's cleanup is unfinished under memory root `root`: either mark is there, or a mark can't be
+    /// looked up, which counts as there.
+    pub fn sign_out_pending_at(root: &Path) -> bool {
+        [Self::sign_out_mark(root), Self::sign_out_mark_beside(root)]
+            .iter()
+            .any(|mark| match fs::symlink_metadata(mark) {
+                Ok(_) => true,
+                Err(error) => error.kind() != io::ErrorKind::NotFound,
+            })
+    }
+
+    /// Whether a sign-out's cleanup is unfinished under the memory root of the cache at `path` ([`Self::path`]).
+    pub fn sign_out_pending(path: &Path) -> bool {
+        path.ancestors().nth(3).is_some_and(Self::sign_out_pending_at)
+    }
+
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_waiting(path, BUSY)
+    }
+
+    /// [`Self::open`], waiting at most `busy` for a session that writes to the cache; the cache then waits as usual.
+    /// The app opens under a lock a sign-out also takes, so it waits there only briefly, and tries again later.
+    pub fn open_waiting(path: &Path, busy: std::time::Duration) -> io::Result<Self> {
         if let Some(dir) = path.parent() {
             let mut builder = fs::DirBuilder::new();
             builder.recursive(true);
@@ -289,14 +325,15 @@ impl ProjectCache {
             }
             builder.create(dir)?;
         }
-        let mut db = connect(path)?;
+        let mut db = connect(path, busy)?;
         // Only the person's app opens a cache this way, one project at a time, so a replacement runs alone.
         if let Found::Earlier { queued } = found(&db)? {
             set_aside(db, path, queued, now())?;
-            db = connect(path)?;
+            db = connect(path, busy)?;
         }
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.pragma_update(None, "user_version", LAYOUT).map_err(sql)?;
+        db.busy_timeout(BUSY).map_err(sql)?;
         Ok(Self {
             db,
             clock: now,
@@ -308,6 +345,12 @@ impl ProjectCache {
     /// Open the cache at `path` only if it exists: a session's tools never create one, even when the app removes it
     /// while they look.
     pub fn open_existing(path: &Path) -> io::Result<Option<Self>> {
+        Self::open_existing_waiting(path, BUSY)
+    }
+
+    /// [`Self::open_existing`], waiting at most `busy` for a connection that holds the cache; the cache then waits as
+    /// usual. The app opens under a lock a sign-out also takes, so it waits there only briefly ([`Self::open_waiting`]).
+    pub fn open_existing_waiting(path: &Path, busy: std::time::Duration) -> io::Result<Option<Self>> {
         use rusqlite::OpenFlags;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = match Connection::open_with_flags(path, flags) {
@@ -317,17 +360,33 @@ impl ProjectCache {
             }
             Err(error) => return Err(sql(error)),
         };
-        db.busy_timeout(BUSY).map_err(sql)?;
+        db.busy_timeout(busy).map_err(sql)?;
         db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
         // A file the app has not set up yet holds no cache; nor does one of another layout, which only the app's
         // [`ProjectCache::open`] replaces. A session's tools never move or remake a file.
         let ready = matches!(found(&db)?, Found::Current);
+        db.busy_timeout(BUSY).map_err(sql)?;
         Ok(ready.then_some(Self {
             db,
             clock: now,
             guard: None,
             deadline: None,
         }))
+    }
+
+    /// [`Self::open_existing`], fenced against a sign-out (#2083): nothing opens while its cleanup is unfinished, and a
+    /// cache that a sign-out marked while it opened is dropped unread. The agent tools and the Memory page open caches
+    /// this way. A read or write that already runs when a sign-out starts still finishes.
+    pub fn open_fenced(path: &Path) -> io::Result<Option<Self>> {
+        if Self::sign_out_pending(path) {
+            return Ok(None);
+        }
+        let Some(cache) = Self::open_existing(path)? else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        tests::after_open();
+        Ok((!Self::sign_out_pending(path)).then_some(cache))
     }
 
     /// This cache file's own ID, made when the file is made. A session's tools bind to it, so after a sign-out and a

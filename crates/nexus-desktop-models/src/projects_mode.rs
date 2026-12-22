@@ -143,6 +143,12 @@ impl ProjectsMode {
         }
     }
 
+    /// Read the list again now: something it shows changed elsewhere, such as a setup step. A read on its way may have
+    /// started before the change, so this one replaces it.
+    pub fn reread(&mut self, gateway: Option<Rc<dyn ProjectsGateway>>, cx: &mut Context<Self>) {
+        self.start_probe(gateway, cx);
+    }
+
     /// One read of `GET /v1/projects`: it decides the mode and, in Gateway mode, is the list.
     fn start_probe(&mut self, gateway: Option<Rc<dyn ProjectsGateway>>, cx: &mut Context<Self>) {
         self.gateway = gateway;
@@ -196,6 +202,11 @@ pub fn from_probe(answer: &nexus_client::Result<Value>) -> Option<Mode> {
 pub fn scope(gateway: &str, person_id: Option<&str>, user_id: Option<&str>, org: &str) -> Option<String> {
     let person = person_id.or(user_id)?;
     Some(format!("{}|{person}|{org}", gateway.trim_end_matches('/')))
+}
+
+/// The organization of a saved mode's key ([`scope`]): its last part.
+pub fn scope_org(scope: &str) -> &str {
+    scope.rsplit('|').next().unwrap_or(scope)
 }
 
 /// The one quiet line in Local mode. `org` is the organization's display name.

@@ -2,6 +2,9 @@
 //! A session is created, approved, sent to, left mid-turn by its client, and caught up on reconnect with
 //! every event exactly once. A wrong token, another protocol and a browser's `Origin` are refused.
 
+// Over the host's Unix socket.
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -309,6 +312,57 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
     let _ = std::fs::remove_dir_all(&host.root);
 }
 
+/// A client that asks for `raw-deltas` gets the text before the "Show replies" filter and no filtered text. Every other
+/// client gets the filtered text only. Both hear that a draft was taken back.
+#[tokio::test]
+async fn sends_raw_text_only_to_the_client_that_asks() {
+    use futures::SinkExt as _;
+    use nexus_workbench::Emit;
+    use nexus_workbench::event::Delta;
+    let host = start("raw");
+    let mut clients = Vec::new();
+    for features in [json!(["raw-deltas"]), json!([])] {
+        assert_eq!(host.hub.wants_raw_deltas(), !clients.is_empty());
+        let stream = UnixStream::connect(&host.socket)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL, "clientFeatures": features } });
+        let _ = ws
+            .send(tokio_tungstenite::tungstenite::Message::text(hello.to_string()))
+            .await;
+        let answer = nexus_host::client::next_json(&mut ws).await.unwrap_or_default();
+        assert!(answer.get("hello").is_some(), "{answer}");
+        clients.push(ws);
+    }
+    let delta = |text: &str| Delta {
+        thread_id: "t".into(),
+        id: "m".into(),
+        text: text.into(),
+        parent: None,
+        offset: None,
+    };
+    host.hub.publish_raw_delta(delta("raw"));
+    host.hub.publish(&Emit::Delta(delta("filtered")));
+    host.hub.publish(&Emit::Delta(Delta::withdraw("t", "m", None)));
+    for (ws, text) in clients.iter_mut().zip(["raw", "filtered"]) {
+        for text in [text, ""] {
+            let push = tokio::time::timeout(Duration::from_secs(10), nexus_host::client::next_json(ws))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap_or_default();
+            assert_eq!(
+                (&push["event"], &push["payload"]["text"]),
+                (&json!("wb:delta"), &json!(text))
+            );
+        }
+    }
+    let _ = host.stop.send(true);
+    let _ = std::fs::remove_dir_all(&host.root);
+}
+
 /// A client that says hello and then stops reading (a laptop asleep with its tunnel open) is dropped once it has taken
 /// no bytes for the stall limit, instead of holding its connection until the network gives up.
 #[tokio::test]
@@ -405,6 +459,164 @@ async fn serve_keeps_its_files_private_and_stops_cleanly() {
     assert!(!paths.socket().exists());
     // The client hears the host leave.
     assert!(connection.next_push().await.is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "linux")]
+/// `nexus-host serve` for the folder `dir`, through `sh -c <script>` so a test can set what the shell knows only once it
+/// runs (its own process id). The script ends with `exec "$0" serve`. It starts in `root`, or in `home` when `dir` is
+/// relative.
+fn serve_process(root: &std::path::Path, dir: &std::path::Path, script: &str) -> tokio::process::Child {
+    let home = root.join("home");
+    let start = if dir.is_relative() {
+        home.clone()
+    } else {
+        root.to_path_buf()
+    };
+    nexus_workbench::process::async_command("/bin/sh")
+        .args(["-c", script, env!("CARGO_BIN_EXE_nexus-host")])
+        .current_dir(&start)
+        .env("PWD", &start)
+        .env("NEXUS_HOST_DIR", dir)
+        .env("HOME", &home)
+        .env_remove("SYSTEMD_EXEC_PID")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[cfg(target_os = "linux")]
+/// The first line a host prints: where it listens. The reader stays open, so a later line does not meet a closed pipe.
+async fn listening_line(host: &mut tokio::process::Child) -> tokio::io::BufReader<tokio::process::ChildStdout> {
+    use tokio::io::AsyncBufReadExt as _;
+    let mut stdout = tokio::io::BufReader::new(host.stdout.take().unwrap_or_else(|| panic!("no stdout")));
+    let mut first = String::new();
+    tokio::time::timeout(Duration::from_secs(30), stdout.read_line(&mut first))
+        .await
+        .unwrap_or_else(|_| panic!("the host never listened"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(first.starts_with("listening socket"), "{first}");
+    stdout
+}
+
+/// The home folder is swapped under a running `nexus-host serve` (#2180): its lock is now on a retired copy, and the
+/// folder at its path has the new copy's files, the database open in WAL mode. The swap came between the old host's
+/// two locks, so it holds the new folder's store lock. Both hosts name their folder relative to the home folder they
+/// start in, and the old host's working folder moved with the swap. A host started there ends the old host, which runs
+/// no shutdown: the new folder's database, its `-wal` and the new host's socket stay.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_new_host_ends_the_host_whose_folder_was_replaced() {
+    let root = root("swapped");
+    let relative = std::path::Path::new(".nexus/host");
+    let paths = Paths::at(root.join("home").join(relative));
+    std::fs::create_dir_all(&paths.dir).unwrap_or_else(|e| panic!("{e}"));
+    let mut old = serve_process(&root, relative, r#"exec "$0" serve"#);
+    let old_out = listening_line(&mut old).await;
+
+    std::fs::rename(root.join("home"), root.join("home-retired")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir_all(paths.run()).unwrap_or_else(|e| panic!("{e}"));
+    let store_lock = root
+        .join("home-retired")
+        .join(relative)
+        .join("run")
+        .join("workbench.lock");
+    std::fs::rename(store_lock, paths.run().join("workbench.lock")).unwrap_or_else(|e| panic!("{e}"));
+    let database = paths.dir.join("workbench.sqlite3");
+    let copy = rusqlite::Connection::open(&database).unwrap_or_else(|e| panic!("{e}"));
+    let wal = copy
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(wal, "wal");
+    copy.execute_batch("PRAGMA wal_autocheckpoint=0; CREATE TABLE kept(x); INSERT INTO kept VALUES (1);")
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let mut new = serve_process(&root, relative, r#"exec "$0" serve"#);
+    let new_out = listening_line(&mut new).await;
+    let ended = tokio::time::timeout(Duration::from_secs(10), old.wait())
+        .await
+        .unwrap_or_else(|_| panic!("the old host still serves beside the new one"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    use std::os::unix::process::ExitStatusExt as _;
+    assert_eq!(ended.signal(), Some(9), "the old host ran its shutdown: {ended:?}");
+    assert!(
+        new.try_wait().unwrap_or_else(|e| panic!("{e}")).is_none(),
+        "the new host stopped"
+    );
+    assert!(paths.socket().exists(), "the new host's socket was removed");
+    assert!(
+        database.with_extension("sqlite3-wal").exists(),
+        "the new database's WAL was removed"
+    );
+    let kept: i64 = copy
+        .query_row("SELECT count(*) FROM kept", [], |row| row.get(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(kept, 1);
+    drop((copy, old_out, new_out, new));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The exit status of a `serve` started by `script` for the folder `dir`, within 30 s.
+#[cfg(target_os = "linux")]
+async fn exit_code(root: &std::path::Path, dir: &std::path::Path, script: &str) -> Option<i32> {
+    let mut host = serve_process(root, dir, script);
+    tokio::time::timeout(Duration::from_secs(30), host.wait())
+        .await
+        .unwrap_or_else(|_| panic!("a second host kept running"))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .code()
+}
+
+/// systemd starts `serve` as its unit's main process.
+#[cfg(target_os = "linux")]
+const AS_SYSTEMD: &str = r#"SYSTEMD_EXEC_PID=$$ exec "$0" serve"#;
+
+/// A unit with `Restart=on-failure` starts a host while another host serves its folder (#2189). As systemd's main
+/// process, it ends with status 0, so the unit does not retry every few seconds. Started any other way, it still fails.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_host_systemd_starts_beside_a_serving_host_ends_without_an_error() {
+    let root = root("restarted");
+    let paths = Paths::at(root.join("h"));
+    let mut serving = serve_process(&root, &paths.dir, r#"exec "$0" serve"#);
+    let out = listening_line(&mut serving).await;
+
+    assert_eq!(exit_code(&root, &paths.dir, AS_SYSTEMD).await, Some(0));
+    assert_eq!(exit_code(&root, &paths.dir, r#"exec "$0" serve"#).await, Some(1));
+    // A process id that is not this one is an inherited setting, not systemd starting this host.
+    assert_eq!(
+        exit_code(&root, &paths.dir, r#"SYSTEMD_EXEC_PID=1 exec "$0" serve"#).await,
+        Some(1)
+    );
+    drop((out, serving));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Under systemd, a start fails, so the unit tries again, when no host answers: a probe holds a shared lock, or the
+/// holder lets go of its lock before it listens.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_host_systemd_starts_still_fails_when_no_host_answers() {
+    let root = root("unanswered");
+    let paths = Paths::at(root.join("h"));
+    std::fs::create_dir_all(paths.run()).unwrap_or_else(|e| panic!("{e}"));
+    let alive = nix::unistd::getppid().as_raw();
+    std::fs::write(paths.lock(), format!("{alive}\n")).unwrap_or_else(|e| panic!("{e}"));
+    let probe = std::fs::File::open(paths.lock()).unwrap_or_else(|e| panic!("{e}"));
+    probe.lock_shared().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(exit_code(&root, &paths.dir, AS_SYSTEMD).await, Some(1), "a probe");
+    drop(probe);
+
+    let lock = nexus_host::files::Lock::take(&paths.lock()).unwrap_or_else(|e| panic!("{e}"));
+    let start = exit_code(&root, &paths.dir, AS_SYSTEMD);
+    let fails_before_listening = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(lock);
+    };
+    let (code, ()) = tokio::join!(start, fails_before_listening);
+    assert_eq!(code, Some(1), "a holder that never listened");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -627,9 +839,28 @@ async fn host_status_reports_idle_time() {
     }
     assert!(!beat.busy, "{beat:?}");
     assert!(beat.agent_idle_since.is_some_and(|t| t >= started_at), "{beat:?}");
+    {
+        use nexus_workbench::machine_awake::running::{Kind, Why};
+        let question = beat.running.iter().find(|item| item.kind == Kind::Question);
+        assert_eq!(question.map(|item| item.why), Some(Some(Why::Limit)), "{beat:?}");
+    }
     // A host replacement still waits for the question: the session's turn holds it.
     let status = call(&mut connection, "host_status", Value::Null, &mut log).await;
     assert_eq!(status["activeWork"], true, "{status}");
+    // Gateway's settings replace the machine's own answer wait: the question counts again for its 60 minutes.
+    host.server
+        .apply_heartbeat_answer(&json!({ "id": "m1", "keepAwake": { "answerWaitMinutes": 60 } }));
+    let beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(beat.busy, "{beat:?}");
+    let kept = call(&mut connection, "host_keep_awake", Value::Null, &mut log).await;
+    assert_eq!(kept["settings"]["answerWaitMinutes"], 60, "{kept}");
+    assert_eq!(kept["asking"][0]["counts"], true, "{kept}");
+    assert_eq!(kept["holds"][0]["kind"], "question", "{kept}");
+    assert_eq!(kept["holds"][0]["session"], json!(thread), "{kept}");
+    // An older Gateway's answer has none: the machine's own wait applies again.
+    host.server.apply_heartbeat_answer(&json!({ "id": "m1" }));
+    let beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(!beat.busy, "{beat:?}");
 
     let approval = log
         .events

@@ -7,7 +7,8 @@
 //! back.
 //!
 //! A cloud session archives by deleting its machine, so it has no Undo; it goes through `end_cloud`, which
-//! asks first when the machine holds commits on no remote.
+//! asks first when the machine holds commits on no remote. A cloud child whose machine is gone has nothing left to
+//! archive: its row is forgotten, as Delete does, with no Undo.
 
 use futures::channel::oneshot;
 use futures::future::join_all;
@@ -37,6 +38,8 @@ struct Leaving {
     title: String,
     runs: Runs,
     args: UpdateArgs,
+    /// A cloud child whose machine is gone: `wb_thread_delete` forgets it instead.
+    forget: bool,
 }
 
 /// What "Archive with subsessions" does, as its accessible description.
@@ -66,18 +69,28 @@ impl Workspace {
             .collect()
     }
 
+    /// Whether session `id` still works: a turn, or work it left in the background.
+    fn session_busy(&self, id: &str) -> bool {
+        self.session_by_id(id).is_some_and(|session| {
+            session.crew.in_background || session.crew.status.is_some_and(|status| status.busy())
+        })
+    }
+
+    /// The Archive page's note for session `id` and its open subsessions `below` (`crew_chips::archive_tree_note`).
+    pub(super) fn archive_tree_note(&self, id: &str, below: &[String]) -> Option<String> {
+        let tree = || std::iter::once(id).chain(below.iter().map(String::as_str));
+        let running = tree().filter(|id| self.session_busy(id)).count();
+        let cloud = tree().any(|id| self.cloud_machine_for(id).is_some());
+        nexus_workbench::crew_chips::archive_tree_note(running, cloud)
+    }
+
     /// "Archive with subsessions": what still runs in the tree stops first (the person's Stop on the session, which
     /// reaches every session below it, `linked/halts.rs`), then the session and every subsession under it archive
     /// together, with one Undo.
     pub(super) fn archive_with_subsessions(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
         let below = self.open_subsessions(&id);
-        let busy = |id: &str| {
-            self.session_by_id(id).is_some_and(|session| {
-                session.crew.in_background || session.crew.status.is_some_and(|status| status.busy())
-            })
-        };
-        if (busy(&id) || below.iter().any(|below| busy(below)))
+        if (self.session_busy(&id) || below.iter().any(|below| self.session_busy(below)))
             && let Some(runs) = self.runs(&id)
         {
             runs.stop(id.clone());
@@ -102,19 +115,32 @@ impl Workspace {
     /// Archive the sessions among `ids` not archived yet, then offer Undo for the ones that were (`archiveSessions`).
     /// The first failure shows over the composer; the others still archive.
     pub(super) fn archive_with_undo(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let leaving = self.leaving(ids, |session| !session.archived, |id| archived(id, true), cx);
+        let mut leaving = self.leaving(ids, |session| !session.archived, |id| archived(id, true), cx);
+        for row in &mut leaving {
+            row.forget = self.lost_cloud_child(&row.id);
+        }
+        let forgotten: Vec<String> = leaving
+            .iter()
+            .filter(|row| row.forget)
+            .map(|row| row.id.clone())
+            .collect();
         self.leave_then_update(
             Leave::Archive,
             leaving,
             cx,
-            Box::new(|this, done, titles, failed, cx| {
-                if !done.is_empty() {
+            Box::new(move |this, done, titles, failed, cx| {
+                let (gone, kept): (Vec<_>, Vec<_>) =
+                    done.into_iter().zip(titles).partition(|(id, _)| forgotten.contains(id));
+                if !kept.is_empty() {
+                    let (kept, titles): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
                     this.show_notice(
                         archived_text(&titles),
-                        Some(("Undo", NoticeDo::Restore(done))),
+                        Some(("Undo", NoticeDo::Restore(kept))),
                         notice::UNDO,
                         cx,
                     );
+                } else if let Some(text) = forgotten_text(&gone) {
+                    this.show_notice(text, None, row_exit::DELETED_STAY, cx);
                 }
                 this.note_failure(failed, cx);
             }),
@@ -194,7 +220,7 @@ impl Workspace {
         let asked: Vec<_> = ids
             .into_iter()
             .filter_map(|id| {
-                let answer = self.runs(&id)?.call("wb_thread_update", json!(archived(&id, false)));
+                let answer = self.runs(&id)?.update_session_answer(archived(&id, false));
                 Some(((id, String::new()), answer))
             })
             .collect();
@@ -228,7 +254,13 @@ impl Workspace {
                 continue;
             };
             let args = args(&id);
-            leaving.push(Leaving { id, title, runs, args });
+            leaving.push(Leaving {
+                id,
+                title,
+                runs,
+                args,
+                forget: false,
+            });
         }
         cx.notify();
         leaving
@@ -255,7 +287,11 @@ impl Workspace {
                 let asked = leaving
                     .into_iter()
                     .map(|row| {
-                        let answer = row.runs.call("wb_thread_update", json!(row.args));
+                        let answer = if row.forget {
+                            row.runs.delete_session_answer(&row.id, false)
+                        } else {
+                            row.runs.update_session_answer(row.args)
+                        };
                         ((row.id, row.title), answer)
                     })
                     .collect();
@@ -326,6 +362,16 @@ impl Workspace {
 /// Why an agent's change can't be undone from this window: its session is not one it reaches.
 const GONE: &str = "The session that made the change is gone.";
 
+/// What the notice says once Archive forgot the cloud children `gone` (id, title) whose machines were gone. None: it
+/// forgot none.
+fn forgotten_text(gone: &[(String, String)]) -> Option<String> {
+    match gone {
+        [] => None,
+        [(_, title)] => Some(row_exit::deleted_text(title)),
+        _ => Some(format!("Deleted {} sessions.", gone.len())),
+    }
+}
+
 /// What the notice says when Undo could not put an agent's change back.
 fn undo_failed_text(error: &str) -> String {
     format!("Couldn\u{2019}t undo: {error}")
@@ -343,3 +389,7 @@ fn archived(id: &str, archived: bool) -> UpdateArgs {
 #[cfg(test)]
 #[path = "archive_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "archive_page_tests.rs"]
+mod archive_page_tests;

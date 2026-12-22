@@ -115,7 +115,9 @@ fn find(args: &Map<String, Value>, full: bool, mcp_setup: bool, acp_setup: bool)
         .into_iter()
         .filter(|action| match action.runs {
             Runs::Mcp(_) => mcp_setup,
+            Runs::AcpSetup(app_actions::acp_setup::Action::Help) => true,
             Runs::AcpSetup(_) => acp_setup,
+            Runs::Store(_) if action.id == app_actions::acp_setup::LIST_PROFILES => full && acp_setup,
             Runs::Store(_) | Runs::Window(_) | Runs::Undo => full,
         })
         .map(|action| action.describe())
@@ -147,7 +149,7 @@ fn run(
         ));
     };
     if let Runs::AcpSetup(action) = action.runs {
-        return Ok(action.run(workbench, caller, grant, args.get("args"), acp_turn));
+        return action.run(workbench, caller, grant, args.get("args"), acp_turn);
     }
     let args = args.get("args").unwrap_or(&Value::Null);
     if let Runs::Mcp(action) = action.runs {
@@ -159,21 +161,30 @@ fn run(
             "Only setup actions are available in this session.",
         ));
     }
-    let title = gate(workbench, caller, action)?;
+    if action.id == app_actions::acp_setup::LIST_PROFILES
+        && !app_actions::acp_setup::available_now(workbench, caller, grant)
+    {
+        return Ok(app_actions::acp_setup::unavailable());
+    }
+    let record = gate(workbench, caller, action)?;
+    let title = &record.summary.title;
     if let Runs::Undo = action.runs {
         let token = match args.get("token") {
             Some(Value::String(token)) => token,
             _ => return Err(OrchError::new(OrchCode::BadInput, "token is the undo token.")),
         };
         let result = workbench.undo_app_action(token, Some(caller))?;
-        workbench.tell_app_action(caller, &title, action, &result, None);
+        workbench.tell_app_action(caller, title, action, &result, None);
         return Ok(json!({"status": "done", "result": result}));
+    }
+    let targets = Owned::new(workbench);
+    if action.tier != Tier::Read {
+        targets.check_sandbox(&record, action.id, args)?;
     }
     if action.tier == Tier::Confirm {
         // The person answers on a card; the agent hears the answer as a message.
         return workbench.ask_app_action(caller, action, args.clone());
     }
-    let targets = Owned::new(workbench);
     let outcome = match action.runs {
         // The window that shows the caller runs it; none open answers `ui_unavailable`.
         Runs::Window(run) => {
@@ -186,13 +197,12 @@ fn run(
         return Ok(json!({"status": "done", "result": outcome.result}));
     }
     let token = workbench.keep_app_undo(caller, outcome.undo);
-    workbench.tell_app_action(caller, &title, action, &outcome.result, Some(token.clone()));
+    workbench.tell_app_action(caller, title, action, &outcome.result, Some(token.clone()));
     Ok(json!({"status": "done", "result": outcome.result, "undo": token}))
 }
 
-/// The policy gate: the caller is in the signed-in organization, and only reads run in Plan mode. Answers the
-/// caller's title, which names it in the person's notices.
-fn gate(workbench: &Workbench, caller: &str, action: &Action) -> Result<String, OrchError> {
+/// The policy gate: the caller is in the signed-in organization, and only reads run in Plan mode. Returns the caller.
+fn gate(workbench: &Workbench, caller: &str, action: &Action) -> Result<crate::store::ThreadRecord, OrchError> {
     let record = workbench.record(caller)?;
     if !workbench.in_scope(&record.scope) {
         return Err(OrchError::new(
@@ -206,7 +216,7 @@ fn gate(workbench: &Workbench, caller: &str, action: &Action) -> Result<String, 
             workbench.check_plan_mutation(&record, "change the Nexus app")?;
         }
     }
-    Ok(record.summary.title)
+    Ok(record)
 }
 
 #[cfg(test)]

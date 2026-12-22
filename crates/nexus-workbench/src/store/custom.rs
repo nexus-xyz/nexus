@@ -30,6 +30,12 @@ create table if not exists custom_threads (
   title text not null,
   status text not null,
   run_token blob,
+  created_at integer not null default 0,
+  updated_at integer not null default 0,
+  archived integer not null default 0,
+  pinned integer not null default 0,
+  name text,
+  acted_at integer,
   unique(scope,installation,owner,profile,native_id)
 );
 create table if not exists custom_events (
@@ -40,27 +46,44 @@ create table if not exists custom_events (
   primary key(thread_id,seq)
 );";
 
-fn schema_state(db: &Connection) -> Result<(bool, bool)> {
+fn schema_state(db: &Connection) -> Result<(bool, bool, bool, bool)> {
     db.query_row(
         r#"select
             exists(select 1 from pragma_table_info('custom_threads') where name='native_id' and "notnull"),
             exists(select 1 from pragma_table_info('custom_threads') where name='run_token')
-                and exists(select 1 from sqlite_schema where type='table' and name='custom_events')"#,
+                and exists(select 1 from sqlite_schema where type='table' and name='custom_events'),
+            exists(select 1 from pragma_table_info('custom_threads') where name='name'),
+            exists(select 1 from pragma_table_info('custom_threads') where name='acted_at')"#,
         [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )
     .map_err(sql)
 }
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
-    if schema_state(db)? == (false, true) {
+    let current = (false, true, true, true);
+    if schema_state(db)? == current
+        && !db
+            .query_row(
+                "select exists(select 1 from custom_threads where created_at=0)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(sql)?
+    {
         return Ok(());
     }
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(sql)?;
-    let (requires_native_id, current) = schema_state(&tx)?;
-    if !requires_native_id && current {
-        return Ok(());
+    let state = schema_state(&tx)?;
+    if state != current {
+        migrate_schema(&tx, state.0)?;
     }
+    // Older writers can still insert threads using the column defaults.
+    backfill_timestamps(&tx)?;
+    tx.commit().map_err(sql)
+}
+
+fn migrate_schema(tx: &Transaction<'_>, requires_native_id: bool) -> Result<()> {
     if requires_native_id {
         tx.execute_batch("alter table custom_threads rename to custom_threads_previous;")
             .map_err(sql)?;
@@ -74,11 +97,74 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
              drop table custom_threads_previous;",
         )
         .map_err(sql)?;
-    } else if !schema_state(&tx)?.1 {
-        tx.execute_batch("alter table custom_threads add column run_token blob;")
+    } else {
+        for (column, declaration) in [
+            ("run_token", "blob"),
+            ("created_at", "integer not null default 0"),
+            ("updated_at", "integer not null default 0"),
+            ("archived", "integer not null default 0"),
+            ("pinned", "integer not null default 0"),
+            ("name", "text"),
+            ("acted_at", "integer"),
+        ] {
+            let has_column: bool = tx
+                .query_row(
+                    "select exists(select 1 from pragma_table_info('custom_threads') where name=?1)",
+                    [column],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if !has_column {
+                tx.execute_batch(&format!("alter table custom_threads add column {column} {declaration}"))
+                    .map_err(sql)?;
+            }
+        }
+    }
+    tx.execute_batch(
+        "create unique index if not exists custom_threads_name on custom_threads(lower(name)) where name is not null;",
+    )
+    .map_err(sql)
+}
+
+fn backfill_timestamps(db: &Connection) -> Result<()> {
+    let mut statement = db
+        .prepare(
+            "select id, min(at), max(at) from custom_threads
+             left join custom_events on thread_id=id and typeof(at)='integer'
+             where created_at=0 group by id",
+        )
+        .map_err(sql)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })
+        .map_err(sql)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql)?;
+    let mut update = db
+        .prepare("update custom_threads set created_at=?2, updated_at=max(updated_at,?2,?3) where id=?1")
+        .map_err(sql)?;
+    for (id, first, last) in rows {
+        // The session ID records creation even for a thread with no events.
+        let created = Uuid::parse_str(&id)
+            .ok()
+            .filter(|id| id.get_version_num() == 7)
+            .and_then(|id| id.get_timestamp())
+            .and_then(|time| {
+                let (seconds, nanos) = time.to_unix();
+                i64::try_from(seconds * 1000 + u64::from(nanos / 1_000_000)).ok()
+            })
+            .or(first)
+            .unwrap_or_default();
+        update
+            .execute(params![id, created, last.unwrap_or(created)])
             .map_err(sql)?;
     }
-    tx.commit().map_err(sql)
+    Ok(())
 }
 
 /// Construct this from the active workbench scope and trusted local account.
@@ -116,9 +202,8 @@ impl HistoryScope {
     }
 }
 
-const CUSTOM_THREAD_BY_ID: &str =
-    "select id,profile,revision,native_id,project_id,title,status,run_token is not null from custom_threads
-     where scope=?1 and installation=?2 and owner=?3 and id=?4";
+const CUSTOM_THREADS: &str = "select id,profile,revision,native_id,project_id,title,status,run_token is not null,
+    created_at,updated_at,archived,pinned,name,acted_at from custom_threads where scope=?1 and installation=?2 and owner=?3";
 
 #[derive(Debug)]
 pub struct CustomThread {
@@ -130,6 +215,12 @@ pub struct CustomThread {
     pub project_id: String,
     pub title: String,
     pub status: CustomThreadStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub archived: bool,
+    pub pinned: bool,
+    pub name: Option<String>,
+    pub acted_at: Option<i64>,
     has_live_run: bool,
 }
 
@@ -161,6 +252,12 @@ fn thread(row: &Row<'_>) -> rusqlite::Result<CustomThread> {
         title: row.get(5)?,
         status: CustomThreadStatus::read(row.get_ref(6)?),
         has_live_run: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        archived: row.get(10)?,
+        pinned: row.get(11)?,
+        name: row.get(12)?,
+        acted_at: row.get(13)?,
     })
 }
 
@@ -259,8 +356,8 @@ impl Store {
     ) -> Result<String> {
         let id = Uuid::now_v7().to_string();
         self.db.execute(
-            "insert into custom_threads(id,scope,installation,owner,profile,revision,native_id,project_id,title,status,run_token)
-             values(?1,?2,?3,?4,?5,?6,null,?7,?8,'starting',?9)",
+            "insert into custom_threads(id,scope,installation,owner,profile,revision,native_id,project_id,title,status,run_token,created_at,updated_at)
+             values(?1,?2,?3,?4,?5,?6,null,?7,?8,'starting',?9,?10,?10)",
             params![
                 id,
                 start.scope.workbench,
@@ -270,7 +367,8 @@ impl Store {
                 start.profile.revision().to_string(),
                 project_id,
                 title,
-                token.as_bytes()
+                token.as_bytes(),
+                crate::now_ms()
             ],
         )
         .map_err(sql)?;
@@ -280,10 +378,7 @@ impl Store {
     pub(crate) fn custom_threads(&self, scope: &HistoryScope) -> Result<Vec<CustomThread>> {
         let mut stmt = self
             .db
-            .prepare(
-                "select id,profile,revision,native_id,project_id,title,status,run_token is not null from custom_threads
-             where scope=?1 and installation=?2 and owner=?3 order by id desc",
-            )
+            .prepare_cached(&format!("{CUSTOM_THREADS} order by id desc"))
             .map_err(sql)?;
         stmt.query_map(
             params![scope.workbench, scope.installation.as_bytes(), scope.user.as_bytes()],
@@ -296,9 +391,63 @@ impl Store {
 
     pub(crate) fn custom_thread(&self, scope: &HistoryScope, id: &str) -> Result<CustomThread> {
         self.db
-            .query_row(CUSTOM_THREAD_BY_ID, scope.params(id), thread)
+            .prepare_cached(&format!("{CUSTOM_THREADS} and id=?4"))
+            .map_err(sql)?
+            .query_row(scope.params(id), thread)
             .optional()
             .map_err(sql)?
+            .ok_or_else(|| "Unknown custom session.".into())
+    }
+
+    pub(crate) fn update_custom_details(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        archived: Option<bool>,
+        pinned: Option<bool>,
+        name: Option<Option<&str>>,
+        title: Option<&str>,
+    ) -> Result<CustomThread> {
+        if let Some(Some(name)) = name {
+            crate::session_name::check(name)?;
+        }
+        let (workbench, installation, owner, id) = scope.params(id);
+        self.db
+            .prepare_cached(
+                "update custom_threads
+                 set archived=coalesce(?5,archived), pinned=coalesce(?6,pinned),
+                     name=case when ?7 then ?8 else name end,
+                     updated_at=case when ?5 is null and ?10 is null then updated_at else max(updated_at,?9) end,
+                     title=coalesce(?10,title)
+                 where scope=?1 and installation=?2 and owner=?3 and id=?4
+                 returning id,profile,revision,native_id,project_id,title,status,run_token is not null,
+                           created_at,updated_at,archived,pinned,name,acted_at",
+            )
+            .map_err(sql)?
+            .query_row(
+                params![
+                    workbench,
+                    installation,
+                    owner,
+                    id,
+                    archived,
+                    pinned,
+                    name.is_some(),
+                    name.flatten(),
+                    crate::now_ms(),
+                    title.map(str::trim).filter(|title| !title.is_empty())
+                ],
+                thread,
+            )
+            .optional()
+            .map_err(|error| match error {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+                {
+                    "This custom session name is already taken.".into()
+                }
+                error => sql(error),
+            })?
             .ok_or_else(|| "Unknown custom session.".into())
     }
 
@@ -311,7 +460,7 @@ impl Store {
     ) -> Result<CustomThread> {
         let (workbench, installation, owner, id) = scope.params(id);
         self.db
-            .prepare_cached(&format!("{CUSTOM_THREAD_BY_ID} and run_token=?5"))
+            .prepare_cached(&format!("{CUSTOM_THREADS} and id=?4 and run_token=?5"))
             .map_err(sql)?
             .query_row((workbench, installation, owner, id, token.as_bytes()), thread)
             .optional()
@@ -391,15 +540,71 @@ impl Store {
         Ok(seq)
     }
 
-    pub(crate) fn custom_events(&self, scope: &HistoryScope, id: &str) -> Result<Vec<CustomEvent>> {
-        let mut stmt = self
+    pub(crate) fn custom_send_recorded(&self, scope: &HistoryScope, id: &str, at: i64) -> Result<()> {
+        let (scope, installation, owner, id) = scope.params(id);
+        let changed = self
             .db
-            .prepare(
-                "select e.seq,e.at,e.body from custom_threads t left join custom_events e on e.thread_id=t.id
-             where t.scope=?1 and t.installation=?2 and t.owner=?3 and t.id=?4 order by e.seq",
+            .execute(
+                "update custom_threads set acted_at=max(coalesce(acted_at,?5),?5),
+                updated_at=case when archived then max(updated_at,?5) else updated_at end, archived=0
+             where scope=?1 and installation=?2 and owner=?3 and id=?4",
+                params![scope, installation, owner, id, at],
             )
             .map_err(sql)?;
-        let mut rows = stmt.query(scope.params(id)).map_err(sql)?;
+        (changed == 1)
+            .then_some(())
+            .ok_or_else(|| "Unknown custom session.".into())
+    }
+
+    pub(crate) fn custom_has_events_after(&self, scope: &HistoryScope, id: &str, after: i64) -> Result<bool> {
+        let (scope, installation, owner, id) = scope.params(id);
+        self.db
+            .query_row(
+                "select exists(select 1 from custom_events where thread_id=?4 and seq>?5)
+             from custom_threads where scope=?1 and installation=?2 and owner=?3 and id=?4",
+                params![scope, installation, owner, id, after],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    pub(crate) fn custom_events(&self, scope: &HistoryScope, id: &str) -> Result<Vec<CustomEvent>> {
+        self.read_custom_events(scope, id, None)
+    }
+
+    pub(crate) fn latest_custom_events(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        limit: usize,
+    ) -> Result<Vec<CustomEvent>> {
+        self.read_custom_events(scope, id, Some(limit))
+    }
+
+    fn read_custom_events(&self, scope: &HistoryScope, id: &str, limit: Option<usize>) -> Result<Vec<CustomEvent>> {
+        let mut stmt = self
+            .db
+            .prepare(if limit.is_some() {
+                "select e.seq,e.at,e.body from custom_threads t
+             left join (select seq,at,body from custom_events where thread_id=?4 order by seq desc limit ?5) e on true
+             where t.scope=?1 and t.installation=?2 and t.owner=?3 and t.id=?4 order by e.seq"
+            } else {
+                "select e.seq,e.at,e.body from custom_threads t left join custom_events e on e.thread_id=t.id
+             where t.scope=?1 and t.installation=?2 and t.owner=?3 and t.id=?4 order by e.seq"
+            })
+            .map_err(sql)?;
+        let (workbench, installation, owner, thread) = scope.params(id);
+        let mut rows = match limit {
+            Some(limit) => stmt.query((
+                workbench,
+                installation,
+                owner,
+                thread,
+                limit.min(i64::MAX as usize) as i64,
+            )),
+            None => stmt.query((workbench, installation, owner, thread)),
+        }
+        .map_err(sql)?;
         let Some(first) = rows.next().map_err(sql)? else {
             return Err("Unknown custom session.".into());
         };
@@ -407,7 +612,8 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut events = Vec::new();
-        let mut previous = 0;
+        // A bounded read starts inside the history. Its first row does not imply a gap.
+        let mut previous = limit.is_none().then_some(0);
         push_custom_event(&mut events, &mut previous, first)?;
         while let Some(row) = rows.next().map_err(sql)? {
             push_custom_event(&mut events, &mut previous, row)?;
@@ -559,21 +765,28 @@ fn end_custom_run(db: &Connection, scope: &HistoryScope, id: &str, token: Uuid, 
     Ok(())
 }
 
-fn insert_custom_event(db: &Connection, id: &str, at: i64, body: &WbEvent) -> Result<i64> {
+fn insert_custom_event(db: &Transaction<'_>, id: &str, at: i64, body: &WbEvent) -> Result<i64> {
     if !supported_event(body) {
         return Err("Custom session history does not accept usage or cost.".into());
     }
-    db.query_row(
-        "insert into custom_events(thread_id,seq,at,body)
+    let seq = db
+        .query_row(
+            "insert into custom_events(thread_id,seq,at,body)
              select ?1,coalesce(max(seq),0)+1,?2,?3 from custom_events
              where thread_id=?1 and typeof(seq)='integer' and seq>0 returning seq",
-        params![id, at, serde_json::to_string(body).map_err(sql)?],
-        |row| row.get(0),
+            params![id, at, serde_json::to_string(body).map_err(sql)?],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    db.execute(
+        "update custom_threads set updated_at=max(updated_at,?2) where id=?1",
+        params![id, at],
     )
-    .map_err(sql)
+    .map_err(sql)?;
+    Ok(seq)
 }
 
-fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut i64, row: &Row<'_>) -> Result<()> {
+fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut Option<i64>, row: &Row<'_>) -> Result<()> {
     let at = row.get_ref(1).map_err(sql)?.as_i64().ok();
     let seq = row.get_ref(0).map_err(sql)?.as_i64().ok().filter(|seq| *seq > 0);
     let Some(seq) = seq else {
@@ -584,7 +797,7 @@ fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut i64, row: &Ro
         });
         return Ok(());
     };
-    let expected = previous.saturating_add(1);
+    let expected = previous.map_or(seq, |previous| previous.saturating_add(1));
     if seq > expected {
         events.push(CustomEvent {
             seq: Some(expected),
@@ -604,7 +817,7 @@ fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut i64, row: &Ro
         at,
         body,
     });
-    *previous = seq;
+    *previous = Some(seq);
     Ok(())
 }
 

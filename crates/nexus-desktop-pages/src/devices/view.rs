@@ -293,8 +293,8 @@ impl DevicesPage {
             .child(
                 ui::setting_lines(
                     "Faster on the same network",
-                    "Phones on this computer's network connect to it directly. Off, they connect through the \
-                     encrypted relay.",
+                    "Phones on this computer's network connect to it directly, through a port it opens. When \
+                     that fails, and while this is off, they use the encrypted relay.",
                     p,
                 )
                 .flex_1(),

@@ -61,6 +61,8 @@ pub(super) enum MenuPage {
     KeepAwake,
     /// "Delete “<title>”?" with what goes and what stays, and Cancel and Delete.
     Delete,
+    /// A session with open subsessions: archive it only, or with its subsessions (page `pag_7ik96xSCbKYk`).
+    Archive,
     /// The session's own project ("No section"), then the sections, then New section (`section_pick.rs`).
     MoveToSection,
     /// Where the session runs, checked, and "New session on …" each other machine (`move_menu.rs`). From the title's
@@ -114,6 +116,9 @@ impl Workspace {
 
     /// Where session `session` runs, for its menu's rows (`session_menu_offer::offer`).
     fn menu_place(&self, session: &CodeSession) -> MenuPlace {
+        if session.profile_name.is_some() {
+            return MenuPlace::Custom;
+        }
         let Some(machine) = session.machine.as_deref() else {
             return MenuPlace::Here;
         };
@@ -370,9 +375,14 @@ impl Workspace {
             .map(|(mark, machine)| super::sidebar_machines::machine_state_mark(machine, mark, palette));
         // In a Gateway project's group, cloud is the default: a cloud session shows no cloud, and a session on this
         // computer is tagged "local" (P-154).
-        let gateway_here = self
-            .gateway_view(cx)
-            .and_then(|gateway| gateway.session_here(&session.id));
+        let gateway = self.gateway_view(cx);
+        let gateway_here = gateway.as_ref().and_then(|gateway| gateway.session_here(&session.id));
+        // One on a server of the person's is tagged with the server's name (design `pag_CAq2QUD3PExg`).
+        let on_server = gateway
+            .as_ref()
+            .and_then(|gateway| gateway.session_machine(&session.id))
+            .and_then(|machine| self.servers.iter().find(|server| server.id == machine))
+            .map(|server| server.name.to_string());
         // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
         let selecting = kind == RowKind::Listed && self.selecting(sb);
         let picked = selecting && sb.filter.picked.has(&session.id);
@@ -460,24 +470,30 @@ impl Workspace {
             .gap(px(6.))
             // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
-                let name = crate::agents::ui(session.agent).short_name();
+                let name =
+                    super::session_peek::session_agent_label(session, |agent| crate::agents::ui(agent).short_name())
+                        .to_owned();
+                let mark = super::model_menu::session_mark(session, 12., palette);
                 let selector = format!("session-agent-{}", session.id);
                 // In the state slot's box: on a row with no mark the slot folds and the logo ends the row, on the
                 // same centre as a moon or a working mark in the next row.
                 meta.child(
                     super::sidebar::state_slot(None)
                         .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
+                        .debug_selector(|| {
+                            if session.profile_name.is_some() {
+                                format!("{selector}={name}")
+                            } else {
+                                selector
+                            }
+                        })
                         .tip_status(name)
-                        .child(super::model_menu::maker_mark(
-                            super::new_code::agent_maker(session.agent),
-                            12.,
-                            palette,
-                        )),
+                        .child(mark),
                 )
             })
             .children(pull)
             .when(local, |meta| meta.child(super::gateway_rows::local_tag(palette)))
+            .children(on_server.map(|name| super::gateway_rows::server_tag(&name, palette)))
             .children(machine_state);
         // Beside the pull request icon or a tag, an empty state slot and its gap would leave a blank at the row's end:
         // the slot folds away there and opens, at the hover pace, when a mark or the hover actions take it. A row with nothing else
@@ -814,6 +830,13 @@ impl Workspace {
                 page: MenuPage::Main,
                 in_title,
             }));
+            // A cloud session's menu shows what holds its machine: read it now, while the machine is awake.
+            if let Some(machine) = self
+                .cloud_machine_of_session(id)
+                .filter(|machine| !crate::cloud::words::is_asleep(&machine.info))
+            {
+                super::cloud_awake_menu::refresh(machine.id.clone(), cx);
+            }
         }
         cx.notify();
     }
@@ -936,6 +959,7 @@ impl Workspace {
                     | MenuPage::RestartOrchestration
                     | MenuPage::KeepAwake
                     | MenuPage::Delete
+                    | MenuPage::Archive
             ) {
                 crate::tokens::menu::CONFIRM_WIDTH
             } else if matches!(page, MenuPage::Snooze | MenuPage::SnoozeCustom) {
@@ -960,10 +984,10 @@ impl Workspace {
                 let (title_terminal, title_git, title_move, title_subsessions, title_stop, title_remove_worktree) =
                     match title {
                         Some(title) => (
-                            Some(title.terminal),
-                            Some(title.git),
-                            Some(title.move_to),
-                            title.subsessions,
+                            offer.engine_actions.then_some(title.terminal),
+                            offer.engine_actions.then_some(title.git),
+                            offer.engine_actions.then_some(title.move_to),
+                            title.subsessions.filter(|_| offer.engine_actions),
                             Some(title.stop),
                             title.remove_worktree,
                         ),
@@ -1122,7 +1146,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if offer.read && !session.archived {
+                if offer.engine_actions && !session.archived {
                     organize.push(
                         item(
                             "snooze",
@@ -1137,7 +1161,7 @@ impl Workspace {
                         .into_any_element(),
                     );
                 }
-                if offer.read && snoozed {
+                if offer.engine_actions && snoozed {
                     organize.push(
                         item("wake", None, "Unsnooze".into())
                             .on_click(update(UpdateArgs {
@@ -1148,7 +1172,7 @@ impl Workspace {
                     );
                 }
                 // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
-                if offer.read && !session.archived && !session.settled {
+                if offer.engine_actions && !session.archived && !session.settled {
                     organize.push(
                         item("settle", None, "Settle".into())
                             .on_click({
@@ -1162,7 +1186,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if offer.read && session.settled {
+                if offer.engine_actions && session.settled {
                     organize.push(
                         item("keep", None, "Keep in list".into())
                             .on_click(update(UpdateArgs {
@@ -1177,7 +1201,7 @@ impl Workspace {
                 // Each needs the session's events or files, which only its machine has before it is read.
                 let mut branch_out = Vec::new();
                 branch_out.extend(title_move);
-                if offer.read {
+                if offer.engine_actions {
                     branch_out.push(
                         item("fork", None, "Fork…".into())
                             .on_click(cx.listener({
@@ -1194,7 +1218,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if let Some(source_id) = source.filter(|_| offer.read) {
+                if let Some(source_id) = source.filter(|_| offer.engine_actions) {
                     let fork = id.clone();
                     branch_out.push(
                         item("send-back", None, "Send back to source".into())
@@ -1205,7 +1229,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if offer.read && move_offered {
+                if offer.engine_actions && move_offered {
                     branch_out.push(
                         item("move-worktree", None, "Move to a new worktree…".into())
                             .opacity(if move_blocked.is_some() { 0.45 } else { 1.0 })
@@ -1219,7 +1243,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if offer.read {
+                if offer.engine_actions {
                     branch_out.push(
                         item("share-artifact", None, "Share as artifact…".into())
                             .on_click({
@@ -1259,43 +1283,96 @@ impl Workspace {
                 }
                 agent.extend(title_stop);
 
-                // Remove, last: Archive, then Delete in red.
-                let mut remove = vec![
-                    item(
-                        "archive",
-                        None,
-                        if session.archived {
-                            "Restore from the archive"
-                        } else {
-                            "Archive"
+                // A cloud session's own machine: how long it stays awake, and sleep now (`cloud_awake_menu.rs`).
+                let mut machine_awake: Vec<AnyElement> = Vec::new();
+                let cloud_machine = offer
+                    .cloud_awake
+                    .then(|| self.cloud_machine_of_session(&id))
+                    .flatten()
+                    .filter(|_| !session.archived);
+                if let Some(machine) = cloud_machine {
+                    use super::cloud_awake_menu as awake;
+                    let machine_id = machine.id.clone();
+                    // The session's id on its machine: its own once read, else the one its start learned.
+                    let thread = if offer.read {
+                        id.clone()
+                    } else {
+                        machine.info.thread_id.clone().unwrap_or_else(|| id.clone())
+                    };
+                    let known = awake::known_for(&machine_id);
+                    machine_awake.push(
+                        div()
+                            .px(px(8.))
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child("Keep this machine awake")
+                            .into_any_element(),
+                    );
+                    for (key, choice) in awake::CHOICES {
+                        if !awake::offered(choice, known.as_ref()) {
+                            continue;
                         }
-                        .into(),
-                    )
-                    .on_click(update(UpdateArgs {
-                        archived: Some(!session.archived),
-                        ..thread(&id)
-                    }))
-                    .into_any_element(),
-                ];
-                // CANON GAP: the canon's session menu has no such item (nav.yaml session_row menu); it sits after
-                // Archive, as the spec's Settle step asks.
-                if offer.read
+                        let (machine_id, thread_id) = (machine_id.clone(), thread.clone());
+                        machine_awake.push(
+                            item(key, None, awake::label(choice).into())
+                                .children(awake::hint(choice, known.as_ref()).map(|note| hint(note, palette)))
+                                .when(awake::checked(choice, &thread, known.as_ref()), |item| {
+                                    item.child(glyph(Lucide::Check, palette.foreground).size(px(14.)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    awake::choose(this, machine_id.clone(), thread_id.clone(), choice, cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    if !crate::cloud::words::is_asleep(&machine.info) {
+                        machine_awake.push(
+                            item("cloud-awake-sleep", None, "Put the machine to sleep".into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    awake::sleep(this, machine_id.clone(), cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                }
+
+                // Remove, last: Archive, then Delete in red. With open subsessions, Archive opens a page that asks
+                // whether they go too; otherwise it acts at once.
+                let archive_page = offer.read
                     && nexus_workbench::crew_chips::archive_with_subsessions(
                         session.archived,
                         self.open_subsessions(&id).len(),
-                    )
-                {
-                    let id = id.clone();
-                    remove.push(
-                        item("archive-tree", None, "Archive with subsessions".into())
-                            .aria_description(super::archive::ARCHIVE_TREE_TIP)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.archive_with_subsessions(id.clone(), window, cx);
-                            }))
-                            .into_any_element(),
                     );
-                }
+                let archive = item(
+                    "archive",
+                    None,
+                    if session.archived {
+                        "Restore from the archive"
+                    } else {
+                        "Archive"
+                    }
+                    .into(),
+                );
+                let mut remove = vec![if archive_page {
+                    archive
+                        .child(chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Archive, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    archive
+                        .on_click(update(UpdateArgs {
+                            archived: Some(!session.archived),
+                            ..thread(&id)
+                        }))
+                        .into_any_element()
+                }];
                 remove.extend(title_remove_worktree);
                 remove.push(
                     item("delete", None, "Delete…".into())
@@ -1316,7 +1393,7 @@ impl Workspace {
                         .into_any_element()
                 };
                 body = body.children(with_separators(
-                    [select, open, organize, branch_out, agent, remove],
+                    [select, open, organize, branch_out, agent, machine_awake, remove],
                     sep,
                 ));
             }
@@ -1711,6 +1788,53 @@ impl Workspace {
                         .child(line)
                 }));
             }
+            MenuPage::Archive => {
+                let below = self.open_subsessions(&id);
+                body = body
+                    .child(
+                        item("back", Some(Lucide::ChevronLeft), "Archive".into()).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_menu_page(MenuPage::Main, cx);
+                            },
+                        )),
+                    )
+                    // The same act as the single Archive row before this page, so it comes first.
+                    .child(
+                        item("archive-only", None, "Only this session".into())
+                            .child(hint(
+                                nexus_workbench::crew_chips::archive_alone_hint(below.len()),
+                                palette,
+                            ))
+                            .on_click(update(UpdateArgs {
+                                archived: Some(true),
+                                ..thread(&id)
+                            })),
+                    )
+                    .child(
+                        item(
+                            "archive-tree",
+                            None,
+                            nexus_workbench::crew_chips::archive_tree_label(below.len()).into(),
+                        )
+                        .aria_description(super::archive::ARCHIVE_TREE_TIP)
+                        .on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.archive_with_subsessions(id.clone(), window, cx);
+                            })
+                        }),
+                    )
+                    .children(self.archive_tree_note(&id, &below).map(|note| {
+                        div()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child(note)
+                    }));
+            }
             MenuPage::Delete => {
                 body = body
                     .child(
@@ -1832,14 +1956,7 @@ impl Workspace {
                 .start(&id, row_exit::Leave::Delete, std::time::Instant::now());
             cx.notify();
         });
-        let answer = runs.call(
-            "wb_thread_delete",
-            serde_json::json!({
-                "threadId": id,
-                "discardUncommitted": discard_uncommitted,
-                "offerDiscardUncommitted": !discard_uncommitted,
-            }),
-        );
+        let answer = runs.delete_session_answer(&id, discard_uncommitted);
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer
                 .await

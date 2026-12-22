@@ -399,22 +399,19 @@ impl Workspace {
                     })
                     .unwrap_or_else(|| "This computer".into());
                 let context = format!("{} · {machine_name}", project.name);
-                if matches!(session.status, Status::NeedsYou | Status::Failed) {
+                let status = self.session_status(session, cx);
+                if matches!(status, Status::NeedsYou | Status::Failed) {
                     let mut entry = inbox::code_entry(
                         &session.id,
                         &session.title,
-                        session.status == Status::Failed,
+                        status == Status::Failed,
                         session.activity.listed_at.unwrap_or(session.updated_at),
                     );
                     entry.id = format!(
                         "code:{}:{}:{}:{}",
                         session.machine.as_deref().unwrap_or("local"),
                         session.id,
-                        if session.status == Status::Failed {
-                            "error"
-                        } else {
-                            "waiting"
-                        },
+                        if status == Status::Failed { "error" } else { "waiting" },
                         entry.at_ms.unwrap_or(0)
                     );
                     entry.context = context;
@@ -501,6 +498,9 @@ impl Workspace {
             .children(Filter::ALL.map(|each| {
                 h_flex()
                     .id(SharedString::from(format!("inbox-tab-{}", each.label())))
+                    .role(gpui_kit::accesskit::Role::Button)
+                    .aria_label(each.label())
+                    .aria_selected(each == filter)
                     .px(px(10.))
                     .py(px(4.))
                     .rounded(px(6.))
@@ -620,6 +620,8 @@ impl Workspace {
         div().size_full().child(
             div()
                 .id("inbox")
+                .role(gpui_kit::accesskit::Role::Region)
+                .aria_label("Inbox")
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&state.scroll)
@@ -705,6 +707,9 @@ impl Workspace {
         let key = group.key.clone();
         h_flex()
             .id(("inbox-group", ix))
+            .role(gpui_kit::accesskit::Role::Button)
+            .aria_label(title.clone())
+            .aria_expanded(open)
             .tab_index(0)
             .w_full()
             .min_h(px(56.))
@@ -827,6 +832,8 @@ impl Workspace {
         let hover_id = entry.id.clone();
         h_flex()
             .id(("inbox-row", ix))
+            .role(gpui_kit::accesskit::Role::Button)
+            .aria_label(entry.title.clone())
             .tab_index(0)
             .when(has_actions, |row| {
                 row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -979,6 +986,8 @@ fn section(title: &'static str, count: Option<usize>, palette: Palette) -> Div {
 fn pill_button(id: impl Into<ElementId>, text: &'static str, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .role(gpui_kit::accesskit::Role::Button)
+        .aria_label(text)
         .flex_none()
         .h(px(24.))
         .px(px(10.))

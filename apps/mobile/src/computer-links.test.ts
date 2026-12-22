@@ -87,7 +87,7 @@ function harness(options: {
     peer,
     relay: (computerId) => { sockets.push(`relay:${computerId}`); return { url: `relay:${computerId}` } as unknown as LinkSocket; },
     dial: ({ url, cert }) => { sockets.push(url); pins.set(url, cert); return { url } as unknown as LinkSocket; },
-    remembered: { get: (id) => remembered.get(id), set: (id, target) => void remembered.set(id, target) },
+    remembered: { get: (id) => remembered.get(id), set: (id, target) => void remembered.set(id, target), forget: (id) => void remembered.delete(id) },
     gatewayNow: () => Date.UTC(2026, 11, 4),
     verify: async () => true,
     open: open as unknown as ComputerLinksDeps["open"],
@@ -105,6 +105,38 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("asking a computer to turn Remote control on", () => {
+  const off = (detail: ConstructorParameters<typeof LinkError>[3]) => () => new LinkError("closed", undefined, undefined, detail);
+
+  it("sends the ask in auth on one relay link, and reads the computer's answer from its bye", async () => {
+    const asked = harness({ succeed: off({ bye: "remote_control_off", code: 4003, asked: true }) });
+    await expect(asked.manager.askTurnOn("c1")).resolves.toBe("asked");
+    expect(asked.open).toHaveBeenCalledTimes(1);
+    expect(asked.open.mock.calls[0]![0]).toMatchObject({ ask: "remote_control", offerResume: false });
+    expect(asked.sockets).toEqual(["relay:c1"]);
+    // A computer that took the ask and shows nothing, and an older computer that only closes.
+    await expect(harness({ succeed: off({ bye: "remote_control_off", code: 4003 }) }).manager.askTurnOn("c1")).resolves.toBe("off");
+    await expect(harness({ succeed: off({ code: 4003 }) }).manager.askTurnOn("c1")).resolves.toBe("off");
+    await expect(harness({ succeed: off({ bye: "policy", code: 4004 }) }).manager.askTurnOn("c1")).resolves.toBe("policy");
+    await expect(harness({ succeed: () => new LinkError("dead") }).manager.askTurnOn("c1")).resolves.toBe("unreachable");
+    // Remote control is on already: the link opened, and closes at once.
+    const on = harness();
+    await expect(on.manager.askTurnOn("c1")).resolves.toBe("on");
+    expect(on.transports[0]!.closed).toBe(true);
+  });
+
+  it("opens a link that ended for Remote control off again once the computer turned it on", async () => {
+    let controlOff = true;
+    const h = harness({ succeed: () => (controlOff ? new LinkError("closed", undefined, undefined, { bye: "remote_control_off", code: 4003 }) : true) });
+    const release = h.manager.acquire("c1");
+    await vi.waitFor(() => expect(h.manager.state("c1")).toMatchObject({ kind: "error", reason: "remote_control_off" }));
+    controlOff = false;
+    h.manager.reconnect("c1");
+    await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "relay" }));
+    release();
+  });
 });
 
 describe("ComputerLinks", () => {
@@ -130,6 +162,44 @@ describe("ComputerLinks", () => {
     h.manager.acquire("c1");
     await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "direct" }));
     expect(h.sockets).toEqual(["ws://192.168.1.4:6000/v1/link", "relay:c1"]);
+  });
+
+  it("uses only the relay for a computer whose direct path is off, the default, and forgets the address it remembered", async () => {
+    // The person turned the computer's same-network switch off: its old address no longer answers, and the relay's
+    // `hello` offers none.
+    const h = harness({ succeed: (url) => url.startsWith("relay") });
+    h.remembered.set("c1", { url: "ws://192.168.1.4:6000/v1/link" });
+    h.manager.acquire("c1");
+    await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "relay" }));
+    await settle();
+    expect(h.sockets).toEqual(["ws://192.168.1.4:6000/v1/link", "relay:c1"]);
+    expect(h.remembered.has("c1")).toBe(false);
+    // From now on the relay alone: a network change dials no direct address.
+    h.manager.networkChanged();
+    await vi.waitFor(() => expect(h.sockets).toHaveLength(3));
+    await settle();
+    expect(h.sockets.at(-1)).toBe("relay:c1");
+    expect(h.manager.state("c1")).toEqual({ kind: "relay" });
+  });
+
+  it("falls back to the relay when a direct link drops and the address stops answering, and keeps it while offered", async () => {
+    vi.useFakeTimers();
+    let reachable = true;
+    const h = harness({ direct: ["ws://10.0.0.2:5000/v1/link"], succeed: (url) => url.startsWith("relay") || reachable });
+    h.manager.acquire("c1");
+    await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "direct" }));
+    // The phone leaves the computer's network.
+    reachable = false;
+    h.transports.at(-1)!.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "relay" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.manager.state("c1")).toEqual({ kind: "relay" });
+    // The relay still offers the address, so the phone tries it again when it comes home.
+    expect(h.remembered.get("c1")).toEqual({ url: "ws://10.0.0.2:5000/v1/link" });
+    const reply = h.manager.request("c1", { kind: "x" });
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(reply).resolves.toEqual({ via: "relay:c1" });
   });
 
   it("resumes after a drop, so a command in flight completes and nobody sees the drop", async () => {

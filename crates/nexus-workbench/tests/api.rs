@@ -95,10 +95,10 @@ impl Machine for TestMachine {
         &self,
         agent: &AgentInfo,
         _: &str,
-    ) -> BoxFuture<'static, Option<Vec<nexus_workbench::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<nexus_workbench::agent_models::Model>>, String>> {
         self.discoveries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let models = self.list_models.then(|| one_model(agent.agent.as_str()));
-        Box::pin(async move { models })
+        Box::pin(async move { Ok(models) })
     }
 }
 
@@ -220,10 +220,10 @@ impl Machine for SlowDiscovery {
         &self,
         agent: &AgentInfo,
         _path: &str,
-    ) -> BoxFuture<'static, Option<Vec<nexus_workbench::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<nexus_workbench::agent_models::Model>>, String>> {
         let (agent, gate) = (agent.agent, self.gate.clone());
         Box::pin(async move {
-            match agent {
+            Ok(match agent {
                 SessionAgent::Codex => Some(one_model("gpt-9")),
                 SessionAgent::Antigravity => {
                     gate.notified().await;
@@ -235,7 +235,7 @@ impl Machine for SlowDiscovery {
                 SessionAgent::Grok => Some(one_model("grok-model")),
                 SessionAgent::Claude => Some(one_model("claude-model")),
                 SessionAgent::Nexus | SessionAgent::Acp => None,
-            }
+            })
         })
     }
 }
@@ -872,7 +872,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
+            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1149,7 +1149,8 @@ fn stream_snapshot_fields_match_the_contract() {
 /// Every event kind the core writes is a member of contract.ts's `WbEvent`, and the other way round.
 #[test]
 fn every_event_kind_is_in_the_contract() {
-    let source = read("src/event.rs");
+    // The events live in the plain-data crate; workbench re-exports them (`src/event.rs`).
+    let source = read("../nexus-session-types/src/event.rs");
     let start = source.find("pub enum WbEvent {").expect("no WbEvent in event.rs");
     let body = &source[start..];
     let body = &body[..body.find("\n}").expect("WbEvent ends")];
@@ -1336,6 +1337,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_controller_answer",
             json!({ "deviceId": "device", "answer": "decline" }),
         ),
+        ("wb_remote_control_ask_dismiss", json!({ "deviceId": "device" })),
         ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
@@ -1379,6 +1381,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_session_start_answer",
             json!({ "threadId": t, "requestId": "r", "choice": "here", "remember": false }),
         ),
+        ("wb_session_start_dismiss", json!({ "threadId": t, "requestId": "r" })),
         ("wb_app_action_undo", json!({ "token": "u_gone" })),
         (
             "wb_app_action_answer",
@@ -1390,6 +1393,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_folder_setup_run_set",
             json!({ "folder": "/srv/shop", "run": { "atMs": 1, "status": "done", "exitCode": 0, "log": "" } }),
         ),
+        ("wb_folder_setup_run", json!({ "folder": "/srv/no-such-folder" })),
         ("wb_project_scripts", json!({ "projectId": p })),
         (
             "wb_project_scripts_set",
@@ -1833,6 +1837,34 @@ async fn project_commands_are_kept_per_project_over_the_wire() {
         call(&s.api, "wb_project_scripts", json!({ "projectId": again["id"] })).await,
         json!([])
     );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A server set up from the app runs the saved setup of the project at the folder there. A folder that is not there is
+/// refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_host_runs_the_saved_setup_of_the_folder_s_project() {
+    let s = setup("folder-setup-run");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let p = project["id"].clone();
+    call(
+        &s.api,
+        "wb_project_setup_set",
+        json!({ "projectId": p, "script": "echo ran; exit 3" }),
+    )
+    .await;
+    let run = call(&s.api, "wb_folder_setup_run", json!({ "folder": s.repo })).await;
+    assert_eq!(run["exitCode"], json!(3));
+    assert!(run["log"].as_str().is_some_and(|log| log.contains("ran")), "{run}");
+    let missing = s
+        .api
+        .call("wb_folder_setup_run", json!({ "folder": s.root.join("gone") }))
+        .await
+        .err()
+        .unwrap_or_default();
+    assert!(missing.starts_with("No folder at"), "{missing}");
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

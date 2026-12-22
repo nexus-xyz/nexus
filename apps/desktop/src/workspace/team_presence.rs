@@ -297,6 +297,10 @@ impl Workspace {
         if self.org_scope.team_presence.sharing_focus.is_none() {
             self.org_scope.team_presence.sharing_focus = Some(cx.focus_handle());
         }
+        // The rail marks a waiting direct message on every tab, so its channels are read with the account.
+        if crate::paths::new_design() {
+            super::channels::ChannelsOpen::prepare(self, window, cx);
+        }
         self.sync_team_sessions(window, cx);
         if scope.is_none() || !window.is_visible() || self.org_scope.team_presence.disabled {
             self.org_scope.team_presence.poll = None;
@@ -395,6 +399,9 @@ impl Workspace {
                         this.org_scope.team_presence.own = None;
                         this.org_scope.team_presence.members.clear();
                         this.org_scope.team_presence.show_online = None;
+                        if this.org_scope.board.is_some() {
+                            super::channels::ChannelsOpen::prepare(this, window, cx);
+                        }
                     } else {
                         if let Some(snapshot) = list
                             .ok()
@@ -408,6 +415,8 @@ impl Workspace {
                             );
                             this.org_scope.team_presence.own = own;
                             this.org_scope.team_presence.members = members;
+                            // An open Board may predate the first presence snapshot.
+                            super::channels::ChannelsOpen::prepare(this, window, cx);
                             this.org_scope.team_presence.loaded = true;
                             this.org_scope.team_presence.read_failed = false;
                             if preference_read_current(

@@ -8,27 +8,38 @@ use std::path::PathBuf;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_agent_memory::project::{Access, Kept, Op, OpKind, OpState, ProjectCache, ProjectNote, SyncState};
+use nexus_agent_memory::project::{Access, Kept, Op, OpKind, OpState, ProjectCache, ProjectNote, Seen, SyncState};
 
 use super::SharedMemory;
 use crate::palette::Palette;
 use crate::ui;
+
+/// What a page action says when the cache it was for is no longer there to change.
+const GONE: &str = "This project's memory is gone from this computer.";
 
 /// One synced project, as the page shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ProjectNotes {
     pub name: String,
     pub cache: PathBuf,
+    /// The cache file the page read ([`ProjectCache::instance`]). A review action settles in that file only, never in
+    /// one a sign-out and a new sign-in made at the same path since.
+    pub instance: String,
     pub notes: Vec<NoteRow>,
     pub review: Vec<ReviewRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NoteRow {
+    pub note_id: String,
     pub title: String,
     pub preview: String,
     /// "Not sent yet" or "Waits for you"; None once synced.
     pub state: Option<&'static str>,
+    /// What the row shows, so a delete is checked against the note the person saw.
+    pub seen: Seen,
+    /// The person may delete it: they can write to the project, and the note doesn't wait in review.
+    pub delete: bool,
 }
 
 /// An edit Gateway didn't take, and what the person can do with it.
@@ -45,6 +56,9 @@ pub(super) struct ReviewRow {
     pub keep: bool,
     pub save_as_new: bool,
 }
+
+/// The edit a review button settles, as (cache, cache instance, operation ID, revision shown).
+type Settling = (PathBuf, String, String, Option<i64>);
 
 /// What the person chose for an edit in review.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,9 +108,13 @@ pub(super) fn still_ready(projects: Vec<ProjectNotes>, ready: &[(String, PathBuf
 }
 
 /// One project's page, read in one transaction. None without read access: nothing shows, drafts included, and the
-/// drafts stay in the outbox.
+/// drafts stay in the outbox. None too while a sign-out's cleanup is unfinished ([`ProjectCache::open_fenced`]), and
+/// for a file emptied for removal.
 pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNotes>> {
-    let Some(opened) = ProjectCache::open_existing(&cache)? else {
+    let Some(opened) = ProjectCache::open_fenced(&cache)? else {
+        return Ok(None);
+    };
+    let Some(instance) = opened.instance()? else {
         return Ok(None);
     };
     let Some(page) = opened.review_page()? else {
@@ -107,6 +125,7 @@ pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNot
         .notes
         .into_iter()
         .map(|view| NoteRow {
+            note_id: view.note.id.clone(),
             title: view.note.title.clone(),
             preview: nexus_agent_memory::preview(&view.note.body),
             state: match view.state {
@@ -114,6 +133,8 @@ pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNot
                 SyncState::Pending => Some("Not sent yet"),
                 SyncState::Review => Some("Waits for you"),
             },
+            delete: write && view.state != SyncState::Review,
+            seen: view.seen,
         })
         .collect();
     let review = page
@@ -124,6 +145,7 @@ pub(super) fn load(name: String, cache: PathBuf) -> io::Result<Option<ProjectNot
     Ok(Some(ProjectNotes {
         name,
         cache,
+        instance,
         notes,
         review,
     }))
@@ -160,11 +182,21 @@ pub(super) fn review_row(op: &Op, current: Option<&ProjectNote>, write: bool) ->
     }
 }
 
-/// Settle `op_id` in `cache` as the person chose; answers what the page says.
-pub(super) fn settle(cache: &std::path::Path, op_id: &str, shown: Option<i64>, choice: Settle) -> io::Result<String> {
-    let Some(mut opened) = ProjectCache::open_existing(cache)? else {
-        return Ok("This project's memory is gone from this computer.".into());
+/// Settle `op_id` in `cache` as the person chose; answers what the page says. It acts only on the file the page read
+/// (`instance`), and not while a sign-out's cleanup is unfinished.
+pub(super) fn settle(
+    cache: &std::path::Path,
+    instance: &str,
+    op_id: &str,
+    shown: Option<i64>,
+    choice: Settle,
+) -> io::Result<String> {
+    let Some(mut opened) = ProjectCache::open_fenced(cache)? else {
+        return Ok(GONE.into());
     };
+    if opened.instance()?.as_deref() != Some(instance) {
+        return Ok(GONE.into());
+    }
     Ok(match choice {
         Settle::KeepMine => match opened.keep_mine(op_id, shown)? {
             Kept::Queued(_) => "Your edit is queued again.".into(),
@@ -183,7 +215,129 @@ pub(super) fn settle(cache: &std::path::Path, op_id: &str, shown: Option<i64>, c
     })
 }
 
+/// Delete note `note_id` of `cache` as the page showed it (`seen`). The note hides at once and goes to Gateway with the
+/// next sync; that is the whole answer, so a delete that works says nothing. If Gateway refuses it, or the note changed
+/// elsewhere, it shows again and waits in review with the reason. A deleted note is never brought back, so the page
+/// asks first. Answers a line only when nothing could happen. Like [`settle`], it acts only on the file the page read
+/// (`instance`): the same note at the same version in a cache made since, after a sign-out and a new sign-in, is
+/// another note.
+pub(super) fn delete(
+    cache: &std::path::Path,
+    instance: &str,
+    note_id: &str,
+    seen: &Seen,
+) -> io::Result<Option<String>> {
+    let Some(mut opened) = ProjectCache::open_fenced(cache)? else {
+        return Ok(Some(GONE.into()));
+    };
+    if opened.instance()?.as_deref() != Some(instance) {
+        return Ok(Some(GONE.into()));
+    }
+    opened.delete_confirmed(note_id, seen)?;
+    Ok(None)
+}
+
+/// The note Delete opened on, as (cache, cache instance, note ID, version shown).
+pub(super) type Target = (std::path::PathBuf, String, String, Seen);
+
+/// Takes the confirm when `clicked`, the target of the confirm button that was drawn, is still the one being confirmed.
+/// A click on a confirm drawn before another row's Delete took over finds another target, and does nothing.
+pub(super) fn take_confirmed(confirming: &mut Option<Target>, clicked: &Target) -> Option<Target> {
+    if confirming.as_ref() == Some(clicked) {
+        confirming.take()
+    } else {
+        None
+    }
+}
+
+/// Keeps the confirm only while a row still shows its note at that version, with Delete: a note that left the page,
+/// changed, or lost Delete takes its confirm with it, and the confirm doesn't come back when the row does.
+pub(super) fn confirm_still_shown(confirming: Option<Target>, projects: &[ProjectNotes]) -> Option<Target> {
+    confirming.filter(|(cache, instance, note_id, seen)| {
+        projects
+            .iter()
+            .filter(|project| &project.cache == cache && &project.instance == instance)
+            .any(|project| {
+                project
+                    .notes
+                    .iter()
+                    .any(|note| note.delete && &note.note_id == note_id && &note.seen == seen)
+            })
+    })
+}
+
 impl SharedMemory {
+    /// Show `projects`, and drop a confirm whose note they no longer show.
+    pub(super) fn show_project_memory(&mut self, projects: Vec<ProjectNotes>) {
+        self.confirming_note = confirm_still_shown(self.confirming_note.take(), &projects);
+        self.snapshot.project_memory = projects;
+    }
+
+    /// Delete `clicked`, the note its confirm showed, as the page showed it when Delete opened. While another action
+    /// runs, the click does nothing and the confirm stays, so the person can press it once that action ends.
+    pub(super) fn delete_note(&mut self, clicked: &Target, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some((cache, instance, note_id, seen)) = take_confirmed(&mut self.confirming_note, clicked) else {
+            log::info!("memory page: a confirm drawn for another note was clicked; nothing deleted");
+            return;
+        };
+        self.operate(move |_, _| delete(&cache, &instance, &note_id, &seen), cx);
+    }
+
+    /// A note row's Delete, and its confirm in place.
+    fn note_actions(
+        &self,
+        project: &ProjectNotes,
+        note: &NoteRow,
+        key: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let actions = h_flex().gap_2();
+        if !note.delete {
+            return actions;
+        }
+        // The version Delete opened on: the confirm shows while the row still shows it, and deletes that one.
+        let target: Target = (
+            project.cache.clone(),
+            project.instance.clone(),
+            note.note_id.clone(),
+            note.seen.clone(),
+        );
+        let button = |label: &'static str, name: &str, primary: bool| {
+            let selector = format!("{key}-{name}");
+            let id = SharedString::from(selector.clone());
+            let button = if primary {
+                ui::button(id, label, palette)
+            } else {
+                ui::ghost_button(id, label, palette)
+            };
+            button.debug_selector(move || selector.clone())
+        };
+        if self.confirming_note.as_ref() != Some(&target) {
+            return actions.child(
+                button("Delete", "delete", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirming_note = Some(target.clone());
+                    cx.notify();
+                })),
+            );
+        }
+        actions
+            .child(
+                button("Cancel", "cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.confirming_note = None;
+                    cx.notify();
+                })),
+            )
+            .child(
+                button("Delete for everyone", "confirm", true)
+                    .when(self.busy, |button| button.opacity(0.5))
+                    .on_click(cx.listener(move |this, _, _, cx| this.delete_note(&target, cx))),
+            )
+    }
+
     /// Read the synced projects again each time one's memory changes state, so an open page drops a project's notes
     /// once its read access goes.
     pub(super) fn watch_project_memory(cx: &mut Context<Self>) -> Task<()> {
@@ -209,7 +363,7 @@ impl SharedMemory {
                 if this
                     .update(cx, |this, cx| {
                         let shown = std::mem::take(&mut this.snapshot.project_memory);
-                        this.snapshot.project_memory = settled(read, now, shown, latest, &ready);
+                        this.show_project_memory(settled(read, now, shown, latest, &ready));
                         cx.notify();
                     })
                     .is_err()
@@ -224,33 +378,44 @@ impl SharedMemory {
         let ready = nexus_workbench::project_memory_launch::ready();
         let shown = std::mem::take(&mut self.snapshot.project_memory);
         let before = shown.len();
-        self.snapshot.project_memory = still_ready(shown, &ready);
+        self.show_project_memory(still_ready(shown, &ready));
         if self.snapshot.project_memory.len() != before {
             cx.notify();
         }
     }
 
-    fn settle_review(&mut self, cache: PathBuf, row: &ReviewRow, choice: Settle, cx: &mut Context<Self>) {
-        let (op_id, shown) = (row.op_id.clone(), row.shown);
-        self.operate(move |_, _| settle(&cache, &op_id, shown, choice).map(Some), cx);
+    fn settle_review(&mut self, (cache, instance, op_id, shown): Settling, choice: Settle, cx: &mut Context<Self>) {
+        self.operate(
+            move |_, _| settle(&cache, &instance, &op_id, shown, choice).map(Some),
+            cx,
+        );
     }
 
     /// Each synced project's notes, with its edits in review first.
     pub(super) fn project_memory(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
         if self.snapshot.project_memory.is_empty() {
-            return None;
+            // D155: paused by a sign-out's unfinished cleanup, no project shows; the section says why.
+            return nexus_workbench::project_memory_launch::paused().then(|| {
+                v_flex()
+                    .gap_3()
+                    .child(ui::group_head("Project memory", palette))
+                    .child(ui::footnote(nexus_agent_memory::tools::PAUSED, palette))
+            });
         }
         let mut page = v_flex().gap_3();
         for (index, project) in self.snapshot.project_memory.iter().enumerate() {
             let review = project.review.iter().enumerate().map(|(row_index, row)| {
                 let choice = |label: &'static str, key: &str, choice: Settle, cx: &mut Context<Self>| {
-                    let (cache, row) = (project.cache.clone(), row.clone());
+                    let settling: Settling = (
+                        project.cache.clone(),
+                        project.instance.clone(),
+                        row.op_id.clone(),
+                        row.shown,
+                    );
                     let selector = format!("project-memory-{index}-{row_index}-{key}");
                     ui::ghost_button(SharedString::from(selector.clone()), label, palette)
                         .debug_selector(move || selector.clone())
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.settle_review(cache.clone(), &row, choice, cx)),
-                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.settle_review(settling.clone(), choice, cx)))
                 };
                 let actions = h_flex()
                     .gap_2()
@@ -274,23 +439,27 @@ impl SharedMemory {
                         .into_any_element(),
                 )
             });
-            let notes = project.notes.iter().map(|note| {
+            let review = review.collect::<Vec<_>>();
+            let notes = project.notes.iter().enumerate().map(|(note_index, note)| {
                 let detail = match note.state {
                     Some(state) => format!("{state} · {}", note.preview),
                     None => note.preview.clone(),
                 };
-                Some(ui::setting_row(note.title.clone(), detail, div(), palette).into_any_element())
+                let key = format!("project-memory-{index}-note-{note_index}");
+                let actions = self.note_actions(project, note, &key, palette, cx);
+                Some(ui::setting_row(note.title.clone(), detail, actions, palette).into_any_element())
             });
+            let notes = notes.collect::<Vec<_>>();
             page = page.child(ui::group_head(format!("{} · project memory", project.name), palette));
             if !project.review.is_empty() {
                 page = page
                     .child(ui::footnote("These edits wait for you.", palette))
-                    .child(ui::group(review.collect::<Vec<_>>(), palette));
+                    .child(ui::group(review, palette));
             }
             page = if project.notes.is_empty() {
                 page.child(ui::footnote("No notes yet.", palette))
             } else {
-                page.child(ui::group(notes.collect::<Vec<_>>(), palette))
+                page.child(ui::group(notes, palette))
             };
         }
         Some(page)

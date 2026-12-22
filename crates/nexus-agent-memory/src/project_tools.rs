@@ -5,8 +5,8 @@
 //! write there, and every answer names where a note went. `recall` lists both kinds of notes. `edit` and `forget` act
 //! where the note lives. Local notes stay as they were: nothing copies them to the project.
 //!
-//! Each call opens the cache again and reads access in its own transaction, so a session follows a lost access, a
-//! sign-out or a removed project at its next call.
+//! Each call opens the cache once, checks its instance, and reads access in the transaction of each operation, so a
+//! session follows a lost access, a sign-out or a removed project at its next call.
 
 use std::io;
 use std::path::PathBuf;
@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::project::{Access, Draft, NOT_SYNCED, NoteView, OpState, ProjectCache, Seen, SyncState, title_for};
+use crate::project::{
+    Access, Draft, NOT_SYNCED, NoteView, OpState, ProjectCache, Seen, SyncState, is_memory_off, title_for,
+};
 use crate::tools::{self, NO_TEXT, NOT_FOUND, Session, optional_string};
 
 /// The project cache a session reads and queues to: an absolute path the person's app chose.
@@ -27,6 +29,25 @@ pub const PROJECT_INSTANCE_ENV: &str = "NEXUS_MEMORY_PROJECT_INSTANCE";
 /// The project's name, when it turned project memory on but its first sync had not finished when the session started.
 /// The session has no project notes then, and its answers say so ([`ProjectMemory::not_ready`]).
 pub const PROJECT_PENDING_ENV: &str = "NEXUS_MEMORY_PROJECT_PENDING";
+/// Set with [`PROJECT_PENDING_ENV`] when the project's memory waits for a sign-out's cleanup, not for a first sync.
+pub const PROJECT_PAUSED_ENV: &str = "NEXUS_MEMORY_PROJECT_PAUSED";
+
+/// What each answer says while a sign-out's cleanup is unfinished ([`ProjectCache::sign_out_pending`]).
+pub const PAUSED: &str = "Project memory is paused: data from a signed-out account is still being removed from this computer. This session reads and saves local notes only until it is.";
+
+/// What a project notice says the session still does: local notes, or (`local` false: local memory is off too) none.
+fn still_does(local: bool) -> &'static str {
+    match local {
+        true => "this session reads and saves local notes only",
+        false => "this session reads and saves no notes",
+    }
+}
+
+/// The answer when local memory refused the call (`refusal`) and the project's notes are out of reach too (`notice`,
+/// made with `local` false): one paragraph each, so the two switches read apart.
+pub(crate) fn with_local_off(refusal: &str, notice: &str) -> String {
+    format!("{refusal}\n\n{notice}")
+}
 
 const NO_PROJECT: &str = "This session has no project memory. Save the note without a scope.";
 const UNAVAILABLE: &str = "Project memory isn't available in this session now. The person may have signed out, or lost access to the project.";
@@ -45,6 +66,8 @@ pub struct ProjectMemory {
     bound: Arc<str>,
     /// The project's memory was not synced yet when the session started: no cache, and answers say so.
     pending: bool,
+    /// With `pending`: it waited for a sign-out's cleanup ([`PAUSED`]).
+    paused: bool,
 }
 
 impl ProjectMemory {
@@ -56,6 +79,7 @@ impl ProjectMemory {
                 name,
                 bound: Arc::from(""),
                 pending: true,
+                paused: env(PROJECT_PAUSED_ENV).is_some_and(|paused| !paused.is_empty()),
             });
         };
         let cache = PathBuf::from(cache);
@@ -70,7 +94,7 @@ impl ProjectMemory {
         let bound = env(PROJECT_INSTANCE_ENV)
             .filter(|instance| !instance.is_empty())
             .or_else(|| {
-                ProjectCache::open_existing(&cache)
+                ProjectCache::open_fenced(&cache)
                     .ok()
                     .flatten()
                     .and_then(|cache| cache.instance().ok().flatten())
@@ -81,26 +105,62 @@ impl ProjectMemory {
             name,
             bound: Arc::from(bound),
             pending: false,
+            paused: false,
         })
     }
 
-    /// What a session started before the project's memory first synced says in each answer.
-    pub(crate) fn not_ready(&self) -> Option<String> {
+    /// What a session started before the project's memory first synced says in each answer; and what any session
+    /// says while a sign-out's cleanup is unfinished.
+    pub(crate) fn not_ready(&self, local: bool) -> Option<String> {
+        if self.paused || (!self.pending && ProjectCache::sign_out_pending(&self.cache)) {
+            return Some(match local {
+                true => PAUSED.to_owned(),
+                false => format!(
+                    "Project memory is paused: data from a signed-out account is still being removed from this computer. Until it is, {}.",
+                    still_does(false)
+                ),
+            });
+        }
         self.pending.then(|| {
             format!(
-                "The project memory of {} wasn't ready when this session started, so this session reads and saves local notes only. A new session will have it.",
-                self.name
+                "The project memory of {} wasn't ready when this session started, so {}. A new session will have it.",
+                self.name,
+                still_does(local)
             )
         })
     }
 
-    /// The cache as it is now. None when the app removed it, never made it, or made another one since. Its writes
-    /// pass the same deadline and write admission as the session's local notes (`store`), inside their transaction.
-    fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
+    /// What each answer says while the session can't reach the project's notes: their first sync had not finished
+    /// when it started, a sign-out's cleanup is unfinished ([`Self::not_ready`]), or the project turned its memory
+    /// off. `cache` is the call's own ([`Self::open`]), so the answer reads the state the call acts on. Calls work
+    /// again once it is on.
+    /// `local`: whether the session's local notes are on, as the call found them.
+    pub(crate) fn notice(&self, cache: Option<&ProjectCache>, local: bool) -> Option<String> {
+        self.not_ready(local).or_else(|| self.off(cache?, local))
+    }
+
+    fn off(&self, cache: &ProjectCache, local: bool) -> Option<String> {
+        cache.memory_off().ok()?.then(|| self.off_text(local))
+    }
+
+    /// What an answer says while the project's memory is off; `local` as for [`Self::notice`].
+    pub(crate) fn off_text(&self, local: bool) -> String {
+        format!(
+            "Project memory is off for this project ({}), so {}. Its notes come back when the project turns memory on again.",
+            self.name,
+            still_does(local)
+        )
+    }
+
+    /// The cache as it is now, opened once per call. None when the app removed it, never made it, or made another one
+    /// since, and while a sign-out's cleanup is unfinished, even one that started while it opened
+    /// ([`ProjectCache::open_fenced`]). Its writes pass the same deadline and write admission as the session's local
+    /// notes (`store`), inside their transaction.
+    pub(crate) fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
         if self.pending {
             return None;
         }
-        let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
+        let cache = ProjectCache::open_fenced(&self.cache).ok().flatten()?;
         let instance = cache.instance().ok().flatten()?;
         (*self.bound == *instance).then(|| cache.guarded(store.write_guard()).until(store.deadline()))
     }
@@ -112,7 +172,10 @@ impl ProjectMemory {
         )
     }
 
-    fn refusal(&self, error: io::Error) -> String {
+    fn refusal(&self, error: io::Error, seen: &SeenOff) -> String {
+        if is_memory_off(&error) {
+            return self.off_text(seen.local);
+        }
         match error.kind() {
             io::ErrorKind::PermissionDenied => format!(
                 "You can't change the project memory of {}: the person can read it but not write to it, or has no access now.",
@@ -125,9 +188,52 @@ impl ProjectMemory {
     }
 }
 
+/// What a project operation's own transaction read of memory off: `Some(true)` off, `Some(false)` on, None when no
+/// project operation decided the call. The answer's notice follows it, so a toggle between the operation and the
+/// answer never makes the two disagree. `local`: whether the call found local notes on, so an off answer never
+/// promises local notes the session no longer has.
+pub(crate) struct SeenOff {
+    off: std::cell::Cell<Option<bool>>,
+    pub(crate) local: bool,
+}
+
+impl SeenOff {
+    pub(crate) fn new(local: bool) -> Self {
+        Self {
+            off: std::cell::Cell::new(None),
+            local,
+        }
+    }
+
+    pub(crate) fn get(&self) -> Option<bool> {
+        self.off.get()
+    }
+
+    fn set(&self, off: Option<bool>) {
+        self.off.set(off);
+    }
+}
+
+/// Record what `result`'s transaction read: done means on; refused because off means off; another refusal tells
+/// nothing.
+fn observe<T>(seen: &SeenOff, result: &io::Result<T>) {
+    match result {
+        Ok(_) => seen.set(Some(false)),
+        Err(error) if is_memory_off(error) => seen.set(Some(true)),
+        Err(_) => {}
+    }
+}
+
 impl Session {
-    /// Answer a call that is for the project's notes. None: it is for the local notes.
-    pub(crate) fn call_project(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
+    /// Answer a call that is for the project's notes, on the call's `cache`. None: it is for the local notes.
+    pub(crate) fn call_project(
+        &self,
+        name: &str,
+        args: &Value,
+        notice: Option<&str>,
+        cache: Option<&mut ProjectCache>,
+        seen: &SeenOff,
+    ) -> Option<Result<Value, String>> {
         let scope = match optional_string(args, "scope") {
             Ok(scope) => scope,
             Err(error) => return Some(Err(error)),
@@ -141,38 +247,46 @@ impl Session {
             }
             return (name == "remember" && scope == Some("project")).then(|| Err(NO_PROJECT.into()));
         };
-        if let Some(not_ready) = project.not_ready() {
+        if let Some(notice) = notice {
             // Nothing reaches the project's notes; the rest goes to the local notes, and each answer says why.
             let project_only = (name == "remember" && scope == Some("project")) || versioned;
-            return project_only.then_some(Err(not_ready));
+            return project_only.then(|| Err(notice.to_owned()));
         }
-        let cache = project.open(&self.store);
         match name {
             "remember" => {
-                let writable = cache.as_ref().and_then(|cache| cache.access().ok()) == Some(Access::Write);
+                // The routing reads off with access: a default-scope note kept locally because memory is off says so.
+                let state = cache.as_deref().and_then(|cache| cache.access_and_off().ok());
+                if let Some((_, off)) = state {
+                    seen.set(Some(off));
+                }
+                let writable = state.map(|(access, _)| access) == Some(Access::Write);
                 match scope {
-                    Some("project") => Some(self.remember_in_project(project, cache, args)),
-                    None if writable => Some(self.remember_in_project(project, cache, args)),
+                    Some("project") => Some(self.remember_in_project(project, cache, args, seen)),
+                    None if writable => Some(self.remember_in_project(project, cache, args, seen)),
                     _ => None,
                 }
             }
-            "recall" => Some(self.recall_with_project(&project.bound, cache, args)),
+            "recall" => Some(self.recall_with_project(&project.bound, cache, args, seen)),
             "edit" | "forget" => {
                 let id = args["id"].as_str()?;
                 let parse = |version| parse_version(version, &project.bound, id);
-                let seen = match optional_string(args, "version").map(|version| version.map(parse)) {
+                let version = match optional_string(args, "version").map(|version| version.map(parse)) {
                     Ok(Some(None)) => return Some(Err(BAD_VERSION.into())),
-                    Ok(seen) => seen.flatten(),
+                    Ok(version) => version.flatten(),
                     Err(error) => return Some(Err(error)),
                 };
                 // A version names a project note: such a call never reaches the local notes, even when the note
                 // is gone. Without one, a call on a local note stays local, and one on a project note is refused:
                 // the agent may not have seen the newest version.
-                let (mut cache, seen) = match (cache, seen) {
-                    (Some(cache), Some(seen)) => (cache, seen),
+                let (cache, version) = match (cache, version) {
+                    (Some(cache), Some(version)) => (cache, version),
                     (None, Some(_)) => return Some(Err(UNAVAILABLE.into())),
                     (cache, None) => {
-                        cache?.note(id).ok().flatten()?;
+                        // Whether the ID is a project note, read with off: one hidden by off goes to the local notes,
+                        // and the answer says why.
+                        let (notes, off) = cache?.notes_and_off().ok()?;
+                        seen.set(Some(off));
+                        notes.iter().find(|view| view.note.id == id)?;
                         let done = if name == "edit" { "edited" } else { "deleted" };
                         return Some(Ok(
                             json!({"id": id, (done): false, "scope": "project", "message": NEEDS_VERSION}),
@@ -180,9 +294,9 @@ impl Session {
                     }
                 };
                 Some(if name == "edit" {
-                    edit(project, &mut cache, id, &seen, args)
+                    edit(project, cache, id, &version, args, seen)
                 } else {
-                    forget(project, &mut cache, id, &seen)
+                    forget(project, cache, id, &version, seen)
                 })
             }
             _ => None,
@@ -192,11 +306,12 @@ impl Session {
     fn remember_in_project(
         &self,
         project: &ProjectMemory,
-        cache: Option<ProjectCache>,
+        cache: Option<&mut ProjectCache>,
         args: &Value,
+        seen: &SeenOff,
     ) -> Result<Value, String> {
         let text = args["text"].as_str().ok_or(NO_TEXT)?;
-        let mut cache = cache.ok_or(UNAVAILABLE)?;
+        let cache = cache.ok_or(UNAVAILABLE)?;
         let draft = Draft {
             title: title_for(
                 optional_string(args, "name")?,
@@ -206,18 +321,30 @@ impl Session {
             body: text.into(),
             ..Draft::default()
         };
-        let op = cache.create(draft).map_err(|error| project.refusal(error))?;
+        let created = cache.create(draft);
+        observe(seen, &created);
+        let op = created.map_err(|error| project.refusal(error, seen))?;
         Ok(json!({"id": op.note_id, "scope": "project", "saved": project.saved()}))
     }
 
     /// The local notes the session may read, then the project's.
-    fn recall_with_project(&self, instance: &str, cache: Option<ProjectCache>, args: &Value) -> Result<Value, String> {
+    fn recall_with_project(
+        &self,
+        instance: &str,
+        cache: Option<&mut ProjectCache>,
+        args: &Value,
+        seen: &SeenOff,
+    ) -> Result<Value, String> {
         let full = |view: &NoteView| full(instance, view);
         let id = optional_string(args, "id")?;
         let query = optional_string(args, "query")?;
         tools::check_recall(id, query)?;
         let notes = match cache {
-            Some(cache) => cache.notes().map_err(|error| error.to_string())?,
+            Some(cache) => {
+                let (notes, off) = cache.notes_and_off().map_err(|error| error.to_string())?;
+                seen.set(Some(off));
+                notes
+            }
             None => Vec::new(),
         };
         if let Some(id) = id
@@ -276,6 +403,7 @@ fn edit(
     id: &str,
     seen: &Seen,
     args: &Value,
+    seen_off: &SeenOff,
 ) -> Result<Value, String> {
     let text = args["text"].as_str().ok_or(NO_TEXT)?;
     let view = cache.note(id).map_err(|error| error.to_string())?;
@@ -293,9 +421,9 @@ fn edit(
             ..Draft::default()
         },
     };
-    let op = cache
-        .edit_seen(id, seen, draft)
-        .map_err(|error| project.refusal(error))?;
+    let edited = cache.edit_seen(id, seen, draft);
+    observe(seen_off, &edited);
+    let op = edited.map_err(|error| project.refusal(error, seen_off))?;
     let review = match op.state {
         OpState::Pending => {
             return Ok(json!({"id": id, "edited": true, "scope": "project", "saved": project.saved()}));
@@ -312,9 +440,17 @@ fn edit(
 
 /// Delete a project note as the recall that gave `seen` showed it. The answer says what happened: queued, cancelled
 /// (it was only queued here), already gone, or held for review because the note changed since the recall.
-fn forget(project: &ProjectMemory, cache: &mut ProjectCache, id: &str, seen: &Seen) -> Result<Value, String> {
+fn forget(
+    project: &ProjectMemory,
+    cache: &mut ProjectCache,
+    id: &str,
+    seen: &Seen,
+    seen_off: &SeenOff,
+) -> Result<Value, String> {
     let answer = |deleted: bool, outcome: &str, message: &str| json!({"id": id, "deleted": deleted, "scope": "project", "outcome": outcome, "message": message});
-    Ok(match cache.delete_seen(id, seen) {
+    let deleted = cache.delete_seen(id, seen);
+    observe(seen_off, &deleted);
+    Ok(match deleted {
         Ok(None) => answer(
             true,
             "cancelled",
@@ -331,7 +467,7 @@ fn forget(project: &ProjectMemory, cache: &mut ProjectCache, id: &str, seen: &Se
             "The note changed since you read it, so it stays, and your delete waits for the person's review.",
         ),
         Err(error) if error.kind() == io::ErrorKind::NotFound => answer(false, "gone", "The note is already gone."),
-        Err(error) => return Err(project.refusal(error)),
+        Err(error) => return Err(project.refusal(error, seen_off)),
     })
 }
 

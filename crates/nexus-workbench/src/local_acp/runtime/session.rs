@@ -43,10 +43,11 @@ pub(super) async fn launch(
     request: StartLocal<'_>,
     profiles: &mut Profiles,
     cwd: &Path,
+    setup: impl Future<Output = Result<super::launch_setup::PreparedLaunch>>,
 ) -> Result<LocalProcess> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Local ACP requires the Desktop runtime.")?;
     let epoch = wb.inner.custom_processes.state().epoch;
-    let (check_policy, config) = super::launch_setup::prepare_launch().await?;
+    let (check_policy, config) = setup.await?;
     wb.custom_acp_history()
         .launch(request, profiles, |start, run, history| {
             let (mut spec, toolsets) = spawn::spawn_spec(start, cwd, run.id())?;
@@ -67,8 +68,8 @@ pub(super) async fn launch(
             .map(Arc::new);
             let mark = run_mark::RunMark::new();
             spec.env.insert(run_mark::RUN_VAR.into(), mark.to_string());
-            let protected = agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id())
-                .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?;
+            let protected =
+                agent_sandbox::wrapped(&spec, SessionAgent::Acp, Some(run.id())).map_err(|error| error.to_string())?;
             let mut driver = local_driver(start, cwd)?;
 
             let (child, mut state) = start.profile.while_approved(|| {
@@ -92,7 +93,7 @@ pub(super) async fn launch(
                 memory: memory.clone(),
                 group: group.clone(),
                 mark: mark.clone(),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "local-acp-test-support"))]
                 spawned_pid: child.id().expect("the peer was just spawned"),
                 stop,
                 interrupt,
@@ -519,5 +520,5 @@ async fn stop_group(child: &mut Child, group: &Group) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "local-acp-test-support"))]
+pub mod tests;

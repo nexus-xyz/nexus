@@ -22,6 +22,7 @@ const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
 const SCOPE: &str = "offline|personal";
 const SCENARIO: &str = "ACP_SANDBOX_FIXTURE";
 const TEST: &str = "agent_sandbox::local_acp_tests::custom_launch_uses_the_shared_wrapper";
+const SANDBOX_ERROR: &str = "The sandbox could not start.";
 
 struct DesktopFixture {
     owner: LocalScope,
@@ -63,7 +64,11 @@ fn custom_launch_uses_the_shared_wrapper() {
     if let Ok(scenario) = std::env::var(SCENARIO) {
         let home = create_fixture_home();
         match scenario.as_str() {
-            "wrapped" => nexus_workbench::agent_sandbox::install(wrap_fixture),
+            "wrapped" => nexus_workbench::agent_sandbox::install(wrap_fixture, |_| super::Policy::Desktop),
+            "sandbox-error" => nexus_workbench::agent_sandbox::install(
+                |_, _, _, _| Err(std::io::Error::other(SANDBOX_ERROR)),
+                |_| super::Policy::Desktop,
+            ),
             // Use the fixture's own managed file so the test can install it without touching system policy.
             "managed" => {
                 nexus_workbench::local_acp::install_launch_setup(fixture_policy, crate::local_acp::prepare_cli_config)
@@ -77,6 +82,11 @@ fn custom_launch_uses_the_shared_wrapper() {
         return;
     }
     run_isolated("wrapped");
+}
+
+#[test]
+fn custom_launch_reports_a_sandbox_error_and_stops() {
+    run_isolated("sandbox-error");
 }
 
 #[test]
@@ -115,6 +125,7 @@ fn fixture_child(scenario: &str, home: &Path) -> std::process::Command {
         .args(["--exact", TEST, "--nocapture"])
         .env_clear()
         .env(SCENARIO, scenario)
+        .env("NEXUS_DESKTOP_LOCAL_ACP", "1")
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
         .env("NEXUS_CONFIG", home.join("cli.json"))
@@ -204,6 +215,12 @@ async fn exercise(scenario: &str, root: PathBuf) {
             &root,
         )
         .await;
+    if scenario == "sandbox-error" {
+        let error = started.err().expect("the sandbox error must stop launch");
+        assert_eq!(error, SANDBOX_ERROR);
+        assert!(!trace.exists(), "the peer must not start");
+        return;
+    }
     if scenario == "managed" {
         assert_eq!(started.err().as_deref(), Some(UNAVAILABLE));
         let threads = history.threads().expect("fixture history");
@@ -223,10 +240,15 @@ async fn exercise(scenario: &str, root: PathBuf) {
         .expect("stop the fixture");
 }
 
-fn wrap_fixture(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
+fn wrap_fixture(
+    spawn: &Spawn,
+    agent: SessionAgent,
+    thread: Option<&str>,
+    _: super::Use<'_>,
+) -> std::io::Result<Option<Spawn>> {
     assert_eq!(agent, SessionAgent::Acp);
     let mut spawn = spawn.clone();
-    let trace = wrapped_trace(&spawn.cwd, thread);
+    let trace = wrapped_trace(&spawn.cwd, thread.expect("custom ACP session ID"));
     spawn
         .env
         .insert("ACP_TRACE".into(), trace.to_str().expect("UTF-8 fixture path").into());

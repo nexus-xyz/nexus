@@ -94,6 +94,53 @@ fn an_admins_own_page_reads_no_organization_rules(cx: &mut TestAppContext) {
     assert!(gateway.pending.lock().unwrap().is_empty());
 }
 
+/// GitHub connected from Settings › Connectors: the page opens GitHub's consent page, then reads its connections every
+/// 3 s until the new account lands. Answers whether the app heard of it: `CloudSetupChanged` is what the cloud setup
+/// card and the repository list's ask listen for (`workspace/mod.rs`).
+fn connect_github_in_settings(cx: &mut TestAppContext) -> bool {
+    let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
+    answer(
+        gateway.take("/v1/tenants/me"),
+        json!({"permissions":["connections.manage_own"]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/connectors"),
+        json!({"connectors":[{"name":"github","connects":["user"],"offered":true,"usable":true}]}),
+        cx,
+    );
+    answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
+    page.update(cx, |page, cx| page.start_oauth("github".into(), "user", cx));
+    answer(
+        gateway.take(&nexus_client::connectors::oauth("github")),
+        json!({"authorizeUrl":"https://github.example.test/oauth"}),
+        cx,
+    );
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    answer(
+        gateway.take("/v1/connections"),
+        json!({"connections":[{"connector":"github","scope":"user","status":"active","account":"ada"}]}),
+        cx,
+    );
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        let landed =
+            matches!(&page.connections, Load::Ready(items) if items.iter().any(|item| item.connector == "github"));
+        assert!(landed, "the account landed");
+    });
+    assert!(gateway.pending.lock().unwrap().is_empty(), "the watch stopped");
+    cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>())
+}
+
+/// Connect spec CN-seen-everywhere, journey `github-connected-in-settings`: GitHub connected in Settings clears the
+/// cloud setup card and the repository list's ask at once.
+#[gpui_kit::test]
+fn github_connected_in_settings_tells_the_cloud_setup(cx: &mut TestAppContext) {
+    assert!(connect_github_in_settings(cx));
+}
+
 #[gpui_kit::test]
 fn successful_policy_changes_refresh_the_catalog_access_in_both_directions(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture(cx);

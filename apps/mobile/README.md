@@ -186,6 +186,10 @@ TestFlight ("TestFlight" below).
     (`src/use-cloud-list.ts`). The served screen links to the cloud screen for files, changes and the machine.
   - Otherwise, a working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
     while it is on screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+    - Where Gateway serves the core protocol, the new events come over it as they happen, with the answer the agent
+      writes (`src/core-session.ts`). Send, an answer to a request and Stop go the same way, with no stream to the
+      machine. Files, and the answers to an agent's questions, still go to the machine.
+    - A Gateway without it closes the connection. After three tries the screen reads the history as before.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
     - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
@@ -325,10 +329,10 @@ Gateway's verified person; continuing it as a native fork preserves the original
 Project memory is off in every build by default. Turn it on with a build switch, in a debug build only.
 
 1. Get a debug build: the `android-debug-apk` artifact of the mobile CI run, or a local `npx expo run:android`.
-2. Start Metro with the switch and your development Gateway:
+2. Start Metro with the switch and your development Gateway. Replace the example address with your Gateway's:
 
    ```sh
-   EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on EXPO_PUBLIC_NEXUS_DEV_GATEWAY=<dev gateway url> npx expo start
+   EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on EXPO_PUBLIC_NEXUS_DEV_GATEWAY=https://gateway.dev.example.com npx expo start
    ```
 
 3. Sign in with a device grant: open `nexus://dev/connect?code=<device_code>` on the phone.
@@ -503,9 +507,9 @@ What the App Store build declares, and what it shows in each storefront:
 - What the build tells Apple is true (guideline 5.6.2). Builds up to 0.1.1 (13) set `usesNonExemptEncryption: false`
   in `app.json`, which claims an exemption the app's own encryption may not have. The key is gone, as `ENCRYPTION.md`
   says, and `src/app-config.test.ts` keeps it out.
-- iOS shows no referral reward: Referrals keeps the link, the invitations and who joined, with no amount, condition
-  or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web (guidelines 3.1.1 and
-  5.6.3).
+- iOS shows no referral reward: Referrals keeps the link, the invitations, who joined and the missions, with no amount,
+  discount, condition or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web
+  (guidelines 3.1.1 and 5.6.3). Android states the program as facts only: no purchase link and no button that pays.
 - The app asks for no review in a prompt of its own (5.6.1). If it ever asks, use `expo-store-review`, Apple's prompt.
 
 ## App Review notes
@@ -849,8 +853,12 @@ Its Phone control switch is `nexus devices control`. When Gateway trusts every d
 When your organization approves new devices, run `nexus devices phone` on the computer, scan its QR code with
 **Connect a computer**, and approve the phone in the terminal by its code: only phones connected this way reach it.
 The phone starts sessions only in the folders added there with `nexus devices folders add`.
-`nexus devices serve --install` starts it at login on macOS and Linux. It waits while the desktop app answers the
-phone on that computer.
+On macOS and Linux, a yes to "Enable Remote control on this computer?" starts it and starts it at each login.
+The question comes after `nexus auth login`, or with `nexus devices control on`.
+`nexus devices control off` and `nexus auth logout` stop it and remove it.
+On Windows, run `nexus devices serve` by hand.
+It waits while the desktop app answers the phone on that computer.
+Where the desktop app runs, a yes installs nothing: the desktop app answers the phone.
 
 Use **Copy connection link** if the phone cannot scan the QR code.
 For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.

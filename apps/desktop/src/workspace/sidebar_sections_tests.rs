@@ -150,7 +150,11 @@ fn a_pinned_session_leads_its_section_with_or_without_a_dragged_order(cx: &mut T
     // Once the rows have glided to their places (`sidebar_hold.rs`).
     cx.executor().advance_clock(crate::motion::UI_LONG * 2);
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // gpui 0.3.0 delivers the glides' next-frame requests only on a frame, which a test has to simulate.
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
     assert!(top(cx, "code-three-title") < top(cx, "code-two-title"));
     assert!(top(cx, "code-two-title") < top(cx, "code-one-title"));
 }
@@ -857,7 +861,11 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
     // Once its row has glided in (`sidebar_hold.rs`).
     cx.executor().advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // gpui 0.3.0 delivers the glides' next-frame requests only on a frame, which a test has to simulate.
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
     let head = format!("section-{week}").leak();
     assert!(top(cx, "code-fresh-title") > top(cx, head));
     assert!(

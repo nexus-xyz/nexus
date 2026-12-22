@@ -91,7 +91,10 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     if let Some(dir) = dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
     }
-    let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd)).await;
+    let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
     let mut usage = PlanUsage::signed_out(SessionAgent::Claude, account);
     match result {
         Ok(Some(ClaudeLogin {
@@ -208,7 +211,11 @@ impl Harness for Claude {
             live_rename: true,
             reads_account: false,
             skill_probe: Some(super::SkillProbe::Claude),
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
@@ -230,12 +237,12 @@ impl Harness for Claude {
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
         match ceiling {
             Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
-            Some(Effort::Ultra) => effort,
+            Some(Effort::Ultra | Effort::Persistent) => effort,
             ceiling => effort_under(effort, ceiling),
         }
     }
 
-    /// Offered when the model's own list is unknown: every level from Low to Max. Ultra is Codex's only.
+    /// Offered when the model's own list is unknown: every level from Low to Max. Ultra and Persistent are specific to Codex.
     fn usual_efforts(&self) -> &'static [Effort] {
         &[Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max]
     }
@@ -254,6 +261,14 @@ impl Harness for Claude {
 
     fn native_model(&self, id: &str) -> String {
         self.provider_model_id(id)
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -404,6 +419,10 @@ impl Harness for Claude {
             auto_rotate_by_default: true,
             moves_running_session: true,
         })
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

@@ -4,8 +4,10 @@
 //!
 //! The service is nexus-host's `local` mode. This build starts it from its own binary
 //! (`nexus-desktop-gpui service <flags>`), and reaches it through nexus-remote's `LocalService`: the shared socket,
-//! token, data folder and version check. So this app and an older Nexus install each reach a service the other
-//! started, and a service of another version is replaced once it is idle.
+//! token, data folder and version check. The window uses the token selected by the running service.
+//! A window with the sandbox on requires a protected service.
+//! The window and the running service use the same sandbox setting.
+//! On downgrade, stop a service that uses protected credentials before opening the older app.
 //!
 //! - **At launch** with the switch on, the runner (`code_run.rs`) does not take the store's lock: the service holds it.
 //!   The runner connects to a running service, or starts one, and sends it the shared `wb_*` commands
@@ -29,7 +31,8 @@
 //!   with its agents (`CodeRunner::signed_out`).
 //!
 //! The switch takes effect at the next start. Turned off while this build uses the service, the service stops when
-//! this build quits, with its agents.
+//! this build quits, with its agents. A service left running with no app stops by itself (`nexus_host::lifetime`):
+//! soon with the switch off, later with it on, and not while a schedule is on.
 
 use std::path::Path;
 
@@ -76,6 +79,12 @@ pub fn note(allow_local_cache: bool, enabled: bool, active: bool, status: Option
             )
         }
         Some(Status::Connecting { .. } | Status::Updating) => "On: starting the background service…".into(),
+        #[cfg(unix)]
+        Some(Status::Unreachable { error, .. })
+            if error == nexus_remote::local::LEGACY_SERVICE || error == nexus_remote::local::PROTECTED_SERVICE =>
+        {
+            error.clone()
+        }
         Some(Status::Unreachable { error, .. }) => format!("On, but the background service is not running: {error}"),
         Some(Status::NeedsUpdate { .. }) => "On, but the background service runs another version.".into(),
         _ => "On: agents keep running when Nexus quits.".into(),
@@ -91,6 +100,13 @@ pub fn store_held(data: &Path) -> bool {
     matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
 }
 
+/// Whether the app the service runs from (`program`) is still on this computer. Uninstalled, its schedules do not keep
+/// the service up.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn installed(program: Option<&Path>) -> bool {
+    program.is_some_and(Path::exists)
+}
+
 /// Run the service from this binary: `nexus-desktop-gpui service <flags>`. Returns its exit code, or None when this
 /// process is not the service. Called first in `main`.
 pub fn serve() -> Option<i32> {
@@ -100,30 +116,42 @@ pub fn serve() -> Option<i32> {
     }
     #[cfg(unix)]
     {
-        let args: Vec<String> = args.collect();
-        // Agy in the service runs with Settings' Sandbox switch, read each time it starts, as in the app.
-        nexus_host::local::set_antigravity_sandbox(std::sync::Arc::new(|| {
-            crate::desktop_settings::load().antigravity_sandboxed()
-        }));
-        nexus_host::local::set_desktop_secrets(nexus_desktop_services::agent_sandbox::service_secrets);
-        nexus_host::local::set_subsessions_source(|| crate::desktop_settings::load().subsessions());
-        // The service runs the person's hooks (Settings › Hooks); it shows no notifications.
-        if let Some(source) = nexus_desktop_core::hooks::FromSettings::in_config_dir(None) {
-            nexus_host::local::set_hooks(source);
-        }
-        // The service's rotation reads the plans as Settings does: it skips a signed-out account and moves near a
-        // limit.
-        nexus_host::local::set_plans(std::sync::Arc::new(|| {
-            crate::code_run::app_hooks::read_plans().unwrap_or_default()
-        }));
-        nexus_workbench::usage::install_service_usage_reader(crate::code_run::app_hooks::read_usage_report_plans);
-        Some(nexus_host::local::main(&args))
+        Some(serve_desktop(&args.collect::<Vec<_>>()))
     }
     #[cfg(not(unix))]
     {
         eprintln!("nexus-desktop-gpui: the background service runs on macOS and Linux only.");
         Some(2)
     }
+}
+
+#[cfg(unix)]
+fn serve_desktop(args: &[String]) -> i32 {
+    use nexus_workbench::app_actions::acp_setup::set_desktop_service_blocker;
+
+    set_desktop_service_blocker(crate::code_run::desktop_service_blocker());
+    // Agy in the service runs with Settings' Sandbox switch, read each time it starts, as in the app.
+    nexus_host::local::set_antigravity_sandbox(std::sync::Arc::new(|| {
+        crate::desktop_settings::load().antigravity_sandboxed()
+    }));
+    nexus_host::local::set_desktop_secrets(nexus_desktop_services::agent_sandbox::service_secrets);
+    nexus_host::local::set_desktop_credentials(nexus_desktop_services::service_credentials::prepare);
+    nexus_host::local::set_subsessions_source(|| crate::desktop_settings::load().subsessions());
+    let program = nexus_desktop_core::service::program().ok();
+    nexus_host::lifetime::set_keep_running(std::sync::Arc::new(move || {
+        wanted_now() && installed(program.as_deref())
+    }));
+    // The service runs the person's hooks (Settings › Hooks); it shows no notifications.
+    if let Some(source) = nexus_desktop_core::hooks::FromSettings::in_config_dir(None) {
+        nexus_host::local::set_hooks(source);
+    }
+    // The service's rotation reads the plans as Settings does: it skips a signed-out account and moves near a
+    // limit.
+    nexus_host::local::set_plans(std::sync::Arc::new(|| {
+        crate::code_run::app_hooks::read_plans().unwrap_or_default()
+    }));
+    nexus_workbench::usage::install_service_usage_reader(crate::code_run::app_hooks::read_usage_report_plans);
+    nexus_host::local::main(args)
 }
 
 #[cfg(unix)]
@@ -147,12 +175,17 @@ mod unix {
     ) -> Result<LocalService, String> {
         // The same binary serves the built-in Nexus server the service's agents get.
         let program = nexus_desktop_core::service::program()?;
+        let sandbox = nexus_desktop_core::agent_sandbox::enabled();
+        let protected = nexus_desktop_services::service_credentials::paths(&data);
+        let protected_credentials = if sandbox { Some(protected?) } else { protected.ok() }
+            .map(|paths| nexus_remote::local::ProtectedCredentials { paths, wanted: sandbox });
         Ok(LocalService {
             app_program: Some(program.clone()),
             program,
             command: vec!["service".into()],
             socket: nexus_desktop_core::service::socket_here(APP_ID, &data),
             data,
+            protected_credentials,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             idle_exit: nexus_host::local::IDLE_EXIT,
@@ -172,6 +205,79 @@ mod unix {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn the_desktop_service_starts_with_protected_credentials_past_stale_legacy_files() {
+        use nexus_remote::local::{LocalService, ProtectedCredentials};
+        use nexus_workbench::desktop_service::ProtectedPaths;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        const FIXTURE: &str = "NEXUS_TEST_PROTECTED_SERVICE_HOME";
+        const TEST: &str =
+            "service::tests::the_desktop_service_starts_with_protected_credentials_past_stale_legacy_files";
+        if let Some(root) = std::env::var_os(FIXTURE).map(std::path::PathBuf::from) {
+            let args = vec![
+                "--data".into(),
+                root.join("data").display().to_string(),
+                "--socket".into(),
+                root.join("legacy.sock").display().to_string(),
+            ];
+            std::process::exit(serve_desktop(&args));
+        }
+
+        let root = tempfile::tempdir().expect("Desktop service home");
+        let home = root.path();
+        let data = home.join("data");
+        std::fs::create_dir_all(data.join("run")).expect("legacy data");
+        std::fs::write(data.join("token"), "legacy-token".repeat(3)).expect("legacy token");
+        std::fs::write(data.join("run/host.lock"), "1\n").expect("stale lock");
+        let socket = home.join("legacy.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).expect("stale socket"));
+        let paths = ProtectedPaths::new(home, &data).expect("protected paths");
+        let service = LocalService {
+            program: "/bin/sh".into(),
+            command: vec![
+                "-c".into(),
+                "exec \"$1\" --exact \"$2\"".into(),
+                "fixture".into(),
+                std::env::current_exe().expect("test binary").display().to_string(),
+                TEST.into(),
+            ],
+            data,
+            socket,
+            protected_credentials: Some(ProtectedCredentials {
+                paths: paths.clone(),
+                wanted: true,
+            }),
+            worktrees: None,
+            reviews: None,
+            idle_exit: Duration::from_secs(60),
+            app_program: None,
+            env: vec![
+                (FIXTURE.into(), home.display().to_string()),
+                ("HOME".into(), home.display().to_string()),
+                ("NEXUS_DESKTOP_AGENT_SANDBOX".into(), "on".into()),
+            ],
+            version: None,
+            sign_in: Arc::new(|| None),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let started = service.start().await;
+            let active = paths.active_process();
+            let listening = paths.socket().expect("socket name").exists();
+            let stopped = service.stop().await;
+            started.expect("Desktop starts a protected service");
+            assert!(active.is_some(), "the Desktop hook holds the protected marker");
+            assert!(listening, "the service bound its protected socket");
+            assert_eq!(stopped, Ok(true));
+        });
+    }
+
     #[test]
     fn the_switch_and_the_policy_decide() {
         let on = Settings {
@@ -186,6 +292,14 @@ mod tests {
             ..Settings::default()
         };
         assert!(!wanted(&off, true));
+    }
+
+    #[test]
+    fn an_uninstalled_app_keeps_no_service_up() {
+        let here = std::env::current_exe().expect("test binary");
+        assert!(installed(Some(&here)));
+        assert!(!installed(Some(&here.with_extension("removed"))));
+        assert!(!installed(None));
     }
 
     #[test]

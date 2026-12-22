@@ -58,7 +58,7 @@ pub trait Machine: Send + Sync + 'static {
         &self,
         agent: &AgentInfo,
         path: &str,
-    ) -> BoxFuture<'static, Option<Vec<crate::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<crate::agent_models::Model>>>> {
         let (agent, path) = (agent.clone(), path.to_string());
         Box::pin(async move { crate::agent_models::discover(&agent, &path).await })
     }
@@ -73,8 +73,9 @@ pub struct AgentInfo {
     /// The installed agent's own model capabilities, when discovery succeeds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<crate::agent_models::Model>>,
-    /// Why the program found cannot run the agent, for a person (`path` is None then): a `nexus` that is the
-    /// JavaScript CLI or too old (`nexus_runtime::problem`).
+    /// Why the program found cannot run the agent, for a person: a `nexus` that is the JavaScript CLI or too old
+    /// (`nexus_runtime::problem`, `path` is None then), or a sandbox that could not be prepared for the version
+    /// check (`path` is set).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
@@ -224,6 +225,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_same_network_set",
     "wb_remote_control_answer",
     "wb_controller_answer",
+    "wb_remote_control_ask_dismiss",
     "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
@@ -246,11 +248,13 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_place",
     "wb_session_start_place_set",
     "wb_session_start_answer",
+    "wb_session_start_dismiss",
     "wb_app_action_undo",
     "wb_app_action_answer",
     "wb_app_action",
     "wb_project_setup_set",
     "wb_folder_setup_run_set",
+    "wb_folder_setup_run",
     "wb_project_scripts",
     "wb_project_scripts_set",
     "wb_project_defaults",
@@ -492,6 +496,12 @@ struct FolderRunSetArgs {
     run: crate::folder_setup::FolderRun,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FolderArg {
+    folder: String,
+}
+
 /// `wb_project_update`'s arguments: a field left out stays as it is.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -515,6 +525,9 @@ struct ProjectRenameArgs {
 struct ProjectLinksSetArgs {
     gateway: String,
     links: Vec<crate::project_links::ProjectLink>,
+    /// The folders taken out of a project, at their revisions. An older caller sends none.
+    #[serde(default)]
+    drops: Vec<crate::project_links::LinkDrop>,
 }
 
 #[derive(Deserialize)]
@@ -797,6 +810,9 @@ pub struct SendAsSessionArgs {
     pub token: String,
     pub thread_id: String,
     pub text: String,
+    /// The sender's key: a retry with it within the inbox's time to live sends nothing again.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1070,6 +1086,15 @@ impl Api {
                 let a: A = args_of(name, args)?;
                 json(self.answer_controller(a.device_id, a.answer).await)
             }
+            "wb_remote_control_ask_dismiss" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    device_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.dismiss_turn_on_ask(a.device_id).await)
+            }
             "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
                 #[derive(Deserialize)]
@@ -1124,7 +1149,7 @@ impl Api {
             }
             "wb_project_links_set" => {
                 let a: ProjectLinksSetArgs = args_of(name, args)?;
-                json(self.project_links_set(a.gateway, a.links).await)
+                json(self.project_links_set(a.gateway, a.links, a.drops).await)
             }
             "wb_project_setup" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1137,6 +1162,10 @@ impl Api {
             "wb_folder_setup_run_set" => {
                 let a: FolderRunSetArgs = args_of(name, args)?;
                 json(self.folder_setup_run_set(a.folder, a.run).await)
+            }
+            "wb_folder_setup_run" => {
+                let a: FolderArg = args_of(name, args)?;
+                json(self.folder_setup_run(a.folder).await)
             }
             "wb_project_scripts" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1507,6 +1536,16 @@ impl Api {
                     a.location,
                     a.place,
                 ))
+            }
+            "wb_session_start_dismiss" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    request_id: String,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.wb.dismiss_session_start(&a.thread_id, &a.request_id))
             }
             "wb_app_action_undo" => {
                 #[derive(Deserialize)]
@@ -2178,14 +2217,30 @@ impl Api {
         blocking(move || wb.rename_project(&project_id, &name)).await
     }
 
-    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay.
+    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay, and `drops`
+    /// apply by revision.
     pub async fn project_links_set(
         &self,
         gateway: String,
         links: Vec<crate::project_links::ProjectLink>,
+        drops: Vec<crate::project_links::LinkDrop>,
     ) -> Result<()> {
         let wb = self.wb.clone();
-        blocking(move || wb.set_project_links(&gateway, &links)).await
+        blocking(move || wb.set_project_links(&gateway, &links, &drops)).await
+    }
+
+    /// [`Api::project_links_set`] for a caller whose authority can end: `still` is asked again under the store's lock,
+    /// just before the write ([`crate::Workbench::set_project_links_while`]), so a window that left the account while
+    /// the write waited for a worker or for the store writes nothing.
+    pub async fn project_links_set_while(
+        &self,
+        gateway: String,
+        links: Vec<crate::project_links::ProjectLink>,
+        drops: Vec<crate::project_links::LinkDrop>,
+        still: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<()> {
+        let wb = self.wb.clone();
+        blocking(move || wb.set_project_links_while(&gateway, &links, &drops, &*still)).await
     }
 
     /// The command run in each new worktree of the project before its first turn ([`crate::setup`]), if any.
@@ -2204,6 +2259,42 @@ impl Api {
     pub async fn folder_setup_run_set(&self, folder: String, run: crate::folder_setup::FolderRun) -> Result<()> {
         let wb = self.wb.clone();
         blocking(move || wb.store().set_folder_setup_run(&folder, &run)).await
+    }
+
+    /// Runs folder `folder`'s setup on this machine, waits for it and keeps its run, the way the app runs a folder's on
+    /// its own computer ([`crate::folder_setup`]): the saved script of the project open on the folder, else the Nexus
+    /// default. The app calls it for a Gateway project's copy it set up on a server. None: nothing runs (the default on
+    /// Windows). A folder that isn't there is refused before anything runs.
+    pub async fn folder_setup_run(&self, folder: String) -> Result<Option<crate::folder_setup::FolderRun>> {
+        let wb = self.wb.clone();
+        let home = self.machine.home();
+        blocking(move || {
+            let folder = crate::dirs::resolve(&folder, &home?)?;
+            if !folder.is_dir() {
+                return Err(format!("No folder at {}.", folder.display()));
+            }
+            let key = std::fs::canonicalize(&folder)
+                .unwrap_or_else(|_| folder.clone())
+                .to_string_lossy()
+                .into_owned();
+            let store = wb.store();
+            let project = match store.project_at(&folder.to_string_lossy())? {
+                Some(id) => Some(id),
+                None => store.project_at(&key)?,
+            };
+            let saved = match project {
+                Some(id) => store.project_setup(&id)?,
+                None => None,
+            };
+            let setup = crate::default_setup::LocalSetup::of(saved, true);
+            let Some(script) = crate::folder_setup::runnable(&setup, cfg!(windows)).map(str::to_string) else {
+                return Ok(None);
+            };
+            let run = crate::folder_setup::run(&folder, &script);
+            store.set_folder_setup_run(&key, &run)?;
+            Ok(Some(run))
+        })
+        .await
     }
 
     /// The project's commands ([`crate::scripts`]), run on request in a session's terminal.
@@ -2851,7 +2942,13 @@ impl Api {
     pub async fn send_as_session(&self, args: SendAsSessionArgs) -> Result<serde_json::Value> {
         let sent = self
             .wb
-            .send_as_session(&args.from, &args.token, &args.thread_id, &args.text, None)
+            .send_as_session(
+                &args.from,
+                &args.token,
+                &args.thread_id,
+                &args.text,
+                args.key.as_deref(),
+            )
             .await
             .map_err(|error| error.message)?;
         Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
@@ -2975,6 +3072,12 @@ impl Api {
     ) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.answer_controller(&device_id, answer)).await
+    }
+
+    /// "Not now" on a phone's ask to turn Remote control on ([`crate::device_link::turn_on`]).
+    pub async fn dismiss_turn_on_ask(&self, device_id: String) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.dismiss_turn_on_ask(&device_id)).await
     }
 
     /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes

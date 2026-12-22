@@ -88,6 +88,16 @@ impl Workbench {
         History(self)
     }
 
+    pub fn local_acp_history_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.custom_history_revision.subscribe()
+    }
+
+    fn local_acp_history_changed(&self) {
+        self.inner
+            .custom_history_revision
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
     /// Check caller identity across accounts without exposing a session's history.
     pub fn has_local_acp_thread(&self, id: &str) -> Result<bool> {
         self.inner
@@ -301,6 +311,7 @@ impl History<'_> {
             let seq = wb
                 .store()
                 .append_custom(&scope, &id, token, crate::now_ms(), &event, status)?;
+            wb.local_acp_history_changed();
             Ok((seq, event))
         })
         .await
@@ -357,6 +368,7 @@ impl History<'_> {
             }
             let token = Uuid::new_v4();
             let id = store.insert_custom(start, project_id, title, token)?;
+            self.0.local_acp_history_changed();
             Ok(Run::new(self.0, id, scope, token))
         })
     }
@@ -368,7 +380,9 @@ impl History<'_> {
 
     pub(super) fn bind_live(&self, run: &Run, native_id: &str) -> std::result::Result<(), AccessError> {
         self.with_run(run, |store, scope| {
-            store.bind_custom_native(scope, run.id(), run.token, native_id)
+            store.bind_custom_native(scope, run.id(), run.token, native_id)?;
+            self.0.local_acp_history_changed();
+            Ok(())
         })
     }
 
@@ -383,8 +397,23 @@ impl History<'_> {
         event: &WbEvent,
         status: ThreadStatus,
     ) -> std::result::Result<i64, AccessError> {
+        self.append_live_then(run, at, event, status, || {})
+    }
+
+    pub(super) fn append_live_then(
+        &self,
+        run: &Run,
+        at: i64,
+        event: &WbEvent,
+        status: ThreadStatus,
+        committed: impl FnOnce(),
+    ) -> std::result::Result<i64, AccessError> {
         self.with_run(run, |store, scope| {
-            store.append_custom(scope, run.id(), run.token, at, event, status)
+            let seq = store.append_custom(scope, run.id(), run.token, at, event, status)?;
+            // History readers share this store lock. Finish admission before they can read the row.
+            committed();
+            self.0.local_acp_history_changed();
+            Ok(seq)
         })
     }
 
@@ -404,12 +433,63 @@ impl History<'_> {
         self.with_owner(|store, _, scope| store.custom_threads(&scope))
     }
 
+    pub fn thread(&self, id: &str) -> Result<CustomThread> {
+        self.with_owner(|store, _, scope| store.custom_thread(&scope, id))
+    }
+
+    pub fn update_details(
+        &self,
+        id: &str,
+        archived: Option<bool>,
+        pinned: Option<bool>,
+        name: Option<Option<&str>>,
+        title: Option<&str>,
+    ) -> Result<CustomThread> {
+        self.with_owner(|store, _, scope| {
+            let thread = store.update_custom_details(&scope, id, archived, pinned, name, title)?;
+            self.0.local_acp_history_changed();
+            Ok(thread)
+        })
+    }
+
+    pub fn latest_events(&self, id: &str, limit: usize) -> Result<Vec<CustomEvent>> {
+        self.with_owner(|store, _, scope| store.latest_custom_events(&scope, id, limit))
+    }
+
     pub fn events(&self, id: &str) -> Result<Vec<CustomEvent>> {
         self.with_owner(|store, _, scope| store.custom_events(&scope, id))
     }
 
+    pub fn has_events_after(&self, id: &str, after: i64) -> Result<bool> {
+        self.with_owner(|store, _, scope| store.custom_has_events_after(&scope, id, after))
+    }
+
+    pub fn record_send(&self, id: &str, at: i64) -> Result<()> {
+        self.with_owner(|store, _, scope| {
+            store.custom_send_recorded(&scope, id, at)?;
+            self.0.local_acp_history_changed();
+            Ok(())
+        })
+    }
+
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        self.update_details(id, Some(archived), None, None, None).map(drop)
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
+        self.update_details(id, None, Some(pinned), None, None).map(drop)
+    }
+
+    pub fn set_name(&self, id: &str, name: Option<&str>) -> Result<()> {
+        self.update_details(id, None, None, Some(name), None).map(drop)
+    }
+
     pub fn delete(&self, id: &str) -> Result<()> {
-        self.with_owner(|store, _, scope| store.delete_custom(&scope, id))
+        self.with_owner(|store, _, scope| {
+            store.delete_custom(&scope, id)?;
+            self.0.local_acp_history_changed();
+            Ok(())
+        })
     }
 
     /// Claim a saved session after the protocol has negotiated load support.
@@ -449,6 +529,7 @@ impl History<'_> {
             }
             .resolve(scope.clone(), owner, profiles, Some(native_id))
         })?;
+        wb.local_acp_history_changed();
         Ok((start, Run::new(wb, id.into(), scope, token)))
     }
 
@@ -476,6 +557,7 @@ impl History<'_> {
                         let start = selection.resolve(scope.clone(), owner, profiles, None)?;
                         let token = Uuid::new_v4();
                         let id = store.insert_custom(&start, project_id, title, token)?;
+                        self.0.local_acp_history_changed();
                         (start, Run::new(self.0, id, scope, token))
                     }
                     super::StartLocal::Resume { id } => Self::resume_claim(self.0, store, owner, scope, id, profiles)?,
@@ -533,12 +615,17 @@ impl History<'_> {
                 .or_default()
                 .push((run.id.clone(), run.token));
         }
+        if result.is_ok() {
+            self.0.local_acp_history_changed();
+        }
         result
     }
 
     fn end_run(&self, run: &Run, end: RunEnd) -> Result<()> {
         // An exit callback holds the original claim. It can only release that run's token.
         run.check_workbench(self.0)?;
-        self.0.store().end_custom_run(&run.scope, run.id(), run.token, end)
+        self.0.store().end_custom_run(&run.scope, run.id(), run.token, end)?;
+        self.0.local_acp_history_changed();
+        Ok(())
     }
 }
