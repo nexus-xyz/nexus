@@ -69,7 +69,7 @@ fn linux_closes_the_default_and_configured_runtime_sockets() {
                     closed.push(dir.join("keyring"));
                 }
             }
-            closed.push(home.join(".dbus/session-bus"));
+            closed.push(home.join(".dbus"));
             assert_eq!(plan.runtime_dirs, closed, "{configured:?}, keyring={keyring}");
         }
     }
@@ -251,6 +251,12 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
     };
     let exists = |path: &Path| !path.ends_with("missing") && !path.ends_with("xyz.nexus.desktop");
     let folders = [
+        "--dev-bind",
+        "/home",
+        "/home",
+        "--dev-bind",
+        "/home/a",
+        "/home/a",
         "--tmpfs",
         "/home/a/.nexus",
         "--bind",

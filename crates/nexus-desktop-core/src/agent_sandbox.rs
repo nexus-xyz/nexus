@@ -4,13 +4,13 @@
 //! - `~/.nexus`, where `nexus auth login` saves its key and a Nexus host keeps its machine key. `~/.nexus/pages`
 //!   stays writable for page edits. `~/.nexus/bin` and `~/.nexus/lib` stay readable so agents can run the CLI.
 //! - A separate CLI installation directly in the home folder gets the same protection for `bin` and `lib`.
-//! - Linux: the app's config folder (`~/.config/xyz.nexus.desktop`), where `vault.json` keeps the sign-in. The
-//!   sandbox closes the bus socket and systemd folder in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` if present at launch.
-//!   It also masks known session bus paths and `~/.dbus/session-bus`. `NEXUS_DESKTOP_LINUX_KEYRING` also closes the
-//!   keyring folders.
-//!   Sockets created after launch stay open. Abstract and temporary bus addresses without a known path remain reachable
-//!   over the shared network namespace and trigger a warning. Closing the bus stops bus notifications and keyring
-//!   credential helpers. Use `GH_TOKEN` for `gh` or a file credential store for your tool.
+//! - Linux: Desktop prepares and closes its config folder, where `vault.json` keeps the sign-in.
+//!   The sandbox covers the bus socket and systemd folder in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` at launch.
+//!   It also covers known session bus sockets and `~/.dbus` if present.
+//!   It covers existing runtime keyring folders when Desktop uses the Secret Service or `NEXUS_DESKTOP_LINUX_KEYRING` is on.
+//!   Desktop refuses to launch with an uncovered session bus address when it uses the Secret Service.
+//!   Closing the bus stops bus notifications and keyring credential helpers.
+//!   Use `GH_TOKEN` for `gh` or a file credential store for your tool.
 //! - Windows: the folder of the sealed vault, where the app keeps the sign-in in place of Credential Manager while the
 //!   switch is on. Any process of the person's can read Credential Manager, a restricted one too.
 //!
@@ -84,8 +84,11 @@
 //! `nexus sessions send` needs a separate client grant and the session's own send token.
 //! Use `inbox_send` to send messages from inside the session.
 //! On Linux, the display server remains accessible.
-//! On Linux, some local sockets remain reachable.
-//! Bubblewrap masks paths that exist at launch.
+//! On Linux, runtime bus, systemd, keyring, and background service paths can stay reachable if they appear later.
+//! The same applies to `~/.dbus`, the service token, and `outside-access.json` if they are absent at launch.
+//! On Linux, replacing a covered host file can remove its cover in a running sandbox.
+//! Other local sockets remain reachable, including uncovered bus addresses when Desktop uses another sign-in store.
+//! Desktop does not check for sign-ins left in the keyring by an earlier setup.
 //! The CLI cannot save its usual config, logs, or sign-in under `~/.nexus` from inside the sandbox.
 //! On Linux, writes to its masked state land in a temporary filesystem and are lost.
 //! Requested-secret folders remain readable on Windows.
@@ -203,7 +206,7 @@ pub fn plan(
                     plan.runtime_dirs.push(dir.join("keyring"));
                 }
             }
-            plan.runtime_dirs.push(home.join(".dbus/session-bus"));
+            plan.runtime_dirs.push(home.join(".dbus"));
         }
         Os::Windows => plan.closed.extend(sealed.map(Path::to_path_buf)),
         Os::Mac => {}
@@ -325,7 +328,17 @@ pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
-    for dir in plan.closed.iter().filter(|dir| exists(dir)) {
+    let closed: Vec<_> = plan.closed.iter().filter(|dir| exists(dir)).collect();
+    // Mount the parents in this namespace so the sandbox cannot move a closed folder's parent.
+    let parents: std::collections::BTreeSet<_> = closed
+        .iter()
+        .flat_map(|dir| dir.ancestors().skip(1))
+        .filter(|parent| parent.parent().is_some() && !closed.iter().any(|dir| parent.starts_with(dir)))
+        .collect();
+    for parent in parents {
+        args.extend(["--dev-bind".into(), text(parent), text(parent)]);
+    }
+    for dir in closed {
         args.extend(["--tmpfs".into(), text(dir)]);
     }
     for dir in plan.open.iter().filter(|dir| exists(dir)) {

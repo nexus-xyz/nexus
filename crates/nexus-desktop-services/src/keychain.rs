@@ -31,6 +31,12 @@ pub fn vault() -> Vault {
     VAULT.get_or_init(open).clone()
 }
 
+/// Whether this process selected the Linux Secret Service.
+#[cfg(target_os = "linux")]
+pub(crate) fn uses_linux_keyring() -> bool {
+    matches!(vault(), Vault::Keyring(_) | Vault::Own(_) | Vault::Os)
+}
+
 fn open() -> Vault {
     if cfg!(any(test, feature = "test-support")) || crate::measure::on() {
         return Vault::Memory(Default::default());
