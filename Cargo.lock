@@ -6579,6 +6579,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-protocol"
+version = "0.1.0"
+dependencies = [
+ "nexus-session-types",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-providers"
 version = "0.1.0"
 dependencies = [
