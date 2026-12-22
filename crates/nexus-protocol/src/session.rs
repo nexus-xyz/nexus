@@ -137,12 +137,15 @@ pub struct Delta {
 /// `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Lagged {
-    /// The session, for a `watchSession` subscription.
+    /// The session, for a subscription to one session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// The last `seq` that reached the app on this `watchSession` subscription. A list watches again from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Seq>,
+    /// The terminal, for a `watchTerminal` subscription. Watch it again from the app's own cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 /// `subscriptionEnded`: the server ended one subscription and keeps the connection open. Drop its state, and do
