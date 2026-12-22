@@ -22,8 +22,12 @@ pub(super) fn card(questions: &Value) -> Option<Value> {
         let multi = match string(selection, "mode")? {
             "single" => false,
             "multiple"
-                if selection["minSelections"].as_u64().unwrap_or(1) == 1
-                    && selection["maxSelections"].as_u64().unwrap_or(options.len() as u64) == options.len() as u64 =>
+                if selection
+                    .get("minSelections")
+                    .is_none_or(|bound| bound.as_u64() == Some(1))
+                    && selection
+                        .get("maxSelections")
+                        .is_none_or(|bound| bound.as_u64().is_some_and(|max| max >= options.len() as u64)) =>
             {
                 true
             }
@@ -52,8 +56,14 @@ pub(super) fn answers(questions: &Value, answers: &Map<String, Value>) -> Result
                 .ok_or(INVALID)?;
             let options = question["options"].as_array().ok_or(INVALID)?;
             let offered = |label: &str| options.iter().any(|option| string(option, "label") == Some(label));
+            if labels
+                .iter()
+                .any(|label| !offered(label) && label.chars().count() > 500)
+            {
+                return Err("Muse Code limits typed answers to 500 characters. Nexus skipped the question.");
+            }
             match labels.as_slice() {
-                [label] if !offered(label) && !label.trim().is_empty() && label.chars().count() <= 500 => {
+                [label] if !offered(label) && !label.trim().is_empty() => {
                     Ok(json!({"questionId": id, "freeText": label}))
                 }
                 [label] if offered(label) && string(&question["selection"], "mode") == Some("single") => {

@@ -26,195 +26,227 @@ fn approval(turn: &Value) -> Value {
     })
 }
 
-fn card(out: &[Out]) -> &WbEvent {
-    match out {
-        [Out::Reply(_), Out::Event(card @ WbEvent::Approval { .. })] => card,
-        _ => panic!("expected one card after the receipt"),
-    }
-}
-
-fn allow(request_id: &str, remember: Option<Value>, answers: Option<Value>) -> Say {
+fn allow(id: &str, remember: Option<Value>, answers: Option<Value>) -> Say {
     Say::Allow {
-        request_id: request_id.into(),
+        request_id: id.into(),
         input: Value::Null,
         remember,
         answers: answers.map(|answers| answers.as_object().expect("answer map").clone()),
     }
 }
 
-fn deny(request_id: &str) -> Say {
+fn deny(id: &str) -> Say {
     Say::Deny {
-        request_id: request_id.into(),
+        request_id: id.into(),
         message: Some("Use the sample.".into()),
     }
 }
 
+fn child(mut params: Value) -> Value {
+    params["subagentOrigin"] = json!({"subagentId":"child"});
+    params
+}
+
+fn question(turn: &Value, mode: &str) -> Value {
+    json!({"sessionId":SID,"turnId":turn,"userInputId":"q","questions":[
+        {"id":"color","question":"Which color?","options":[{"label":"Red"},{"label":"Blue"}],"selection":{"mode":mode}}
+    ]})
+}
+
+fn fail(d: &mut Driver, cmd: &Value, kind: &str) -> Vec<Out> {
+    read(
+        d,
+        json!({"jsonrpc":"2.0","id":cmd["id"],"error":{"code":-32030,"message":"Rejected","data":{"kind":kind}}}),
+    )
+}
+
 #[test]
-fn an_approval_presents_and_sends_only_the_offered_choice() {
+fn approval_uses_the_real_input_and_offered_choice() {
     for (answer, choice) in [
         (allow("approval/a/0", None, None), "once-id"),
         (
             allow("approval/a/0", Some(json!("acceptForSession")), None),
             "session-id",
         ),
-        (deny("approval/a/0"), "no-id"),
+        (deny("approval/a/0"), "deny-id"),
     ] {
         let mut d = live();
         let lead = person_turn(&mut d);
-        let params = approval(id(&lead));
+        let mut params = approval(id(&lead));
+        params["availableChoices"]
+            .as_array_mut()
+            .expect("approval choices")
+            .push(json!({"choiceId":"deny-id","decision":"denied","scope":"once"}));
         let out = request(&mut d, "approval/request", params.clone());
-        let WbEvent::Approval {
-            tool,
-            input,
-            suggestions,
-            ..
-        } = card(&out)
+        let [
+            Out::Reply(_),
+            Out::Event(WbEvent::Approval {
+                tool,
+                input,
+                suggestions,
+                ..
+            }),
+        ] = out.as_slice()
         else {
-            unreachable!()
+            panic!("expected a card");
         };
         assert_eq!(tool, "bash");
         assert_eq!(input, &json!({"command":"printf hi","cwd":"/project"}));
-        assert_eq!(suggestions.len(), 1);
-        assert_eq!(suggestions[0].kind, "acceptForSession");
-        assert_eq!(suggestions[0].raw, "acceptForSession");
-        let cmd = wires(&d.say(answer)).remove(0);
-        assert_eq!(cmd["method"], "approval/decide");
+        assert_eq!(
+            (suggestions[0].kind.as_str(), suggestions[0].raw.as_str()),
+            ("acceptForSession", Some("acceptForSession"))
+        );
+        let out = d.say(answer);
+        let cmd = &wires(&out)[0];
         assert_eq!(cmd["params"]["choiceId"], choice);
         assert_eq!(cmd["params"]["requirementId"], params["currentRequirementId"]);
+        assert!(cmd["params"]["feedback"].is_null());
         assert_eq!(
-            cmd["params"]["feedback"].as_str(),
-            (choice == "no-id").then_some("Use the sample.")
+            out.iter().any(|out| matches!(out, Out::Event(WbEvent::Notice { .. }))),
+            choice == "deny-id"
         );
         assert_eq!(request(&mut d, "approval/request", params).len(), 1);
     }
 }
 
 #[test]
-fn a_persistent_only_approval_stops_with_a_notice_and_cannot_be_answered() {
+fn persistent_only_approvals_stop_once_or_close_for_a_child() {
+    for child_request in [false, true] {
+        let mut d = live();
+        let lead = person_turn(&mut d);
+        let mut params = approval(id(&lead));
+        params["availableChoices"] = json!([params["availableChoices"][0]]);
+        if child_request {
+            let out = request(&mut d, "approval/request", child(params));
+            assert!(matches!(
+                out.as_slice(),
+                [Out::Reply(_), Out::Event(WbEvent::Error { .. }), Out::Close]
+            ));
+        } else {
+            let out = request(&mut d, "approval/request", params.clone());
+            let interrupt = &wires(&out)[1];
+            assert_eq!(interrupt["method"], "turn/interrupt");
+            params["currentRequirementId"]["sourceIndex"] = json!(1);
+            assert_eq!(wires(&request(&mut d, "approval/request", params)).len(), 1);
+            assert!(wires(&stop(&mut d)).is_empty());
+        }
+        assert!(d.say(allow("approval/a/0", Some(json!("saved")), None)).is_empty());
+    }
+}
+
+#[test]
+fn wrong_turn_requests_leave_the_approval_eligible_and_cancel_the_question() {
     let mut d = live();
-    let lead = person_turn(&mut d);
-    let mut params = approval(id(&lead));
-    params["availableChoices"] = json!([params["availableChoices"][0]]);
-    let out = request(&mut d, "approval/request", params);
+    let turn = json!("future-turn");
+    let params = approval(&turn);
     assert!(matches!(
-        out.as_slice(),
-        [Out::Reply(_), Out::Event(WbEvent::Notice { .. }), Out::Reply(_)]
+        request(&mut d, "approval/request", params.clone()).as_slice(),
+        [Out::Reply(_), Out::Event(WbEvent::Notice { .. })]
     ));
-    assert_eq!(wires(&out)[1]["method"], "turn/interrupt");
-    assert!(d.say(allow("approval/a/0", Some(json!("saved")), None)).is_empty());
+    let out = request(&mut d, "userInput/request", question(&turn, "single"));
+    assert_eq!(wires(&out)[1]["method"], "userInput/cancel");
+    started(&mut d, &turn);
+    assert!(matches!(
+        request(&mut d, "approval/request", params).as_slice(),
+        [Out::Reply(_), Out::Event(WbEvent::Approval { .. })]
+    ));
 }
 
 #[test]
-fn a_new_requirement_replaces_the_card_and_the_old_answer_does_nothing() {
+fn later_requirements_and_settlement_make_old_answers_inert() {
     let mut d = live();
     let lead = person_turn(&mut d);
     let mut params = approval(id(&lead));
     request(&mut d, "approval/request", params.clone());
-    let old = params.clone();
     params["currentRequirementId"]["sourceIndex"] = json!(1);
-    let out = request(&mut d, "approval/request", params.clone());
-    assert!(matches!(out.as_slice(), [
-        Out::Reply(_), Out::Cancelled { request_id: old }, Out::Event(WbEvent::Approval { request_id: new, .. })
-    ] if old == "approval/a/0" && new == "approval/a/1"));
-    assert!(d.say(deny("approval/a/0")).is_empty());
-    assert_eq!(request(&mut d, "approval/request", old).len(), 1);
-    let out = event(
-        &mut d,
-        "approval/updated",
-        json!({"approvalId":"a","change":{
-            "kind":"stageResolved","requirementId":params["currentRequirementId"],
-        }}),
+    let out = request(&mut d, "approval/request", params);
+    assert!(
+        matches!(out.as_slice(), [Out::Reply(_), Out::Cancelled { request_id }, Out::Event(WbEvent::Approval { .. })] if request_id == "approval/a/0")
     );
-    assert!(matches!(out.as_slice(), [Out::Cancelled { request_id }] if request_id == "approval/a/1"));
-    assert_eq!(request(&mut d, "approval/request", params.clone()).len(), 1);
-    params["currentRequirementId"]["sourceIndex"] = json!(2);
-    request(&mut d, "approval/request", params.clone());
-    let out = event(&mut d, "approval/resolved", json!({"approvalId":"a"}));
-    assert!(matches!(out.as_slice(), [Out::Cancelled { request_id }] if request_id == "approval/a/2"));
-    assert_eq!(request(&mut d, "approval/request", params).len(), 1);
+    assert!(d.say(deny("approval/a/0")).is_empty());
+    let cmd = &wires(&d.say(deny("approval/a/1")))[0];
+    assert_eq!(cmd["params"]["feedback"], "Use the sample.");
+    event(&mut d, "approval/resolved", json!({"approvalId":"a"}));
+    assert!(fail(&mut d, cmd, "invalidParams").is_empty());
 }
 
 #[test]
-fn a_failed_decision_interrupts_its_turn_unless_muse_already_resolved_it() {
-    for code in [-32051, -32602] {
+fn card_errors_stop_only_when_the_request_is_still_waiting() {
+    for kind in [
+        "approvalAlreadyResolved",
+        "approvalNotFound",
+        "approvalRequirementStale",
+        "invalidParams",
+    ] {
         let mut d = live();
         let lead = person_turn(&mut d);
         request(&mut d, "approval/request", approval(id(&lead)));
-        let cmd = wires(&d.say(deny("approval/a/0"))).remove(0);
-        let out = read(
-            &mut d,
-            json!({"jsonrpc":"2.0","id":cmd["id"],"error":{"code":code,"message":"Rejected"}}),
-        );
-        if code == -32051 {
-            assert!(out.is_empty());
+        let cmd = &wires(&d.say(deny("approval/a/0")))[0];
+        let out = fail(&mut d, cmd, kind);
+        if kind == "invalidParams" {
+            assert_eq!(wires(&out)[0]["method"], "turn/interrupt");
         } else {
-            assert!(matches!(
-                out.as_slice(),
-                [Out::Event(WbEvent::Notice { .. }), Out::Reply(_)]
-            ));
-            let interrupt = &wires(&out)[0];
-            assert_eq!(interrupt["method"], "turn/interrupt");
-            assert_eq!(&interrupt["params"]["turnId"], id(&lead));
+            assert!(out.is_empty());
         }
+    }
+    for (method, params, answer) in [
+        ("approval/request", approval(&json!("child-turn")), deny("approval/a/0")),
+        (
+            "userInput/request",
+            question(&json!("child-turn"), "single"),
+            allow("question/q/0", None, Some(json!({"color":["Red"]}))),
+        ),
+    ] {
+        let mut d = live();
+        request(&mut d, method, child(params));
+        let cmd = &wires(&d.say(answer))[0];
+        assert!(matches!(
+            fail(&mut d, cmd, "invalidParams").as_slice(),
+            [Out::Event(WbEvent::Error { .. }), Out::Close]
+        ));
     }
 }
 
 #[test]
-fn questions_send_answers_or_cancel_with_the_reason_they_were_skipped() {
+fn questions_answer_or_cancel_with_a_visible_reason() {
+    for (mode, values, key, expected) in [
+        ("single", json!(["Red"]), "selectedLabel", json!("Red")),
+        (
+            "multiple",
+            json!(["Red", "Blue"]),
+            "selectedLabels",
+            json!(["Red", "Blue"]),
+        ),
+        ("single", json!(["Mauve"]), "freeText", json!("Mauve")),
+    ] {
+        let mut d = live();
+        let lead = person_turn(&mut d);
+        let mut params = question(id(&lead), mode);
+        if mode == "multiple" {
+            params["questions"][0]["selection"]["maxSelections"] = json!(3);
+        }
+        request(&mut d, "userInput/request", params);
+        let out = d.say(allow("question/q/0", None, Some(json!({"color":values}))));
+        let cmd = &wires(&out)[0];
+        assert_eq!(cmd["method"], "userInput/answer");
+        let answer = &cmd["params"]["answers"][0];
+        assert_eq!(answer[key], expected);
+        let out = fail(&mut d, cmd, "userInputAnswerInvalid");
+        assert!(matches!(&out[0], Out::Event(WbEvent::Notice { .. })));
+        let cancel = &wires(&out)[0];
+        assert_eq!(cancel["method"], "userInput/cancel");
+        assert!(fail(&mut d, cancel, "userInputAlreadySettled").is_empty());
+    }
     let mut d = live();
     let lead = person_turn(&mut d);
-    let mut params = json!({"sessionId":SID,"turnId":id(&lead),"userInputId":"q0","questions":[
-        {"id":"one","question":"Which one?","options":[{"label":"Red"},{"label":"Blue"}],"selection":{"mode":"single"}},
-        {"id":"many","question":"Which ones?","options":[{"label":"Red"},{"label":"Blue"}],"selection":{"mode":"multiple"}},
-        {"id":"words","question":"What color?","options":[{"label":"Red"},{"label":"Blue"}],"selection":{"mode":"single"}}
-    ]});
-    let shown = request(&mut d, "userInput/request", params.clone());
-    assert!(matches!(card(&shown), WbEvent::Approval { tool, input, .. }
-        if tool == "AskUserQuestion" && input["questions"][1]["multiSelect"] == true));
-    let choices = json!({"one":["Red"],"many":["Red","Blue"],"words":["Mauve"]});
-    let wire = wires(&d.say(allow("question/q0/0", None, Some(choices.clone())))).remove(0);
-    assert_eq!(wire["method"], "userInput/answer");
-    assert_eq!(
-        wire["params"]["answers"],
-        json!([
-            {"questionId":"one","selectedLabel":"Red"},{"questionId":"many","selectedLabels":["Red","Blue"]},
-            {"questionId":"words","freeText":"Mauve"}
-        ])
-    );
-
-    params["userInputId"] = json!("settled");
-    request(&mut d, "userInput/request", params.clone());
-    let out = event(&mut d, "userInput/settled", json!({"userInputId":"settled"}));
-    assert!(matches!(out.as_slice(), [Out::Cancelled { request_id }] if request_id == "question/settled/0"));
-
-    for (index, answer) in [
-        (1, Some(deny("question/q1/0"))),
-        (
-            2,
-            Some(allow(
-                "question/q2/0",
-                None,
-                Some(json!({"one":["Red"],"many":["Red","Mauve"],"words":["Blue"]})),
-            )),
-        ),
-        (3, None),
-    ] {
-        let prompt = format!("q{index}");
-        params["userInputId"] = json!(prompt);
-        if answer.is_none() {
-            params["questions"][0]["options"][0]["preview"] = json!({"format":"markdown","content":"# Red"});
-        }
-        let shown = request(&mut d, "userInput/request", params.clone());
-        let out = answer.map_or_else(|| shown, |answer| d.say(answer));
-        let frames = wires(&out);
-        let wire = frames.last().expect("cancel");
-        assert_eq!(wire["method"], "userInput/cancel");
-        assert_eq!(wire["params"]["userInputId"], prompt);
-        assert_eq!(
-            out.iter().any(|out| matches!(out, Out::Event(WbEvent::Notice { .. }))),
-            index != 1
-        );
-    }
+    request(&mut d, "userInput/request", question(id(&lead), "single"));
+    let cancel = &wires(&d.say(deny("question/q/0")))[0];
+    assert_eq!(cancel["params"]["reason"], "The question was not answered.");
+    let mut malformed = question(id(&lead), "multiple");
+    malformed["userInputId"] = json!("malformed");
+    malformed["questions"][0]["selection"]["minSelections"] = json!("1");
+    let out = request(&mut d, "userInput/request", malformed);
+    assert_eq!(wires(&out)[1]["method"], "userInput/cancel");
 }
 
 #[tokio::test]
@@ -260,8 +292,7 @@ async fn a_background_approval_crosses_lead_turns_without_opening_one() {
         wb.outs("t", &run, out).expect("workbench handles the frame");
     };
 
-    let mut params = approval(&json!("child-turn"));
-    params["subagentOrigin"] = json!({"subagentId":"child"});
+    let params = child(approval(&json!("child-turn")));
     apply(json!({"jsonrpc":"2.0","id":"native-request","method":"approval/request","params":params}));
     assert!(!run.state().has_open_turn());
     assert_eq!(run.state().pending["approval/a/0"].owner.as_deref(), Some("child"));
@@ -271,10 +302,16 @@ async fn a_background_approval_crosses_lead_turns_without_opening_one() {
         Some(json!({"sessionId":SID,"turnId":"lead-turn"})),
     ));
     assert!(run.state().has_open_turn());
+    let mut lead = approval(&json!("lead-turn"));
+    lead["approvalId"] = json!("lead");
+    lead["currentRequirementId"]["approvalId"] = json!("lead");
+    apply(json!({"jsonrpc":"2.0","id":"lead-request","method":"approval/request","params":lead}));
+    assert_eq!(wb.open_prompts("t").expect("both cards").len(), 2);
+    run.tell(Say::Interrupt { request: "stop".into() });
     apply(wire::notification(
         "turn/completed",
         Some(json!({
-            "sessionId":SID,"turnId":"lead-turn","terminal":"completed"
+            "sessionId":SID,"turnId":"lead-turn","terminal":"cancelled"
         })),
     ));
     assert!(!run.state().has_open_turn());

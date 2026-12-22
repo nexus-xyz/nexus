@@ -13,6 +13,12 @@ pub(super) struct RunningTurn {
     own: bool,
 }
 
+pub(super) enum Interrupt {
+    Pending { for_card: bool },
+    Accepted,
+    Failed,
+}
+
 pub(super) struct Submitted {
     id: String,
     stopping: bool,
@@ -92,7 +98,7 @@ impl Driver {
         let mut out = Vec::new();
         let own = if self.submitted.as_ref().is_some_and(|sent| sent.id == id) {
             if self.submitted.take().is_some_and(|sent| sent.stopping) {
-                out.extend(self.interrupt_turn(id));
+                out.extend(self.interrupt_turn(id, false));
             }
             false
         } else if let Some(mut steer) = self.steers.remove(id) {
@@ -118,7 +124,7 @@ impl Driver {
             true
         };
         if own && self.submitted.as_ref().is_some_and(|sent| sent.stopping) {
-            out.extend(self.interrupt_turn(id));
+            out.extend(self.interrupt_turn(id, false));
         }
         self.turn = Some(RunningTurn { id: id.into(), own });
         out
@@ -232,20 +238,60 @@ impl Driver {
             out.push(self.command(Request::Unqueue(id), "turn/unqueue", params));
         }
         if let Some(id) = self.turn.as_ref().map(|turn| turn.id.clone()) {
-            out.extend(self.interrupt_turn(&id));
+            out.extend(self.interrupt_turn(&id, false));
         } else if self.submitted.is_none() && self.queue.pop_front().is_some() {
             out.push(result_event(None, true, 0));
         }
         out
     }
 
-    pub(super) fn interrupt_turn(&mut self, id: &str) -> Option<Out> {
-        let session = self.session.as_deref()?;
-        Some(self.command(
-            Request::Ignore,
+    pub(super) fn interrupt_turn(&mut self, id: &str, for_card: bool) -> Vec<Out> {
+        if let Some(interrupt) = self.interrupts.get_mut(id) {
+            match interrupt {
+                Interrupt::Pending { for_card: pending } => *pending |= for_card,
+                Interrupt::Failed if for_card => return self.failed_card_interrupt(),
+                Interrupt::Accepted | Interrupt::Failed => {}
+            }
+            return vec![];
+        }
+        self.interrupts.insert(id.into(), Interrupt::Pending { for_card });
+        vec![self.command(
+            Request::Interrupt(id.into()),
             "turn/interrupt",
-            json!({"sessionId": session, "turnId": id}),
-        ))
+            json!({"sessionId": self.session, "turnId": id}),
+        )]
+    }
+
+    pub(super) fn interrupt_result(&mut self, id: &str, result: Result<Value, RpcError>) -> Vec<Out> {
+        let Some(interrupt) = self.interrupts.get_mut(id) else {
+            return vec![];
+        };
+        let for_card = matches!(interrupt, Interrupt::Pending { for_card: true });
+        *interrupt = if result.is_ok() {
+            Interrupt::Accepted
+        } else {
+            Interrupt::Failed
+        };
+        if let Err(error) = result
+            && for_card
+            && error.data.as_ref().and_then(|data| string(data, "reason")) != Some("invalid_target")
+        {
+            return self.failed_card_interrupt();
+        }
+        vec![]
+    }
+
+    pub(super) fn unqueue_failed(&mut self, id: &str) -> Vec<Out> {
+        if self.submitted.as_ref().is_some_and(|sent| sent.id == id)
+            || self.turn.as_ref().is_some_and(|turn| turn.id == id)
+        {
+            return self.interrupt_turn(id, false);
+        }
+        vec![]
+    }
+
+    fn failed_card_interrupt(&mut self) -> Vec<Out> {
+        self.close("Muse Code could not stop the turn waiting for input. Restart the session.".into())
     }
 
     pub(super) fn unqueued(&mut self, id: &str) -> Vec<Out> {
@@ -253,6 +299,7 @@ impl Driver {
             return vec![];
         };
         sent.reclaimed = true;
+        self.interrupts.remove(id);
         let mut out: Vec<_> = self.finish_reclaimed().into_iter().collect();
         out.extend(self.next_turn());
         out
@@ -269,8 +316,9 @@ impl Driver {
     pub(super) fn end_turn(&mut self, error: Option<String>, interrupted: bool, duration_ms: u64) -> Vec<Out> {
         let Some(turn) = self.turn.take() else { return vec![] };
         self.receipts.remove(&turn.id);
+        self.interrupts.remove(&turn.id);
         let mut out = self.items.clear();
-        out.extend(self.cards.end_turn(&turn.id));
+        out.extend(self.cards.end_turn());
         // Muse folds multiple unconsumed steers into one turn named by the first command.
         // Reserve before releasing Workbench's ordinary queued messages.
         if self.submitted.is_none()
