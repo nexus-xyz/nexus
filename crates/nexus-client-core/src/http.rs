@@ -12,7 +12,7 @@ use futures::Stream;
 pub use http::Method;
 use serde_json::Value;
 
-use crate::error::{Result, failed_answer_after, parse_answer};
+use crate::error::{Result, Transport, failed_answer_after, parse_answer};
 
 /// A raw answer, for a caller that reads Gateway's answer itself (its status, headers and bytes) instead of as JSON.
 #[derive(Debug, Clone)]
