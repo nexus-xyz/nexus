@@ -215,6 +215,9 @@ pub struct SendSessionMessageArgs {
     /// Only for a server with the `chatSettings` feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_search: Option<bool>,
+    /// The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
     pub idempotency_key: String,
 }
 
