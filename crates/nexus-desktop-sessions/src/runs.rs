@@ -895,6 +895,8 @@ impl Runs {
                     name: None,
                     files,
                     fast: None,
+                    owner: None,
+                    message_id: None,
                 };
                 let call = if args.files.is_empty() {
                     "wb_thread_create"

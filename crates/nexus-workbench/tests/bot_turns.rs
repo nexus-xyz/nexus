@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_workbench::event::{PermissionMode, SessionAgent, Usage, Via};
+use nexus_workbench::gateway_owned::{self, Origin};
 use nexus_workbench::process::Spawn;
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Workbench};
 use serde_json::{Value, json};
 
-struct TestHost {
+pub(crate) struct TestHost {
     memory: PathBuf,
 }
 
@@ -51,14 +52,14 @@ impl Host for TestHost {
     fn emit(&self, _: Emit) {}
 }
 
-struct Setup {
-    host: Arc<TestHost>,
-    root: PathBuf,
-    project: String,
+pub(crate) struct Setup {
+    pub(crate) host: Arc<TestHost>,
+    pub(crate) root: PathBuf,
+    pub(crate) project: String,
 }
 
 impl Setup {
-    fn new(name: &str) -> (Setup, Workbench) {
+    pub(crate) fn new(name: &str) -> (Setup, Workbench) {
         let root = std::env::temp_dir().join(format!("nexus-workbench-bot-turns-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("repo");
@@ -76,7 +77,7 @@ impl Setup {
     }
 
     /// A workbench on the store, as a host that starts (again).
-    fn open(&self, resume_cut_turns: bool) -> Workbench {
+    pub(crate) fn open(&self, resume_cut_turns: bool) -> Workbench {
         let store = Store::open(&self.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
         let config = Config {
             scope: "gw|org".into(),
@@ -89,14 +90,14 @@ impl Setup {
     }
 
     /// A session whose first message `text` ran to its end, which Gateway then owns.
-    async fn owned(&self, workbench: &Workbench) -> String {
+    pub(crate) async fn owned(&self, workbench: &Workbench) -> String {
         let id = self.session(workbench).await;
         workbench.set_gateway_owner(&id).unwrap_or_else(|e| panic!("{e}"));
         id
     }
 
     /// A session whose first message ran to its end.
-    async fn session(&self, workbench: &Workbench) -> String {
+    pub(crate) async fn session(&self, workbench: &Workbench) -> String {
         let id = workbench
             .create_thread(NewThread {
                 name: None,
@@ -122,7 +123,7 @@ impl Setup {
     }
 
     /// Session `id`'s rows as stored, the bodies a history upload sends.
-    fn rows(&self, id: &str) -> Vec<Value> {
+    pub(crate) fn rows(&self, id: &str) -> Vec<Value> {
         let store = Store::open_reading(&self.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
         store
             .reader()
@@ -134,14 +135,21 @@ impl Setup {
     }
 }
 
-async fn send(workbench: &Workbench, id: &str, text: &str, queued: bool, message_id: &str) -> Result<(), String> {
-    workbench
-        .send_message_once(id, text, vec![], "", queued, Some(message_id))
+pub(crate) async fn send(
+    workbench: &Workbench,
+    id: &str,
+    text: &str,
+    queued: bool,
+    message_id: &str,
+) -> Result<(), String> {
+    // As Gateway's own stream sends it: the only writer a session Gateway owns admits.
+    let sent = workbench.send_message_once(id, text, vec![], "", queued, Some(message_id));
+    gateway_owned::scoped(Origin::Gateway, sent)
         .await
         .map_err(|e| e.to_string())
 }
 
-async fn wait_for(s: &Setup, id: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+pub(crate) async fn wait_for(s: &Setup, id: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
     for _ in 0..400 {
         let rows = s.rows(id);
         if done(&rows) {
@@ -152,16 +160,16 @@ async fn wait_for(s: &Setup, id: &str, done: impl Fn(&[Value]) -> bool) -> Vec<V
     panic!("timed out; rows: {:#?}", s.rows(id));
 }
 
-fn of_kind<'a>(rows: &'a [Value], kind: &str) -> Vec<&'a Value> {
+pub(crate) fn of_kind<'a>(rows: &'a [Value], kind: &str) -> Vec<&'a Value> {
     rows.iter().filter(|row| row["kind"] == kind).collect()
 }
 
-fn ends(rows: &[Value]) -> Vec<&Value> {
+pub(crate) fn ends(rows: &[Value]) -> Vec<&Value> {
     of_kind(rows, "turnEnd")
 }
 
 /// What the turn rows say of their inputs: (kind, inputId, cut, reason), for each mark.
-fn marks(rows: &[Value]) -> Vec<(String, Value, Value, Value)> {
+pub(crate) fn marks(rows: &[Value]) -> Vec<(String, Value, Value, Value)> {
     rows.iter()
         .filter(|row| row.get("inputId").is_some())
         .map(|row| {
@@ -176,7 +184,7 @@ fn marks(rows: &[Value]) -> Vec<(String, Value, Value, Value)> {
         .collect()
 }
 
-fn mark(kind: &str, input: &str, cut: Option<bool>, reason: Option<&str>) -> (String, Value, Value, Value) {
+pub(crate) fn mark(kind: &str, input: &str, cut: Option<bool>, reason: Option<&str>) -> (String, Value, Value, Value) {
     (kind.into(), json!(input), json!(cut), json!(reason))
 }
 

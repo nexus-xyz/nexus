@@ -234,6 +234,8 @@ fn start_args(agent: SessionAgent, project: &str) -> CreateArgs {
         worktree: None,
         orchestration: None,
         name: None,
+        owner: None,
+        message_id: None,
     }
 }
 

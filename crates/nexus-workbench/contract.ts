@@ -1546,6 +1546,13 @@ export interface Commands {
       worktree: { branch: string | null; base: string | null; review?: number; branchPrefix?: string } | null;
       /** Whether its agent may start subsessions; absent: the computer's switch, on by default. */
       orchestration?: boolean;
+      /**
+       * `"gateway"`: a bot's conversation that only Gateway's own stream changes. Needs `requestId`; other streams are
+       * refused with `gateway_owned:`. Absent: an ordinary session.
+       */
+      owner?: string;
+      /** With `owner`: the first message's id, carried as `inputId` on its `user` row and turn. */
+      messageId?: string;
       /** The session's unique name (ThreadSummary.name); absent or null: none. Refused when invalid or taken. */
       name?: string | null;
     };

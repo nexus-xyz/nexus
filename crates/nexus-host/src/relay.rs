@@ -3,7 +3,8 @@
 //!
 //! 1. `GET /v1/cloud/machines/{machineId}/host`, upgraded, with `Authorization: Bearer <the machine's token>`: the
 //!    control connection. Gateway keeps one per machine. It sends `{ "type": "open", "stream": "<id>" }` each time an
-//!    app connects; the host sends only pings.
+//!    app connects, with `"role": "gateway"` when the stream is Gateway's own ([`Peer::Gateway`]); the host sends only
+//!    pings.
 //! 2. For each `open`, `GET /v1/cloud/machines/{machineId}/host/streams/{id}` with the same token. Gateway joins it to
 //!    the app's connection and passes every frame through as it is. The host serves it as one more client, in this
 //!    process ([`crate::server::serve_socket`], [`Peer::Relayed`]): the hello and its protocol as always, but not the
@@ -66,6 +67,20 @@ struct Control {
     kind: String,
     #[serde(default)]
     stream: Option<String>,
+    /// `"gateway"` on Gateway's own stream ([`Peer::Gateway`]); absent on a stream Gateway relays for an app.
+    #[serde(default)]
+    role: Option<String>,
+}
+
+impl Control {
+    /// Who the stream this `open` asks for serves. Trusted: only Gateway writes on the control connection, with the
+    /// machine's token.
+    fn peer(&self) -> Peer {
+        match self.role.as_deref() {
+            Some(crate::server::ROLE_GATEWAY) => Peer::Gateway,
+            _ => Peer::Relayed,
+        }
+    }
 }
 
 /// A stream id is Gateway's own: letters, digits, `-`, `_` and `.`, so it is safe in a path.
@@ -259,10 +274,11 @@ async fn control_loop(
                         let Ok(control) = serde_json::from_str::<Control>(text.as_str()) else {
                             continue;
                         };
+                        let peer = control.peer();
                         match control.stream {
                             Some(id) if control.kind == "open" && valid_stream(&id) => {
                                 let stream_url = format!("{url}/streams/{id}");
-                                nexus_task::spawn(serve_stream(server.clone(), stream_url, token.to_string(), streams_stop.clone()));
+                                nexus_task::spawn(serve_stream(server.clone(), stream_url, token.to_string(), streams_stop.clone(), peer));
                             }
                             _ => {}
                         }
@@ -275,10 +291,10 @@ async fn control_loop(
     }
 }
 
-/// One app's connection: dialled back to Gateway, then served as a relayed client.
-async fn serve_stream(server: Arc<Server>, url: String, token: String, stop: watch::Receiver<bool>) {
+/// One app's connection, or Gateway's own: dialled back to Gateway, then served as a client at the other end of `peer`.
+async fn serve_stream(server: Arc<Server>, url: String, token: String, stop: watch::Receiver<bool>, peer: Peer) {
     match dial(&url, &token).await {
-        Ok(stream) => serve_socket(stream, server, stop, Peer::Relayed).await,
+        Ok(stream) => serve_socket(stream, server, stop, peer).await,
         Err(error) => eprintln!("nexus-host: relay stream: {error}"),
     }
 }
@@ -286,6 +302,15 @@ async fn serve_stream(server: Arc<Server>, url: String, token: String, stop: wat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only an `open` that says `role: "gateway"` serves Gateway's own stream; any other, or none, an app's.
+    #[test]
+    fn an_open_with_the_gateway_role_serves_gateways_own_stream() {
+        let peer = |text: &str| serde_json::from_str::<Control>(text).expect("control").peer();
+        assert_eq!(peer(r#"{"type":"open","stream":"s1","role":"gateway"}"#), Peer::Gateway);
+        assert_eq!(peer(r#"{"type":"open","stream":"s1"}"#), Peer::Relayed);
+        assert_eq!(peer(r#"{"type":"open","stream":"s1","role":"app"}"#), Peer::Relayed);
+    }
 
     #[test]
     fn only_gateways_own_stream_ids_are_dialled() {

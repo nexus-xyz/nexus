@@ -98,6 +98,17 @@ impl Store {
             .map_err(sql)
     }
 
+    /// The sessions `owner` owns.
+    pub(crate) fn owned_threads(&self, owner: &str) -> Result<Vec<String>> {
+        self.db
+            .prepare_cached("select thread_id from thread_owner where owner = ?1")
+            .map_err(sql)?
+            .query_map([owner], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<std::result::Result<Vec<String>, _>>()
+            .map_err(sql)
+    }
+
     /// Records that `owner` owns session `thread_id`. An owner, once set, stays.
     pub(crate) fn set_thread_owner(&self, thread_id: &str, owner: &str) -> Result<()> {
         self.db

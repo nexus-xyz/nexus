@@ -372,6 +372,8 @@ impl GpuiOutside {
                     worktree: None,
                     orchestration: None,
                     name: None,
+                    owner: None,
+                    message_id: None,
                 },
                 None,
                 None,
@@ -440,6 +442,8 @@ impl GpuiOutside {
                 orchestration: None,
                 name: asked.name.clone(),
                 fast: None,
+                owner: None,
+                message_id: None,
             },
             prefix,
         ))?;

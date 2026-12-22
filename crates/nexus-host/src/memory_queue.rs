@@ -343,7 +343,7 @@ impl Server {
     /// it comes through Gateway's relay, which lets no one else in. A process on the machine, such as an agent that read
     /// the host's token, does not.
     pub(crate) async fn memory_changes(&self, args: Value, peer: Peer) -> Result<Value, String> {
-        if peer != Peer::Relayed {
+        if !peer.relayed() {
             return Err("Only the owner's Nexus app takes this machine's note changes.".into());
         }
         let relay = self.app_tools().and_then(|tools| tools.relay.clone());

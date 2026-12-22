@@ -19,6 +19,7 @@ mod codex_session;
 #[cfg(unix)]
 mod device_link;
 mod dormant_sessions;
+mod gateway_owned;
 #[cfg(feature = "grok")]
 mod grok_session;
 mod linked;

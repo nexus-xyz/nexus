@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 use crate::attachments::{self, FileInput};
 use crate::draft;
 use crate::event::{Decision, Effort, Image, PermissionMode, Project, SessionAgent, StoredEvent, ThreadSummary, Via};
+use crate::gateway_owned::Origin;
 use crate::git::{self, PullRequestInfo};
 use crate::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use crate::scripts::ProjectScript;
@@ -140,6 +141,13 @@ pub struct CreateArgs {
     /// The session's unique name (session_name.rs); absent: none. Refused when invalid or taken.
     #[serde(default)]
     pub name: Option<String>,
+    /// `"gateway"`: a bot's conversation, which only Gateway's own stream creates and changes
+    /// ([`crate::gateway_owned`]). Needs `requestId`. Absent: the person's session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The first message's id, as `wb_send`'s `messageId`, for a session Gateway owns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 /// Refuse custom starts before a host reserves resources for a legacy request.
@@ -1794,6 +1802,19 @@ impl Api {
         }
     }
 
+    /// [`Api::answer`] for a call from `origin`: refused when it changes a session Gateway owns and is not Gateway's
+    /// ([`crate::gateway_owned`]). The host checks a call itself with [`Workbench::admit_call`] before its own calls,
+    /// then answers the rest here with `admitted`.
+    pub async fn answer_as(&self, request: Request, origin: Origin, admitted: bool) -> Reply {
+        if !admitted && let Err(error) = self.wb.admit_call(origin, &request.call, &request.args) {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(error),
+            };
+        }
+        crate::gateway_owned::scoped(origin, self.answer(request)).await
+    }
+
     /// [`Api::call`] for one [`Request`].
     pub async fn answer(&self, request: Request) -> Reply {
         let answer = match self.call(&request.call, request.args).await {
@@ -2397,7 +2418,9 @@ impl Api {
         expected_scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
         let project = self.wb.project(&args.project_id)?;
-        let orchestration = args.orchestration.unwrap_or(self.wb.config().subsessions);
+        let gateway = self.gateway_start(&args)?;
+        // A bot's conversation starts no subsessions; its bot tools do not need them (`orchestra::bots`).
+        let orchestration = !gateway && args.orchestration.unwrap_or(self.wb.config().subsessions);
         // Mentions come from the text as typed, not the file references prepare_files adds to `text`.
         let local_provider = args.provider.is_some();
         if local_provider {
@@ -2469,6 +2492,24 @@ impl Api {
                     .await
             }
             None => self.wb.create_thread_in_scope(new, context, expected_scope).await,
+        }
+    }
+
+    /// Whether `args` start a session Gateway owns, readied before it starts ([`Workbench::prepare_gateway_session`]).
+    /// A client's create that names a Gateway-owned session's creation id is refused.
+    fn gateway_start(&self, args: &CreateArgs) -> Result<bool> {
+        let id = args.request_id.as_deref().map(crate::creation_thread_id).transpose()?;
+        match (args.owner.as_deref(), id) {
+            (None, Some(id)) if self.wb.gateway_owned(&id) => Err(crate::gateway_owned::GATEWAY_OWNED_REFUSAL.into()),
+            (None, _) => Ok(false),
+            (Some(crate::bot_turns::OWNER_GATEWAY), Some(id)) => {
+                self.wb.prepare_gateway_session(&id, args.message_id.as_deref())?;
+                Ok(true)
+            }
+            (Some(crate::bot_turns::OWNER_GATEWAY), None) => {
+                Err("A session Gateway owns needs a requestId, so its id is known before it starts.".into())
+            }
+            (Some(other), _) => Err(format!("{other} cannot own a session; only gateway can.")),
         }
     }
 

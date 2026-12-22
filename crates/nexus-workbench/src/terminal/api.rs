@@ -120,6 +120,10 @@ impl Workbench {
                 if !human && !self.live_steering(thread, record.summary.agent) {
                     return Err(watch::unsupported_error());
                 }
+                // A command's exit would start a turn no input of Gateway's asked for (`gateway_owned`).
+                if !human && self.gateway_owned(thread) {
+                    return Err(crate::gateway_owned::WATCH_REFUSAL.into());
+                }
             }
             let user_handoff = op == "request_user";
             let object = args.as_object_mut().ok_or("terminal_invalid_arguments")?;
@@ -141,6 +145,7 @@ impl Workbench {
             };
             // The budget sits under the registry's lock, taken before an entry's.
             let wants_watch = !human
+                && !self.gateway_owned(thread)
                 && mode != PermissionMode::Plan
                 && can_set_watch
                 && (watch || (user_handoff && self.live_steering(thread, record.summary.agent)));

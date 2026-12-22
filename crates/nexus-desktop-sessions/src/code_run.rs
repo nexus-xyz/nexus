@@ -2141,6 +2141,8 @@ impl CodeRunner {
                         orchestration: None,
                         name: None,
                         fast: None,
+                        owner: None,
+                        message_id: None,
                     },
                     prefix,
                     (guarded || custom).then_some(&source),

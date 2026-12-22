@@ -202,13 +202,6 @@ pub(crate) fn settle_dropped(store: &Store, thread_id: &str, seqs: &[i64], at: i
 }
 
 impl Workbench {
-    /// Makes Gateway the owner of session `thread_id`, for good: from its next input on, the session keeps receipts and
-    /// marks. A session created for Gateway is owned from its start.
-    #[doc(hidden)]
-    pub fn set_gateway_owner(&self, thread_id: &str) -> Result<()> {
-        self.store().set_thread_owner(thread_id, OWNER_GATEWAY)
-    }
-
     /// Refuses a send of input `message_id` to session `thread_id` when the host cancelled that input.
     pub(crate) fn refuse_cancelled(&self, thread_id: &str, message_id: &str) -> Result<()> {
         refuse_cancelled(&self.store(), thread_id, message_id)

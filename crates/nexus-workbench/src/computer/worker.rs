@@ -534,6 +534,8 @@ impl Api {
                     orchestration: None,
                     name: None,
                     fast: None,
+                    owner: None,
+                    message_id: None,
                 };
                 let local = match crate::creation_thread_id(&request.target.id) {
                     Ok(id) => id,
