@@ -29,7 +29,8 @@
 //!   with its agents (`CodeRunner::signed_out`).
 //!
 //! The switch takes effect at the next start. Turned off while this build uses the service, the service stops when
-//! this build quits, with its agents.
+//! this build quits, with its agents. A service left running with no app stops by itself (`nexus_host::lifetime`):
+//! soon with the switch off, later with it on, and not while a schedule is on.
 
 use std::path::Path;
 
@@ -91,6 +92,13 @@ pub fn store_held(data: &Path) -> bool {
     matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
 }
 
+/// Whether the app the service runs from (`program`) is still on this computer. Uninstalled, its schedules do not keep
+/// the service up.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn installed(program: Option<&Path>) -> bool {
+    program.is_some_and(Path::exists)
+}
+
 /// Run the service from this binary: `nexus-desktop-gpui service <flags>`. Returns its exit code, or None when this
 /// process is not the service. Called first in `main`.
 pub fn serve() -> Option<i32> {
@@ -110,6 +118,10 @@ pub fn serve() -> Option<i32> {
         }));
         nexus_host::local::set_desktop_secrets(nexus_desktop_services::agent_sandbox::service_secrets);
         nexus_host::local::set_subsessions_source(|| crate::desktop_settings::load().subsessions());
+        let program = nexus_desktop_core::service::program().ok();
+        nexus_host::lifetime::set_keep_running(std::sync::Arc::new(move || {
+            wanted_now() && installed(program.as_deref())
+        }));
         // The service runs the person's hooks (Settings › Hooks); it shows no notifications.
         if let Some(source) = nexus_desktop_core::hooks::FromSettings::in_config_dir(None) {
             nexus_host::local::set_hooks(source);
@@ -189,6 +201,14 @@ mod tests {
             ..Settings::default()
         };
         assert!(!wanted(&off, true));
+    }
+
+    #[test]
+    fn an_uninstalled_app_keeps_no_service_up() {
+        let here = std::env::current_exe().expect("test binary");
+        assert!(installed(Some(&here)));
+        assert!(!installed(Some(&here.with_extension("removed"))));
+        assert!(!installed(None));
     }
 
     #[test]

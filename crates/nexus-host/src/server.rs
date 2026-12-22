@@ -1430,11 +1430,11 @@ fn parse_choices(args: Value) -> Result<Vec<nexus_workbench::accounts::Choice>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn local_service(enabled: bool) -> Server {
+    pub(crate) fn local_service(enabled: bool) -> Server {
         use crate::gateway::{HeadlessHost, HeadlessMachine};
         use nexus_workbench::{Config, Workbench, process::Shell, store::Store};
 
