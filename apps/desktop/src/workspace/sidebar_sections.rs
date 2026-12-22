@@ -22,7 +22,7 @@ use super::overlay::OverlaySlot as _;
 use super::session_drag::RowSlot;
 use super::session_drop::{Facts, Place, Target};
 use super::session_sections::Filed;
-use super::sidebar::{HEAD_GAP, ROW, ROW_TEXT, SESSION_INDENT, Sidebar, SidebarEvent, group_head_frame, small_button};
+use super::sidebar::{HEAD_GAP, ROW, ROW_TEXT, Sidebar, SidebarEvent, small_button};
 use gpui_kit::assets::IconName as Lucide;
 
 /// The section head's + and ⋯, two small buttons and the gap between them wide, as a project head's (board H3).
@@ -807,7 +807,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = section.id.clone();
-        let selector = format!("section-{id}");
         let renaming = self
             .org_scope
             .project_ui
@@ -891,16 +890,9 @@ impl Workspace {
         );
         let renamed = renaming.is_some();
         let checked = check.is_some();
-        let head = group_head_frame(palette)
-            // The section keeps the frame's gap over it, outside its drop light (`render_section`).
-            .mt_0()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .relative()
-            .gap(px(8.))
-            .rounded(px(crate::tokens::radius::CONTROL))
+        // The section keeps the frame's gap over it, outside its drop light (`render_section`).
+        let head = nexus_desktop_sidebar::chat_rows::section_head(&id, palette)
             .when(!renamed, |head| head.cursor_pointer())
-            .hover(|style| style.bg(palette.hover))
             // A click folds it or opens it, as a project head's does; not while its name is edited in it.
             .when(!renamed, |head| {
                 let id = id.clone();
@@ -1049,18 +1041,7 @@ pub(super) fn section_label(section: &Section) -> SharedString {
     }
 }
 
-/// "Show N more" under a list (a project's or a section's), in the rows' column.
-pub(super) fn show_more_link(id: String, palette: Palette) -> Stateful<Div> {
-    gpui_kit::component::h_flex()
-        .id(SharedString::from(id.clone()))
-        .debug_selector(move || id)
-        .h(px(ROW))
-        .pl(px(SESSION_INDENT))
-        .text_size(px(12.5))
-        .text_color(palette.muted)
-        .cursor_pointer()
-        .hover(|style| style.text_color(palette.foreground))
-}
+pub(super) use nexus_desktop_sidebar::chat_rows::show_more_link;
 
 #[cfg(test)]
 #[path = "sidebar_sections_tests.rs"]

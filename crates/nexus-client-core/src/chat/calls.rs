@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{RECENT, SESSIONS, messages, session};
-use crate::error::{Result, Transport, failed_answer};
-use crate::http::{Bytes, Http, Method, call, is_event_stream, retry_after};
+use crate::error::{Result, failed_answer};
+use crate::http::{Bytes, Http, Method, call, is_event_stream, retry_after, typed};
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
 
 /// One chat as a list shows it. Fields Gateway leaves out read as empty.
@@ -42,11 +42,6 @@ pub struct ChatDetail {
     pub summary: ChatSummary,
     #[serde(default)]
     pub messages: Vec<ChatMessage>,
-}
-
-fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value)
-        .map_err(|error| Transport::Other(format!("Nexus Gateway sent an unreadable answer ({error})")).into())
 }
 
 /// The first 50 chats, newest first, without the archived ones.
