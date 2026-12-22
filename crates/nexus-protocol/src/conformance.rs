@@ -341,6 +341,9 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "20-listing",
     "21-agent-settings",
     "22-rest-facts",
+    "23-continue-after-limit",
+    "24-fast-mode",
+    "25-session-name",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.
