@@ -1,6 +1,5 @@
 //! Answers this window did not ask for: the web app, a phone or another window did. The core protocol tells of them, and
 //! the open chat shows them as it shows its own. A Gateway without the protocol tells of none, so nothing here runs.
-use super::super::View;
 use super::*;
 use crate::gateway::chat_turn::{ChatTurn, End};
 use nexus_desktop_protocol::{SessionFeed, change, words};
@@ -66,15 +65,15 @@ pub(super) struct Followed {
     _changes: Subscription,
 }
 
-#[derive(Clone)]
-struct News {
+/// A turn from elsewhere.
+pub(super) struct News {
     turn: String,
     question: String,
 }
 
 impl Owner {
     /// Follows chat `open`, and any other chat only while an answer in it is followed.
-    fn follow(&mut self, open: Option<&str>, client: Option<Client>, cx: &mut Context<Self>) {
+    pub(super) fn follow(&mut self, open: Option<&str>, client: Option<Client>, cx: &mut Context<Self>) {
         let state = self.state.borrow();
         self.followed.retain(|session, _| {
             let answering = |run: &Run| run.running && run.followed.is_some() && run.id.as_ref() == Some(session);
@@ -166,6 +165,64 @@ impl Owner {
             cx.notify();
         }
     }
+
+    /// The turn from elsewhere that runs in chat `id`, once.
+    pub(super) fn take_news(&mut self, id: &str) -> Option<News> {
+        self.followed.get_mut(id)?.news.take()
+    }
+
+    /// The question and its answer so far join chat `id`, as a run that the protocol feeds.
+    pub(super) fn show(&mut self, id: &str, key: u64, mut run: Run, news: News, cx: &mut Context<Self>) {
+        run.accepted = true;
+        run.followed = Some(news.turn);
+        // A chat read while its answer runs ends with the question.
+        let asked = run
+            .entries
+            .last()
+            .filter(|entry| entry.role == crate::model::Role::User);
+        let asked = asked.is_some_and(|entry| entry.text.trim() == news.question.trim());
+        let mut state = self.state.borrow_mut();
+        let last = run.entries.iter().map(|entry| entry.id).max().unwrap_or(0);
+        state.next_entry = state.next_entry.max(last);
+        if !asked {
+            let question = Message::user(state.entry(), news.question, Draft::default());
+            run.entries.push(question);
+        }
+        run.entries.push(Message::answer(state.entry()));
+        state.runs.insert(key, run);
+        drop(state);
+        if let Some(followed) = self.followed.get_mut(id) {
+            let turns = followed.feed.read(cx).store().turns();
+            followed.known = turns.last().map(|span| span.first).max(followed.known);
+        }
+        self.look(id, cx);
+        cx.notify();
+    }
+
+    /// Whether chat `id` has messages the window never saw, once.
+    pub(super) fn take_missed(&mut self, id: &str) -> bool {
+        let followed = self.followed.get_mut(id);
+        followed.is_some_and(|followed| std::mem::take(&mut followed.missed))
+    }
+
+    /// The run that followed an answer has not the messages Gateway stored: the chat takes Gateway's.
+    pub(super) fn missed(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(followed) = self.followed.get_mut(id) {
+            followed.missed = true;
+            cx.notify();
+        }
+    }
+}
+
+/// Stops an answer that runs elsewhere. Its end comes from the server, as the end of every followed answer does. The
+/// error says why the server did not take it.
+pub(super) fn stop(client: &Client, session: String) -> impl Future<Output = Result<(), String>> + use<> {
+    let args = SessionCommandArgs {
+        session,
+        idempotency_key: Client::new_key(),
+    };
+    let answer = change::<InterruptSession>(client, args);
+    async move { answer.await.map(drop).map_err(|error| words::refused(&error)) }
 }
 
 impl State {
@@ -197,138 +254,5 @@ impl State {
         };
         self.settle(run, outcome);
         true
-    }
-}
-
-impl Workspace {
-    /// Follows the open chat, and shows what the protocol told of it.
-    pub(in crate::workspace) fn follow_gateway_chat(&mut self, cx: &mut Context<Self>) {
-        let open = matches!(self.view, View::Chat) && !self.chat_open.loading;
-        let id = open.then(|| self.open_chat.head(cx).id().map(String::from)).flatten();
-        let core = id.as_ref().and_then(|_| self.account_gateway()?.core());
-        if self.chat_run.binding.is_none() && (core.is_none() || !self.ensure_gateway_execution(cx)) {
-            return;
-        }
-        if !self.chat_binding_current(cx) {
-            return;
-        }
-        let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
-        let idle = self.chat_turns.asking.is_none();
-        let news = binding.owner.update(cx, |owner, cx| {
-            owner.follow(id.as_deref(), core, cx);
-            let followed = owner.followed.get_mut(id.as_deref()?)?;
-            followed.news.take_if(|_| idle)
-        });
-        if let Some((id, news)) = id.zip(news) {
-            self.show_followed(&binding, id, news, cx);
-        }
-    }
-
-    /// Leaves the open chat: its feed goes, unless an answer in it is followed.
-    pub(in crate::workspace) fn unfollow_gateway_chat(&mut self, cx: &mut App) {
-        if let Some(binding) = &self.chat_run.binding {
-            binding.owner.update(cx, |owner, cx| owner.follow(None, None, cx));
-        }
-    }
-
-    /// The question and its answer so far join the open chat, as a run that the protocol feeds.
-    fn show_followed(&mut self, binding: &Binding, id: String, news: News, cx: &mut Context<Self>) {
-        self.chat_open.read.mutated(Some(&id));
-        self.chat_open.kept.mutated();
-        let turn = binding.state.borrow_mut().turn();
-        let key = self.chat_run.at.unwrap_or(turn);
-        let mut run = self.capture_gateway_run(key, turn, cx);
-        run.accepted = true;
-        run.followed = Some(news.turn);
-        // A chat read while its answer runs ends with the question.
-        let asked = run
-            .entries
-            .last()
-            .filter(|entry| entry.role == crate::model::Role::User);
-        let asked = asked.is_some_and(|entry| entry.text.trim() == news.question.trim());
-        self.chat_run.at = Some(key);
-        binding.owner.update(cx, |owner, cx| {
-            let mut state = owner.state.borrow_mut();
-            let last = run.entries.iter().map(|entry| entry.id).max().unwrap_or(0);
-            state.next_entry = state.next_entry.max(last);
-            if !asked {
-                let question = Message::user(state.entry(), news.question, Draft::default());
-                run.entries.push(question);
-            }
-            run.entries.push(Message::answer(state.entry()));
-            state.runs.insert(key, run);
-            drop(state);
-            if let Some(followed) = owner.followed.get_mut(&id) {
-                let turns = followed.feed.read(cx).store().turns();
-                followed.known = turns.last().map(|span| span.first).max(followed.known);
-            }
-            owner.look(&id, cx);
-            cx.notify();
-        });
-    }
-
-    /// Reads the open chat again when a turn from elsewhere began and ended while this window could not hear of it.
-    pub(super) fn read_missed(&mut self, cx: &mut Context<Self>) {
-        let Some(binding) = self
-            .chat_run
-            .binding
-            .clone()
-            .filter(|_| self.chat_turns.asking.is_none())
-        else {
-            return;
-        };
-        let Some(id) = self.open_chat.head(cx).id().map(String::from) else {
-            return;
-        };
-        let missed = binding.owner.update(cx, |owner, _| {
-            let followed = owner.followed.get_mut(&id);
-            followed.is_some_and(|followed| std::mem::take(&mut followed.missed))
-        });
-        if !missed {
-            return;
-        }
-        if let Some(key) = self.chat_run.at.take() {
-            binding.state.borrow_mut().runs.remove(&key);
-        }
-        if let Some(read) = self
-            .account_gateway()
-            .and_then(|account| account.open_session(id.clone()))
-        {
-            self.chat_open.read.dispatched_again(id, read);
-        }
-    }
-
-    /// The run that followed an answer has not the messages Gateway stored: the chat takes Gateway's.
-    pub(super) fn chat_missed(&self, id: &str, cx: &mut Context<Self>) {
-        let Some(binding) = &self.chat_run.binding else {
-            return;
-        };
-        binding.owner.update(cx, |owner, cx| {
-            if let Some(followed) = owner.followed.get_mut(id) {
-                followed.missed = true;
-                cx.notify();
-            }
-        });
-    }
-
-    /// Stops an answer that runs elsewhere. Its end comes from the server, as the end of every followed answer does.
-    pub(super) fn stop_followed(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(client) = self.account_gateway().and_then(|account| account.core()) else {
-            return;
-        };
-        let args = SessionCommandArgs {
-            session: id,
-            idempotency_key: Client::new_key(),
-        };
-        let answer = change::<InterruptSession>(&client, args);
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = answer.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.notice = Some(words::refused(&error).into());
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
     }
 }
