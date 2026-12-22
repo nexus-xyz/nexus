@@ -6,7 +6,17 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
 
-export type Need = "clock" | "engine" | "backpressure" | "limits" | "workspace" | "terminals" | "guest";
+export type Need =
+  | "clock"
+  | "engine"
+  | "backpressure"
+  | "limits"
+  | "workspace"
+  | "terminals"
+  | "start"
+  | "tools"
+  | "thirdParty"
+  | "guest";
 
 export interface SetupSession {
   row: JsonObject;
@@ -14,6 +24,14 @@ export interface SetupSession {
   /** The session's folder. Absent: an empty folder with a git repository. */
   workspace?: SetupWorkspace;
   terminals?: SetupTerminal[];
+  tools?: SetupTool[];
+}
+
+/** A tool the session's agent has, and the app features it needs. */
+export interface SetupTool {
+  name: string;
+  server?: string;
+  requires?: string[];
 }
 
 /** A session's folder. With a repository, it is on branch `main`, with one commit and no upstream. */
@@ -48,6 +66,23 @@ export interface Setup {
   /** Limits in place of the server's own, by their name in the hello. */
   limits?: Record<string, number>;
   sessions?: SetupSession[];
+  start?: SetupStart;
+}
+
+/**
+ * What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
+ * their names from the intent.
+ */
+export interface SetupStart {
+  projects?: Record<string, JsonObject>;
+  person?: JsonObject;
+  /** The values there are for a field. `model` has a list for each agent, by the agent's id. */
+  choices?: JsonObject;
+  moreBases?: boolean;
+  /** The values the organization allows, for the fields it limits. */
+  policy?: Record<string, Json[]>;
+  /** The values the person allows a third-party app, for the fields they limit. */
+  app?: Record<string, Json[]>;
 }
 
 export type Step =

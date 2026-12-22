@@ -3,7 +3,9 @@
 //! It implements [`Target`], so it plays the conformance scenarios directly, with no socket. It offers the session
 //! reads, `watchSession`, `getTurn`, `sendSessionMessage`, `answerSessionPrompt` and `deleteSession`; other operations
 //! get `unknown_call`. It also offers the workspace and terminal operations, over files and output it keeps in memory.
-//! The hello token `$var:guestToken` signs in a person each session is shared with. Any other token is the owner's.
+//! It lists a session's tools, asks an app for one, and starts sessions by the settings of the scenario.
+//! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
+//! app of the owner. Any other token is the owner's Nexus app.
 //! Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
 //! Its TypeScript twin, `packages/kit/src/protocol/fake-server.ts`, behaves the same way.
 
@@ -16,13 +18,15 @@
 mod calls;
 mod clock;
 mod engine;
+mod start;
 mod terminals;
+mod tools;
 mod workspace;
 mod workspace_calls;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use nexus_protocol::conformance::{Received, Setup, SetupWorkspace, Target};
+use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
 use nexus_protocol::wire::Time;
@@ -31,6 +35,7 @@ use serde_json::{Map, Value, json};
 
 use crate::engine::Session;
 use crate::terminals::Terminal;
+use crate::tools::UiWait;
 use crate::workspace::{Reader, Workspace};
 
 /// A connection that sends no hello within this time closes with 1008.
@@ -40,6 +45,9 @@ const QUEUE: usize = 1024;
 
 /// The token of a person each session is shared with. A scenario names it, and the fake needs no value for it.
 const GUEST_TOKEN: &str = "$var:guestToken";
+
+/// The token of a third-party app that the owner allowed, with every scope.
+const APP_TOKEN: &str = "$var:appToken";
 
 /// One frame waiting for the app, with the subscription and the last seq it carries.
 #[derive(Debug, Clone)]
@@ -97,12 +105,22 @@ pub struct FakeServer {
     remembered: BTreeMap<(bool, String), Remembered>,
     turn_counter: u64,
     terminal_counter: u64,
+    session_counter: u64,
+    attachment_counter: u64,
+    attachments: BTreeSet<String>,
+    start: SetupStart,
+    /// The tools that wait for an app.
+    ui_waits: Vec<UiWait>,
     limits: Limits,
     connections: u64,
 
     helloed: bool,
     /// The connection is a guest's, not the owner's.
     guest: bool,
+    /// The connection is a third-party app's.
+    third_party: bool,
+    /// The features the app listed in its hello.
+    offered: Vec<String>,
     opened_at: u64,
     closing: Option<u16>,
     outbox: VecDeque<Queued>,
@@ -118,6 +136,8 @@ impl FakeServer {
             queue_limit: QUEUE,
             turn_counter: 100,
             terminal_counter: 100,
+            session_counter: 100,
+            attachment_counter: 100,
             next_sub: 1,
             ..FakeServer::default()
         }
@@ -161,6 +181,11 @@ impl FakeServer {
         }
         let token = hello.get("token").and_then(Value::as_str);
         self.guest = token == Some(GUEST_TOKEN);
+        self.third_party = token == Some(APP_TOKEN);
+        let offered = hello.get("features").and_then(Value::as_array).into_iter().flatten();
+        self.offered = offered
+            .filter_map(|feature| Some(feature.as_str()?.to_owned()))
+            .collect();
         if let Some(accepted) = &self.token
             && token != Some(accepted.as_str())
         {
@@ -170,6 +195,7 @@ impl FakeServer {
         self.helloed = true;
         let hello = json!({"hello": self.server_hello()});
         self.push(hello, None, None);
+        self.send_waiting_requests();
     }
 
     fn close_with(&mut self, code: u16, frame: Value) {
@@ -279,11 +305,13 @@ impl Target for FakeServer {
         self.queue_limit = setup.queue.map_or(QUEUE, |queue| queue as usize);
         let at = self.now();
         self.limits = with_limits(&setup.limits);
+        self.start = setup.start.clone().unwrap_or_default();
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);
             let empty = SetupWorkspace::default();
             let workspace = Workspace::new(start.workspace.as_ref().unwrap_or(&empty), &at);
             let mut session = Session::new(row, workspace);
+            session.tools.clone_from(&start.tools);
             for open in &start.terminals {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);
@@ -359,6 +387,7 @@ impl Target for FakeServer {
 
     fn advance(&mut self, ms: u64) {
         self.clock += ms;
+        self.end_waits();
         if self.closing.is_some() {
             return;
         }
