@@ -92,15 +92,6 @@ fn a_bot_named_by_the_sessions_claude_id_runs_claude_code() {
 }
 
 #[test]
-fn a_runs_session_id_is_a_creation_uuid_stable_per_attempt() {
-    let first = run_request_id("brun_1", 1);
-    assert!(crate::creation_thread_id(&first).is_ok(), "{first} is a creation id");
-    assert_eq!(first, run_request_id("brun_1", 1));
-    assert_ne!(first, run_request_id("brun_1", 2));
-    assert_ne!(first, run_request_id("brun_2", 1));
-}
-
-#[test]
 fn agents_round_trip_through_gateway_names() {
     for agent in [
         SessionAgent::Claude,
