@@ -292,7 +292,7 @@ impl Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(feature = "native")]
         nexus_desktop_services::measure::renders::sidebar();
         // The marks the sidebar shows now replace the ones it showed when it last drew.
         self.marks.clear();

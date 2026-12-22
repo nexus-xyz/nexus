@@ -16,7 +16,7 @@ pub mod edge_cue;
 pub mod filter;
 pub mod folds;
 // A Gateway project's rows read the projects store; projects come to the browser in a later step.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "native")]
 pub mod gateway_rows;
 pub mod hold;
 pub mod host;
@@ -26,7 +26,7 @@ pub mod picked;
 pub mod project_drag;
 pub mod project_groups;
 // The project list merges this computer's repositories (`nexus-desktop-sessions`' repo groups).
-#[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "native")]
 pub mod project_list;
 pub mod rail;
 pub mod reveal;

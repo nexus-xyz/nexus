@@ -37,11 +37,11 @@ impl Folds {
     /// The folds as the person last left them; none when nothing was kept or what was kept does not read.
     /// In the browser nothing is kept yet: the sidebar starts unfolded.
     pub fn load() -> Folds {
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(feature = "native")]
         return nexus_desktop_services::paths::sidebar_folds()
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
-        #[cfg(target_family = "wasm")]
+        #[cfg(not(feature = "native"))]
         Folds::default()
     }
 }
@@ -96,7 +96,7 @@ impl Sidebar {
             return;
         }
         // In the browser the folds last until the page closes (`Folds::load`).
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(feature = "native")]
         match serde_json::to_value(&folds) {
             Ok(value) => nexus_desktop_services::paths::save_sidebar_folds(value),
             Err(error) => log::warn!("sidebar folds: {error}"),
