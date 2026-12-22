@@ -6775,6 +6775,7 @@ dependencies = [
  "nexus-protocol",
  "nexus-protocol-client",
  "nexus-session-types",
+ "nexus-view-models",
  "nexus-workbench",
  "serde",
  "serde_json",
@@ -7042,6 +7043,7 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "nexus-protocol",
+ "nexus-session-types",
  "nexus-task",
  "serde",
  "serde_json",
@@ -7149,6 +7151,19 @@ dependencies = [
  "nexus-theme-rules",
  "serde_json",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "nexus-view-models"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "nexus-protocol",
+ "nexus-session-store",
+ "nexus-session-types",
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

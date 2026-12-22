@@ -542,6 +542,12 @@ pub trait Host: Send + Sync + 'static {
     /// Publishes a workbench update. A delta can arrive while the session's live state is locked.
     /// Defer any work that needs that state until this callback returns.
     fn emit(&self, emit: Emit);
+    /// Whether a client asked for streamed text before the "Show replies" filter ([`reply_stream::RAW_FEATURE`]).
+    fn wants_raw_deltas(&self) -> bool {
+        false
+    }
+    /// Publishes streamed text before the filter, for those clients only. The same rules as [`Host::emit`] hold.
+    fn emit_raw_delta(&self, _delta: Delta) {}
 }
 
 /// The app's call to its own background service when Settings saves the worktree and review folders
@@ -746,6 +752,10 @@ pub struct Config {
     /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
     /// and by default.
     pub desktop_link: Option<PathBuf>,
+    /// While Remote control is off, the link host keeps a path open on which one of the person's phones may only ask
+    /// to turn it on, and the desktop app asks the person ([`device_link::turn_on`]). The desktop app and its service
+    /// turn it on: a person sees their window. Off elsewhere, and by default.
+    pub remote_control_asks: bool,
 }
 
 impl Default for Config {
@@ -784,6 +794,7 @@ impl Default for Config {
             resume_cut_turns: false,
             machine_awake: None,
             desktop_link: None,
+            remote_control_asks: false,
         }
     }
 }
@@ -1257,6 +1268,8 @@ struct LiveState {
     usage_written: Option<Instant>,
     /// The text of each streamed message the screen has, by message id and parent (`delta_suffix`).
     streamed: HashMap<StreamKey, Sent>,
+    /// The same for the clients that take the text before the filter ([`Host::wants_raw_deltas`]).
+    raw_streamed: HashMap<StreamKey, Sent>,
     /// What of each streamed message the screen may see yet ("Show replies", [`reply_stream`]).
     replies: reply_stream::ReplyFilter,
     /// A task waits to show held text when it is due ([`Workbench::arm_reply_flush`]).
@@ -1590,6 +1603,8 @@ struct Inner {
     control_streams: std::sync::atomic::AtomicUsize,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
+    /// The person turned Remote control on or off here: the presence goes out again now, not at the next heartbeat.
+    presence_wake: tokio::sync::Notify,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
     pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
@@ -2295,8 +2310,7 @@ fn branch_for(prefix: &str, text: &str, id: &str) -> String {
     }
 }
 
-/// What "Continue" sends: after an interruption, and the plan limit stop's Continue now (`limit_stop.rs`).
-pub const CONTINUE: &str = "Continue where you left off.";
+pub use limit_stop::CONTINUE;
 
 /// A plan's limit counts as reset this long after the time its agent gave: the plan's clock and this computer's may
 /// differ.
@@ -2507,6 +2521,7 @@ impl Workbench {
                 control_policy: Mutex::new(None),
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
+                presence_wake: tokio::sync::Notify::new(),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 control_read_failed: Mutex::new(None),
@@ -3273,8 +3288,13 @@ impl Workbench {
     /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay, and
     /// one given (`manual`) is saved. No session moves: the links only say which Gateway project a local project's
     /// sessions show in.
-    pub fn set_project_links(&self, gateway: &str, links: &[project_links::ProjectLink]) -> Result<()> {
-        self.store().set_project_links(gateway, links)
+    pub fn set_project_links(
+        &self,
+        gateway: &str,
+        links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
+    ) -> Result<()> {
+        self.store().set_project_links(gateway, links, drops)
     }
 
     /// [`Workbench::set_project_links`] for a caller whose authority can end: `still` is asked once the store's lock is
@@ -3284,13 +3304,14 @@ impl Workbench {
         &self,
         gateway: &str,
         links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
         still: &dyn Fn() -> bool,
     ) -> Result<()> {
         let store = self.store();
         if !still() {
             return Err("This command's original source authority expired.".into());
         }
-        store.set_project_links(gateway, links)
+        store.set_project_links(gateway, links, drops)
     }
 
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session
@@ -4384,6 +4405,10 @@ impl Workbench {
     /// With confirmation (`discard_uncommitted`), remove the entire session worktree, whatever it holds or however git
     /// refuses ([`git::force_drop_worktree`]). Its local branch stays.
     pub async fn delete_thread_with_options(&self, thread_id: &str, discard_uncommitted: bool) -> Result<Vec<String>> {
+        // A cloud child whose machine is gone is only its row here: deleting it forgets that row.
+        if self.forget_cloud_child(thread_id)? {
+            return Ok(Vec::new());
+        }
         let record = self.record(thread_id)?;
         let project = self.store().project(&record.summary.project_id)?;
         let worktree = record.summary.worktree.clone();
@@ -6791,6 +6816,7 @@ impl Workbench {
                 unwritten: None,
                 usage_written: None,
                 streamed: HashMap::new(),
+                raw_streamed: HashMap::new(),
                 replies: reply_stream::ReplyFilter::default(),
                 reply_timer: false,
                 stderr: String::new(),
