@@ -25,12 +25,11 @@ fn play_fixtures(mode: ReplyStreaming) {
                 text.push_str(more);
             }
             if step.get("add").is_some() || step.get("text").is_some() {
-                if let Some(next) = filter.delta(mode, &key(), &text, now) {
-                    // Word by word sends each text as it comes. The other modes send only what is new.
-                    let new = mode == ReplyStreaming::Word || next != screen;
-                    assert!(new, "{} at {}: sent twice", case["name"], step["at"]);
-                    screen = next;
-                }
+                // Word by word sends each text as it comes. The other modes send only what is new.
+                let next = filter.delta(mode, &key(), &text, now);
+                let twice = mode != ReplyStreaming::Word && next.as_ref() == Some(&screen);
+                assert!(!twice, "{} at {}: sent twice", case["name"], step["at"]);
+                screen = next.unwrap_or(screen);
             }
             let held = match step.get("end") {
                 Some(_) => filter.finish(DraftTarget::All),
