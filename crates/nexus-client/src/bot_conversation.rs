@@ -213,9 +213,10 @@ pub enum TurnState {
 }
 
 impl TurnState {
-    /// Stop is offered: the turn is on its way to the bot or with it.
+    /// Stop is offered: the turn is on its way to the bot or with it. A leased turn is not yet: Gateway's stop route
+    /// takes a turn that is sending or accepted.
     pub fn stoppable(self) -> bool {
-        matches!(self, TurnState::Leased | TurnState::Sending | TurnState::Accepted)
+        matches!(self, TurnState::Sending | TurnState::Accepted)
     }
 }
 
