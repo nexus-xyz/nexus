@@ -5,6 +5,8 @@ use nexus_protocol::session::{EventBody, QueuedMessage, StoredEvent};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
 
+use crate::notice;
+
 /// One message, until its own event arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sent {
@@ -27,11 +29,18 @@ pub struct Waiting {
     pub text: SharedString,
     /// The server has it, so it can change it.
     pub taken: bool,
+    /// It waits until a person lets it go: the last answer did not finish, or the server could not start it.
+    pub held: bool,
+    /// Why the server could not start it.
+    pub error: Option<SharedString>,
 }
 
 #[derive(Debug, Default)]
 pub struct Outbox {
     sent: Vec<Sent>,
+    /// The messages that wait and whose own event is here, each with that event: a Code session's log has a message
+    /// from the moment it waits. They go with their turn.
+    logged: Vec<(Seq, Sent)>,
     read: Seq,
     /// The messages that wait, from any app, as the server last said them. None: it does not say.
     queue: Option<Vec<QueuedMessage>>,
@@ -53,14 +62,23 @@ impl Outbox {
 
     /// The server took it: `turn` is its turn, and `queued` says that it waits.
     pub fn accepted(&mut self, key: &str, turn: String, queued: bool) {
-        if let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) {
+        let logged = self.logged.iter_mut().map(|(_, sent)| sent);
+        if let Some(sent) = self.sent.iter_mut().chain(logged).find(|sent| sent.key == key) {
             sent.turn = Some(turn);
             sent.waits = queued;
         }
+        self.logged.retain(|(_, sent)| sent.waits);
     }
 
     pub fn get(&self, key: &str) -> Option<&Sent> {
-        self.sent.iter().find(|sent| sent.key == key)
+        let logged = self.logged.iter().map(|(_, sent)| sent);
+        self.sent.iter().chain(logged).find(|sent| sent.key == key)
+    }
+
+    /// The message the event `seq` tells of, while it waits.
+    pub fn logged(&self, seq: i64) -> Option<&Sent> {
+        let told = |(at, _): &&(Seq, Sent)| i64::try_from(at.0) == Ok(seq);
+        self.logged.iter().find(told).map(|(_, sent)| sent)
     }
 
     pub fn keys(&self) -> Vec<String> {
@@ -69,8 +87,11 @@ impl Outbox {
 
     /// Takes a message out: the server refused it, or the person took it back.
     pub fn take(&mut self, key: &str) -> Option<Sent> {
-        let at = self.sent.iter().position(|sent| sent.key == key)?;
-        Some(self.sent.remove(at))
+        if let Some(at) = self.sent.iter().position(|sent| sent.key == key) {
+            return Some(self.sent.remove(at));
+        }
+        let at = self.logged.iter().position(|(_, sent)| sent.key == key)?;
+        Some(self.logged.remove(at).1)
     }
 
     pub fn take_all(&mut self) -> Vec<Sent> {
@@ -97,11 +118,18 @@ impl Outbox {
                     let same = |sent: &Sent| sent.after < stored.seq && sent.text.trim() == text.trim();
                     self.sent.iter().position(same)
                 }
-                WbEvent::TurnStart { turn_id } => self.sent.iter().position(|sent| sent.turn.as_ref() == Some(turn_id)),
+                WbEvent::TurnStart { turn_id } => {
+                    let starts = |sent: &Sent| sent.turn.as_ref() == Some(turn_id);
+                    self.logged.retain(|(_, sent)| !starts(sent));
+                    self.sent.iter().position(starts)
+                }
                 _ => None,
             };
             if let Some(at) = told {
-                self.sent.remove(at);
+                let sent = self.sent.remove(at);
+                if sent.waits && matches!(**event, WbEvent::User { .. }) {
+                    self.logged.push((stored.seq, sent));
+                }
             }
         }
         self.read = last;
@@ -163,11 +191,15 @@ impl Outbox {
             key: message.turn.clone(),
             text: message.text.clone().into(),
             taken: true,
+            held: message.held,
+            error: message.error.as_ref().map(|error| notice::said(error).into()),
         });
         let sent = self.sent.iter().filter(|sent| sent.waits).map(|sent| Waiting {
             key: sent.key.clone(),
             text: sent.text.clone(),
             taken: sent.turn.is_some(),
+            held: false,
+            error: None,
         });
         listed.chain(sent).collect()
     }
@@ -211,6 +243,22 @@ mod tests {
     }
 
     #[test]
+    fn a_message_logged_while_it_waits_can_still_change_until_its_turn() {
+        let mut outbox = Outbox::default();
+        outbox.push("k1".into(), "Then the docs".into(), true);
+        let mut events = vec![event(1, json!({"kind": "user", "text": "Then the docs"}))];
+        outbox.settle(&events);
+        assert_eq!(outbox.waiting().count(), 0, "the log shows it now");
+        assert_eq!(outbox.logged(1).map(|sent| sent.key.as_str()), Some("k1"));
+        outbox.accepted("k1", "tu_2".into(), true);
+        let turn = outbox.get("k1").and_then(|sent| sent.turn.as_deref());
+        assert_eq!(turn, Some("tu_2"), "its answer came after its event");
+        events.push(event(2, json!({"kind": "turnStart", "turnId": "tu_2"})));
+        outbox.settle(&events);
+        assert!(outbox.logged(1).is_none(), "its turn started");
+    }
+
+    #[test]
     fn a_store_that_starts_over_does_not_eat_a_message() {
         let mut outbox = Outbox::default();
         let events: Vec<StoredEvent> = (1..=2)
@@ -234,6 +282,7 @@ mod tests {
             turn: turn.into(),
             text: text.into(),
             held: false,
+            error: None,
         }
     }
 

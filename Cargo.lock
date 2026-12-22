@@ -6154,6 +6154,7 @@ dependencies = [
  "nexus-desktop-core",
  "nexus-desktop-services",
  "nexus-desktop-ui",
+ "nexus-session-types",
  "nexus-workbench",
 ]
 
@@ -6187,6 +6188,7 @@ dependencies = [
  "nexus-desktop-services",
  "nexus-desktop-sessions",
  "nexus-desktop-setup",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-workbench",
  "regex",
@@ -6217,6 +6219,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-workbench",
  "serde_json",
@@ -6328,6 +6331,7 @@ dependencies = [
  "nexus-desktop-side",
  "nexus-desktop-side-chat",
  "nexus-desktop-sidebar",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
@@ -6338,6 +6342,7 @@ dependencies = [
  "nexus-remote",
  "nexus-resources",
  "nexus-task",
+ "nexus-theme-rules",
  "nexus-workbench",
  "notify 8.2.1",
  "objc2 0.6.5",
@@ -6411,6 +6416,7 @@ dependencies = [
  "nexus-cloud",
  "nexus-desktop-core",
  "nexus-desktop-services",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-session-types",
  "nexus-workbench",
@@ -6589,11 +6595,13 @@ dependencies = [
  "nexus-desktop-record",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-desktop-values",
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-resources",
  "nexus-task",
  "nexus-workbench",
+ "nix 0.31.3",
  "notify 8.2.1",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6641,6 +6649,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-setup",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-web",
@@ -6780,6 +6789,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-transcript"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "gpui",
+ "gpui-kit",
+ "log",
+ "nexus-desktop-command-tray",
+ "nexus-desktop-ui",
+ "nexus-desktop-values",
+ "nexus-session-types",
+ "serde_json",
+ "web-time",
+]
+
+[[package]]
 name = "nexus-desktop-ui"
 version = "0.1.0"
 dependencies = [
@@ -6836,6 +6862,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -6924,6 +6951,7 @@ dependencies = [
  "percent-encoding",
  "reqwest 0.13.5",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -6974,6 +7002,7 @@ dependencies = [
 name = "nexus-local-agents"
 version = "0.1.0"
 dependencies = [
+ "log",
  "nexus-agent-memory",
  "nexus-agents",
  "nexus-credentials",
@@ -7173,8 +7202,10 @@ dependencies = [
  "js-sys",
  "log",
  "nexus-client-core",
+ "nexus-desktop-command-tray",
  "nexus-desktop-protocol",
  "nexus-desktop-sidebar",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-desktop-values",
  "nexus-protocol",
@@ -7215,6 +7246,7 @@ dependencies = [
  "nexus-link",
  "nexus-local-agents",
  "nexus-process-tree",
+ "nexus-protocol",
  "nexus-providers",
  "nexus-resources",
  "nexus-session-types",

@@ -7,7 +7,6 @@ use super::held_send::{self, Blocker};
 use super::pending_sends;
 pub(super) use crate::models::code_turns::{EditCall, edit_calls, restored_draft, turn_answer, turn_of};
 pub(super) use crate::ui::fold_rows::tool_icon;
-use crate::ui::format;
 pub(super) use crate::ui::glass::jump_circle;
 use crate::ui::short_links::short_links;
 use crate::ui::tooltip::Tip as _;
@@ -22,7 +21,7 @@ use nexus_desktop_code_view::rows;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
 #[cfg(test)]
 pub(super) use nexus_desktop_composer::tool_rows::ask_line;
-pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row, tool_mark, tool_row};
+pub(super) use nexus_desktop_composer::tool_rows::{fix_request, step_row};
 pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
 pub(super) use nexus_desktop_composer::transcript_lines::{notice_row, now_on};
 #[cfg(test)]
@@ -31,11 +30,12 @@ pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
 };
+use nexus_desktop_transcript::turn_footer::{self, TurnFooter};
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
+use nexus_workbench::event::Decision;
 #[cfg(test)]
 use nexus_workbench::event::PermissionMode;
-use nexus_workbench::event::{Decision, TurnStatus};
 use nexus_workbench::queued_delivery::Delivery;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1764,10 +1764,7 @@ impl Workspace {
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &prompt.1),
                         );
-                        this.attach(
-                            files.iter().map(super::attached_files::SentFile::incoming).collect(),
-                            cx,
-                        );
+                        this.attach(files.iter().map(super::attached_files::incoming).collect(), cx);
                         this.refresh_code(cx);
                     }
                     Err(error) => {
@@ -1834,7 +1831,7 @@ impl Workspace {
         // A dictation that writes into an earlier editor goes with it.
         self.cancel_edit_dictation();
         self.quiet_composer_dictation(cx);
-        let files = files.iter().map(super::attached_files::SentFile::incoming).collect();
+        let files = files.iter().map(super::attached_files::incoming).collect();
         message_editor::attach(self, files, edit_attachments, cx);
         cx.notify();
     }
@@ -2155,10 +2152,10 @@ impl Workspace {
             open,
             super::crew_line::mark_view(row.mark(), palette),
             palette,
-            cx.listener(move |this, _, window, cx| {
+            Some(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.inspect_subagent(inspect.clone(), window, cx);
-            }),
+            })),
             cx.listener(move |this, _, _, cx| {
                 if let View::Code(view) = &mut this.view {
                     view.toggle_agent(&call);
@@ -2239,23 +2236,10 @@ impl Workspace {
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
     /// with the exact time in its tooltip.
     fn render_turn(&self, turn: TurnFooter, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        /// The gap between a turn footer's parts.
-        const TURN_GAP: f32 = 8.;
         let View::Code(view) = &self.view else {
             return div().into_any_element();
         };
-        let TurnFooter {
-            seq,
-            at,
-            status,
-            duration_ms,
-            cost_usd,
-            tokens,
-            model,
-            agent,
-            reverted,
-            answer,
-        } = turn;
+        let (seq, reverted) = (turn.seq, turn.reverted);
         let asking = view.restoring.as_ref().filter(|restoring| restoring.turn == seq);
         // Its own key in the copied slot, apart from the messages' seqs.
         let copy_key = -seq - 1;
@@ -2298,85 +2282,33 @@ impl Workspace {
                 this.fork_session(id.clone(), Some(seq), None, window, cx);
             }))
         });
-        let copy = answer.filter(|text| !text.trim().is_empty()).map(|text| {
-            super::answer_footer::hover_button(
-                ("turn-copy", seq as u64),
-                if copied { Lucide::Check } else { Lucide::Copy },
-                if copied { "Copied" } else { "Copy" },
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.copy_message(copy_key, text.clone(), cx)))
-        });
-        let ended = match status {
-            TurnStatus::Interrupted => Some("Stopped"),
-            TurnStatus::Error => Some("Failed"),
-            TurnStatus::Completed => None,
-        };
-        let name = model.as_deref().map(code::model_label);
-        let about = [
-            // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
-            Some(super::answer_footer::words(
-                name.as_deref(),
-                cost_usd.filter(|_| !self.code_session().is_some_and(|session| session.plan_billed())),
-                None,
-            ))
-            .filter(|words| !words.is_empty()),
-            (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
-            (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
-        // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
-        let time = (at > 0).then(|| {
-            let time = div()
-                .id(("turn-time", seq as u64))
-                .flex_none()
-                .pr(px(TURN_GAP))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(palette.faint)
-                .whitespace_nowrap()
-                .child(code::message_time(at, code::now_ms()));
-            div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
-                ("turn-time-slot", seq as u64),
-                keep || hovered,
-                Some(super::message_actions::fade("turn-time-fade", time, frame)),
-            ))
-        });
+        let footer = turn_footer::turn_footer(
+            &turn,
+            turn_footer::Look {
+                shown: keep || hovered,
+                copied,
+                frame,
+                // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
+                cost: !self.code_session().is_some_and(|session| session.plan_billed()),
+                agent: turn.agent.or_else(|| self.code_session().map(|session| session.agent)),
+            },
+            [
+                restore.map(IntoElement::into_any_element),
+                fork.map(IntoElement::into_any_element),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            palette,
+            cx.listener({
+                let text = turn.answer.clone().unwrap_or_default();
+                move |this, _, _, cx| this.copy_message(copy_key, text.clone(), cx)
+            }),
+        );
         v_flex()
             .w_full()
             .gap(px(4.))
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(px(28.))
-                    .gap(px(TURN_GAP))
-                    .when(reverted, |row| row.opacity(0.5))
-                    .children(time)
-                    .child(super::answer_footer::line(
-                        ("turn-line", seq as u64),
-                        ended.map(str::to_string).unwrap_or_default(),
-                        (!about.is_empty()).then(|| about.into()),
-                        agent.or_else(|| self.code_session().map(|session| session.agent)),
-                        status == TurnStatus::Error,
-                        frame,
-                        palette,
-                    ))
-                    .child(div().flex_1())
-                    .child(super::message_actions::fade(
-                        "turn-actions-fade",
-                        h_flex()
-                            .flex_none()
-                            .gap(px(2.))
-                            .children(restore)
-                            .children(fork)
-                            .children(copy),
-                        frame,
-                    )),
-            )
+            .child(footer)
             .when_some(asking, |column, restoring| {
                 column.child(h_flex().w_full().justify_end().child(render_restore_confirm(
                     &restoring.step,
@@ -2403,7 +2335,7 @@ impl Workspace {
             tool,
             input,
             ..
-        }) = code::pending_approval(&view.blocks)
+        }) = view.dock.permissions.waiting(&view.blocks)
         else {
             return;
         };
@@ -2684,7 +2616,7 @@ impl Workspace {
             .pending
             .as_ref()
             .map(|pending| start_words(&pending.new, pending.cloud.is_some()));
-        let waiting = matches!(code::pending_approval(&view.blocks), Some(_));
+        let waiting = matches!(view.dock.permissions.waiting(&view.blocks), Some(_));
         // A message on its way starts the line before its turn does (`pending_sends.rs`).
         let sending = self.sending_here(view);
         if pending.is_none() && !waiting && !sending && !self.code_running() {
@@ -2769,7 +2701,8 @@ impl Workspace {
         let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
             .or_else(|| self.render_start_line(view, palette, cx));
         let asleep = match start {
-            None => super::cloud_asleep::row(self, view, palette, cx),
+            None => super::cloud_slept::row(self, view, palette, cx)
+                .or_else(|| super::cloud_asleep::row(self, view, palette, cx)),
             Some(_) => None,
         };
         let notices: Vec<_> = [start, asleep, self.render_browser_permission(&view.id, palette, cx)]
@@ -2788,7 +2721,7 @@ impl Workspace {
                 .into_any_element()
         });
         let priority = self.open_secret_request().is_some()
-            || matches!(code::pending_approval(&view.blocks), Some(Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL);
+            || matches!(view.dock.permissions.waiting(&view.blocks), Some(Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL);
         let activity = self.side.command_activity(cx);
         let permissions =
             !priority && !view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty();
@@ -2895,7 +2828,7 @@ impl Workspace {
         if let Some(request) = self.open_secret_request() {
             return self.render_secret_card(view, &request, palette, cx);
         }
-        match code::pending_approval(&view.blocks) {
+        match view.dock.permissions.waiting(&view.blocks) {
             Some(Block::Approval { tool, input, .. }) if tool == QUESTION_TOOL => {
                 self.render_question(view, input, palette, cx)
             }
@@ -2922,21 +2855,6 @@ fn code_minimap(this: &mut Workspace) -> Option<&mut super::minimap::MinimapStat
         View::Code(view) => Some(&mut view.minimap),
         _ => None,
     }
-}
-
-/// What a turn's footer shows: how and when the turn ended, and its answer's text for Copy.
-struct TurnFooter {
-    seq: i64,
-    /// When the turn ended (ms since 1970); 0 when the log has no time, and then no time shows.
-    at: i64,
-    status: TurnStatus,
-    duration_ms: u64,
-    cost_usd: Option<f64>,
-    tokens: u64,
-    model: Option<String>,
-    agent: Option<nexus_workbench::event::SessionAgent>,
-    reverted: bool,
-    answer: Option<String>,
 }
 
 /// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list), as

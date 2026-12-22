@@ -8,7 +8,10 @@ use gpui_kit::*;
 use nexus_desktop_ui::buttons::{focusable, small_icon_button};
 use nexus_desktop_ui::card_buttons::text_button;
 use nexus_desktop_ui::composer_parts::{composer_tray, stop_ring};
-use nexus_desktop_ui::dock_pieces::{QUEUED_CHIP_LINE, queue_actions, queued_chip_led, queued_header};
+use nexus_desktop_ui::dock_pieces::{
+    ON_QUEUE_CAP, ON_QUEUE_LINE, QUEUED_CHIP_LINE, held_header, on_queue_row, on_queue_words, queue_actions,
+    queue_line, queued_chip_led, queued_header,
+};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
@@ -40,7 +43,9 @@ impl NexusWeb {
 
     /// Escape stops the answer, where nothing else takes the key.
     pub(crate) fn on_stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
-        if self.open().stoppable {
+        // While the agent asks for a permission, Escape is its card's.
+        let free = self.code.as_ref().is_none_or(|code| code.read(cx).escape_stops());
+        if self.open().stoppable && free {
             self.stop(cx);
         } else {
             cx.propagate();
@@ -51,7 +56,8 @@ impl NexusWeb {
         self.chat().update(cx, |chat, cx| chat.stop(cx));
     }
 
-    /// The messages that wait for this answer to end, over the composer's box: Send now, or take back.
+    /// The messages that wait, over the composer's box: Send now, or take back. After an answer that did not finish
+    /// they wait for the person, who lets them go with Resume.
     pub(crate) fn render_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let waiting = &self.open().waiting;
         let rows = waiting.iter().enumerate().map(|(ix, message)| {
@@ -62,7 +68,8 @@ impl NexusWeb {
                     this.chat().update(cx, |chat, cx| chat.change_waiting(&key, change, cx));
                 })
             };
-            let actions = queue_actions(QUEUED_CHIP_LINE)
+            let code = self.open().code;
+            let actions = queue_actions(if code { ON_QUEUE_LINE } else { QUEUED_CHIP_LINE })
                 .child(
                     focusable(text_button(("send-now", ix), tr("Send now"), false, palette), palette)
                         .on_click(change(QueueChange::SendNow)),
@@ -72,28 +79,51 @@ impl NexusWeb {
                         .tip_icon(tr("Take back"))
                         .on_click(change(QueueChange::Cancel)),
                 );
-            queued_chip_led(("queued", ix), ix, &message.text, None, false, palette)
-                // Nexus knows a message by its turn, which it gives when it takes the message.
-                .when(message.taken, |chip| chip.child(actions))
+            let row = if code {
+                let words = on_queue_words(queue_line(&message.text), &message.text, false, palette);
+                on_queue_row(("queued", ix), words, None, palette).debug_selector(move || format!("queued-{ix}"))
+            } else {
+                queued_chip_led(("queued", ix), ix, &message.text, None, false, palette)
+            };
+            // Nexus knows a message by its turn, which it gives when it takes the message.
+            row.when(message.taken, |row| row.child(actions))
         });
+        let held = waiting.iter().any(|message| message.held);
+        let header = if held {
+            let resume = focusable(text_button("resume", tr("Resume"), true, palette), palette)
+                .on_click(cx.listener(|this, _, _, cx| this.chat().update(cx, |chat, cx| chat.resume_waiting(cx))));
+            let error = waiting.iter().find_map(|message| message.error.clone());
+            held_header(waiting.len(), error, palette).child(resume)
+        } else {
+            queued_header(waiting.len(), "sent in order when this answer ends", palette)
+        };
         let tray = (!waiting.is_empty()).then(|| {
-            composer_tray(false, palette)
-                .debug_selector(|| "queue".into())
-                .child(
-                    v_flex()
-                        .relative()
-                        .w_full()
-                        .px(px(6.))
-                        .pt(px(6.))
-                        .gap(px(4.))
-                        .child(queued_header(
-                            waiting.len(),
-                            "sent in order when this answer ends",
-                            palette,
-                        ))
-                        .children(rows),
-                )
-                .into_any_element()
+            let tray = composer_tray(false, palette).debug_selector(|| "queue".into());
+            if self.open().code {
+                // Desktop's session has plain rows, about five high, then it scrolls.
+                let rows = v_flex()
+                    .id("queue-rows")
+                    .w_full()
+                    .max_h(px(ON_QUEUE_CAP))
+                    .overflow_y_scroll()
+                    .children(rows);
+                // Rows with no head, as Desktop's, but held ones need their Resume.
+                let head = held.then_some(header);
+                return tray
+                    .child(div().mx(px(12.)).pt(px(8.)).pb(px(4.)).children(head).child(rows))
+                    .into_any_element();
+            }
+            tray.child(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .px(px(6.))
+                    .pt(px(6.))
+                    .gap(px(4.))
+                    .child(header)
+                    .children(rows),
+            )
+            .into_any_element()
         });
         motion::reveal("queue", tray.is_some(), tray)
     }

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::{io::DuplexStream, sync::Notify};
 use tokio_tungstenite::tungstenite::Message;
 
-struct IsolatedHost;
+pub(super) struct IsolatedHost;
 impl Host for IsolatedHost {
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("No agent process belongs to this service fixture.".into()) })

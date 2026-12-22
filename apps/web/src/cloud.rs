@@ -4,6 +4,7 @@
 //! Two calls are still Gateway's REST API, because the protocol has none for them: making a chat ([`MakeChat`]), and
 //! who is signed in (`gateway::account`).
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,10 +12,10 @@ use futures::StreamExt as _;
 use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
-use nexus_desktop_protocol::SessionsFeed;
+use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
 use nexus_protocol::args::{SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
 use nexus_protocol::ops::{DeleteSession, Operation, UpdateSession};
-use nexus_protocol::rows::{PlaceKind, SessionKind, SessionRow};
+use nexus_protocol::rows::{PlaceKind, Project, SessionKind, SessionRow};
 use nexus_protocol_client::{CallError, Client, Status};
 
 use crate::conversation::{self, Conversation, Told};
@@ -30,6 +31,18 @@ const LONGEST: Duration = Duration::from_secs(60);
 
 /// Makes a chat and gives its id. The core protocol starts sessions in a project only, so this is Gateway's REST API.
 pub type MakeChat = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<String, Failure>>>;
+
+/// What the server's list says of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    /// The list is not here yet.
+    Waiting,
+    /// A chat, or a session the list does not have.
+    Chat,
+    Code,
+    /// It runs on one of the person's computers, and does not show here.
+    Elsewhere,
+}
 
 /// This text did not go out: it belongs in the composer of the chat, or of the new chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +65,13 @@ pub struct Cloud {
     start: web_time::Instant,
     /// The cloud chats, as the server's list has them. New ones each time the list changes.
     rows: Rc<[SessionRow]>,
+    /// The sessions of the list that do not show here.
+    elsewhere: HashSet<String>,
     loaded: bool,
     list: Option<(Entity<SessionsFeed>, Subscription)>,
+    /// The person's projects, whose names the sidebar groups Code sessions by. A server that does not tell them leaves
+    /// the sessions in the default section.
+    account: Option<(Entity<AccountFeed>, Subscription)>,
     /// Why the server refused the list. It is asked for again.
     refused: Option<SharedString>,
     refusals: u32,
@@ -78,8 +96,10 @@ impl Cloud {
             health: Health::new(Duration::ZERO),
             start: cx.background_executor().now(),
             rows: Rc::default(),
+            elsewhere: HashSet::new(),
             loaded: false,
             list: None,
+            account: None,
             refused: None,
             refusals: 0,
             trouble: None,
@@ -105,6 +125,7 @@ impl Cloud {
         self.health = Health::new(self.now(cx));
         self.client = Some(client);
         self.watch_list(cx);
+        self.watch_account(cx);
         self.wait_for_notice(cx);
     }
 
@@ -203,6 +224,32 @@ impl Cloud {
         self.rows.iter().find(|row| row.id == id)
     }
 
+    /// The person's projects, as far as the server tells them.
+    pub fn projects<'a>(&self, cx: &'a App) -> &'a [Project] {
+        match &self.account {
+            Some((feed, _)) => feed.read(cx).list().projects(),
+            None => &[],
+        }
+    }
+
+    fn watch_account(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = &self.client else { return };
+        let feed = cx.new(|cx| AccountFeed::new(client, cx));
+        let changes = cx.observe(&feed, |_, _, cx| cx.notify());
+        self.account = Some((feed, changes));
+    }
+
+    /// What session `id` is, as far as the list says.
+    pub fn listed(&self, id: &str) -> Listed {
+        match self.row(id) {
+            Some(row) if row.kind == SessionKind::Code => Listed::Code,
+            Some(_) => Listed::Chat,
+            None if self.elsewhere.contains(id) => Listed::Elsewhere,
+            None if self.client.is_some() && !self.loaded && self.refused.is_none() => Listed::Waiting,
+            None => Listed::Chat,
+        }
+    }
+
     /// Whether the whole list came at least once: before that, no rows does not mean no chats.
     pub fn has_loaded(&self) -> bool {
         self.loaded
@@ -229,7 +276,9 @@ impl Cloud {
                 this.update(cx, |this, cx| this.watch_list(cx)).ok();
             }));
         } else if feed.list().loaded() {
-            self.rows = feed.list().rows().iter().filter(|row| shows(row)).cloned().collect();
+            let (shown, elsewhere): (Vec<_>, Vec<_>) = feed.list().rows().iter().partition(|row| shows(row));
+            self.elsewhere = elsewhere.into_iter().map(|row| row.id.clone()).collect();
+            self.rows = shown.into_iter().cloned().collect();
             self.loaded = true;
             self.health.listed();
             self.refused = None;
@@ -388,8 +437,12 @@ impl Cloud {
     }
 }
 
-/// Whether the web lists the session: a chat. A local session belongs to the computer it runs on. A Code session
-/// comes with the views that can show its steps and answer its questions.
+/// Whether the web lists the session: a chat or a Code session in the cloud. A local session belongs to the computer it
+/// runs on.
 fn shows(row: &SessionRow) -> bool {
-    row.kind == SessionKind::Chat && row.place.kind != PlaceKind::Local
+    match row.kind {
+        SessionKind::Chat => row.place.kind != PlaceKind::Local,
+        SessionKind::Code => row.place.kind == PlaceKind::Cloud,
+        _ => false,
+    }
 }

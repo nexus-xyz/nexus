@@ -1,6 +1,8 @@
 //! Each operation's arguments and answer. A call that changes state carries `idempotencyKey`: a string the app
 //! makes, unique per person for 24 hours. The same key with the same arguments gets the first answer again.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -251,6 +253,10 @@ pub struct AnswerSessionPromptArgs {
     /// Words for the agent, such as why the person said no.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it
+    /// has none. Each value lists the choices, or the person's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<BTreeMap<String, Vec<String>>>,
     pub idempotency_key: String,
 }
 
