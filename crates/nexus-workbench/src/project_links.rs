@@ -54,6 +54,14 @@ pub struct ProjectLink {
     pub rev: i64,
 }
 
+/// A folder the person took out of a Gateway project, at its revision in the desktop's groups file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkDrop {
+    pub local_project_id: String,
+    pub rev: i64,
+}
+
 impl ProjectLink {
     /// The order of a pick against another pick or a drop of its folder: by revision, then by time.
     fn order(&self) -> (i64, i64) {
@@ -130,17 +138,40 @@ pub(crate) fn own_copy(db: &Connection, local: &str) -> crate::Result<bool> {
 /// earlier pick, if any. One no newer is from a window that hasn't seen a later change, and is left out. The same pick
 /// again keeps when it was made. An automatic
 /// link that names the same pair as a manual one is dropped. A link that was there keeps when it was made.
-pub(crate) fn replace_automatic(db: &Connection, gateway: &str, links: &[ProjectLink]) -> crate::Result<()> {
+///
+/// `drops` are the folders the window's groups file took out of their project, each at its revision: each applies as
+/// [`drop_manual`] does, so a drop another window made, or a rename's move brought, reaches the store too. The same
+/// pick at the same revision takes the repository given: a folder whose remote came back sends its key.
+pub(crate) fn replace_automatic(
+    db: &Connection,
+    gateway: &str,
+    links: &[ProjectLink],
+    drops: &[LinkDrop],
+) -> crate::Result<()> {
     let tx = db.unchecked_transaction().map_err(sql)?;
     let kept = read(&tx, gateway)?;
     tx.execute("delete from project_links where gateway = ?1 and manual = 0", [gateway])
         .map_err(sql)?;
+    for drop in drops {
+        // A window's drop has no time of its own: its revision orders it.
+        drop_in(&tx, gateway, &drop.local_project_id, (drop.rev, 0))?;
+    }
     // Each link is checked against the store as it stands, earlier links of this batch included.
     for link in links.iter().filter(|link| link.manual) {
         // The same pick again keeps when it was made, unless a later revision made it again.
         let newer_pick = match pick_of(&tx, gateway, &link.local_project_id)? {
             None => true,
-            Some((project, (rev, _))) if project == link.gateway_project_id => rev < link.rev,
+            Some((project, (rev, _))) if project == link.gateway_project_id => {
+                if rev == link.rev && rev > 0 {
+                    tx.execute(
+                        "update project_links set repo_key = ?3
+                         where gateway = ?1 and local_project_id = ?2 and manual = 1",
+                        params![gateway, link.local_project_id, link.repo_key],
+                    )
+                    .map_err(sql)?;
+                }
+                rev < link.rev
+            }
             Some((_, order)) => moves(order, link.order()),
         };
         let newer_drop = drop_order(&tx, gateway, &link.local_project_id)?.is_none_or(|drop| drop < link.order());
@@ -269,8 +300,14 @@ pub(crate) fn put_manual(db: &Connection, gateway: &str, link: &ProjectLink) -> 
 /// Answers whether the pick went (or none was there).
 pub(crate) fn drop_manual(db: &Connection, gateway: &str, local: &str, rev: i64, at: i64) -> crate::Result<bool> {
     let tx = db.unchecked_transaction().map_err(sql)?;
-    let order = (rev, at);
-    let newest = pick_of(&tx, gateway, local)?.is_none_or(|(_, pick)| pick <= order);
+    let newest = drop_in(&tx, gateway, local, (rev, at))?;
+    tx.commit().map_err(sql)?;
+    Ok(newest)
+}
+
+/// [`drop_manual`] inside the caller's transaction, at `order` (revision, then time).
+fn drop_in(tx: &Connection, gateway: &str, local: &str, order: (i64, i64)) -> crate::Result<bool> {
+    let newest = pick_of(tx, gateway, local)?.is_none_or(|(_, pick)| pick <= order);
     if !newest {
         return Ok(false);
     }
@@ -279,15 +316,14 @@ pub(crate) fn drop_manual(db: &Connection, gateway: &str, local: &str, rev: i64,
         params![gateway, local],
     )
     .map_err(sql)?;
-    if drop_order(&tx, gateway, local)?.is_none_or(|drop| drop < order) {
+    if drop_order(tx, gateway, local)?.is_none_or(|drop| drop < order) {
         tx.execute(
             "insert into project_link_drops (gateway, local_project_id, dropped_at, rev) values (?1, ?2, ?3, ?4)
              on conflict (gateway, local_project_id) do update set dropped_at = excluded.dropped_at, rev = excluded.rev",
-            params![gateway, local, at, rev],
+            params![gateway, local, order.1, order.0],
         )
         .map_err(sql)?;
     }
-    tx.commit().map_err(sql)?;
     Ok(newest)
 }
 

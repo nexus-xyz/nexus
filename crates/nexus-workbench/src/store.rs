@@ -1137,8 +1137,13 @@ impl Store {
     }
 
     /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
-    pub fn set_project_links(&self, gateway: &str, links: &[crate::project_links::ProjectLink]) -> Result<()> {
-        crate::project_links::replace_automatic(&self.db, gateway, links)
+    pub fn set_project_links(
+        &self,
+        gateway: &str,
+        links: &[crate::project_links::ProjectLink],
+        drops: &[crate::project_links::LinkDrop],
+    ) -> Result<()> {
+        crate::project_links::replace_automatic(&self.db, gateway, links, drops)
     }
 
     /// Drop the person's pick of `gateway`'s project for local project `local`, at revision `rev` and time `at`, unless

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::project_groups::{Groups, Section};
-use nexus_desktop_sessions::code::{CodeProject, CodeSession};
+use nexus_session_types::code_sessions::{CodeProject, CodeSession};
 
 /// Each session's parent, by id, as the sidebar nests it (`session_tree::listed_parent`). Give it every session the
 /// window knows, the ones not listed too (archived, put aside), so a family keeps its section when its top leaves.
