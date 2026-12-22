@@ -43,5 +43,9 @@ uuid = { version = "=1.28.0", features = ["js"] }
 hex = { workspace = true }
 sha2 = { workspace = true }
 
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# reading_order_tests.rs shapes text with the browser's shaper; GPUI's test window shapes none.
+gpui_renderer_wgpu = "=0.3.0"
+
 [lints]
 workspace = true
