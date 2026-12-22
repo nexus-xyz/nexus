@@ -130,8 +130,18 @@ struct Launched {
 }
 
 impl Launched {
+    /// The variable `name`, as the agent's process sees it. Windows names variables without case: when the app sets
+    /// both `NO_PROXY` and `no_proxy`, the process gets one of them under either name.
     fn env(&self, name: &str) -> Option<&str> {
-        self.env.get(name).and_then(Value::as_str)
+        let value = if cfg!(windows) {
+            self.env
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+        } else {
+            self.env.get(name)
+        };
+        value.and_then(Value::as_str)
     }
 }
 
