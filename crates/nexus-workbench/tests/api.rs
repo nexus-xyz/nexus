@@ -1337,6 +1337,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_controller_answer",
             json!({ "deviceId": "device", "answer": "decline" }),
         ),
+        ("wb_remote_control_ask_dismiss", json!({ "deviceId": "device" })),
         ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),

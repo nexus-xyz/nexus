@@ -1421,6 +1421,8 @@ export interface Commands {
   wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
   /** The person's answer, on this computer, about one of their devices: `allow` lets it control this computer, `decline` stops its request for a day, `remove` takes its control away. Gateway never sets this. */
   wb_controller_answer: { args: { deviceId: string; answer: "allow" | "decline" | "remove" }; result: Commands["wb_code_control"]["result"] };
+  /** "Not now" on a phone's ask to turn Remote control on: that phone's asks show nothing for an hour. */
+  wb_remote_control_ask_dismiss: { args: { deviceId: string }; result: Commands["wb_code_control"]["result"] };
   /** Before sign-out, while the token works: Gateway forgets this device's yes, and the answer here goes, so the next sign-in asks again. */
   wb_remote_control_sign_out: { args: Record<string, never>; result: null };
   /** The device whose command this computer last ran in the session, in the last 10 minutes; null otherwise. `at`: Unix ms. */
