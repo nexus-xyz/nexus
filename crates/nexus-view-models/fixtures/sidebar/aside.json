@@ -84,6 +84,21 @@
       }
     },
     {
+      "name": "the archive goes by the last reason to look",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:50:00Z", "archived": true, "attentionAt": "2026-12-01T00:05:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:20:00Z", "archived": true, "attentionAt": "2026-12-01T00:20:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:10:00Z", "archived": true}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": []}
+        ],
+        "archived": [{"id": "b"}, {"id": "c"}, {"id": "a"}]
+      }
+    },
+    {
       "name": "a prompt wakes a snoozed session",
       "projects": [{"id": "p", "name": "Payments"}],
       "arrangement": {"aside": {"a": {"snoozedUntil": 1796086800000}}},

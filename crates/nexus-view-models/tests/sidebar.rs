@@ -2,7 +2,7 @@
 
 use nexus_protocol::rows::{Project, SessionKind, SessionRow};
 use nexus_session_types::attention::Mark;
-use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Group, Input, Row, Sidebar};
+use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Group, Input, Row, Sidebar, State};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -103,9 +103,12 @@ fn row(row: &Row) -> Value {
     put(&mut all, "title", row.title.starts_with("New "), row.title.clone());
     put(&mut all, "depth", row.depth > 0, row.depth);
     put(&mut all, "mark", row.mark != Mark::Idle, mark(row.mark));
-    put(&mut all, "state", row.state.is_some(), row.state);
+    let state = row.state.map(State::text);
+    put(&mut all, "state", state.is_some(), state);
     put(&mut all, "open", row.open, true);
     put(&mut all, "pinned", row.pinned, true);
+    put(&mut all, "keepsListing", row.keeps_listing, true);
+    put(&mut all, "from", row.from.is_some(), row.from.clone());
     put(&mut all, "folded", row.folded, true);
     put(&mut all, "children", row.family.children > 0, row.family.children);
     put(&mut all, "needsYouBelow", row.family.needs_you_below, true);
@@ -124,9 +127,10 @@ fn mark(mark: Mark) -> &'static str {
         Mark::You => "you",
         Mark::Failed => "failed",
         Mark::Idle => "idle",
-        Mark::Background | Mark::BackgroundUnread | Mark::Scheduled | Mark::ScheduledUnread => {
-            panic!("the protocol's rows do not say this yet")
-        }
+        Mark::Background => "background",
+        Mark::BackgroundUnread => "backgroundUnread",
+        Mark::Scheduled => "scheduled",
+        Mark::ScheduledUnread => "scheduledUnread",
     }
 }
 
@@ -146,6 +150,7 @@ plays! {
     sections_take_whole_families: "sections.json",
     marks_say_what_a_session_needs: "state.json",
     sessions_put_aside_leave_their_group: "aside.json",
+    a_session_keeps_its_own_pin_snooze_and_settle: "listing.json",
     a_search_looks_everywhere: "search.json",
 }
 
@@ -169,7 +174,57 @@ fn a_session_that_came_back_is_no_longer_put_aside() {
         with("rests", "busy", false.into()),
         with("other", "busy", true.into()),
     ];
-    assert!(arrangement.bring_back(&rows));
+    assert!(arrangement.follow(&rows));
     assert_eq!(arrangement.aside.keys().collect::<Vec<_>>(), ["rests"]);
-    assert!(!arrangement.bring_back(&rows));
+    assert!(!arrangement.follow(&rows));
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveCase {
+    name: String,
+    sessions: Vec<Map<String, Value>>,
+    arrangement: Value,
+    now: i64,
+    /// What the app sends: `updateSession`'s arguments, without the key.
+    moves: Vec<Value>,
+    /// The sessions as their server answers.
+    after: Vec<Map<String, Value>>,
+    /// What this device still keeps then.
+    left: Value,
+}
+
+#[test]
+fn what_a_device_kept_moves_to_its_session() {
+    let cases: Vec<MoveCase> =
+        serde_json::from_str(include_str!("../fixtures/sidebar/moves.json")).expect("a fixture file");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let rows = |given: &[Map<String, Value>]| given.iter().map(session).collect::<Vec<SessionRow>>();
+        let mut arrangement: Arrangement = serde_json::from_value(case.arrangement).expect("an arrangement");
+        let moves: Vec<Value> = arrangement
+            .moves(&rows(&case.sessions), case.now)
+            .iter()
+            .map(|one| {
+                let mut all = Map::new();
+                all.insert("session".into(), one.session.clone().into());
+                put(&mut all, "pinned", one.pinned.is_some(), one.pinned);
+                put(&mut all, "settled", one.settled.is_some(), one.settled);
+                let until = one.snoozed_until.as_ref().map(|until| until.0.clone());
+                put(&mut all, "snoozedUntil", until.is_some(), until);
+                all.into()
+            })
+            .collect();
+        assert_eq!(moves, case.moves, "{}", case.name);
+
+        let after = rows(&case.after);
+        arrangement.follow(&after);
+        let left: Arrangement = serde_json::from_value(case.left).expect("an arrangement");
+        assert_eq!(arrangement, left, "{}", case.name);
+        assert!(
+            !arrangement.follow(&after),
+            "{}: a second call changes nothing",
+            case.name
+        );
+    }
 }

@@ -7,7 +7,7 @@ The TypeScript copy in `packages/kit/src/protocol/session.ts` plays `session/`.
 
 ## `sidebar/`
 
-Each file has `cases`.
+`moves.json` has its own form, described below. Each other file has `cases`.
 A case gives the input, and `expect` gives the sidebar.
 
 | Field | Meaning |
@@ -26,8 +26,16 @@ A session's defaults are a code session at rest, in project `p`, with its id as 
 - a group's `pinned`, `folded` and `hidden`, and its `mark` when it has none;
 - a row's `kind` when it is `code`, its `mark` when it is `idle`, and its `depth` when it is 0;
 - a row's `title` when it is the session's own title;
+- a row's `keepsListing`, when its server does not keep a pin, a snooze or a settle, and its `from` when it has none;
 - a group's `name`, except for the default section's;
 - an empty `snoozed`, `settled` or `archived` list, and `needsYou` when it is 0.
+
+### `moves.json`
+
+A pin, a snooze and a settle belong to the session.
+An app that kept them on the device moves each one once.
+Each case gives the device's `arrangement`, and `moves` gives what the app sends with `updateSession`.
+`after` has the rows that the server then answers, and `left` is what the device still keeps.
 
 ## `session/`
 

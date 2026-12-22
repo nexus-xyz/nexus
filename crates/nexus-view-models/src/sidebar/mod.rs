@@ -2,18 +2,20 @@
 //! ones. [`Sidebar::of`] works it out from the protocol's rows; a view draws it as it is.
 
 mod arrangement;
+mod state;
 
 use std::collections::{HashMap, HashSet};
 
 use nexus_protocol::rows::{Project, SessionKind, SessionRow, SessionState};
 use nexus_protocol::wire::Time;
 use nexus_session_types::attention::{self, Activity, Attention, Mark};
-use nexus_session_types::event::ThreadStatus;
+use nexus_session_types::event::{LimitStop, ThreadStatus};
 use nexus_session_types::session_tree::{Link, session_tree};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-pub use arrangement::{Arrangement, DEFAULT_SECTION, DEFAULT_SECTION_NAME, PutAside, Section};
+pub use arrangement::{Arrangement, DEFAULT_SECTION, DEFAULT_SECTION_NAME, Move, PutAside, Section};
+pub use state::State;
 
 use crate::families::{self, Family};
 use crate::lists;
@@ -43,7 +45,7 @@ pub struct Sidebar {
     pub snoozed: Vec<Row>,
     /// In the same order.
     pub settled: Vec<Row>,
-    /// The latest activity first.
+    /// The one that last asked for attention first.
     pub archived: Vec<Row>,
     /// How many sessions wait on the person, for a badge.
     pub needs_you: usize,
@@ -83,10 +85,15 @@ pub struct Row {
     /// How far it is indented: 0 at the top, one more under each parent.
     pub depth: usize,
     pub mark: Mark,
-    /// The state in words, for the row's tooltip and a screen reader. None at rest.
-    pub state: Option<&'static str>,
+    /// The state, for the row's tooltip and a screen reader. None at rest.
+    pub state: Option<State>,
     pub open: bool,
     pub pinned: bool,
+    /// The server keeps a pin, a snooze and a settle for it. False, on an older server: do not offer them. What this
+    /// device already keeps still counts, and the person can take it back.
+    pub keeps_listing: bool,
+    /// The line under a session that another one handed its work to: "from a Claude session".
+    pub from: Option<String>,
     /// Its subsessions are folded.
     pub folded: bool,
     /// What it says of its subsessions, folded or not.
@@ -119,8 +126,11 @@ impl<'a> Reading<'a> {
         // What an agent does never moves a row, so its last activity does not count.
         listed.sort_by_cached_key(|row| {
             let acted = row.acted_at.as_ref().unwrap_or(&row.created_at);
-            let pinned = input.arrangement.pinned_sessions.contains(&row.id);
-            (!pinned, std::cmp::Reverse(millis(acted)), &row.id)
+            (
+                !input.arrangement.pinned(row),
+                std::cmp::Reverse(millis(acted)),
+                &row.id,
+            )
         });
         Reading {
             input,
@@ -137,7 +147,7 @@ impl<'a> Reading<'a> {
     fn sidebar(&self) -> Sidebar {
         let waiting = |row: &&&SessionRow| self.state(row).0 == Some(Attention::Needs);
         let mut archived: Vec<&SessionRow> = self.input.sessions.iter().filter(|row| row.archived).collect();
-        archived.sort_by_cached_key(|row| latest_first(row));
+        archived.sort_by_cached_key(|row| latest_first(row.attention_at.as_ref().unwrap_or(&row.updated_at), row));
         let archived = if self.searching { Vec::new() } else { archived };
         Sidebar {
             groups: self.groups(),
@@ -249,11 +259,11 @@ impl<'a> Reading<'a> {
         let (mut chats, mut rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.kind == SessionKind::Chat);
         // A search lists what it found, not the dragged order.
         if let Some(order) = arrangement.session_order.get(&key).filter(|_| !self.searching) {
-            let pinned = |row: &&SessionRow| arrangement.pinned_sessions.contains(&row.id);
+            let pinned = |row: &&SessionRow| arrangement.pinned(row);
             lists::arrange(&mut rows, order, pinned, |row| &row.id);
         }
         // An answer moves a chat, as in Desktop.
-        chats.sort_by_cached_key(|row| latest_first(row));
+        chats.sort_by_cached_key(|row| latest_first(&row.updated_at, row));
         let tree = self.tree(&rows);
         let folded = !self.searching && arrangement.folded.contains(&key);
         let mark = folded
@@ -331,9 +341,11 @@ impl<'a> Reading<'a> {
             title: title.to_owned(),
             depth,
             mark,
-            state: attention.map(Attention::label),
+            state: State::of(row, attention, mark),
             open: self.is_open(row),
-            pinned: self.input.arrangement.pinned_sessions.contains(&row.id),
+            pinned: self.input.arrangement.pinned(row),
+            keeps_listing: row.listing.is_some(),
+            from: row.handoff_from.as_ref().map(state::handoff_line),
             folded: family.children > 0 && self.folds(row),
             family,
         }
@@ -355,11 +367,11 @@ impl<'a> Reading<'a> {
             .collect()
     }
 
-    /// Where the person put `row` aside. An open snoozed session stays in its place while it is on screen. A settled
+    /// Where people put `row` aside. An open snoozed session stays in its place while it is on screen. A settled
     /// one stays settled, so to open it does not undo that. One that comes back by itself is not aside
-    /// ([`Arrangement::bring_back`]).
+    /// ([`Arrangement::follow`]).
     fn aside(&self, row: &SessionRow) -> Option<Aside> {
-        let aside = self.input.arrangement.aside.get(&row.id)?.after(row);
+        let aside = self.input.arrangement.put_aside(row);
         if aside.snoozed_until.is_some_and(|until| until > self.input.now) {
             (!self.is_open(row)).then_some(Aside::Snoozed)
         } else {
@@ -383,22 +395,28 @@ impl<'a> Reading<'a> {
         let activity = Activity {
             status,
             updated_at: millis(&row.updated_at),
-            listed_at: None,
+            listed_at: row.attention_at.as_ref().map(millis),
         };
         // The person reads the open session as it moves.
-        let seen = if self.is_open(row) {
+        let attention = if self.is_open(row) && status == ThreadStatus::Idle {
             None
         } else {
-            self.input.arrangement.seen.get(&row.id)
+            let limited = row.limited.as_ref().map(|limited| LimitStop {
+                resets_at: limited.resets_at.as_ref().map(millis),
+                scheduled: limited.scheduled,
+            });
+            attention::attention_of(&activity, limited, self.input.arrangement.seen.get(&row.id), false)
         };
-        let attention = attention::attention_of(&activity, None, seen, false);
-        (attention, attention::mark_of(Some(status), attention))
+        let waits = row.background.as_ref().is_some_and(|background| background.waits);
+        let mark = attention::mark_of(Some(status), attention);
+        let mark = attention::with_background(mark, attention, waits);
+        (attention, attention::with_wake(mark, attention, row.wake.is_some()))
     }
 
     /// Whether `row` shows past the first five: it is open or pinned, needs the person or runs.
     fn stays(&self, row: &SessionRow) -> bool {
         self.is_open(row)
-            || self.input.arrangement.pinned_sessions.contains(&row.id)
+            || self.input.arrangement.pinned(row)
             || matches!(self.state(row).1, Mark::You | Mark::Running)
     }
 
@@ -435,8 +453,8 @@ enum Aside {
     Settled,
 }
 
-fn latest_first(row: &SessionRow) -> (std::cmp::Reverse<i64>, String) {
-    (std::cmp::Reverse(millis(&row.updated_at)), row.id.clone())
+fn latest_first(at: &Time, row: &SessionRow) -> (std::cmp::Reverse<i64>, String) {
+    (std::cmp::Reverse(millis(at)), row.id.clone())
 }
 
 /// A wire time in milliseconds since 1970. One that does not read counts as the oldest.

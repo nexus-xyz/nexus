@@ -61,6 +61,32 @@ export type Auth = {
   expiresAt?: Time | null;
 };
 
+/** What a session's agent left running past its turn. */
+export type Background = {
+  /** The agent waits on some of it, so the session goes on by itself. False: only commands such as a dev server run. */
+  waits: boolean;
+  /** How many things the agent waits on, `sessions` included. 0 while `waits`: the agent did not say what. */
+  waiting: number;
+  /** How many commands only run. */
+  running: number;
+  /** The first 20: what the agent waits on, then the rest, each oldest first. */
+  work: BackgroundWork[];
+  /** The sessions the agent waits on. */
+  sessions: string[];
+};
+
+export type BackgroundKind = "agent" | "shell" | (string & {});
+
+/** One sub-agent or command that runs past its turn. */
+export type BackgroundWork = {
+  kind: BackgroundKind;
+  /** The sub-agent's task, or the command. Empty: the agent did not say. */
+  title: string;
+  startedAt?: Time | null;
+  /** Its end wakes the agent. */
+  waits: boolean;
+};
+
 /** One call. Missing `args` means `{}`. */
 export type Call = {
   id: number;
@@ -105,7 +131,9 @@ export type ClientInfo = {
 export type ConfigureSessionArgs = {
   session: string;
   agent?: string | null;
+  /** Empty: back to the agent's default. */
   model?: string | null;
+  /** Empty: back to the model's default. */
   effort?: string | null;
   mode?: string | null;
   idempotencyKey: string;
@@ -191,12 +219,27 @@ export type GetTurnArgs = {
   waitMs?: number | null;
 };
 
+/** The session that handed its work to another one, as it was then. */
+export type HandoffFrom = {
+  session: string;
+  title: string;
+  agent: string;
+};
+
 /** `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`. */
 export type Lagged = {
   /** The session, for a `watchSession` subscription. */
   session?: string | null;
   /** The last `seq` that reached the app on this `watchSession` subscription. A list watches again from the start. */
   after?: Seq | null;
+};
+
+/** A turn that the person's plan stopped at its usage limit. */
+export type Limited = {
+  /** When the limit resets. Absent: the agent did not say. */
+  resetsAt?: Time | null;
+  /** The session goes on by itself at `resetsAt`. */
+  scheduled: boolean;
 };
 
 /** The limits and timings the server applies to this connection. Each server picks its own values. */
@@ -273,6 +316,16 @@ export type ListSessionsArgs = {
   cursor?: string | null;
   /** At most 200. */
   limit?: number | null;
+};
+
+/** Where people put a session in their lists. It belongs to the session, so every person and device sees the same. */
+export type Listing = {
+  /** Held at the top of its project. */
+  pinned: boolean;
+  /** Done with: out of the active list, and at rest. A person's message or a new turn brings it back. */
+  settled: boolean;
+  /** Out of the active list until this time. A time in the past is awake. */
+  snoozedUntil?: Time | null;
 };
 
 /** One model of an agent. */
@@ -527,6 +580,25 @@ export type SessionRow = {
    * Absent: use `createdAt`.
    */
   actedAt?: Time | null;
+  /** When a person last had a reason to look: a turn ended, or the agent asked something. Absent: use `updatedAt`. */
+  attentionAt?: Time | null;
+  /**
+   * Where people put it in their lists. A server that keeps this sends it on every row, also when all is off.
+   * Absent: `updateSession` does not take `pinned`, `settled` or `snoozedUntil` here.
+   */
+  listing?: Listing | null;
+  /** How hard the agent thinks, such as `high`. Absent: the model's default when `mode` is there, else not known. */
+  effort?: string | null;
+  /** What the agent may do on its own, such as `plan` or `acceptEdits`. A server that knows it always sends it. */
+  mode?: string | null;
+  /** The person's plan refused the last turn at its usage limit. Absent once they send a message. */
+  limited?: Limited | null;
+  /** What still runs after the turn ended. Absent while a turn runs, and when nothing does. */
+  background?: Background | null;
+  /** A wake-up the agent set for itself. */
+  wake?: Wake | null;
+  /** The session that handed its work to this one, as it was then. */
+  handoffFrom?: HandoffFrom | null;
 };
 
 export type SessionState = "starting" | "running" | "stopped" | "failed" | (string & {});
@@ -613,6 +685,12 @@ export type UpdateSessionArgs = {
   session: string;
   title?: string | null;
   archived?: boolean | null;
+  /** Send this, `settled` and `snoozedUntil` only when the row has `listing`: an older server ignores them. */
+  pinned?: boolean | null;
+  /** `false` brings the session back, and the merge of a pull request does not settle it again. */
+  settled?: boolean | null;
+  /** A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session. */
+  snoozedUntil?: Time | null;
   idempotencyKey: string;
 };
 
@@ -640,6 +718,14 @@ export type Usage = {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+};
+
+/** A wake-up that a session's agent set for itself. */
+export type Wake = {
+  at: Time;
+  setAt: Time;
+  /** Why, in the agent's words. Empty: it gave no reason. */
+  reason: string;
 };
 
 /** The answer to every `watch…` call: the new subscription's number. */

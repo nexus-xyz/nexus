@@ -1,8 +1,9 @@
 //! An in-memory core protocol server with a fake clock and a fake engine, for tests.
 //!
 //! It implements [`Target`], so it plays the conformance scenarios directly, with no socket. It offers the session
-//! reads, `watchSession`, `getTurn`, `sendSessionMessage`, `answerSessionPrompt` and `deleteSession`; other operations
-//! get `unknown_call`. Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
+//! reads, `watchSession`, `getTurn`, `sendSessionMessage`, `answerSessionPrompt`, `configureSession`, `updateSession`
+//! and `deleteSession`; other operations get `unknown_call`. A session whose first row has no `listing` stands for an
+//! older server's: `updateSession` ignores its pin, snooze and settle. Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
 //! Its TypeScript twin, `packages/kit/src/protocol/fake-server.ts`, behaves the same way.
 
 // A refusal is half of what the fake answers, and the fake serves tests: boxing every `ErrorObject` buys nothing.
