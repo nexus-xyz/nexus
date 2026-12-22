@@ -115,9 +115,10 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
 
 - **Caching.** `vercel.json` caches `assets/*` for a year (`immutable`): a new build has new names. `index.html` and
   `boot.js` revalidate on every load, so a release reaches people on their next reload.
-- **Downloads at once.** `index.html` preloads both hashed files, and `boot.js` starts the WebAssembly download before
-  it imports the glue. The browser compiles the WebAssembly while it streams in (`instantiateStreaming`, which needs the
-  `application/wasm` content type).
+- **Downloads at once.** `index.html` preloads the glue and starts the WebAssembly download itself. A page without that
+  script leaves it to `boot.js`, before it imports the glue. The WebAssembly has no `rel="preload"`: Safari downloads a
+  preloaded file again when a script fetches it. The browser compiles the WebAssembly while it streams in
+  (`instantiateStreaming`, which needs the `application/wasm` content type).
 - **One steady frame.** The page draws the workspace's empty frame (`#nexus-shell`) before any script runs. The app's
   first frame is the same frame (`Phase::Starting` in `app.rs`), so nothing jumps or flashes. Under 640 px wide,
   `boot.js` shows the chat list's empty column on a home address (`data-list`), as the app's first frame does.
@@ -146,12 +147,14 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/outbox.rs` | Messages on their way to Nexus. |
 | `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
 | `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
 | `src/direction.rs` | Which way a message reads: right-to-left messages align right. |
+| `src/mac_keys.rs` | The editing keys of a Mac, which a browser build of GPUI Kit lacks. |
 | `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
