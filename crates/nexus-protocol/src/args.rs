@@ -207,6 +207,14 @@ pub struct SendSessionMessageArgs {
     /// Attachments from `uploadAttachment`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// A chat: the slug of the team that pays for the answer. Absent: the person's default.
+    /// Only for a server with the `chatSettings` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// A chat: whether the model may search the web, from this message's turn on. Absent: as it is.
+    /// Only for a server with the `chatSettings` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<bool>,
     pub idempotency_key: String,
 }
 

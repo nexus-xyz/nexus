@@ -171,7 +171,12 @@ impl FakeServer {
                 connection: format!("co_{}", self.connections),
                 machine: None,
             },
-            features: vec![Feature::Sessions, Feature::Workspace, Feature::Terminals],
+            features: vec![
+                Feature::Sessions,
+                Feature::Workspace,
+                Feature::Terminals,
+                Feature::ChatSettings,
+            ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
                 person: "pe_fake".into(),

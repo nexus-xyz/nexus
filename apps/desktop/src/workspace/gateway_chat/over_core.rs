@@ -73,6 +73,8 @@ impl State {
             session: session.clone(),
             text: text.to_owned(),
             attachments: Vec::new(),
+            team: None,
+            web_search: None,
             idempotency_key: Client::new_key(),
         };
         let to = client.clone();
