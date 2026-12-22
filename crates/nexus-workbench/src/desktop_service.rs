@@ -4,10 +4,11 @@ use std::fs::{File, TryLockError};
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, open, openat};
-use nix::sys::stat::{Mode, SFlag, fstat, mkdirat};
+use nix::fcntl::{AtFlags, OFlag, open, openat};
+use nix::sys::stat::{Mode, SFlag, fstat, fstatat, mkdirat};
 use nix::unistd::geteuid;
 use sha2::{Digest, Sha256};
 
@@ -58,20 +59,47 @@ impl ProtectedPaths {
     fn open_directory(&self, parts: &[&str], create: bool) -> io::Result<File> {
         let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
         let mut dir = open(&self.home, flags, Mode::empty())?;
+        let mut path = self.home.clone();
         for (name, mask) in std::iter::once((".nexus", 0o022)).chain(parts.iter().map(|name| (*name, 0o077))) {
-            let next = match openat(&dir, name, flags, Mode::empty()) {
-                Err(Errno::ENOENT) if create => {
-                    match mkdirat(&dir, name, Mode::S_IRWXU) {
-                        Ok(()) | Err(Errno::EEXIST) => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                    openat(&dir, name, flags, Mode::empty())?
-                }
-                result => result?,
+            path.push(name);
+            let opened = match openat(&dir, name, flags, Mode::empty()) {
+                Err(Errno::ENOENT) if create => match mkdirat(&dir, name, Mode::S_IRWXU) {
+                    Ok(()) | Err(Errno::EEXIST) => openat(&dir, name, flags, Mode::empty()),
+                    Err(error) => Err(error),
+                },
+                result => result,
             };
+            let next = opened.map_err(|error| {
+                let stat = fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW).ok();
+                let reason = match stat {
+                    Some(meta) if SFlag::from_bits_truncate(meta.st_mode) == SFlag::S_IFLNK => {
+                        "It is a link. Restore a real folder at this path.".into()
+                    }
+                    Some(meta) if meta.st_uid != geteuid().as_raw() => "Your account must own this folder.".into(),
+                    _ => format!("{error}. Check that this is a folder and your account can open it."),
+                };
+                directory_error(&path, error.into(), &reason)
+            })?;
             let meta = fstat(&next)?;
-            if meta.st_uid != geteuid().as_raw() || meta.st_mode & mask != 0 {
-                return Err(io::ErrorKind::PermissionDenied.into());
+            if meta.st_uid != geteuid().as_raw() {
+                return Err(directory_error(
+                    &path,
+                    io::ErrorKind::PermissionDenied.into(),
+                    "Your account must own this folder.",
+                ));
+            }
+            if meta.st_mode & mask != 0 {
+                let (reason, chmod) = if mask == 0o022 {
+                    ("Other accounts can write to this folder.", "go-w")
+                } else {
+                    ("This folder grants access to other accounts.", "go-rwx")
+                };
+                let quoted = path.to_string_lossy().replace('\'', "'\\''");
+                return Err(directory_error(
+                    &path,
+                    io::ErrorKind::PermissionDenied.into(),
+                    &format!("{reason} Run chmod {chmod} '{quoted}'."),
+                ));
             }
             dir = next;
         }
@@ -104,12 +132,13 @@ impl ProtectedPaths {
             &format!("{}.lock", &self.store[..16]),
             OFlag::O_RDWR | OFlag::O_CREAT,
         )?;
+        // Desktop windows never probe this lock. An exclusive holder already owns the socket name.
         use_socket.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => io::Error::new(io::ErrorKind::AddrInUse, "the protected socket is in use"),
             TryLockError::Error(error) => error,
         })?;
         let mut marker = private_file(&dir, AUTH_LOCK, OFlag::O_RDWR | OFlag::O_CREAT)?;
-        marker.try_lock().map_err(io::Error::from)?;
+        lock_marker(&marker, || std::thread::sleep(Duration::from_millis(10)))?;
         let mut file = private_file(&dir, TOKEN, OFlag::O_RDWR | OFlag::O_CREAT)?;
         let token = match read_token(&mut file) {
             Ok(token) => token,
@@ -170,6 +199,28 @@ pub struct Prepared {
     pub token: String,
     _marker: File,
     _socket: File,
+}
+
+fn directory_error(path: &Path, error: io::Error, reason: &str) -> io::Error {
+    io::Error::new(error.kind(), format!("Nexus cannot use {}. {reason}", path.display()))
+}
+
+fn lock_marker(file: &File, mut wait: impl FnMut()) -> io::Result<()> {
+    // A window may hold the shared lock while it checks whether the service has started.
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if started.elapsed() < Duration::from_millis(500) => wait(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "the protected service marker is still in use",
+                ));
+            }
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 fn private_file(dir: &File, name: &str, flags: OFlag) -> io::Result<File> {
@@ -248,6 +299,53 @@ mod tests {
         symlink(&outside, home.path().join(".nexus")).expect("linked root");
         assert!(paths.prepare().is_err());
         assert!(outside.read_dir().expect("untouched target").next().is_none());
+    }
+
+    #[test]
+    fn an_existing_writable_nexus_folder_gets_a_permission_remedy() {
+        let (home, paths) = fixture();
+        let nexus = home.path().join(".nexus");
+        std::fs::create_dir(&nexus).expect("home folder");
+        std::fs::set_permissions(&nexus, std::fs::Permissions::from_mode(0o775)).expect("group writable");
+        let error = paths.prepare().err().expect("refuse group-writable folder");
+        assert!(
+            error.contains(&nexus.display().to_string()) && error.contains("chmod go-w"),
+            "{error}"
+        );
+        assert_eq!(
+            nexus.metadata().expect("untouched folder").permissions().mode() & 0o777,
+            0o775
+        );
+    }
+
+    #[test]
+    fn the_marker_lock_retries_a_window_probe() {
+        let (_home, paths) = fixture();
+        let dir = paths.credentials_dir(true).expect("credential directory");
+        let probe = private_file(&dir, AUTH_LOCK, OFlag::O_RDWR | OFlag::O_CREAT).expect("probe file");
+        probe.lock_shared().expect("window holds its probe lock");
+        let service = private_file(&dir, AUTH_LOCK, OFlag::O_RDWR).expect("service marker");
+        let mut probe = Some(probe);
+        lock_marker(&service, || {
+            drop(
+                probe
+                    .take()
+                    .expect("the service observes the probe lock before retrying"),
+            );
+        })
+        .expect("the service takes the marker after the probe drops it");
+        assert!(probe.is_none());
+    }
+
+    #[test]
+    fn a_held_marker_fails_preparation_without_publishing() {
+        let (_home, paths) = fixture();
+        let dir = paths.credentials_dir(true).expect("credential directory");
+        let marker = private_file(&dir, AUTH_LOCK, OFlag::O_RDWR | OFlag::O_CREAT).expect("marker");
+        marker.lock().expect("hold the marker");
+        let error = paths.prepare().err().expect("the exclusive holder keeps the marker");
+        assert!(error.contains("marker is still in use"), "{error}");
+        assert_eq!(marker.metadata().expect("unchanged marker").len(), 0);
     }
 
     #[test]
