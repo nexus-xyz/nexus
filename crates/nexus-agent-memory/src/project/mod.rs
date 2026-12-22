@@ -257,10 +257,10 @@ fn set_aside(db: Connection, path: &Path, queued: i64, now: u64) -> io::Result<(
     Ok(())
 }
 
-fn connect(path: &Path) -> io::Result<Connection> {
+fn connect(path: &Path, busy: std::time::Duration) -> io::Result<Connection> {
     let db = Connection::open(path).map_err(sql)?;
     // The person's app and each session's tools open the same file.
-    db.busy_timeout(BUSY).map_err(sql)?;
+    db.busy_timeout(busy).map_err(sql)?;
     db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
     // A deleted note's text is overwritten, not left in free pages.
     db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
@@ -307,6 +307,12 @@ impl ProjectCache {
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_waiting(path, BUSY)
+    }
+
+    /// [`Self::open`], waiting at most `busy` for a session that writes to the cache; the cache then waits as usual.
+    /// The app opens under a lock a sign-out also takes, so it waits there only briefly, and tries again later.
+    pub fn open_waiting(path: &Path, busy: std::time::Duration) -> io::Result<Self> {
         if let Some(dir) = path.parent() {
             let mut builder = fs::DirBuilder::new();
             builder.recursive(true);
@@ -317,14 +323,15 @@ impl ProjectCache {
             }
             builder.create(dir)?;
         }
-        let mut db = connect(path)?;
+        let mut db = connect(path, busy)?;
         // Only the person's app opens a cache this way, one project at a time, so a replacement runs alone.
         if let Found::Earlier { queued } = found(&db)? {
             set_aside(db, path, queued, now())?;
-            db = connect(path)?;
+            db = connect(path, busy)?;
         }
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.pragma_update(None, "user_version", LAYOUT).map_err(sql)?;
+        db.busy_timeout(BUSY).map_err(sql)?;
         Ok(Self {
             db,
             clock: now,

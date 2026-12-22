@@ -21,6 +21,8 @@ use super::{Call, Gateway, Reply, Status, cleanup, events, gate, sync_once};
 
 /// The pass between wake signals while memory syncs, paced down while no window has the focus.
 const POLL: Duration = Duration::from_secs(60);
+/// The longest an open under the cache gate waits for a session that writes to the cache.
+const OPEN_BUSY: Duration = Duration::from_millis(100);
 /// The longest wait after failed passes.
 pub(super) const MOST: Duration = Duration::from_secs(300);
 
@@ -50,10 +52,12 @@ pub struct Target {
 
 impl Target {
     /// Open the cache, making it if need be, while the sync's epoch is current; None once a sign-out or another
-    /// sign-in moved it, and while a sign-out's cleanup is unfinished ([`cleanup::cleared`]).
+    /// sign-in moved it, and while a sign-out's cleanup is unfinished ([`cleanup::cleared`]). It opens under the gate,
+    /// so it waits at most [`OPEN_BUSY`] for a session that writes to the cache: a sign-out never waits on SQLite
+    /// behind it. A busy cache is an error, and the pass tries again later.
     pub(super) fn open(&self) -> Option<std::io::Result<ProjectCache>> {
         gate::within(&self.root, self.epoch, || {
-            cleanup::cleared(&self.root).then(|| ProjectCache::open(&self.cache))
+            cleanup::cleared(&self.root).then(|| ProjectCache::open_waiting(&self.cache, OPEN_BUSY))
         })
         .flatten()
     }

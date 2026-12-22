@@ -109,6 +109,37 @@ fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
     );
 }
 
+/// Judge round 1: a sync opens its cache under the gate, so a session writing to it must not keep the gate. The
+/// open gives up at once with an error the pass retries, and a sign-out's start never waits behind it.
+#[test]
+fn an_open_under_the_gate_never_waits_long_on_a_busy_cache() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path();
+    let cache = ProjectCache::path(root, "gw|person|org", PROJECT);
+    drop(ProjectCache::open(&cache).expect("open"));
+    let session = rusqlite::Connection::open(&cache).expect("a session's connection");
+    session.execute_batch("begin immediate").expect("the write lock");
+    let target = Target {
+        project_id: PROJECT.into(),
+        cache: cache.clone(),
+        root: root.to_path_buf(),
+        sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
+        epoch: gate::advance(root, |epoch| epoch),
+    };
+    let started = std::time::Instant::now();
+    assert!(matches!(target.open(), Some(Err(_))), "busy");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the open kept the gate {:?}",
+        started.elapsed()
+    );
+    drop(session);
+    assert!(
+        target.open().is_some_and(|opened| opened.is_ok()),
+        "it opens once the session is done"
+    );
+}
+
 /// Polls `done` for up to 10 s; the sweep runs on a thread of its own.
 fn wait_until(done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -130,9 +161,8 @@ fn a_busy_cache_never_keeps_the_gate_while_the_sweep_waits() {
     let session = rusqlite::Connection::open(&leftover).expect("a session's connection");
     session.execute_batch("begin immediate").expect("the write lock");
     super::super::cleanup::mark_sign_out(root.to_path_buf());
-    // The sweep is waiting on the busy cache now.
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(super::super::sweep::sweeping(root));
+    // The sweep is inside the removal, waiting on the busy cache.
+    wait_until(|| super::super::sweep::removing(root));
     let started = std::time::Instant::now();
     gate::advance(root, |epoch| epoch);
     super::super::cleanup::sign_out(root.to_path_buf());

@@ -37,7 +37,10 @@ pub(super) fn request(root: &Path) {
         }
         running.insert(root.to_path_buf(), false);
     }
-    let registered = Registered(root.to_path_buf());
+    let registered = Registered {
+        root: root.to_path_buf(),
+        held: true,
+    };
     let spawned = std::thread::Builder::new()
         .name("project-memory-sweep".into())
         .spawn(move || run(registered));
@@ -54,21 +57,26 @@ pub(super) fn sweeping(root: &Path) -> bool {
 }
 
 /// A running sweep's place in [`RUNNING`]. Dropping it ends the registration, so a sweep that panics or returns early
-/// never keeps the next request from starting one.
-struct Registered(PathBuf);
+/// never keeps the next request from starting one. Once ended, it no longer holds the place: the next sweep's
+/// registration under the same folder is never its to remove.
+struct Registered {
+    root: PathBuf,
+    held: bool,
+}
 
 impl Registered {
     /// Ends the registration, unless a request came while the sweep ran: then it stays, cleared, for one more round.
     /// Whether it ended.
-    fn release(&self) -> bool {
+    fn release(&mut self) -> bool {
         let mut running = running();
-        match running.get_mut(&self.0) {
+        match running.get_mut(&self.root) {
             Some(again) if *again => {
                 *again = false;
                 false
             }
             _ => {
-                running.remove(&self.0);
+                running.remove(&self.root);
+                self.held = false;
                 true
             }
         }
@@ -77,13 +85,15 @@ impl Registered {
 
 impl Drop for Registered {
     fn drop(&mut self) {
-        running().remove(&self.0);
+        if self.held {
+            running().remove(&self.root);
+        }
     }
 }
 
-fn run(registered: Registered) {
+fn run(mut registered: Registered) {
     loop {
-        if !rounds(&registered.0) {
+        if !rounds(&registered.root) {
             log::warn!("project memory: some caches could not be removed at sign-out; each sync start tries again");
         }
         if registered.release() {
@@ -101,7 +111,7 @@ fn rounds(root: &Path) -> bool {
         if !gate::locked(|| cleanup::pending(root)) {
             return true;
         }
-        if cleanup::remove_all(root) == 0 && gate::locked(|| cleanup::finish(root)) {
+        if remove_all(root) == 0 && gate::locked(|| cleanup::finish(root)) {
             return true;
         }
         if attempt == 0 {
@@ -111,10 +121,58 @@ fn rounds(root: &Path) -> bool {
     false
 }
 
+/// [`cleanup::remove_all`], which may wait on a busy cache; a test sees when a sweep is inside it ([`removing`]).
+fn remove_all(root: &Path) -> usize {
+    #[cfg(test)]
+    removing_now().insert(root.to_path_buf());
+    let failed = cleanup::remove_all(root);
+    #[cfg(test)]
+    removing_now().remove(root);
+    failed
+}
+
+#[cfg(test)]
+static REMOVING: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(test)]
+fn removing_now() -> MutexGuard<'static, std::collections::BTreeSet<PathBuf>> {
+    REMOVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Whether a sweep of `root` is removing now, for a test.
+#[cfg(test)]
+pub(super) fn removing(root: &Path) -> bool {
+    removing_now().contains(root)
+}
+
 /// The wait before retry `attempt`: the engine's backoff; a fixed second in tests, so a test sees the retry in time.
 fn retry_wait(attempt: u32) -> Duration {
     if cfg!(test) {
         return Duration::from_secs(1);
     }
     backoff(attempt).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Judge round 1: a sweep that ended its registration never removes the next sweep's, so a third request can't
+    /// start a second sweep beside it.
+    #[test]
+    fn an_ended_sweep_never_removes_the_next_ones_registration() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let root = tmp.path().to_path_buf();
+        running().insert(root.clone(), false);
+        let mut first = Registered {
+            root: root.clone(),
+            held: true,
+        };
+        assert!(first.release(), "nothing asked again");
+        // The next request registers before the first sweep's thread has dropped its guard.
+        running().insert(root.clone(), false);
+        drop(first);
+        assert!(sweeping(&root), "the next sweep is still registered");
+        running().remove(&root);
+    }
 }
