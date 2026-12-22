@@ -325,7 +325,7 @@ fn waiting(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 /// Asks "First" in `cs_1`, whose answer starts, then sends "Second" and "Third".
-fn two_wait<'a>(cx: &'a mut TestAppContext) -> (Entity<NexusWeb>, Server, &'a mut VisualTestContext) {
+fn two_wait(cx: &mut TestAppContext) -> (Entity<NexusWeb>, Server, &mut VisualTestContext) {
     let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
     for text in ["First", "Second", "Third"] {
         cx.simulate_input(text);
