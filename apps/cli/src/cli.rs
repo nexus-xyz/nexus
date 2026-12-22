@@ -874,7 +874,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "agents" | "agent" if agent_share => return agent_share::agent_share_command(&rest[1..], &cmd),
         "agents" | "agent" => {
             let format = exports::format(&cmd)?.unwrap_or("csv");
-            let query = exports::filters(&cmd, exports::SESSION_FILTERS, None);
+            let query = exports::filters(&cmd, exports::SESSION_FILTERS, None, None);
             return exports::write_file(&cmd, "/v1/agents/sessions/export", format, &query);
         }
         "spend" => {
