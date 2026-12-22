@@ -26,6 +26,9 @@ const ERROR_TYPES: Record<string, string> = {
   terminal_limit: "rate_limit_error",
   terminal_wrong_state: "invalid_request_error",
   owner_only: "permission_error",
+  feature_required: "permission_error",
+  start_refused: "invalid_request_error",
+  client_scope: "permission_error",
 };
 
 export type Answer = { ok: JsonObject } | { error: JsonObject };

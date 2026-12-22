@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use nexus_protocol::conformance::SetupTool;
 use serde_json::{Map, Value, json};
 
 use crate::terminals::Terminal;
@@ -27,6 +28,7 @@ pub struct Session {
     last_text: BTreeMap<String, String>,
     pub workspace: Workspace,
     pub terminals: Vec<Terminal>,
+    pub tools: Vec<SetupTool>,
 }
 
 impl Session {
@@ -42,6 +44,7 @@ impl Session {
             last_text: BTreeMap::new(),
             workspace,
             terminals: Vec::new(),
+            tools: Vec::new(),
         }
     }
 
@@ -113,7 +116,7 @@ impl Session {
             }
             "approval" => {
                 let summary = event.get("description").or_else(|| event.get("tool")).cloned();
-                let prompt = json!({
+                let mut prompt = json!({
                     "requestId": field("requestId"),
                     "kind": "approval",
                     "summary": summary.unwrap_or_else(|| "".into()),
@@ -123,6 +126,11 @@ impl Session {
                         {"decision": "deny", "label": "Deny"},
                     ],
                 });
+                if event.get("feature").is_some() {
+                    prompt["kind"] = "ui".into();
+                    prompt["feature"] = event["feature"].clone();
+                    prompt["options"] = json!([{"decision": "deny", "label": "Deny"}]);
+                }
                 self.prompts.push((field("requestId"), prompt));
             }
             "approvalResolved" => {
