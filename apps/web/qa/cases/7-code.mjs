@@ -67,7 +67,45 @@ const changes = both(async (t, scheme) => {
   await app.click(...toggle); await app.wait(300); await app.quiet(); await t.shot("closed");
 });
 
+/** Opens the side pane and presses along its tabs, from the left, until the one that makes `call` shows. */
+async function openTab(t, app, call) {
+  const { width } = app.page.viewportSize();
+  await app.click(width - 8 - 14, 8 + 22); await app.wait(600); await app.quiet();
+  for (let x = width - 440 + 20; x < width - 60 && calls(t, call).length === 0; x += 24) {
+    await app.click(x, 8 + 22); await app.wait(250);
+  }
+  t.check(calls(t, call).length === 1, `the tab opens once, got ${calls(t, call).length}`);
+  await app.wait(600); await app.quiet();
+}
+
+const files = both(async (t, scheme) => {
+  const app = await open(t, [...running, ENDED], { scheme, workspace: FOLDER });
+  await openTab(t, app, "listSessionFiles");
+  await t.shot("tree");
+});
+
+/** The Terminal tab: a shell opens and takes the keys, and a paste arrives whole and marked. */
+const shell = both(async (t, scheme) => {
+  const app = await open(t, [...running, ENDED], { scheme, workspace: FOLDER });
+  await openTab(t, app, "listTerminals");
+  const [opened] = calls(t, "openTerminal");
+  t.check(opened?.cols > 20 && opened.rows > 10, `a shell opens at the pane's size, got ${JSON.stringify(opened)}`);
+  const print = (text) => t.gateway.core.fake.emit({ session: "cs_code", print: { terminal: calls(t, "watchTerminal")[0].terminal, text } });
+  const written = () => calls(t, "writeTerminal").map(({ data }) => Buffer.from(data, "base64").toString()).join("");
+  await app.page.keyboard.type("ls"); await app.page.keyboard.press("Tab"); await app.wait(400);
+  t.check(written() === "ls\t", `the shell gets the keys and Tab, got ${JSON.stringify(written())}`);
+  print("\x1b[2J\x1b[H\x1b[1;32m~/website\x1b[0m $ npm test\r\n\x1b[31m1 failed\x1b[0m, \x1b[32m12 passed\x1b[0m\r\n\x1b[7m done \x1b[0m 漢字 ┌──┐\r\n\x1b[?2004h$ ");
+  await app.wait(400); await app.quiet(); await t.shot("prints");
+  await app.paste("one\ntwo"); await app.wait(600);
+  t.check(written().endsWith("\x1b[200~one\rtwo\x1b[201~"), `a paste is marked, got ${JSON.stringify(written())}`);
+  t.check((await app.draft()) === "", "nothing went to the composer");
+});
+
 export default {
+  "files in light": files.light,
+  "files in dark": files.dark,
+  "a shell in light": shell.light,
+  "a shell in dark": shell.dark,
   "changes in light": changes.light,
   "changes in dark": changes.dark,
   "a session in light": reads.light,
