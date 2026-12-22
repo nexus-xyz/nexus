@@ -583,7 +583,7 @@ impl Workspace {
         }
         drop(state);
         if missed {
-            self.chat_missed(id, cx);
+            binding.owner.update(cx, |owner, cx| owner.missed(id, cx));
         }
         cx.notify();
         true
@@ -623,10 +623,85 @@ impl Workspace {
             stopped
         });
         if let Some(id) = elsewhere {
-            self.stop_followed(id, cx);
+            self.stop_elsewhere(id, cx);
         } else if stopped {
             self.sync_gateway_chat(window, cx);
         }
         stopped
+    }
+
+    /// Follows the open chat, and shows what the protocol told of it.
+    pub(in crate::workspace) fn follow_gateway_chat(&mut self, cx: &mut Context<Self>) {
+        let open = matches!(self.view, View::Chat) && !self.chat_open.loading;
+        let id = open.then(|| self.open_chat.head(cx).id().map(String::from)).flatten();
+        let core = id.as_ref().and_then(|_| self.account_gateway()?.core());
+        if self.chat_run.binding.is_none() && (core.is_none() || !self.ensure_gateway_execution(cx)) {
+            return;
+        }
+        if !self.chat_binding_current(cx) {
+            return;
+        }
+        let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
+        let idle = self.chat_turns.asking.is_none();
+        let news = binding.owner.update(cx, |owner, cx| {
+            owner.follow(id.as_deref(), core, cx);
+            owner.take_news(id.as_deref().filter(|_| idle)?)
+        });
+        let Some((id, news)) = id.zip(news) else {
+            return;
+        };
+        self.chat_open.read.mutated(Some(&id));
+        self.chat_open.kept.mutated();
+        let turn = binding.state.borrow_mut().turn();
+        let key = self.chat_run.at.unwrap_or(turn);
+        let run = self.capture_gateway_run(key, turn, cx);
+        self.chat_run.at = Some(key);
+        binding
+            .owner
+            .update(cx, |owner, cx| owner.show(&id, key, run, news, cx));
+    }
+
+    /// Leaves the open chat: its feed goes, unless an answer in it is followed.
+    pub(in crate::workspace) fn unfollow_gateway_chat(&mut self, cx: &mut App) {
+        if let Some(binding) = &self.chat_run.binding {
+            binding.owner.update(cx, |owner, cx| owner.follow(None, None, cx));
+        }
+    }
+
+    /// Reads the open chat again when a turn from elsewhere began and ended while this window could not hear of it.
+    fn read_missed(&mut self, cx: &mut Context<Self>) {
+        let idle = self.chat_turns.asking.is_none();
+        let Some(binding) = self.chat_run.binding.clone().filter(|_| idle) else {
+            return;
+        };
+        let Some(id) = self.open_chat.head(cx).id().map(String::from) else {
+            return;
+        };
+        if !binding.owner.update(cx, |owner, _| owner.take_missed(&id)) {
+            return;
+        }
+        if let Some(key) = self.chat_run.at.take() {
+            binding.state.borrow_mut().runs.remove(&key);
+        }
+        let account = self.account_gateway();
+        if let Some(read) = account.and_then(|account| account.open_session(id.clone())) {
+            self.chat_open.read.dispatched_again(id, read);
+        }
+    }
+
+    fn stop_elsewhere(&self, id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.account_gateway().and_then(|account| account.core()) else {
+            return;
+        };
+        let stopped = followed::stop(&client, id);
+        cx.spawn(async move |this, cx| {
+            if let Err(why) = stopped.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(why.into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 }
