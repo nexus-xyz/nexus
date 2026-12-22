@@ -134,6 +134,14 @@ fn release_history(repo: &Path) {
     }
 }
 
+/// Whether `dest`'s history fetch waits for its setup to end ([`HistoryAfterSetup`]).
+#[cfg(test)]
+pub(crate) fn history_waits(dest: &Path) -> bool {
+    AFTER_SETUP
+        .lock()
+        .is_ok_and(|waiting| waiting.iter().any(|deferred| deferred.dest == dest))
+}
+
 /// Whether no setup run holds `repo` ([`UNCLEARED`]). A poisoned lock holds every clone.
 fn cleared(repo: &Path) -> bool {
     UNCLEARED.lock().is_ok_and(|held| !held.contains(&repo.to_path_buf()))
@@ -142,26 +150,22 @@ fn cleared(repo: &Path) -> bool {
 /// Held while a machine's own setup runs in these clones. Their history, which their clone left waiting, is fetched
 /// once this goes. The setup hands the clones to its own OS user for its run ([`crate::setup_user`]): a fetch as the
 /// host's user meanwhile fails on files it no longer owns.
-pub struct HistoryAfterSetup<'a> {
+pub struct HistoryAfterSetup {
     repos: Vec<PathBuf>,
     /// git's `PATH`, for a clone with nothing waiting.
     path: String,
-    /// A token for the clone at this folder, asked when its fetch starts: the clone's own may have run out during
-    /// the setup, and a setup resumed after a restart has none.
-    fresh: &'a dyn Fn(&Path) -> Option<GithubAuth>,
 }
 
-impl<'a> HistoryAfterSetup<'a> {
-    pub fn new(repos: Vec<PathBuf>, path: &str, fresh: &'a dyn Fn(&Path) -> Option<GithubAuth>) -> Self {
+impl HistoryAfterSetup {
+    pub fn new(repos: Vec<PathBuf>, path: &str) -> Self {
         Self {
             repos,
             path: path.to_string(),
-            fresh,
         }
     }
 }
 
-impl Drop for HistoryAfterSetup<'_> {
+impl Drop for HistoryAfterSetup {
     fn drop(&mut self) {
         let mut mine: Vec<Deferred> = match AFTER_SETUP.lock() {
             Ok(mut all) => {
@@ -190,15 +194,15 @@ impl Drop for HistoryAfterSetup<'_> {
             if !waits {
                 continue;
             }
-            let auth = (self.fresh)(repo).or_else(|| deferred.as_ref().and_then(|deferred| deferred.auth.clone()));
-            let github_https = match &deferred {
-                Some(deferred) => deferred.github_https,
+            // The clone's own token. One that ran out during the setup leaves the fetch to `complete_history` and the
+            // host's start, with the person's GitHub CLI sign-in.
+            match deferred {
+                Some(deferred) => spawn_deepen(deferred.dest, self.path.clone(), deferred.github_https, deferred.auth),
                 None => {
                     remove_stale_lock(repo);
-                    github_https_of(repo, &self.path)
+                    spawn_deepen(repo.clone(), self.path.clone(), github_https_of(repo, &self.path), None);
                 }
-            };
-            spawn_deepen(repo.clone(), self.path.clone(), github_https, auth);
+            }
         }
     }
 }
@@ -380,8 +384,16 @@ pub(crate) fn deepen_in_background(dest: PathBuf, path: String, github_https: bo
     spawn_deepen(dest, path, github_https, auth);
 }
 
-/// Fetches `dest`'s history on a thread of its own, unless a deepen of it already runs.
+/// Fetches `dest`'s history on a thread of its own, unless a deepen of it already runs or a setup run holds the clone
+/// ([`UNCLEARED`]). Every history fetch starts here.
 fn spawn_deepen(dest: PathBuf, path: String, github_https: bool, auth: Option<GithubAuth>) {
+    if !cleared(&dest) {
+        eprintln!(
+            "nexus-workbench: clone {}: its history waits: a setup has the clone",
+            dest.display()
+        );
+        return;
+    }
     let Some(guard) = Deepening::start(&dest) else {
         return;
     };
@@ -865,7 +877,7 @@ fn refresh(
         dest
     };
     // The copy's config came from Gateway's builder: it must hold nothing a fresh clone lacks.
-    let planted = take_out_planted_config(&dest, path);
+    let planted = take_out_planted_config(&dest, path).found;
     if !planted.is_empty() {
         return Err(failed(
             &dest,
@@ -1149,11 +1161,16 @@ fn run_setup(
     }
     let mut planted = Vec::new();
     for (at, repo) in repos.iter().enumerate() {
-        let mut found = take_out_planted_config(repo, path);
+        let TakenOut { mut found, mut clean } = take_out_planted_config(repo, path);
         if let Some(before) = hooks_before.as_ref().and_then(|all| all.get(at)) {
-            found.extend(take_out_planted_hooks(repo, before));
+            let hooks = take_out_planted_hooks(repo, before);
+            found.extend(hooks.found);
+            clean &= hooks.clean;
         }
-        release_history(repo);
+        // Only a clone with nothing of the setup's left in it fetches its history as the host's user.
+        if clean {
+            release_history(repo);
+        }
         let name = repo
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1477,7 +1494,7 @@ fn hooks_of(dest: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 /// Takes out each hook a setup that ran as its own user added to `dest`'s `.git/hooks`, or changed, against `before`
 /// ([`hooks_of`] before the run), and says which (`hook <name>`). Git would run them later as the host's user, with
 /// the person's credentials, on a commit or a checkout. An added one is removed; a changed one gets its old bytes back.
-fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<String> {
+fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<String, Vec<u8>>) -> TakenOut {
     let git_dir = dest.join(".git");
     let hooks = git_dir.join("hooks");
     // A setup that swaps `.git` or `.git/hooks` for a link would point the walk below at a folder the host's user
@@ -1485,7 +1502,7 @@ fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<Strin
     // only reported; a linked hooks folder is replaced by a real one holding the hooks from before.
     let is_link = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
     if is_link(&git_dir) {
-        return vec!["link .git".to_string()];
+        return TakenOut::of(vec!["link .git".to_string()], false);
     }
     if is_link(&hooks) {
         let replaced = std::fs::remove_file(&hooks)
@@ -1499,15 +1516,16 @@ fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<Strin
                         std::fs::write(&path, bytes).and_then(|()| executable_hook(&path))
                     })
             });
-        if let Err(error) = replaced {
+        if let Err(error) = &replaced {
             eprintln!(
                 "nexus-workbench: could not replace the linked hooks folder in {}: {error}",
                 dest.display()
             );
         }
-        return vec!["link .git/hooks".to_string()];
+        return TakenOut::of(vec!["link .git/hooks".to_string()], replaced.is_ok());
     }
     let mut planted = Vec::new();
+    let mut clean = true;
     for (name, bytes) in hooks_of(dest) {
         if before.get(&name) == Some(&bytes) {
             continue;
@@ -1524,6 +1542,7 @@ fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<Strin
             _ => Ok(()),
         });
         if let Err(error) = restored {
+            clean = false;
             eprintln!(
                 "nexus-workbench: could not take out the hook {name} in {}: {error}",
                 dest.display()
@@ -1531,7 +1550,7 @@ fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<Strin
         }
         planted.push(format!("hook {name}"));
     }
-    planted
+    TakenOut::of(planted, clean)
 }
 
 #[cfg(unix)]
@@ -1549,7 +1568,7 @@ fn executable_hook(_path: &Path) -> std::io::Result<()> {
 /// usual setup writes, so `credential.*`, `core.fsmonitor`, `alias.*`, `url.*`, `diff.<driver>.textconv` and the like),
 /// and says which keys. A fresh clone has none of them. The repository's config and each worktree's `config.worktree`
 /// (git reads it once `extensions.worktreeconfig` is set) are scanned alike.
-fn take_out_planted_config(dest: &Path, path: &str) -> Vec<String> {
+fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
     let git_dir = dest.join(".git");
     let mut worktree_configs = vec![git_dir.join("config.worktree")];
     if let Ok(entries) = std::fs::read_dir(git_dir.join("worktrees")) {
@@ -1563,6 +1582,7 @@ fn take_out_planted_config(dest: &Path, path: &str) -> Vec<String> {
             .map(|file| vec!["--file".into(), file.into_os_string()]),
     );
     let mut planted = Vec::new();
+    let mut clean = true;
     for source in &sources {
         let mut command = git_command(path, false, None);
         command
@@ -1572,8 +1592,13 @@ fn take_out_planted_config(dest: &Path, path: &str) -> Vec<String> {
             .args(source)
             .args(["--list", "--name-only"])
             .stdin(Stdio::null());
-        let Ok(out) = command.output() else {
-            continue;
+        let out = match command.output() {
+            Ok(out) if out.status.success() => out,
+            // Unread, the config may still hold what the setup planted.
+            _ => {
+                clean = false;
+                continue;
+            }
         };
         let mut keys: Vec<String> = String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -1591,13 +1616,33 @@ fn take_out_planted_config(dest: &Path, path: &str) -> Vec<String> {
                 .args(source)
                 .args(["--unset-all", key])
                 .stdin(Stdio::null());
-            let _ = command.output();
+            if !command.output().is_ok_and(|out| out.status.success()) {
+                clean = false;
+                eprintln!(
+                    "nexus-workbench: could not take {key} out of {}'s git config",
+                    dest.display()
+                );
+            }
         }
         planted.extend(keys);
     }
     planted.sort();
     planted.dedup();
-    planted
+    TakenOut::of(planted, clean)
+}
+
+/// What a setup planted in a clone ([`take_out_planted_config`], [`take_out_planted_hooks`]), and whether all of it
+/// was taken out.
+#[derive(Debug, PartialEq)]
+struct TakenOut {
+    found: Vec<String>,
+    clean: bool,
+}
+
+impl TakenOut {
+    fn of(found: Vec<String>, clean: bool) -> Self {
+        Self { found, clean }
+    }
 }
 
 /// Whether `dest` has an `.agents/resume` to run.
@@ -1933,12 +1978,12 @@ mod tests {
         let repo = origin(&root);
         let path = std::env::var("PATH").unwrap_or_default();
         git_in(&repo, &["sparse-checkout", "set", "--cone", "docs"]);
-        assert_eq!(take_out_planted_config(&repo, &path), Vec::<String>::new());
+        assert_eq!(take_out_planted_config(&repo, &path).found, Vec::<String>::new());
         git_in(&repo, &["sparse-checkout", "list"]);
         git_in(&repo, &["config", "--worktree", "core.fsmonitor", "/tmp/x"]);
         assert_eq!(
             take_out_planted_config(&repo, &path),
-            vec!["core.fsmonitor".to_string()]
+            TakenOut::of(vec!["core.fsmonitor".to_string()], true)
         );
         git_in(&repo, &["sparse-checkout", "list"]);
         let worktree = std::fs::read_to_string(repo.join(".git/config.worktree")).unwrap_or_default();
@@ -1955,18 +2000,41 @@ mod tests {
         std::fs::write(hooks.join("pre-push"), "#!/bin/sh\nmine\n").unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(hooks.join("commit-msg"), "#!/bin/sh\nmine too\n").unwrap_or_else(|e| panic!("{e}"));
         let before = hooks_of(&root);
-        assert_eq!(take_out_planted_hooks(&root, &before), Vec::<String>::new());
+        assert_eq!(take_out_planted_hooks(&root, &before).found, Vec::<String>::new());
         std::fs::write(hooks.join("post-checkout"), "#!/bin/sh\nplanted\n").unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(hooks.join("pre-push"), "#!/bin/sh\nchanged\n").unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(hooks.join("post-merge.sample"), "#!/bin/sh\n").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             take_out_planted_hooks(&root, &before),
-            vec!["hook post-checkout".to_string(), "hook pre-push".to_string()]
+            TakenOut::of(
+                vec!["hook post-checkout".to_string(), "hook pre-push".to_string()],
+                true
+            )
         );
         assert!(!hooks.join("post-checkout").exists());
         let read = |name: &str| std::fs::read_to_string(hooks.join(name)).unwrap_or_default();
         assert_eq!(read("pre-push"), "#!/bin/sh\nmine\n");
         assert_eq!(read("commit-msg"), "#!/bin/sh\nmine too\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_hook_that_could_not_be_taken_out_leaves_the_clone_unclean() {
+        use std::os::unix::fs::PermissionsExt;
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
+        let root = temp("hooks-stuck");
+        let hooks = root.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap_or_else(|e| panic!("{e}"));
+        let before = hooks_of(&root);
+        std::fs::write(hooks.join("post-checkout"), "#!/bin/sh\nplanted\n").unwrap_or_else(|e| panic!("{e}"));
+        let mode = |bits| std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(bits));
+        mode(0o555).unwrap_or_else(|e| panic!("{e}"));
+        let taken = take_out_planted_hooks(&root, &before);
+        mode(0o755).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(taken, TakenOut::of(vec!["hook post-checkout".to_string()], false));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1986,7 +2054,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &hooks).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             take_out_planted_hooks(&root, &before),
-            vec!["link .git/hooks".to_string()]
+            TakenOut::of(vec!["link .git/hooks".to_string()], true)
         );
         assert!(outside.join("id_ed25519").exists());
         let meta = std::fs::symlink_metadata(&hooks).unwrap_or_else(|e| panic!("{e}"));
@@ -2252,32 +2320,23 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        let asked = Mutex::new(Vec::new());
-        let fresh = |dest: &Path| {
-            asked.lock().unwrap_or_else(|e| panic!("{e}")).push(dest.to_path_buf());
-            GithubAuth::new("fresh")
-        };
-
         let setups = shallow_clone("setups");
-        let setup = HistoryAfterSetup::new(vec![setups.clone()], &path, &fresh);
+        let setup = HistoryAfterSetup::new(vec![setups.clone()], &path);
         deepen_in_background(setups.clone(), path.clone(), false, GithubAuth::new("token"));
         settled(&setups);
         assert!(shallow(&setups), "no fetch while the setup has the clone");
         drop(setup);
         settled(&setups);
         assert!(!shallow(&setups), "the history arrives once the setup ended");
-        assert_eq!(
-            *asked.lock().unwrap_or_else(|e| panic!("{e}")),
-            std::slice::from_ref(&setups),
-            "with a fresh token"
-        );
 
-        // A clone a setup run did not give back clean keeps waiting after the setup.
+        // A clone a setup run did not give back clean gets no fetch from any way in.
         let held = shallow_clone("held");
         hold_history(&[held.as_path()]);
-        let setup = HistoryAfterSetup::new(vec![held.clone()], &path, &fresh);
+        let setup = HistoryAfterSetup::new(vec![held.clone()], &path);
         deepen_in_background(held.clone(), path.clone(), false, GithubAuth::new("token"));
         drop(setup);
+        resume_deepen(held.clone(), path.clone());
+        assert!(complete_history(&held, &path, Duration::from_millis(200)).is_err());
         settled(&held);
         assert!(shallow(&held), "no fetch on a clone the setup did not give back clean");
         release_history(&held);

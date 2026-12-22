@@ -977,13 +977,10 @@ fn run_with(
             }
         }
     };
-    // The clones' history arrives once the setup gave them back to the host's user, when this goes, with a token asked
-    // then.
-    let fresh = |folder: &Path| fresh_auth(setup, folder);
+    // The clones' history arrives once the setup gave them back to the host's user, when this goes.
     let _history = clone::HistoryAfterSetup::new(
         std::iter::once(dest.clone()).chain(setup.sibling_folders()).collect(),
         path,
-        &fresh,
     );
     setup.setting_up(&dest);
     // Written for each run: a script an earlier run left never runs in place of this one.
@@ -991,40 +988,6 @@ fn run_with(
     install_script(&dest, &script)?;
     agents(&dest, &setup.sibling_folders(), name)?;
     Ok(dest)
-}
-
-/// How long a history fetch waits for its token from Gateway ([`fresh_auth`]).
-const FRESH_TOKEN_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// A new token for the clone at `folder`: its sibling's source when a sibling has that folder, else the primary's.
-/// None off a runtime, or when Gateway refuses or does not answer in [`FRESH_TOKEN_WAIT`].
-fn fresh_auth(setup: &Setup, folder: &Path) -> Option<GithubAuth> {
-    let name = folder.file_name()?.to_str()?;
-    let source = setup
-        .siblings()
-        .into_iter()
-        .find(|sibling| RepoView::of(&sibling.repo, &sibling.checkout).folder == name)
-        .map(|sibling| sibling.token)
-        .or_else(|| setup.token_source())?;
-    let runtime = tokio::runtime::Handle::try_current().ok()?;
-    let token = runtime.block_on(tokio::time::timeout(FRESH_TOKEN_WAIT, source.token()));
-    match token {
-        Ok(Ok(token)) => GithubAuth::new(&token),
-        Ok(Err(TokenError::Withdrawn(why) | TokenError::Failed(why))) => {
-            eprintln!(
-                "nexus-workbench: clone {}: no new token for its history: {why}",
-                folder.display()
-            );
-            None
-        }
-        Err(_) => {
-            eprintln!(
-                "nexus-workbench: clone {}: no new token for its history in time",
-                folder.display()
-            );
-            None
-        }
-    }
 }
 
 /// The script a run writes and runs, and what it calls it: the project's saved script, or else the Nexus default.
@@ -1425,34 +1388,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// A token source that notes, at each ask, whether the setup had run.
-    struct Asked {
-        asked: Arc<Mutex<Vec<bool>>>,
-        ran: Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    impl TokenSource for Asked {
-        fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
-            let ran = self.ran.load(std::sync::atomic::Ordering::SeqCst);
-            self.asked.lock().unwrap_or_else(|e| panic!("{e}")).push(ran);
-            Box::pin(async { Ok("ghs_fresh123".into()) })
-        }
-    }
-
     #[cfg(unix)]
     #[test]
-    fn a_clones_history_waits_for_the_setup_and_gets_a_new_token() {
+    fn a_clones_history_waits_until_run_with_has_run_the_setup() {
         let home = dir("history-after-setup");
         let copy = home.join("web");
         std::fs::create_dir_all(copy.join(".git")).unwrap_or_else(|e| panic!("{e}"));
-        let (asked, ran) = (Arc::default(), Arc::default());
-        let source = Asked {
-            asked: Arc::clone(&asked),
-            ran: Arc::clone(&ran),
-        };
         let setup = Setup::default();
         setup
-            .claim("acme/web", home.join(".nexus/host/setup.json"), Arc::new(source), &home)
+            .claim(
+                "acme/web",
+                home.join(".nexus/host/setup.json"),
+                Arc::new(NoToken),
+                &home,
+            )
             .unwrap_or_else(|| panic!("nothing to run"));
         let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
         let path = std::env::var("PATH").unwrap_or_default();
@@ -1463,16 +1412,10 @@ mod tests {
             clone::deepen_in_background(taken.clone(), path.clone(), false, Some(auth.clone()));
             Some(taken.clone())
         };
-        let agents = |_: &Path, _: &[PathBuf], _: &str| {
-            assert!(
-                asked.lock().unwrap_or_else(|e| panic!("{e}")).is_empty(),
-                "no token while the setup runs"
-            );
-            ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        let agents = |dest: &Path, _: &[PathBuf], _: &str| {
+            assert!(clone::history_waits(dest), "no fetch while the setup runs");
             Ok(())
         };
-        let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|e| panic!("{e}"));
-        let _entered = runtime.enter();
         run_with(
             &setup,
             "acme/web",
@@ -1489,11 +1432,7 @@ mod tests {
             },
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(
-            *asked.lock().unwrap_or_else(|e| panic!("{e}")),
-            [true],
-            "one new token, once the setup ran"
-        );
+        assert!(!clone::history_waits(&copy), "the fetch is released once the setup ran");
         let _ = std::fs::remove_dir_all(&home);
     }
 
