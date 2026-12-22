@@ -1989,6 +1989,12 @@ impl Workspace {
         self.cloud_machine_of_session(session).map(|machine| machine.id.clone())
     }
 
+    /// Whether session `session` is a cloud child whose machine is gone: Gateway's id, and no machine holds it. Its
+    /// row is only this computer's record of it (`code::cloud_children::adopt`): Delete and Archive forget that record.
+    pub(super) fn lost_cloud_child(&self, session: &str) -> bool {
+        nexus_client::sessions::valid_id(session) && self.cloud_machine_for(session).is_none()
+    }
+
     /// The question about machines that may hold work on no remote, with its "anyway" action. The ones that end the
     /// same way are answered together.
     pub(super) fn render_cloud_question(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
