@@ -266,11 +266,13 @@ impl FakeServer {
         let stored = session.store(event, turn, &at);
         session.row.insert("updatedAt".into(), at.into());
         let seq = stored.get("seq").and_then(Value::as_u64);
-        let ended = (stored["event"]["kind"] == "turnEnd").then(|| text(&stored["event"], "turnId"));
+        let event = &stored["event"];
+        let ended = (event["kind"] == "turnEnd").then(|| (text(event, "turnId"), text(event, "status")));
         let payload = json!({"session": session_id, "events": [stored]});
         self.fan_out(session_id, "sessionEvents", &payload, seq);
-        if let Some(turn) = ended {
+        if let Some((turn, status)) = ended {
             self.answer_waits(|wait| wait.session == session_id && wait.turn == turn);
+            self.hold_queue(session_id, &status);
             self.run_queue(session_id);
         }
         Ok(())

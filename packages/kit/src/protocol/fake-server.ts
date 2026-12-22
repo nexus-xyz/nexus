@@ -162,6 +162,8 @@ interface Session {
   running?: string;
   /** The messages that wait, in order. */
   queue: QueuedMessage[];
+  /** A person sent a waiting message now: the queue goes on, however the turn ends. */
+  now?: boolean;
   /** The last text of each turn, for its result. */
   lastText: Map<string, string>;
   workspace: FakeWorkspace;
@@ -416,6 +418,11 @@ export class FakeServer implements Target {
     const event = emit.event as JsonObject;
     if (event.kind === "turnEnd") {
       this.answerWaits((wait) => wait.session === sessionId && wait.turn === String(event.turnId));
+      // In a chat, a stopped or failed answer holds what waits: the person reads it first.
+      if (!session.now && event.status !== "completed" && session.row.kind === "chat") {
+        session.queue = session.queue.map((queued) => (queued.held ? queued : { ...queued, held: true, byEnd: true }));
+      }
+      session.now = false;
       this.runQueue(sessionId);
     }
     if (event.kind === "turnStart") this.onTurn?.(sessionId, String(event.turnId));
@@ -633,8 +640,9 @@ export class FakeServer implements Target {
         const { queue, turn } = changeQueue(session.queue, String(args.message), args.change as JsonObject);
         session.queue = queue;
         if (turn) session.turns.set(String(args.message), { id: String(args.message), state: turn });
-        const now = (args.change as JsonObject).kind === "sendNow";
-        after.push(() => (now && session.running ? this.interrupt(sessionId) : this.runQueue(sessionId)));
+        const now = (args.change as JsonObject).kind === "sendNow" && session.running !== undefined;
+        if (now) session.now = true;
+        after.push(() => (now ? this.interrupt(sessionId) : this.runQueue(sessionId)));
         return {};
       }
       case "interruptSession":
@@ -841,7 +849,7 @@ export class FakeServer implements Target {
     }
   }
 
-  /** Stops the turn that runs. What its answer said so far stays, and the queue goes on. */
+  /** Stops the turn that runs. What its answer said so far stays. */
   private interrupt(sessionId: string): void {
     const session = this.sessions.get(sessionId);
     if (!session?.running) return;
