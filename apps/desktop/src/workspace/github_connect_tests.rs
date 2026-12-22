@@ -206,19 +206,24 @@ fn github_sign_in_ends(cx: &mut TestAppContext) -> [bool; 2] {
     [failed, drawn(cx, "github-sign-in-ended")]
 }
 
-/// Today: both end as `Outcome::Stopped`, which shows nothing; the card reads as it did before Connect. When the open
-/// bug below is fixed this test fails: delete it, and drop the `#[ignore]` of the next one.
-#[gpui_kit::test]
-fn today_a_github_sign_in_that_ends_without_connecting_says_nothing(cx: &mut TestAppContext) {
-    assert_eq!(github_sign_in_ends(cx), [false, false]);
-}
-
 /// Connect spec CN-names-the-connection and CN-deadline-says-so, journey `github-sign-in-ends-without-a-connection`:
 /// a failure says why, and a time-out says it ran out.
 #[gpui_kit::test]
-#[ignore = "open bug: project_menu_github.rs sign_in ends a failure, a decline and the 300 s limit as Outcome::Stopped, which shows nothing"]
 fn a_github_sign_in_that_ends_without_connecting_says_how(cx: &mut TestAppContext) {
     assert_eq!(github_sign_in_ends(cx), [true, true]);
+}
+
+/// The browser that does not open, the failed read and the time-out each say something different.
+#[test]
+fn each_end_of_a_github_sign_in_says_something_else() {
+    use crate::workspace::project_menu_github::Ended;
+    let notes = [
+        Ended::ReadFailed("offline".into()).note(),
+        Ended::BrowserFailed.note(),
+        Ended::TimedOut.note(),
+    ];
+    assert!(notes[0].contains("offline"));
+    assert!(notes[0] != notes[1] && notes[1] != notes[2] && notes[0] != notes[2]);
 }
 
 /// GitHub connects from the project's setup chip (`connect_github`). Answers whether the app then asked Gateway for

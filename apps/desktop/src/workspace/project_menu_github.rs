@@ -45,18 +45,49 @@ enum Outcome {
     Stopped,
     ShowCard,
     Connected,
+    Ended(Ended),
+}
+
+/// How a GitHub sign-in ended without a connection. Each says what happened and what to do next.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Ended {
+    /// The connections could not be read before the browser opened: why.
+    ReadFailed(String),
+    /// The browser did not open GitHub's page.
+    BrowserFailed,
+    /// [`LIMIT`] passed with no new account. A decline looks the same: GitHub tells the app nothing.
+    TimedOut,
+}
+
+impl Ended {
+    pub(super) fn note(&self) -> SharedString {
+        match self {
+            Ended::ReadFailed(why) => {
+                format!("Nexus couldn't read your GitHub connections, so sign-in didn't start: {why}. Try again.")
+                    .into()
+            }
+            Ended::BrowserFailed => "Your browser didn't open GitHub's sign-in page. Try again.".into(),
+            Ended::TimedOut => {
+                "GitHub didn't connect within 5 minutes. If you declined or closed the page, try again.".into()
+            }
+        }
+    }
 }
 
 /// A missing or malformed list is not an empty baseline. The normal list parser skips non-object rows.
-async fn personal_ids(gateway: &AccountGateway) -> Option<BTreeSet<String>> {
+async fn personal_ids(gateway: &AccountGateway) -> Result<BTreeSet<String>, String> {
     let answer = gateway
         .request(Verb::Get, nexus_client::connectors::CONNECTIONS.into(), None)
-        .await
-        .ok()?;
-    let rows = answer.get("connections")?.as_array()?;
+        .await?;
+    let unreadable = || "Gateway's answer has no list of connections".to_string();
+    let rows = answer
+        .get("connections")
+        .and_then(|rows| rows.as_array())
+        .ok_or_else(unreadable)?;
     let connections: nexus_client::connectors::Connections = nexus_client::connectors::read(&answer);
     (connections.connections.len() == rows.len())
         .then(|| nexus_cloud::desktop::gateway::own_github_account_ids(&connections))
+        .ok_or_else(unreadable)
 }
 
 async fn sign_in(
@@ -67,8 +98,9 @@ async fn sign_in(
     if !live(cx) {
         return Outcome::Stopped;
     }
-    let Some(before) = personal_ids(gateway).await else {
-        return Outcome::Stopped;
+    let before = match personal_ids(gateway).await {
+        Ok(ids) => ids,
+        Err(why) => return Outcome::Ended(Ended::ReadFailed(why)),
     };
     if !live(cx) {
         return Outcome::Stopped;
@@ -80,15 +112,21 @@ async fn sign_in(
     if crate::external_link::checked(&url, &["https"]).is_err() {
         return Outcome::ShowCard;
     }
-    if !live(cx) || cx.update(|_, cx| crate::external_link::open(&url, cx)).is_err() {
+    if !live(cx) {
         return Outcome::Stopped;
+    }
+    let Ok(opening) = cx.update(|_, cx| crate::external_link::open_in_browser(&url, cx)) else {
+        return Outcome::Stopped;
+    };
+    if let crate::external_link::Opened::Failed(_) = opening.await {
+        return Outcome::Ended(Ended::BrowserFailed);
     }
     loop {
         cx.background_executor().timer(crate::wakeups::pace(EVERY, cx)).await;
         if !live(cx) {
             return Outcome::Stopped;
         }
-        if let Some(ids) = personal_ids(gateway).await
+        if let Ok(ids) = personal_ids(gateway).await
             && !ids.is_subset(&before)
         {
             return Outcome::Connected;
@@ -117,7 +155,7 @@ impl Workspace {
                 let attempt = sign_in(&gateway, live, cx);
                 // Include slow requests and unfocused windows in the same elapsed time limit.
                 match select(deadline, Box::pin(attempt)).await {
-                    Either::Left(_) => Outcome::Stopped,
+                    Either::Left(_) => Outcome::Ended(Ended::TimedOut),
                     Either::Right((result, _)) => result,
                 }
             };
@@ -136,10 +174,12 @@ impl Workspace {
                         w.load_cloud_account(window, cx);
                     }
                     Outcome::ShowCard => w.open_github_card(dialog, window, cx),
+                    Outcome::Ended(ended) => w.cloud_ui.github_ended = Some(ended.note()),
                     Outcome::Stopped => {}
                 }
             });
         });
+        self.cloud_ui.github_ended = None;
         self.cloud_ui.github_wait = Some((revision, task));
         self.github_wait_changed(cx);
     }
@@ -184,7 +224,25 @@ impl Workspace {
                 .text_color(palette.faint)
                 .child("Reading your repositories from GitHub…")
                 .into_any_element(),
-            GitHubNote::NotConnected => self.github_connect_row(palette, cx),
+            GitHubNote::NotConnected => match self.cloud_ui.github_ended.clone() {
+                Some(ended) if self.cloud_ui.github_wait.is_none() => {
+                    let this = cx.entity().downgrade();
+                    let again = Fix::act(move |window, cx| {
+                        if let Err(error) = this.update(cx, |this, cx| this.open_github_connection(window, cx)) {
+                            eprintln!("nexus-desktop-gpui: GitHub sign-in: {error}");
+                        }
+                    });
+                    let line = SetupLine::new("project:github-sign-in-ended", Lucide::Github, "GitHub isn't connected")
+                        .why(ended)
+                        .fix("Connect", again);
+                    div()
+                        .px(px(4.))
+                        .py(px(2.))
+                        .child(line.render(&self.fixer(cx), palette, cx))
+                        .into_any_element()
+                }
+                _ => self.github_connect_row(palette, cx),
+            },
             GitHubNote::Failed(error) => {
                 let this = cx.entity().downgrade();
                 let again = Fix::act(move |window, cx| {
