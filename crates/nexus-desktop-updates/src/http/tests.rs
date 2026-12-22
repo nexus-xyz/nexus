@@ -419,6 +419,7 @@ async fn the_same_or_an_older_version_is_ignored_and_clears_the_cache() {
                 target: "test".into(),
                 url: "u".into(),
                 signature: "s".into(),
+                file: "update.txt".into(),
             },
             BYTES,
         )
