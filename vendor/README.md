@@ -22,6 +22,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   unclamped wrapped line reuses a `line_clamp` entry from the current or previous frame and overflows horizontally.
 - `gpui-pre-apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
   finishes launching. Later queries still see installed fonts and fonts registered in memory.
+- `gpui-pre-apple/src/text_system.rs`: glyphs draw without CoreGraphics font smoothing. Smoothing thickens strokes by
+  the text colour's luminance, so SF looked bolder than in Chromium apps that set `-webkit-font-smoothing: antialiased`.
 - `gpui-pre/src/scene.rs`: `PaintSurface` has a `texture` field on platforms other than macOS and iOS. Its type is
   the renderer's, unknown to this crate.
 - `gpui-pre/src/window.rs`: `Window::paint_surface(bounds, texture)` on those platforms.
@@ -201,6 +203,10 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   - `gpui-pre-web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
     `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
     Reload button in place of the raw error text.
+  - `gpui-pre-web/src/events.rs`: Ctrl + wheel, and a trackpad pinch (browsers send it as one), go to the browser, so
+    page zoom works. Page zoom changes `devicePixelRatio`, and the window redraws at the new scale.
+  - `gpui-pre-web/src/window.rs`: the scale is the canvas's device pixels per CSS pixel, not `devicePixelRatio`. They
+    disagree under Chrome's device emulation, and the window drew at half or double size.
 - `gpui-pre-wgpu/src/shared_texture.rs`: in WebAssembly, wgpu's device and queue are not `Send` or `Sync`, so the
   published device lives in a `thread_local` there in place of the `static Mutex`. Nothing on the web publishes one yet.
 
