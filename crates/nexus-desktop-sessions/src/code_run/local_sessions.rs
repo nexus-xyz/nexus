@@ -22,6 +22,7 @@ pub struct LocalSession {
     pub identity: Option<SessionIdentity>,
     pub summary: ThreadSummary,
     pub profile_name: Option<String>,
+    pub profile_icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 impl LocalSession {
@@ -30,6 +31,7 @@ impl LocalSession {
             identity: Some(SessionIdentity::new(summary.agent, None)?),
             summary,
             profile_name: None,
+            profile_icon: None,
         })
     }
 }
@@ -110,6 +112,7 @@ impl LocalSessions {
                     identity,
                     summary,
                     profile_name: None,
+                    profile_icon: None,
                 }
             })
             .collect();

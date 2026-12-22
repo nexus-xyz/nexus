@@ -7,15 +7,21 @@ use super::*;
 impl DevicesPage {
     pub(super) fn render_this_device_by_account(&self, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
+        let row = |name: String, detail: String| {
+            ui::card_row()
+                .child(device_tile(&name, p))
+                .child(ui::setting_lines(name, detail, p).flex_1())
+        };
+        // Without session sync nothing waits for an approval: outside gateway mode this computer is only named.
+        let plain = !SYNC && self.trust != DeviceTrust::Gateway;
         let Some(me) = self.me() else {
             let name = self.name.read(cx).value().trim().to_string();
+            if plain {
+                return ui::card_frame(p).child(row(name, "This computer".into()));
+            }
             return self.render_connecting(name, cx);
         };
-        let row = |detail: String| {
-            ui::card_row()
-                .child(device_tile(&me.name, p))
-                .child(ui::setting_lines(me.name.clone(), detail, p).flex_1())
-        };
+        let row = |detail: String| row(me.name.clone(), detail);
         let new_key = |id: &'static str, label: &'static str, busy_label: &'static str, cx: &mut Context<Self>| {
             if self.busy {
                 ui::disabled_button(id, busy_label, p).into_any_element()
@@ -32,6 +38,7 @@ impl DevicesPage {
                 ui::day(&me.created_at)
             ))
             .child(ui::status("Trusted", Palette::success(), p)),
+            Status::Pending if plain => row(format!("Added {}", ui::day(&me.created_at))),
             Status::Pending => return self.render_connecting(me.name.clone(), cx),
             // Gateway answers an old pairing's key with its expired row: only a new key connects this computer.
             Status::Expired => row("This computer's earlier setup expired. Set it up again to connect it.".into())

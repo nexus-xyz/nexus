@@ -42,25 +42,11 @@ Only a person may use these routes. Agent links, service accounts and module key
 A fork may hold only third-party scopes, such as `models.use` or `chat.ask`. It never holds admin, billing, key or invitation scopes.
 No `nexus` command does this yet.
 
-## Connect a computer from the phone
+## Devices
 
-Sign in to the same Nexus account on the phone and the computer: the desktop app or `nexus auth login`.
-A computer uses approvals until you opt in: Trust Gateway's list in Settings › Devices, or `nexus devices trust gateway`.
-Then every device Gateway lists gets your synced sessions' keys.
-The phone lists the computer under Settings › Connections › Computers.
-Remote control stays off until you turn it on: its switch, or `nexus devices control on`.
-Revoking a device in Settings › Devices ends its access at once.
-The phone controls the session. The computer runs the agent and keeps its files.
-
-A Gateway with `NEXUS_DEVICE_TRUST=approvals` keeps the older steps:
-On Nexus Desktop, open Settings › Devices and choose Show connection code.
-On the phone, open Settings › Connections › Computers › Connect a computer, or Run on.
-Scan the QR code or paste the connection link from the computer.
-Choose Approve phone on the computer. The preview shows Approve device.
-If the computer is new and your account has trusted devices, use a phone you already trust.
-The phone opens the computer once it is ready.
-A trusted phone lists each computer that waits under Computers › Waiting for approval.
-Tap it, check that its code matches the computer's screen, and tap Approve computer.
+Sign in to the same Nexus account on each device: the desktop app, the phone or `nexus auth login`.
+`nexus devices` lists your devices. Revoke one in Settings › Devices or with `nexus devices revoke <device-id>`.
+Cloud sessions show on each device you sign in on. A session on a computer stays on that computer.
 
 ## Provider keys
 

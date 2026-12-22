@@ -32,6 +32,7 @@ pub struct AcpProfileStatus {
     pub name: String,
     pub command_label: String,
     pub reason: Option<&'static str>,
+    pub icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 impl AcpProfileStatus {
@@ -59,7 +60,7 @@ impl super::GpuiHost {
             .acp_proposals
             .as_ref()
             .map_err(|_| nexus_workbench::local_acp::LOCAL_ONLY)?;
-        let entries = adapter.with_profile_read(profile_status)?;
+        let entries = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, false))?;
         Ok(serde_json::json!({"profiles": entries.into_iter().map(|entry| {
             serde_json::json!({
                 "id": entry.id.to_string(), "name": entry.name,
@@ -69,7 +70,7 @@ impl super::GpuiHost {
     }
 }
 
-fn profile_status(owner: LocalScope, profiles: &Profiles) -> Vec<AcpProfileStatus> {
+fn profile_status(owner: LocalScope, profiles: &Profiles, with_icons: bool) -> Vec<AcpProfileStatus> {
     let policy_allows_launch = check_launch_policy().is_ok();
     profiles
         .approved_profiles(owner)
@@ -86,6 +87,9 @@ fn profile_status(owner: LocalScope, profiles: &Profiles) -> Vec<AcpProfileStatu
                 name: profile.name().to_owned(),
                 command_label: command_label(profile.command(), profile.args()),
                 reason,
+                icon: (with_icons && reason.is_none())
+                    .then(|| profiles.icon(id, owner).map(nexus_desktop_ui::profile_mark::image))
+                    .flatten(),
             }
         })
         .collect()
@@ -140,7 +144,7 @@ impl AcpRunner {
                 if !current() {
                     return Err(unavailable());
                 }
-                let profiles = adapter.with_profile_read(profile_status)?;
+                let profiles = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, true))?;
                 current().then_some(profiles).ok_or_else(unavailable)
             })
             .await
@@ -289,14 +293,26 @@ impl AcpRunner {
                     log::warn!("Could not read local ACP profile names: {error}");
                 }
                 if sidebar_epoch.is_some() {
-                    let approved = profiles
-                        .as_ref()
-                        .ok()
-                        .map(|(owner, profiles)| profiles.approved_profiles(*owner).collect::<BTreeMap<_, _>>());
+                    let approved = profiles.as_ref().ok().map(|(owner, profiles)| {
+                        (
+                            *owner,
+                            profiles,
+                            profiles.approved_profiles(*owner).collect::<BTreeMap<_, _>>(),
+                        )
+                    });
+                    let mut icons = BTreeMap::new();
                     for session in &mut rows {
                         let name = match (session.identity, &approved) {
-                            (Some(SessionIdentity::Acp(id)), Some(approved)) => {
-                                approved.get(&id).map(|profile| profile.name())
+                            (Some(SessionIdentity::Acp(id)), Some((owner, profiles, approved)))
+                                if let Some(profile) = approved.get(&id) =>
+                            {
+                                session.profile_icon = icons
+                                    .entry(id)
+                                    .or_insert_with(|| {
+                                        profiles.icon(id, *owner).map(nexus_desktop_ui::profile_mark::image)
+                                    })
+                                    .clone();
+                                Some(profile.name())
                             }
                             _ => None,
                         };

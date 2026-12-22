@@ -203,6 +203,26 @@ fn a_browser_and_an_mcp_call_follow_their_switches_and_a_call_its_task_limit() {
 }
 
 #[test]
+fn a_session_hold_always_counts_and_names_its_session() {
+    let settings = CloudSettings {
+        keeps: Keeps {
+            commands: false,
+            previews: false,
+            browser: false,
+            mcp: false,
+            subagents: false,
+            agent_requests: false,
+        },
+        ..CloudSettings::default()
+    };
+    let hold = titled("s1", Work::SessionHold, "", Some(NOW)).until(NOW + 60 * MIN);
+    let items = judged(vec![hold], None, Some(&settings));
+    assert_eq!(items[0].kind, Kind::SessionHold);
+    assert!(items[0].counted);
+    assert_eq!(items[0].label, "Fix the login flow: kept awake until you archive it");
+}
+
+#[test]
 fn past_the_machine_limit_only_a_running_turn_holds() {
     let settings = CloudSettings {
         machine_hold_minutes: 60,
