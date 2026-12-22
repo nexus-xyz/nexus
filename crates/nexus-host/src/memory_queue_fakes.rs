@@ -1,11 +1,113 @@
-//! A test fake for [`super::ports::Disk`]: a disk a test can crash after any step.
+//! Test fakes for [`super::ports`]: a disk a test can crash after any step, and queues that fail on cue.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::ports::Disk;
+use nexus_agent_memory::{ChangeQueue, PushError, QueuedChange, Uuid};
+
+use super::ports::{Changes, Disk};
+
+/// A queue a test can make unreadable, or stop the host right after a push (a panic, as a crash).
+pub(crate) struct Flaky {
+    pub(crate) queue: ChangeQueue,
+    pub(crate) unreadable: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) crash_after_push: bool,
+}
+
+impl Changes for Flaky {
+    fn changes(&self) -> io::Result<Vec<QueuedChange>> {
+        if self.unreadable.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(io::Error::other("the queue does not read"));
+        }
+        self.queue.changes()
+    }
+
+    fn push(&self, change: QueuedChange) -> Result<(), PushError> {
+        self.queue.push_outcome(change)?;
+        assert!(!self.crash_after_push, "the host stopped after the push");
+        Ok(())
+    }
+
+    fn done(&self, id: Uuid) -> io::Result<()> {
+        self.queue.done(id)
+    }
+}
+
+/// The machine's own files, but once `armed`, the host stops (a panic, as a crash) right after its stale mark is
+/// renamed into place.
+pub(crate) struct StopAfterMark(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Disk for StopAfterMark {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        super::ports::Files.read(path)
+    }
+
+    fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        super::ports::Files.create(path, bytes)
+    }
+
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.sync(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        super::ports::Files.rename(from, to)?;
+        let mark = to.extension().is_some_and(|extension| extension == "stale");
+        assert!(
+            !(mark && self.0.load(std::sync::atomic::Ordering::SeqCst)),
+            "the host stopped after its stale mark"
+        );
+        Ok(())
+    }
+
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        super::ports::Files.sync_folder(folder)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.remove(path)
+    }
+}
+
+/// A queue whose push renames the new queue into place, then fails, as a failed folder sync does.
+pub(crate) struct SyncFails(pub(crate) ChangeQueue);
+
+impl Changes for SyncFails {
+    fn changes(&self) -> io::Result<Vec<QueuedChange>> {
+        self.0.changes()
+    }
+
+    fn push(&self, change: QueuedChange) -> Result<(), PushError> {
+        self.0.push(change).map_err(PushError::Refused)?;
+        Err(PushError::Unsynced(
+            "The note was not saved: the folder did not sync".into(),
+        ))
+    }
+
+    fn done(&self, id: Uuid) -> io::Result<()> {
+        self.0.done(id)
+    }
+}
+
+/// A queue whose push fails before its rename, as a disk error does, and leaves the queue unreadable after.
+pub(crate) struct DiskFails(pub(crate) PathBuf);
+
+impl Changes for DiskFails {
+    fn changes(&self) -> io::Result<Vec<QueuedChange>> {
+        ChangeQueue::new(self.0.clone()).changes()
+    }
+
+    fn push(&self, _: QueuedChange) -> Result<(), PushError> {
+        std::fs::write(&self.0, "not json").expect("spoil the queue");
+        Err(PushError::Refused("The note was not saved: the disk failed".into()))
+    }
+
+    fn done(&self, id: Uuid) -> io::Result<()> {
+        ChangeQueue::new(self.0.clone()).done(id)
+    }
+}
 
 #[derive(Clone)]
 enum Step {
@@ -13,6 +115,7 @@ enum Step {
     Sync(PathBuf),
     Rename(PathBuf, PathBuf),
     SyncFolder(PathBuf),
+    Remove(PathBuf),
 }
 
 /// A disk as POSIX promises it: a file's bytes outlive a crash only once synced, and a name only once its folder is.
@@ -42,6 +145,8 @@ impl Model {
                     self.live.insert(to.clone(), file);
                 }
             }
+            // Gone from the disk too only once its folder is synced.
+            Step::Remove(path) => drop(self.live.remove(path)),
             // Only the names in that folder.
             Step::SyncFolder(folder) => {
                 let inside = |path: &PathBuf| path.parent() == Some(folder.as_path());
@@ -115,6 +220,14 @@ impl Disk for CrashDisk {
 
     fn sync_folder(&self, folder: &Path) -> io::Result<()> {
         self.step(Step::SyncFolder(folder.to_path_buf()));
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        if !self.state.lock().expect("disk").0.live.contains_key(path) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        self.step(Step::Remove(path.to_path_buf()));
         Ok(())
     }
 }

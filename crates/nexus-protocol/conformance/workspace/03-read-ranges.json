@@ -1,0 +1,38 @@
+{
+  "name": "workspace-read-ranges",
+  "about": "A file reads in ranges of at most limits.fileBytes, each with the whole file's size and sha256. Following nextOffset gives every byte once. A utf8 range never cuts a character, and bytes that are not text come as base64.",
+  "covers": ["workspace", "paging", "sizes"],
+  "needs": ["workspace", "limits"],
+  "setup": {"limits": {"fileBytes": 8}, "sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "workspace": {"files": {
+      "note.txt": {"text": "héllo ✓ wörld"},
+      "logo.png": {"base64": "iVBORwD/AQIDBA=="},
+      "empty": {"text": ""}
+    }}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2, "limits": {"fileBytes": 8}}}},
+    {"send": {"id": 1, "call": "readSessionFile", "args": {"session": "cs_a", "path": "note.txt"}}},
+    {"expect": {"id": 1, "ok": {"content": "héllo ", "encoding": "utf8", "size": 17, "sha256": "e6d12b80638cdd22e3659625671c631f5c8b1d56e7ff3dbf58b5927a303086c7", "nextOffset": 7}}},
+    {"send": {"id": 2, "call": "readSessionFile", "args": {"session": "cs_a", "path": "note.txt", "offset": 7}}},
+    {"expect": {"id": 2, "ok": {"content": "✓ wör", "encoding": "utf8", "size": 17, "sha256": "e6d12b80638cdd22e3659625671c631f5c8b1d56e7ff3dbf58b5927a303086c7", "nextOffset": 15}}},
+    {"send": {"id": 3, "call": "readSessionFile", "args": {"session": "cs_a", "path": "note.txt", "offset": 15}}},
+    {"expect": {"id": 3, "ok": {"content": "ld", "encoding": "utf8", "size": 17, "sha256": "e6d12b80638cdd22e3659625671c631f5c8b1d56e7ff3dbf58b5927a303086c7", "nextOffset": null}}},
+    {"send": {"id": 4, "call": "readSessionFile", "args": {"session": "cs_a", "path": "note.txt", "length": 3}}},
+    {"expect": {"id": 4, "ok": {"content": "hé", "encoding": "utf8", "nextOffset": 3}}},
+    {"send": {"id": 5, "call": "readSessionFile", "args": {"session": "cs_a", "path": "note.txt", "length": 2}}},
+    {"expect": {"id": 5, "ok": {"content": "h", "encoding": "utf8", "nextOffset": 1}}},
+    {"send": {"id": 6, "call": "readSessionFile", "args": {"session": "cs_a", "path": "note.txt", "offset": 2, "length": 3}}},
+    {"expect": {"id": 6, "ok": {"content": "qWxs", "encoding": "base64", "nextOffset": 5}}},
+    {"send": {"id": 7, "call": "readSessionFile", "args": {"session": "cs_a", "path": "note.txt", "offset": 500}}},
+    {"expect": {"id": 7, "ok": {"content": "", "encoding": "utf8", "size": 17, "nextOffset": null}}},
+    {"send": {"id": 8, "call": "readSessionFile", "args": {"session": "cs_a", "path": "note.txt", "length": 1000}}},
+    {"expect": {"id": 8, "ok": {"content": "héllo ", "nextOffset": 7}}},
+    {"send": {"id": 9, "call": "readSessionFile", "args": {"session": "cs_a", "path": "logo.png"}}},
+    {"expect": {"id": 9, "ok": {"content": "iVBORwD/AQI=", "encoding": "base64", "size": 10, "sha256": "20edd8354b32e6e7db1fa6f7ef17faf5c8e5bfbc3029f989c325d943d098a94e", "nextOffset": 8}}},
+    {"send": {"id": 10, "call": "readSessionFile", "args": {"session": "cs_a", "path": "logo.png", "offset": 8}}},
+    {"expect": {"id": 10, "ok": {"content": "\u0003\u0004", "size": 10, "nextOffset": null}}},
+    {"send": {"id": 11, "call": "readSessionFile", "args": {"session": "cs_a", "path": "empty"}}},
+    {"expect": {"id": 11, "ok": {"content": "", "encoding": "utf8", "size": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "nextOffset": null}}}
+  ]
+}

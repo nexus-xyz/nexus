@@ -22,6 +22,8 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-session-types = { workspace = true }
 # A chat as the sidebar lists it (`filter.rs`, `view.rs`).
 nexus-client-core = { workspace = true }
+# The session rows over the core protocol (`client_host.rs`).
+nexus-desktop-protocol = { path = "../nexus-desktop-protocol" }
 serde = { version = "1", features = ["derive"] }
 # The snooze presets' times when a drag rests on Snoozed (`drag_edge.rs`).
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
@@ -52,6 +54,10 @@ nexus-desktop-core = { path = "../nexus-desktop-core" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std", "wasmbind"] }
 
 [dev-dependencies]
+# A client over a stand-in server for the protocol host's test (`client_host.rs`).
+futures.workspace = true
+nexus-protocol.workspace = true
+nexus-protocol-client.workspace = true
 # Stand-in folders for the session tree's tests (`paths.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 # GPUI's test platform for the session tree's drawing test.

@@ -1,5 +1,5 @@
 //! The sidebar: its view (`view.rs`: the `Sidebar` entity, what it holds and what it asks of its window), which draws
-//! through its host (`host.rs`, the app's Workspace), its rows (`rows.rs`), the session tree's rules
+//! through its host (`host.rs`, the app's Workspace; `client_host.rs`, over the core protocol), its rows (`rows.rs`), the session tree's rules
 //! (`session_tree.rs`), a Gateway project's rows and menu (`gateway_rows.rs`), and the rules for its lists: projects
 //! and sections (`project_groups.rs`, `project_list.rs`, `session_sections.rs`), session order and paging
 //! (`session_order.rs`, `sessions_list.rs`), and where a dragged session lands (`session_drop.rs`,
@@ -11,6 +11,7 @@
 //! what moved here at the old paths.
 
 pub mod chat_rows;
+pub mod client_host;
 pub mod drag_edge;
 pub mod edge_cue;
 pub mod filter;
