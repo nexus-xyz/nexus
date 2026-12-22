@@ -14,6 +14,8 @@ pub type AccountProfiles = std::collections::HashMap<SessionAgent, std::path::Pa
 pub struct NativeChoices {
     pub agents: Vec<AgentChoices>,
     pub logins: Vec<(SessionAgent, nexus_client::local_agents::Login)>,
+    /// The agents whose program is on this computer.
+    pub installed: Vec<SessionAgent>,
 }
 
 pub(crate) fn accepts(choices: &[AgentChoices], agent: SessionAgent, selection: &Selection) -> bool {
