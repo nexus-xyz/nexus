@@ -122,6 +122,7 @@ impl Client {
                     agents: agents_to_pick(agents),
                 })
             }
+            name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

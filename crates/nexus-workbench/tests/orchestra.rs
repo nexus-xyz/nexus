@@ -130,8 +130,18 @@ struct Launched {
 }
 
 impl Launched {
+    /// The variable `name`, as the agent's process sees it. Windows names variables without case: when the app sets
+    /// both `NO_PROXY` and `no_proxy`, the process gets one of them under either name.
     fn env(&self, name: &str) -> Option<&str> {
-        self.env.get(name).and_then(Value::as_str)
+        let value = if cfg!(windows) {
+            self.env
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+        } else {
+            self.env.get(name)
+        };
+        value.and_then(Value::as_str)
     }
 }
 
@@ -1107,6 +1117,12 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => unreachable!("not among the agents this test runs"),
             SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
         }
         assert_eq!(
@@ -1235,6 +1251,12 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "grok")]
         SessionAgent::Grok => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => unreachable!("not among the agents this test runs"),
         SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
     };
     assert!(
