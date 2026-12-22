@@ -1,0 +1,133 @@
+//! The messages that wait for their turn: `changeQueuedMessage`, `interruptSession`, and what starts next.
+
+use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange, SessionCommandArgs};
+use nexus_protocol::error::ErrorObject;
+use serde_json::{Value, json};
+
+use crate::calls::{Answer, Effect, parse};
+use crate::{FakeServer, Follows};
+
+/// A message that waits for its turn, by the turn's id.
+#[derive(Debug, Clone)]
+pub(crate) struct Message {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    /// It waits until a person lets it go.
+    pub(crate) held: bool,
+    /// The end of the turn before it held it, not a person.
+    pub(crate) by_end: bool,
+}
+
+fn refused(param: &str, message: &str) -> ErrorObject {
+    ErrorObject::new("invalid_request", message).with_param(param)
+}
+
+impl FakeServer {
+    pub(crate) fn change_queued(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
+        let args: ChangeQueuedMessageArgs = parse(args)?;
+        let session = self.session_mut(&args.session)?;
+        let at = session.queue.iter().position(|message| message.id == args.message);
+        let at = at.ok_or_else(|| refused("message", "This message does not wait in the queue any more."))?;
+        let mut effect = Effect::RunQueue(args.session.clone());
+        match args.change {
+            QueueChange::Edit { text } => session.queue[at].text = text,
+            QueueChange::Hold { held } => {
+                session.queue[at].held = held;
+                session.queue[at].by_end = false;
+            }
+            QueueChange::Move { position: 0 } => return Err(refused("change", "A place in the queue starts at 1.")),
+            QueueChange::Move { position } => {
+                let message = session.queue.remove(at);
+                let to = (position as usize - 1).min(session.queue.len());
+                session.queue.insert(to, message);
+            }
+            QueueChange::SendNow => {
+                let mut message = session.queue.remove(at);
+                message.held = false;
+                session.queue.insert(0, message);
+                for message in session.queue.iter_mut().filter(|message| message.by_end) {
+                    message.held = false;
+                    message.by_end = false;
+                }
+                session.now = session.running.is_some();
+                if session.now {
+                    effect = Effect::Interrupt(args.session);
+                }
+            }
+            QueueChange::Cancel => {
+                let id = session.queue.remove(at).id;
+                session
+                    .turns
+                    .insert(id.clone(), json!({"id": id, "state": "interrupted"}));
+            }
+        }
+        after.push(effect);
+        Ok(json!({}))
+    }
+
+    pub(crate) fn stop_turn(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
+        let args: SessionCommandArgs = parse(args)?;
+        self.session(&args.session)?;
+        after.push(Effect::Interrupt(args.session));
+        Ok(json!({}))
+    }
+
+    /// A turn ended. In a chat, a stopped or failed answer holds what waits: the person reads it first.
+    pub(crate) fn hold_queue(&mut self, id: &str, status: &str) {
+        let Ok(session) = self.session_mut(id) else { return };
+        let now = std::mem::take(&mut session.now);
+        if now || status == "completed" || session.row["kind"] != "chat" {
+            return;
+        }
+        for message in session.queue.iter_mut().filter(|message| !message.held) {
+            message.held = true;
+            message.by_end = true;
+        }
+    }
+
+    /// Stops the turn that runs. What its answer said so far stays.
+    pub(crate) fn interrupt(&mut self, id: &str) {
+        let Ok(session) = self.session(id) else { return };
+        let Some(turn) = session.running.clone() else { return };
+        for (text_id, text) in session.partials.clone() {
+            let event = json!({"kind": "text", "id": text_id, "text": text, "parent": null});
+            let _ = self.store(id, event, Some(turn.clone()));
+        }
+        let event = json!({
+            "kind": "turnEnd", "turnId": turn, "status": "interrupted", "costUsd": null, "durationMs": 0, "error": null,
+        });
+        let _ = self.store(id, event, Some(turn));
+    }
+
+    /// Sends each watch on a session the messages that wait, when they changed since it last said them.
+    pub(crate) fn send_queues(&mut self) {
+        let mut changed = Vec::new();
+        for (sub, watch) in &mut self.watches {
+            if let Follows::Events(said) = &mut watch.follows
+                && let Some(session) = self.sessions.get(&watch.session)
+                && *said != session.queue()
+            {
+                *said = session.queue();
+                changed.push((*sub, json!({"session": watch.session, "queue": session.queue()})));
+            }
+        }
+        for (sub, payload) in changed {
+            self.send_to(sub, "sessionQueue", payload, None);
+        }
+    }
+
+    /// Starts the first message that waits and is not held, when no turn runs.
+    pub(crate) fn run_queue(&mut self, id: &str) {
+        let Ok(session) = self.session_mut(id) else { return };
+        if session.running.is_some() || session.offline() {
+            return;
+        }
+        let Some(at) = session.queue.iter().position(|message| !message.held) else {
+            return;
+        };
+        let next = session.queue.remove(at);
+        let _ = self.store(id, json!({"kind": "user", "text": next.text}), None);
+        let start = json!({"kind": "turnStart", "turnId": next.id});
+        let _ = self.store(id, start, Some(next.id));
+    }
+}

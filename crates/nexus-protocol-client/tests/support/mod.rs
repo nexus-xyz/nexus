@@ -19,7 +19,8 @@ use serde_json::{Map, Value, json};
 
 /// The scenarios the client cannot play yet: they need a subscription it does not offer, or work that an app does for
 /// the agent. Take a name out when it does.
-const NOT_YET: [&str; 15] = [
+const NOT_YET: [&str; 16] = [
+    "session-list",
     "computer-offline",
     "terminal-shell",
     "terminal-resume",
@@ -300,6 +301,7 @@ impl Subscription {
             WatchItem::Push(SessionPush::Events(page)) => push("sessionEvents", json!(page)),
             WatchItem::Push(SessionPush::Live(live)) => push("sessionLive", json!(live)),
             WatchItem::Push(SessionPush::Delta(delta)) => push("sessionDelta", json!(delta)),
+            WatchItem::Push(SessionPush::Queue(queue)) => push("sessionQueue", json!(queue)),
             WatchItem::Push(SessionPush::Lagged(lagged)) => {
                 let frame = push("lagged", json!(lagged));
                 self.ahead = true;

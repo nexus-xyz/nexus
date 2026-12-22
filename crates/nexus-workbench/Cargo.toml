@@ -43,6 +43,9 @@ test = false
 opencode = ["nexus-client/mcp", "nexus-session-types/opencode"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok", "nexus-session-types/grok"]
+copilot = ["nexus-agents/copilot", "nexus-session-types/copilot"]
+vibe = ["nexus-agents/vibe", "nexus-session-types/vibe"]
+muse = ["nexus-agents/muse", "nexus-session-types/muse"]
 memory-mcp = ["nexus-client/mcp"]
 # Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
 local-acp-test-support = ["tokio/test-util"]

@@ -2,8 +2,9 @@
 //! `invalid_request` with its name, as a real server answers.
 
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs, SendSessionMessageArgs,
-    SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs, WatchSessionArgs,
+    AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs, ListSessionsArgs,
+    SendSessionMessageArgs, SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs, WatchSessionArgs,
+    WatchSessionsArgs,
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
@@ -13,18 +14,22 @@ use nexus_session_types::session_name;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{FakeServer, Follows, Remembered, Waiting, Watch, clock};
+use crate::queue::Message;
+use crate::{FakeServer, Follows, Remembered, Session, Waiting, Watch, clock};
 
 /// The operations the fake offers. Every other name gets `unknown_call` before any other check.
 const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
     "listSessions",
+    "watchSessions",
     "getSession",
     "listSessionEvents",
     "watchSession",
     "getTurn",
     "sendSessionMessage",
+    "changeQueuedMessage",
+    "interruptSession",
     "answerSessionPrompt",
     "configureSession",
     "updateSession",
@@ -59,6 +64,12 @@ const PAGE: usize = 100;
 pub(crate) enum Effect {
     /// The first pushes of a new watch: the stored events after `after`, then `sessionLive`.
     CatchUp { sub: u32, session: String, after: u64 },
+    /// The first pushes of a new watch on the list.
+    List { sub: u32, filter: WatchSessionsArgs },
+    /// The session's turn stops.
+    Interrupt(String),
+    /// The next message that waits starts, when no turn runs.
+    RunQueue(String),
     /// The session goes away, and each subscription to it ends.
     Delete { session: String },
     /// The engine stores an event.
@@ -88,7 +99,7 @@ pub(crate) enum Effect {
     Exit { session: String, exit: Value },
 }
 
-type Answer = Result<Value, ErrorObject>;
+pub(crate) type Answer = Result<Value, ErrorObject>;
 
 impl FakeServer {
     pub(crate) fn call(&mut self, name: &str, args: &Value, after: &mut Vec<Effect>) -> Answer {
@@ -152,13 +163,14 @@ impl FakeServer {
                 Ok(json!({}))
             }
             "listSessions" => {
-                let rows: Vec<Value> = self
-                    .sessions
-                    .values()
-                    .filter(|session| self.shows(session))
-                    .map(|session| session.row())
-                    .collect();
-                Ok(json!({"rows": rows, "next": null}))
+                let args: ListSessionsArgs = parse(args)?;
+                Ok(json!({"rows": self.rows(&args.filter), "next": null}))
+            }
+            "watchSessions" => {
+                let filter: WatchSessionsArgs = parse(args)?;
+                let sub = self.new_sub()?;
+                after.push(Effect::List { sub, filter });
+                Ok(json!({"sub": sub}))
             }
             "getSession" => {
                 let args: SessionArgs = parse(args)?;
@@ -200,6 +212,13 @@ impl FakeServer {
         match name {
             "sendSessionMessage" => {
                 let args: SendSessionMessageArgs = parse(args)?;
+                if self.session(&args.session)?.row["kind"] != "chat" {
+                    let param = args.team.as_ref().map(|_| "team");
+                    if let Some(param) = param.or(args.web_search.map(|_| "webSearch")) {
+                        let error = ErrorObject::new("invalid_request", format!("Only a chat takes {param}."));
+                        return Err(error.with_param(param));
+                    }
+                }
                 let given = self.given_turn(args.turn)?;
                 let id = given.unwrap_or_else(|| format!("tu_{}", self.turn_counter));
                 let now = self.now();
@@ -208,14 +227,16 @@ impl FakeServer {
                 session.row.remove("limited");
                 session.unsettle();
                 let busy = session.running.is_some() || session.offline();
-                if session.offline() {
-                    session.held.push((id.clone(), args.text.clone()));
-                }
                 session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
                 self.turn_counter += 1;
                 if busy {
                     let session = self.session_mut(&args.session)?;
-                    session.queue.push(id.clone());
+                    session.queue.push(Message {
+                        id: id.clone(),
+                        text: args.text,
+                        held: false,
+                        by_end: false,
+                    });
                     return Ok(json!({"turn": id, "queued": true, "position": session.queue.len()}));
                 }
                 after.push(Effect::Store {
@@ -230,6 +251,8 @@ impl FakeServer {
                 });
                 Ok(json!({"turn": id, "queued": false}))
             }
+            "changeQueuedMessage" => self.change_queued(args, after),
+            "interruptSession" => self.stop_turn(args, after),
             "answerSessionPrompt" => {
                 let args: AnswerSessionPromptArgs = parse(args)?;
                 let session = self.session(&args.session)?;
@@ -457,11 +480,12 @@ impl FakeServer {
     pub(crate) fn run(&mut self, effect: Effect) {
         match effect {
             Effect::CatchUp { sub, session, after } => {
+                let queue = self.session(&session).map_or(Value::Null, Session::queue);
                 self.watches.insert(
                     sub,
                     Watch {
                         session: session.clone(),
-                        follows: Follows::Events,
+                        follows: Follows::Events(queue.clone()),
                         read: after,
                     },
                 );
@@ -478,6 +502,7 @@ impl FakeServer {
                     "partials": state.partials(),
                     "prompts": state.prompts(),
                     "turn": state.current(),
+                    "queue": queue,
                 });
                 for page in pages {
                     let seq = page.last().and_then(|event| event.get("seq")).and_then(Value::as_u64);
@@ -491,6 +516,9 @@ impl FakeServer {
                     None,
                 );
             }
+            Effect::List { sub, filter } => self.start_list(sub, filter),
+            Effect::Interrupt(session) => self.interrupt(&session),
+            Effect::RunQueue(session) => self.run_queue(&session),
             Effect::Delete { session } => {
                 self.sessions.remove(&session);
                 self.forget_requests(|of, _| of == session);

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use nexus_protocol::conformance::SetupTool;
 use serde_json::{Map, Value, json};
 
+use crate::queue::Message;
 use crate::terminals::Terminal;
 use crate::workspace::Workspace;
 
@@ -22,16 +23,15 @@ pub struct Session {
     pub turns: BTreeMap<String, Value>,
     /// The turn that runs now.
     pub running: Option<String>,
-    /// Turns that wait, in order.
-    pub queue: Vec<String>,
+    /// The messages that wait, in order.
+    pub(crate) queue: Vec<Message>,
+    /// A person sent a waiting message now: the queue goes on, however the turn ends.
+    pub(crate) now: bool,
     /// The last top-level text of each turn: its result.
     last_text: BTreeMap<String, String>,
     pub workspace: Workspace,
     pub terminals: Vec<Terminal>,
     pub tools: Vec<SetupTool>,
-    /// The messages that Gateway holds while the session's computer is offline: each turn and its text. Their turns are
-    /// in `queue` too.
-    pub held: Vec<(String, String)>,
     /// Remote control does not include it: it stays on its computer.
     pub not_included: bool,
 }
@@ -46,11 +46,11 @@ impl Session {
             turns: BTreeMap::new(),
             running: None,
             queue: Vec::new(),
+            now: false,
             last_text: BTreeMap::new(),
             workspace,
             terminals: Vec::new(),
             tools: Vec::new(),
-            held: Vec::new(),
             not_included: false,
         }
     }
@@ -98,6 +98,12 @@ impl Session {
         )
     }
 
+    /// The messages that wait, as `sessionLive` and `sessionQueue` say them.
+    pub fn queue(&self) -> Value {
+        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held});
+        Value::Array(self.queue.iter().map(said).collect())
+    }
+
     /// The turn that runs now, or null.
     pub fn current(&self) -> Value {
         self.running
@@ -120,6 +126,16 @@ impl Session {
         if let Some(turn) = &turn {
             stored["turn"] = turn.clone().into();
         }
+        // A chat is kept as messages: the question is one, and the whole answer is the next. A tool that only started is
+        // in none yet.
+        let started = kind == "tool" && event.get("input") == Some(&json!({}));
+        if self.row.get("kind").is_some_and(|kind| kind == "chat") && event.get("turnId").is_none() && !started {
+            let message = match turn.as_ref().filter(|_| kind != "user") {
+                Some(turn) => format!("msg_{turn}"),
+                None => format!("msg_{}", self.head() + 1),
+            };
+            stored["messageId"] = message.into();
+        }
         if matches!(kind.as_str(), "turnEnd" | "approval") {
             self.row.insert("attentionAt".into(), at.into());
         }
@@ -128,7 +144,7 @@ impl Session {
                 let id = field("turnId");
                 self.turns
                     .insert(id.clone(), json!({"id": id, "state": "running", "startedAt": at}));
-                self.queue.retain(|queued| *queued != id);
+                self.queue.retain(|queued| queued.id != id);
                 self.running = Some(id);
                 self.row.remove("background");
                 self.unsettle();

@@ -1364,6 +1364,11 @@ impl Store {
         crate::project_links::own_copy(&self.db, id)
     }
 
+    /// Whether the project is in a Gateway project of `scope` (`project_links::in_gateway_project`).
+    pub(crate) fn in_gateway_project(&self, id: &str, scope: &str) -> Result<bool> {
+        crate::project_links::in_gateway_project(&self.db, id, scope)
+    }
+
     /// How the setup of folder `folder` last ran (`crate::folder_setup`), if it ever ran. A run kept by a newer
     /// version that this one can't read counts as none.
     pub fn folder_setup_run(&self, folder: &str) -> Result<Option<crate::folder_setup::FolderRun>> {

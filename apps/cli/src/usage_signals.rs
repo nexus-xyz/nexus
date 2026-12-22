@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nexus_client::agent_entries::Agent;
+use nexus_client::local_agents::remove_env_var;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
 use serde_json::{Value, json};
@@ -492,7 +493,7 @@ pub fn refresh_plan(config_path: &Path, agent: Agent, bin: &Path, env: &HashMap<
     let config_path = config_path.to_path_buf();
     let mut env = env.clone();
     for name in agent.entry().billing.plan_overrides {
-        env.remove(*name);
+        remove_env_var(&mut env, name);
     }
     let probe = PlanProbe {
         program: bin,
