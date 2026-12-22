@@ -176,13 +176,13 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `changeQueuedMessage` | Edits, moves, holds, sends now or cancels a queued message. | both | `sessions.steer` | beta |
 | `answerSessionPrompt` | Answers an open prompt. | both | `sessions.decide` | stable |
 | `interruptSession` | Stops the running turn. The session stays open. | both | `sessions.steer` | stable |
-| `configureSession` | Changes the agent, the model, the effort or the mode. | both | `sessions.steer` | beta |
+| `configureSession` | Changes the agent, the model, the effort, the mode or fast mode. | both | `sessions.steer` | beta |
 | `rewindSession` | Goes back to an earlier message. | both | `sessions.steer` | beta |
 | `uploadAttachment` | Uploads a file in chunks, for a later message. | both | `sessions.steer` | beta |
 | `resolveSessionStart` | The start for an intent, and the values this caller may pick. Changes nothing. | both | `sessions.start` | stable |
 | `createSession` | Starts a session from an intent. | both | `sessions.start` | stable |
 | `stopSession` | Ends a session. It stays readable. | both | `sessions.steer` | stable |
-| `updateSession` | Renames, archives or unarchives a session. | both | `sessions.steer` | stable |
+| `updateSession` | Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset. | both | `sessions.steer` | stable |
 | `deleteSession` | Deletes a session and its events. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
@@ -230,7 +230,10 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 {"id": "cs_…", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": true,
  "openPrompts": 1, "queued": 0, "where": {"kind": "cloud", "machine": "cm_…"}, "org": "…", "project": "…",
  "agent": "claude", "model": null, "parent": null, "archived": false,
- "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z"}
+ "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z",
+ "actedAt": "2026-12-21T06:55:00Z", "attentionAt": "2026-12-21T06:58:00Z",
+ "effort": "high", "mode": "plan", "fast": false, "name": "login-fix",
+ "listing": {"pinned": true, "settled": false}}
 ```
 
 - `id` is opaque. Do not parse it.
@@ -238,6 +241,80 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 - `state` is `starting`, `running`, `stopped` or `failed`. `stopped` and `failed` are final.
 - `where.kind` is `cloud`, `local` or `server`. Read an unknown kind as "other".
 - `parent` is the session that started this one, when an agent delegated it.
+- `updatedAt` moves with any change, an agent's work included. These do not move it: a pin, a settle, a snooze,
+  a `name` and `continueAtReset`.
+- `actedAt` is when a person last acted on the session: they made it, or sent it a message or a command.
+  Sort by it to keep a list still while agents work.
+  - It moves when the server accepts the message, also when the message waits in the queue.
+  - These never change it: an agent's work, a message from another session, an answer to a prompt, a stop, a rename.
+  - When it is absent, use `createdAt`.
+- `attentionAt` is when a person last had a reason to look: a turn ended, in any way, or the agent asked something.
+  Compare it with when the person last opened the session, to say "Finished, unread".
+  - These never change it: a rename, a new model, a cost, a machine that wakes.
+  - When it is absent, use `updatedAt`.
+- `effort` and `mode` are the values in force. A change that the agent has not taken yet does not show.
+  - The agent can change its own `mode`.
+  - No `effort` beside a `mode` is the model's default. With neither, the server does not say.
+  - `configureSession` takes an empty `effort` or `model` for the default.
+- `fast` is fast mode: faster answers at a higher price. `configureSession` changes it.
+  - A session that can have it always sends it, on or off. Whether it can depends on its agent, its model and who pays.
+  - Without `fast`, do not offer it. `configureSession` then refuses `fast: true` with `invalid_request`.
+- `name` is a short name to call the session by, such as `login-fix`. The title stays what people read.
+  - A name has 1 to 40 letters, digits, dots, dashes and underscores.
+    It starts with a letter or a digit, and not with `t_`.
+  - No other session of the organization on this server has it, in any case: `Lead` and `lead` are one name.
+    An archived session keeps its name.
+  - A server that keeps names sends it on every row, empty when there is none. Without `name`, do not offer it.
+  - `updateSession` changes it, and an empty `name` takes it away. Nothing makes one up.
+  - Text that is no name gets `invalid_request`, and a name in use gets `name_taken`.
+    The message does not name a session that the caller cannot open.
+
+A row also says why a session at rest is not done. Each field is absent when it does not apply:
+
+- `limited`: the person's plan refused the last turn at its usage limit.
+  `scheduled` says that the session goes on by itself at `resetsAt`.
+  A person's message ends it, and so do an archive and a settle.
+  See "Continue after a usage limit".
+- `background`: what the agent left running when its turn ended. It is absent while a turn runs.
+  - `waits` says that the agent waits on some of it. `waiting` counts those things.
+  - `running` counts the commands that only run, such as a dev server. A session with only those is at rest.
+  - `work` lists the first 20, with what the agent waits on first. `sessions` names the sessions it waits on.
+- `wake`: the agent set a wake-up for itself, at `at`, with its `reason`.
+- `handoffFrom`: the session that handed its work to this one, with its title and agent at that time.
+
+### Continue after a usage limit
+
+- When the plan says when its limit resets, the server sets `scheduled` by itself. The person can turn it off.
+- `updateSession` takes `continueAtReset`, on or off. A server that sends `limited` takes it.
+  `true` gets `invalid_request` when the session has no `limited`, or its `limited` has no `resetsAt`.
+- At `resetsAt`, or up to two minutes later, the server takes `limited` away.
+  Then it sends "Continue where you left off." in the session, once, with every app closed too.
+  That is not a person's act, so `actedAt` stays.
+- "Continue now" is a message with the same words, sent with `sendSessionMessage`.
+- Show these choices only while no turn runs.
+
+### Pin, settle and snooze
+
+They belong to the session, not to a device or a person. `listing` holds them:
+
+```json
+{"pinned": true, "settled": false, "snoozedUntil": "2026-12-22T09:00:00Z"}
+```
+
+- `updateSession` takes `pinned`, `settled` and `snoozedUntil`. Each changes alone.
+- `pinned` holds the session at the top of its project.
+- `settled` is done with: out of the active list, and at rest.
+  - The server lets a running turn end, then runs nothing more in the session.
+  - A person's message or a new turn brings it back, and so does `settled: false`.
+  - The server may settle a session itself when its pull request merges. After `settled: false` it does not.
+- `snoozedUntil` keeps the session out of the active list until that time.
+  - A time in the past is awake. To wake a session, send `1970-01-01T00:00:00Z`.
+  - A prompt wakes it early. The server may also wake it for news, such as a change in its pull request.
+- A server that keeps them sends `listing` on every row, also when all is off.
+  Without `listing`, do not offer them: an older server ignores the arguments.
+- An app that kept its own values for an older server moves each one once.
+  - For a row with a `listing` that says nothing, call `updateSession` with the app's value. Then forget it.
+  - What the session already says wins. Settle and snooze count as one value here.
 
 ## Subscriptions
 
@@ -450,6 +527,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `ui_unavailable` | No app can take the request. |
 | `feature_required` | Only the owner's Nexus app that offers the prompt's feature may answer it. |
 | `start_refused` | The caller may not use this value for a new session. `param` names the field. |
+| `name_taken` | Another session has this name. |
 | `engine_signed_out` | The local engine has no sign-in. |
 | `access_revoked` | The person lost access to the session. It ends a subscription. |
 | `session_deleted` | The session was deleted. It ends a subscription. |

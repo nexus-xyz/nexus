@@ -62,8 +62,17 @@ impl Activity {
     }
 }
 
+/// The usage-limit stop shows while nothing runs: a message, or Continue now, clears it in the core.
+pub fn limit_shown(limited: Option<LimitStop>, status: ThreadStatus) -> Option<LimitStop> {
+    let busy = matches!(
+        status,
+        ThreadStatus::Running | ThreadStatus::Starting | ThreadStatus::Approval
+    );
+    limited.filter(|_| !busy)
+}
+
 /// The one state a row shows, or None when there is nothing to tell. `limited`: the person's plan stopped the last turn
-/// at its usage limit (`ThreadSummary::limited`); the row says so while nothing runs (`limit_stop::shown`) and the person
+/// at its usage limit (`ThreadSummary::limited`); the row says so while nothing runs ([`limit_shown`]) and the person
 /// has not seen the session since: once seen, the limit bar over its composer already says so, so the row rests instead of
 /// asking until the reset. `seen_at`: None when never looked at, which still asks. `pull_needs_you`: the session's pull
 /// request has a failed check, a review asking for changes or a conflict the person has not looked at yet.
@@ -76,7 +85,7 @@ pub fn attention_of(
     if pull_needs_you && activity.status != ThreadStatus::Error {
         return Some(Attention::Needs);
     }
-    if crate::limit_stop::shown(limited, activity.status).is_some() {
+    if limit_shown(limited, activity.status).is_some() {
         let moved = activity.listed_at.unwrap_or(activity.updated_at);
         if !seen_at.is_some_and(|seen| moved <= seen) {
             return Some(Attention::Limited);
@@ -166,6 +175,29 @@ pub fn mark_of(status: Option<ThreadStatus>, attention: Option<Attention>) -> Ma
         return Mark::Running;
     }
     Mark::Idle
+}
+
+/// The strongest state among sessions, for a group that hides them (a folded project): needing the person outranks
+/// working, working outranks work left in the background, and that outranks a wake-up. None when none of them works,
+/// waits or is scheduled.
+pub fn loudest(marks: impl IntoIterator<Item = Mark>) -> Option<Mark> {
+    let rank = |mark: Mark| match mark {
+        Mark::You => 4,
+        Mark::Running => 3,
+        Mark::Background | Mark::BackgroundUnread => 2,
+        Mark::Scheduled | Mark::ScheduledUnread => 1,
+        Mark::Failed | Mark::Idle => 0,
+    };
+    marks
+        .into_iter()
+        .filter(|mark| rank(*mark) > 0)
+        .max_by_key(|mark| rank(*mark))
+        // A folded group says only that something runs behind it, not that a reply waits in one of its sessions.
+        .map(|mark| match mark {
+            Mark::BackgroundUnread => Mark::Background,
+            Mark::ScheduledUnread => Mark::Scheduled,
+            mark => mark,
+        })
 }
 
 /// When the person last saw each session: the `updated_at` they saw, by session id.

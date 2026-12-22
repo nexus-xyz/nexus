@@ -61,6 +61,18 @@ impl Session {
         Value::Object(row)
     }
 
+    /// Where people put the session, when its row says it.
+    pub fn listing(&mut self) -> Option<&mut Map<String, Value>> {
+        self.row.get_mut("listing").and_then(Value::as_object_mut)
+    }
+
+    /// Back in the active list, when it was settled.
+    pub fn unsettle(&mut self) {
+        if let Some(listing) = self.listing() {
+            listing.insert("settled".into(), false.into());
+        }
+    }
+
     pub fn prompts(&self) -> Value {
         Value::Array(self.prompts.iter().map(|(_, prompt)| prompt.clone()).collect())
     }
@@ -96,6 +108,9 @@ impl Session {
         if let Some(turn) = &turn {
             stored["turn"] = turn.clone().into();
         }
+        if matches!(kind.as_str(), "turnEnd" | "approval") {
+            self.row.insert("attentionAt".into(), at.into());
+        }
         match kind.as_str() {
             "turnStart" => {
                 let id = field("turnId");
@@ -103,6 +118,8 @@ impl Session {
                     .insert(id.clone(), json!({"id": id, "state": "running", "startedAt": at}));
                 self.queue.retain(|queued| *queued != id);
                 self.running = Some(id);
+                self.row.remove("background");
+                self.unsettle();
             }
             "turnEnd" => self.end_turn(&field("turnId"), &event, at),
             "text" => {
@@ -132,6 +149,12 @@ impl Session {
                     prompt["options"] = json!([{"decision": "deny", "label": "Deny"}]);
                 }
                 self.prompts.push((field("requestId"), prompt));
+                if let Some(listing) = self.listing() {
+                    listing.remove("snoozedUntil");
+                }
+            }
+            "modeChanged" => {
+                self.row.insert("mode".into(), field("mode").into());
             }
             "approvalResolved" => {
                 let id = field("requestId");
