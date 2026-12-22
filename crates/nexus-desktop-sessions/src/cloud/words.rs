@@ -375,7 +375,7 @@ use nexus_workbench::linked::cloud::words::start_refusal;
 pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     use super::{
         Step,
-        project_start::{NOT_STARTED, STOPPED},
+        project_start::{NOT_STARTED, STOPPED, UNCONFIRMED},
         stuck_error,
     };
     if start.thread().is_some() {
@@ -390,13 +390,14 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     match error {
         NOT_STARTED
         | STOPPED
+        | UNCONFIRMED
         | "The machine for this session was deleted."
         | "Nexus started the session but named no machine for it." => error,
         _ if error.starts_with("The session ended before it started") => {
             "The session ended before it started. Try again."
         }
         _ if start.run.machine().is_some() => "The cloud machine could not start. Try again.",
-        _ => "Nexus could not confirm the start. Check your sessions before you send the message again.",
+        _ => UNCONFIRMED,
     }
     .into()
 }

@@ -1,14 +1,17 @@
+use super::chat_tab::{Bare, RAIL_ROWS, waiting_dot};
 use super::*;
 use crate::i18n::tr;
 
 // Channel rows are denser than the primary places in the same sidebar.
-const NAV_HEIGHT: f32 = 28.;
+pub(super) const NAV_HEIGHT: f32 = 28.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Section(&'static str),
     Group(usize, usize),
     Conversation(usize, Option<usize>),
+    /// The new design's line in a section with no rows (`chat_tab.rs`).
+    Bare(Bare),
 }
 
 impl Channels {
@@ -17,6 +20,7 @@ impl Channels {
         let mut grouped = vec![Vec::new(); self.groups.items.len()];
         let mut loose = vec![];
         let mut private = vec![];
+        let mut any = false;
         let expanded = !self.folded.contains("Channels");
         // Only the current directory can supply a channel row. A saved path
         // never reveals a private or no-longer-accessible channel.
@@ -24,6 +28,7 @@ impl Channels {
             if self.directory.room(&channel.path).is_some() {
                 private.push(Row::Conversation(index, None));
             } else if expanded {
+                any = true;
                 if let Some(group) = self.groups.index(&channel.path) {
                     grouped[group].push(Row::Conversation(index, Some(group)));
                 } else {
@@ -38,12 +43,24 @@ impl Channels {
                     rows.extend(members);
                 }
             }
+            if crate::paths::new_design() && !any {
+                rows.push(Row::Bare(self.why_no_channels()));
+            }
             rows.extend(loose);
         }
         if self.directory.rooms.is_some() {
             rows.push(Row::Section("Direct messages"));
             if !self.folded.contains("Direct messages") {
+                if crate::paths::new_design() && private.is_empty() {
+                    rows.push(Row::Bare(Bare::NoDirect));
+                }
                 rows.extend(private);
+            } else {
+                // A folded section still shows who waits for the person: the rail's dot must lead somewhere.
+                rows.extend(private.into_iter().filter(|row| match row {
+                    Row::Conversation(index, _) => self.unread(&self.directory.channels[*index].path),
+                    _ => false,
+                }));
             }
         }
         rows
@@ -64,7 +81,7 @@ impl Channels {
                     .h(px(NAV_HEIGHT))
                     .pr(px(3.))
                     .child(
-                        crate::ui::buttons::focusable(h_flex().id(section_name), p)
+                        crate::workspace::sidebar::rail::focusable(h_flex().id(section_name), p)
                             .h(px(28.))
                             .flex_1()
                             .min_w_0()
@@ -137,6 +154,7 @@ impl Channels {
                 return Some(header.into_any_element());
             }
             Row::Group(i, count) => return self.channel_group(i, count, p, cx),
+            Row::Bare(bare) => return Some(self.bare_row(bare, p, cx)),
             Row::Conversation(index, group) => {
                 let path = &self.directory.channels.get(index)?.path;
                 let (name, icon) = if let Some(room) = self.directory.room(path) {
@@ -174,7 +192,14 @@ impl Channels {
             path: Some(path.clone()),
             root: None,
         };
-        let nav = nav_row(format!("board-nav-{path}"), name.clone(), p)
+        let unread = !selected && self.unread(&path);
+        let direct = self.directory.room(&path).is_some();
+        let spoken = if unread {
+            format!("{name}, {}", tr("Unread"))
+        } else {
+            name.clone()
+        };
+        let nav = nav_row(format!("board-nav-{path}"), spoken, p)
             .h(px(NAV_HEIGHT))
             .pl(px(if group.is_some() { 32. } else { 16. }))
             .text_size(px(13.5))
@@ -182,7 +207,9 @@ impl Channels {
                 r.bg(p.selected).text_color(p.strong).font_weight(FontWeight::MEDIUM)
             })
             .child(h_flex().w(px(19.)).flex_none().justify_center().child(icon))
+            .when(unread, |r| r.text_color(p.strong).font_weight(FontWeight::SEMIBOLD))
             .child(nav_label(name))
+            .when(unread && direct, |r| r.child(waiting_dot(p)))
             .on_click(cx.listener(move |this, _, w, cx| {
                 cx.emit(Leave::Show);
                 this.link.expanded = false;
@@ -201,8 +228,8 @@ impl Channels {
         let items = self.nav_items();
         let mut group = v_flex().w_full().min_w_0().flex_none().pb(px(8.));
         // Let the native sidebar own scroll for normal groups. Virtualize long lists only.
-        const VISIBLE_ROWS: usize = 12;
-        if items.len() <= VISIBLE_ROWS {
+        let visible_rows = if crate::paths::new_design() { RAIL_ROWS } else { 12 };
+        if items.len() <= visible_rows {
             return group
                 .children(items.into_iter().filter_map(|row| self.path_row(row, p, cx)))
                 .children(self.group_editor(p, cx));
@@ -216,7 +243,7 @@ impl Channels {
             })
             .unwrap_or_default()
         });
-        group = group.child(list.h(px(VISIBLE_ROWS as f32 * NAV_HEIGHT)).w_full());
+        group = group.child(list.h(px(visible_rows as f32 * NAV_HEIGHT)).w_full());
         group.children(self.group_editor(p, cx))
     }
 }
@@ -338,6 +365,48 @@ mod tests {
             assert_eq!(board.destination.path.as_deref(), Some("help"));
             assert_eq!(board.destination.root.as_deref(), Some("thread"));
             assert_eq!(board.reply_box.input.read(cx).value().to_string(), "reply draft");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_chat_tab_says_why_a_section_is_bare_and_never_hides_who_waits(cx: &mut TestAppContext) {
+        use super::Bare;
+        super::super::super::init_test_window(cx);
+        crate::paths::set_new_design_in_memory(true);
+        let (board, cx) = cx.add_window_view(|w, cx| Channels::new(None, w, cx));
+        board.update_in(cx, |board, w, cx| {
+            board.loading = true;
+            assert_eq!(
+                board.nav_items(),
+                vec![Row::Section("Channels"), Row::Bare(Bare::Loading)]
+            );
+            board.loading = false;
+            board.directory.include(DirectMessage {
+                path: "dm/peer".into(),
+                members: vec!["peer".into()],
+                synced: false,
+                note: None,
+            });
+            board.folded.insert("Direct messages");
+            let folded = vec![
+                Row::Section("Channels"),
+                Row::Bare(Bare::NoChannels),
+                Row::Section("Direct messages"),
+            ];
+            assert_eq!(board.nav_items(), folded);
+            assert!(!board.unread_direct());
+
+            board.mark_unread_for_test("dm/peer");
+            assert!(board.unread_direct(), "the rail marks a direct message");
+            assert_eq!(board.nav_items().last(), Some(&Row::Conversation(0, None)));
+
+            let opened = super::Destination {
+                path: Some("dm/peer".into()),
+                root: None,
+            };
+            board.navigate(opened, w, cx);
+            assert!(!board.unread_direct(), "opening it reads it");
+            assert_eq!(board.nav_items(), folded);
         });
     }
 }
