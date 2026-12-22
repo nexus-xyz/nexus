@@ -7,10 +7,11 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use nexus_protocol::conformance::{AsyncTarget, Setup};
 use nexus_workbench::event::WbEvent;
+use nexus_workbench::process;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Lines};
-use tokio::net::TcpListener;
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, ChildStdout};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -34,7 +35,7 @@ struct Second {
 impl Second {
     fn follows(address: &str) -> Second {
         let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/kit/scripts");
-        let mut child = Command::new("node")
+        let mut child = process::async_command("node")
             .current_dir(scripts)
             .args([
                 "--experimental-transform-types",
@@ -78,7 +79,11 @@ impl Second {
 
 /// An app that sees `text` stream, then drops its connection.
 async fn sees_and_leaves(address: &str, text: &str) {
-    let (mut app, _) = tokio_tungstenite::connect_async(address).await.expect("the port");
+    let port = address.trim_start_matches("ws://").trim_end_matches('/');
+    let stream = TcpStream::connect(port).await.expect("the port");
+    let (mut app, _) = tokio_tungstenite::client_async(address, stream)
+        .await
+        .expect("a socket");
     for frame in [
         json!({"hello": {"protocol": 2, "token": TOKEN}}),
         json!({"id": 1, "call": "watchSession", "args": {"session": SESSION, "after": 0}}),
