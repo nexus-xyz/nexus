@@ -101,18 +101,32 @@ impl CloudEnv for TestEnv {
             self.gateway.host_online(&self.machine());
         }
         if self.marked_in_setup {
-            // A sync marks the machine while the SSH script runs, so every later step knows it is a bot's. Gateway
-            // says its host is not online yet, then online: a hand-over that does not ask again waits and sends.
+            // Gateway says the host is not online yet, so the hand-over asks for the machine and waits. Once it has
+            // asked, a sync marks the machine as a bot's and its host comes online: the hand-over passed its first
+            // check, so only one made again before it sends stops it. The order is fixed, not timed.
             let id = self.machine();
-            for machine in self.settings.lock().expect("settings").machines.iter_mut() {
-                if let Some(cloud) = machine.cloud.as_mut().filter(|_| machine.id == id) {
-                    cloud.managed_by = Some("bot_worker".into());
-                }
-            }
             self.gateway.host_offline(&id);
-            let gateway = self.gateway.clone();
+            // How many times Gateway was asked for the machine.
+            let path = format!("/{id}");
+            let asked = move |gateway: &FakeGateway| {
+                gateway
+                    .calls()
+                    .iter()
+                    .filter(|call| call.method == "GET" && call.path == path)
+                    .count()
+            };
+            let before = asked(&self.gateway);
+            let (settings, gateway) = (self.settings.clone(), self.gateway.clone());
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
+                let started = std::time::Instant::now();
+                while asked(&gateway) == before && started.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                for machine in settings.lock().expect("settings").machines.iter_mut() {
+                    if let Some(cloud) = machine.cloud.as_mut().filter(|_| machine.id == id) {
+                        cloud.managed_by = Some("bot_worker".into());
+                    }
+                }
                 gateway.host_online(&id);
             });
         }
