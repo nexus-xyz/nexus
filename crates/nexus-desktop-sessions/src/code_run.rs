@@ -21,9 +21,8 @@
 //! connected server (`nexus_remote::cleanup`). Both loops belong to the runner, so they run only while this build
 //! holds the store's lock, and they stop when the runner goes.
 //!
-//! Session sync and Remote control are off in this build (`nexus_workbench::session_sync::AVAILABLE`): the runner
-//! starts neither. With them on, sync runs only with the managed `AllowLocalCache`, a sign-in and this computer's
-//! device key. The backend comes from `nexus_desktop_core::session_sync`.
+//! Session sync runs with the store too. It is on by default, and runs only with the managed `AllowLocalCache`, a
+//! sign-in and this computer's device key. The backend comes from `nexus_desktop_core::session_sync`.
 //!
 //! With "Keep agents running when Nexus quits" on, the runner does not take the lock: the background service holds it
 //! and runs the sessions (`service.rs`). The commands go there (`nexus_remote::engine`), the service runs its own upkeep,
@@ -53,7 +52,7 @@ use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
 use nexus_workbench::owner::StoreOwner;
-use nexus_workbench::process::{self, Shell};
+use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
@@ -970,19 +969,17 @@ impl CodeRunner {
                 swept.clone(),
             ))
             .abort_handle();
-        // Off in this build (`session_sync::AVAILABLE`): no sync worker, no link host and no `serve` socket.
+        // It asks the host for a backend on each pass: none while the switch is off.
         let computer = api.clone();
         let sync = api.workbench().clone();
-        let syncs = nexus_workbench::session_sync::AVAILABLE.then(|| {
-            runtime
-                .spawn_boxed(async move {
-                    tokio::join!(
-                        sync.run_session_sync_until_shutdown(),
-                        computer.run_computer_control_until_shutdown()
-                    );
-                })
-                .abort_handle()
-        });
+        let syncs = runtime
+            .spawn_boxed(async move {
+                tokio::join!(
+                    sync.run_session_sync_until_shutdown(),
+                    computer.run_computer_control_until_shutdown()
+                );
+            })
+            .abort_handle();
         let runner = CodeRunner {
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
@@ -995,7 +992,7 @@ impl CodeRunner {
             secrets,
             app_socket,
             outside,
-            syncs,
+            syncs: Some(syncs),
             settings: loops.settings.clone(),
             keep_running: loops.keep_running.clone(),
             #[cfg(unix)]
@@ -2052,9 +2049,10 @@ impl CodeRunner {
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         let (done, answer) = futures::channel::oneshot::channel();
+        let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
             let written = api
-                .project_links_set(gateway, links, &*still)
+                .project_links_set(gateway, links, still)
                 .await
                 .map_err(|error| error.to_string());
             let _ = done.send(written.clone());
@@ -2829,12 +2827,8 @@ impl Host for GpuiHost {
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
-            let Some(client) = client else { return };
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
+            if let Some(client) = client {
+                refresh_catalog(&client, &known).await;
             }
         })
     }
@@ -3209,44 +3203,22 @@ impl Host for GpuiHost {
             let Some(client) = client else {
                 return false;
             };
-            let path = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&nexus_session));
-            let exit_code = if (0..=255).contains(&end.exit_code) {
-                end.exit_code
-            } else {
-                1
-            };
-            let body = json!({ "exitCode": exit_code, "durationMs": end.duration_ms, "signal": end.signal });
-            match client.post(&path, body).await {
-                Ok(_) => true,
+            match session_end::end(&client, &nexus_session, &end).await {
+                Ok(()) => true,
                 Err(error) => {
                     log::warn!("could not end agent session {nexus_session}: {error}");
-                    end_refused(&error)
+                    session_end::refused_for_good(&error)
                 }
             }
         })
     }
 
     fn price(&self, model: &str, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        let key = model_key(model);
-        let (input, output) = prices.get(&key).copied().or_else(|| {
-            prices
-                .iter()
-                .filter(|(id, _)| key.starts_with(id.as_str()))
-                .max_by_key(|(id, _)| id.len())
-                .map(|(_, price)| *price)
-        })?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.price(model, usage)
     }
 
     fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        // The highest input and the highest output price, each of any model: never below what the call cost.
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.top_price(usage)
     }
 
     fn emit(&self, emit: Emit) {
@@ -3636,26 +3608,9 @@ async fn subscription_check(client: Option<Client>) -> Result<bool, String> {
     }
 }
 
-/// An agent on this computer: where it is and its version, its models not read yet.
 fn agent_info(agent: SessionAgent) -> AgentInfo {
-    // Nexus's own agent is no coding agent: it is the nexus CLI.
-    if agent == SessionAgent::Nexus {
-        return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
-    }
-    let coding = agent.coding();
-    let path = coding.and_then(|_| find(agent));
-    let (version, problem) = match coding.zip(path.as_deref()).map(|(agent, path)| version(agent, path)) {
-        Some(Ok(version)) => (version, None),
-        Some(Err(error)) => (None, Some(error.to_string())),
-        None => (None, None),
-    };
-    AgentInfo {
-        agent,
-        path: path.map(|p| p.to_string_lossy().to_string()),
-        version,
-        models: None,
-        problem,
-    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+    nexus_workbench::agent_launch::agent_info(agent, &agent_env(), &cwd)
 }
 
 /// The vendor login checks used by start readiness; each command has the shared five-second deadline. With them, the
@@ -3876,8 +3831,9 @@ pub fn agent_env() -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
     let home = Some(home()).filter(|home| !home.as_os_str().is_empty());
-    let path =
-        PATH.get_or_init(|| process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell()));
+    let path = PATH.get_or_init(|| {
+        nexus_workbench::process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell())
+    });
     env.insert("PATH".into(), path.clone());
     env
 }
@@ -3910,57 +3866,7 @@ pub fn find(agent: SessionAgent) -> Option<PathBuf> {
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
 }
 
-/// `<path> --version`, once per path, giving up after five seconds.
-fn version(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io::Result<Option<String>> {
-    type Versions = HashMap<(nexus_client::agent_entries::Agent, PathBuf), Option<String>>;
-    static VERSIONS: OnceLock<std::sync::Mutex<Versions>> = OnceLock::new();
-    let versions = VERSIONS.get_or_init(Default::default);
-    let key = (agent, path.to_path_buf());
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(&key).cloned()) {
-        return Ok(known);
-    }
-    let found = version_of(agent, path)?;
-    if let Ok(mut versions) = versions.lock() {
-        versions.insert(key, found.clone());
-    }
-    Ok(found)
-}
-
-fn version_of(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io::Result<Option<String>> {
-    let mut version = process::command(path);
-    version
-        .arg("--version")
-        .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let version = nexus_client::local_agents::probe::command(agent, version, true, deadline)?;
-    let Some((status, stdout)) = process::stdout_before(version, deadline) else {
-        return Ok(None);
-    };
-    if !status.success() {
-        return Ok(None);
-    }
-    // Only the first line: a leftover process may print into the output after the command exited.
-    Ok(stdout
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_owned))
-}
-
-/// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.
-fn end_refused(error: &nexus_client::Error) -> bool {
-    matches!(error, nexus_client::Error::Core(core)
-        if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
-}
-
-use nexus_workbench::agent_launch::{Catalog, load_catalog, model_key};
-
-/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
-fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
-    let input_tokens =
-        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
-    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
-}
+use nexus_workbench::agent_launch::{Catalog, refresh_catalog, session_end};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_agents;
@@ -4397,19 +4303,29 @@ pub mod tests {
     }
 
     #[test]
-    fn the_runner_starts_no_session_sync_and_no_remote_control() {
+    fn session_sync_runs_with_the_store_and_stops_with_the_runner() {
         let scope = format!("{GATEWAY}|org-sync");
         let data = store_with_a_missed_schedule("sync", &scope);
         let (runner, _events) = CodeRunner::start_in(data.clone(), GATEWAY, &scope, quick(Duration::from_secs(60)))
             .expect("the store opens")
             .expect("free, so taken");
-        assert!(runner.syncs.is_none(), "no sync worker and no link host");
+        let syncs = runner.syncs.clone().expect("this build runs session sync");
+        assert!(
+            !syncs.is_finished(),
+            "the sync loop runs while this build owns the store"
+        );
+        // Sync has no switch, but the test's sign-in source gives no client (`loops`): no backend, so no Gateway call
+        // and no device key read. Tests keep the keychain in memory too (`keychain::vault`).
         assert!(runner.host.session_sync().is_none());
         assert!(
             runner.host.sign_in().is_none(),
             "signed out: no device key goes to the service"
         );
         drop(runner);
+        assert!(
+            wait_for(Duration::from_secs(5), || syncs.is_finished()),
+            "the sync loop ended with the lock"
+        );
         let _ = std::fs::remove_dir_all(data);
     }
 
@@ -5039,17 +4955,6 @@ pub mod tests {
             !relayed_call_holds(&grant, "gw|acme", Some("me"), &ended),
             "the run ended"
         );
-    }
-
-    #[test]
-    fn prices_by_the_agents_names() {
-        let usage = Usage {
-            input_tokens: 1_000_000,
-            output_tokens: 1_000_000,
-            ..Usage::default()
-        };
-        assert_eq!(list_price(1.0, 5.0, &usage), 6.0);
-        assert_eq!(model_key("anthropic/claude-haiku-4.5"), "claude-haiku-4-5");
     }
 }
 

@@ -64,10 +64,10 @@ fn custom_launch_uses_the_shared_wrapper() {
     if let Ok(scenario) = std::env::var(SCENARIO) {
         let home = create_fixture_home();
         match scenario.as_str() {
-            "wrapped" => nexus_workbench::agent_sandbox::install(wrap_fixture, |_, _| super::Policy::Desktop),
+            "wrapped" => nexus_workbench::agent_sandbox::install(wrap_fixture, |_| super::Policy::Desktop),
             "sandbox-error" => nexus_workbench::agent_sandbox::install(
                 |_, _, _, _| Err(std::io::Error::other(SANDBOX_ERROR)),
-                |_, _| super::Policy::Desktop,
+                |_| super::Policy::Desktop,
             ),
             // Use the fixture's own managed file so the test can install it without touching system policy.
             "managed" => {
@@ -244,7 +244,7 @@ fn wrap_fixture(
     spawn: &Spawn,
     agent: SessionAgent,
     thread: Option<&str>,
-    _: super::Use,
+    _: super::Use<'_>,
 ) -> std::io::Result<Option<Spawn>> {
     assert_eq!(agent, SessionAgent::Acp);
     let mut spawn = spawn.clone();

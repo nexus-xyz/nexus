@@ -187,9 +187,32 @@ fn pipe_command(spec: &Spawn, program: &Path, before: &[OsString]) -> std::proce
 
 /// Starts `command`, which [`prepare`] built for `spec`.
 pub(crate) fn start(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    if spec
+        .args
+        .first()
+        .is_some_and(|arg| arg == nexus_process_tree::restricted::LAUNCHER_ARG)
+    {
+        return start_in_job(spec, command);
+    }
+    start_command(spec, command)
+}
+
+#[cfg(windows)]
+pub(crate) fn start_in_job(spec: &Spawn, mut command: std::process::Command) -> std::io::Result<Child> {
+    nexus_process_tree::Job::suspend(&mut command);
+    let child = start_command(spec, command)?;
+    let pid = child
+        .id()
+        .ok_or_else(|| std::io::Error::other("The agent stopped before it started."))?;
+    // kill_on_drop is active if assignment or resume fails.
+    crate::run_job::hold_suspended(pid)?;
+    Ok(child)
+}
+
+fn start_command(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
-    // A missing working folder fails as a missing program does ("No such file or directory"): say which is missing.
     command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound && !spec.cwd.is_dir() {
             std::io::Error::new(

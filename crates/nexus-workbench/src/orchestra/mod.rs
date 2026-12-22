@@ -1131,7 +1131,6 @@ mod terminal_routing_tests {
             ("windows", Policy::Exempt, true),
             ("linux", Policy::Desktop, true),
             ("macos", Policy::Desktop, true),
-            ("macos", Policy::Claude, true),
         ] {
             assert_eq!(shared_terminal_available(platform, policy), terminal);
             let mut grant = Grant::new();

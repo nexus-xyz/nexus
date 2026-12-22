@@ -8,8 +8,9 @@ const WASM = new URL("__NEXUS_WASM__", import.meta.url);
 // The fallback fonts for scripts the bundled fonts lack, fetched on first need (src/fonts.rs).
 globalThis.__nexusFonts = new URL("assets/fonts/", import.meta.url).href;
 
-// The WebAssembly downloads while the glue script loads: two requests at once, not one after the other.
-const wasm = fetch(WASM, { credentials: "same-origin" });
+// The WebAssembly downloads while the glue script loads: two requests at once, not one after the other. web/index.html
+// starts it even before this file arrives.
+const wasm = globalThis.__nexusWasm ?? fetch(WASM, { credentials: "same-origin" });
 
 const dark = matchMedia("(prefers-color-scheme: dark)").matches;
 const colors = dark
@@ -105,7 +106,7 @@ addEventListener("error", (event) => {
 addEventListener("unhandledrejection", (event) => {
   if (event.reason instanceof WebAssembly.RuntimeError) globalThis.__nexusFatal(String(event.reason));
 });
-// GPUI's web platform found neither WebGPU nor WebGL2 (vendor/gpui-pre-web, platform.rs).
+// GPUI's web platform found neither WebGPU nor WebGL2 (vendor/gpui_platform_web, platform.rs).
 addEventListener("gpui-graphics-unavailable", (event) => {
   event.preventDefault();
   console.error(event.detail);

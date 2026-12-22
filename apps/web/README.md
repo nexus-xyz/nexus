@@ -100,9 +100,10 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
 
 - **Caching.** `vercel.json` caches `assets/*` for a year (`immutable`): a new build has new names. `index.html` and
   `boot.js` revalidate on every load, so a release reaches people on their next reload.
-- **Downloads at once.** `index.html` preloads both hashed files, and `boot.js` starts the WebAssembly download before
-  it imports the glue. The browser compiles the WebAssembly while it streams in (`instantiateStreaming`, which needs the
-  `application/wasm` content type).
+- **Downloads at once.** `index.html` preloads the glue and starts the WebAssembly download itself. A page without that
+  script leaves it to `boot.js`, before it imports the glue. The WebAssembly has no `rel="preload"`: Safari downloads a
+  preloaded file again when a script fetches it. The browser compiles the WebAssembly while it streams in
+  (`instantiateStreaming`, which needs the `application/wasm` content type).
 - **One steady frame.** The page draws the workspace's empty frame (`#nexus-shell`) before any script runs. The app's
   first frame is the same frame (`Phase::Starting` in `app.rs`), so nothing jumps or flashes. Under 640 px wide,
   `boot.js` shows the chat list's empty column on a home address (`data-list`), as the app's first frame does.
@@ -111,7 +112,7 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
 - **Size.** `profile.web` (root `Cargo.toml`) builds with fat LTO, one codegen unit and `opt-level = "s"`. Measured
   on this bundle: fat LTO saves 3% of the brotli download over thin LTO; `"z"` saves 11% more but costs about 45% more
   CPU per frame. `wasm-opt` shrinks the raw file but grows the brotli one by 4%, so the build skips it. GPUI's image
-  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui-pre/Cargo.toml`).
+  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui/Cargo.toml`).
 - **Fallback fonts.** Not part of the first load. `fonts/` holds Noto cut to a few Unicode blocks each (9 to 72 KB with
   brotli), named by content hash. `fonts/fonts.txt` lists what each covers. `scripts/subset-fonts.sh` makes both from
   a pinned Noto commit; `build.sh` copies them to `assets/fonts/`.
