@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod cloud_memory;
+mod core_log;
 mod hooks;
 mod machine_browser;
 mod server_tools;
@@ -186,6 +187,10 @@ pub struct Machines {
     known_features: features::KnownFeatures,
     /// What runs the person's hooks for the machines' sessions (`machines/hooks.rs`); unset: none runs.
     hooks: OnceLock<Arc<MachineHooks>>,
+    /// Gateway's core protocol, for the cloud sessions' new events (`machines/core_log.rs`), and the sessions that are
+    /// followed over it, the last one read at the end.
+    core: Mutex<Option<core_log::CoreSource>>,
+    core_open: Mutex<VecDeque<(String, String)>>,
     me: Weak<Machines>,
 }
 
@@ -314,6 +319,8 @@ struct Followed {
     gap: bool,
     /// The slash commands the agent last reported before the machine's latest page (its `carried`), by event number.
     carried_commands: Option<(i64, Vec<String>)>,
+    /// The log over the core protocol, for a cloud machine's session (`core_log.rs`).
+    log: core_log::Log,
 }
 
 impl Followed {
@@ -450,6 +457,8 @@ impl Machines {
             subsessions: Mutex::new(None),
             known_features: Default::default(),
             hooks: OnceLock::new(),
+            core: Mutex::new(None),
+            core_open: Mutex::default(),
             me: me.clone(),
         })
     }
@@ -873,6 +882,7 @@ impl Machines {
         if let Some(before) = before {
             self.read_page(machine, thread, Some(before));
         }
+        self.follow_log(machine, thread);
         // Reducing a long transcript must not hold the mutex that UI status reads use.
         answer.map(|answer| {
             answer.map(|(events, more)| {
@@ -1069,6 +1079,7 @@ impl Machines {
             }
             "wb:delta" => {
                 if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone())
+                    && !(server.followed.get(&delta.thread_id)).is_some_and(Followed::streams_over_core)
                     && replies.delta(&delta)
                 {
                     streamed = true;

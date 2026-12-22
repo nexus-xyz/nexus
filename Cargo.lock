@@ -6655,6 +6655,8 @@ dependencies = [
  "nexus-desktop-updates",
  "nexus-desktop-web",
  "nexus-host",
+ "nexus-protocol",
+ "nexus-protocol-client",
  "nexus-pull-requests",
  "nexus-remote",
  "nexus-task",
