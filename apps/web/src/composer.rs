@@ -97,6 +97,7 @@ impl Drafts {
     }
 
     /// The unsent text a page kept before, such as the one that lost its sign-in. The new chat is open.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub fn restore(json: &str) -> Drafts {
         let mut kept: HashMap<Chat, String> = serde_json::from_str::<HashMap<String, String>>(json)
             .unwrap_or_default()
