@@ -207,6 +207,7 @@ pub mod tied_spawn;
 mod title;
 mod tool_images;
 pub mod tool_rows;
+pub mod turn_control;
 pub mod turn_files;
 mod turn_stop;
 pub mod update_restart;
@@ -5401,7 +5402,7 @@ impl Workbench {
         // A bot's conversation (`gateway_owned`): only Gateway starts its turns, and each input is a turn of its own.
         let gateway = self.gateway_owned(thread_id);
         if gateway {
-            self.admit_send(creating, by_nexus.is_some())?;
+            self.admit_send(thread_id, creating, by_nexus.is_some())?;
         }
         let queued = queued || gateway;
         let first_input = creating.then(|| self.take_first_input(thread_id)).flatten();

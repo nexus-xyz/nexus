@@ -331,6 +331,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_queue_hold",
     "wb_queue_steer",
     "wb_interrupt",
+    "wb_thread_fence",
     "wb_task_stop",
     "wb_task_background",
     "wb_task_output",
@@ -1623,8 +1624,27 @@ impl Api {
                 json(self.queue_steer(a.thread_id, a.seq).await)
             }
             "wb_interrupt" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    /// Gateway's Stop for this input's turn only (`turn_control`).
+                    #[serde(default)]
+                    message_id: Option<String>,
+                }
+                let a: Args = args_of(name, args)?;
+                match a.message_id {
+                    Some(id) => json(
+                        self.wb
+                            .interrupt_input(&a.thread_id, id.trim())
+                            .map(|result| serde_json::json!({ "result": result })),
+                    ),
+                    None => json(self.interrupt(&a.thread_id)),
+                }
+            }
+            "wb_thread_fence" => {
                 let a: ThreadArg = args_of(name, args)?;
-                json(self.interrupt(&a.thread_id))
+                json(self.wb.fence_thread(&a.thread_id))
             }
             "wb_task_stop" => {
                 let a: TaskArgs = args_of(name, args)?;

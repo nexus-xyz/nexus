@@ -97,6 +97,8 @@ const OPEN: &[&str] = &[
 #[derive(Default)]
 pub(crate) struct Owned {
     threads: Mutex<HashSet<String>>,
+    /// The fenced ones among them (`turn_control`): no send reaches them.
+    pub(crate) fenced: Mutex<HashSet<String>>,
     first_inputs: Mutex<HashMap<String, String>>,
     /// Nexus's notices to a session since its last input, for the next one ([`Workbench::hold_notice`]).
     notices: Mutex<HashMap<String, Vec<String>>>,
@@ -106,6 +108,7 @@ impl Owned {
     pub(crate) fn load(store: &Store) -> Result<Owned> {
         Ok(Owned {
             threads: Mutex::new(store.owned_threads(OWNER_GATEWAY)?.into_iter().collect()),
+            fenced: Mutex::new(store.fenced_threads(OWNER_GATEWAY)?.into_iter().collect()),
             ..Owned::default()
         })
     }
@@ -142,9 +145,25 @@ impl Workbench {
         self.inner.gateway.threads().contains(thread_id)
     }
 
+    /// Whether Gateway fenced its session `thread_id`.
+    pub(crate) fn fenced(&self, thread_id: &str) -> bool {
+        self.inner
+            .gateway
+            .fenced
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(thread_id)
+    }
+
     /// The session is gone.
     pub(crate) fn forget_gateway_owner(&self, thread_id: &str) {
         self.inner.gateway.threads().remove(thread_id);
+        self.inner
+            .gateway
+            .fenced
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(thread_id);
         self.take_first_input(thread_id);
         self.take_held_notices(thread_id);
     }
@@ -162,8 +181,12 @@ impl Workbench {
     }
 
     /// Refuses a send to Gateway-owned session `thread_id` that is not Gateway's: only Gateway's own stream, the
-    /// session's creation (`creating`) and the host's own resume or retry (`by_nexus`) start its turns.
-    pub(crate) fn admit_send(&self, creating: bool, by_nexus: bool) -> Result<()> {
+    /// session's creation (`creating`) and the host's own resume or retry (`by_nexus`) start its turns. A fenced
+    /// session takes no send at all, its resume included.
+    pub(crate) fn admit_send(&self, thread_id: &str, creating: bool, by_nexus: bool) -> Result<()> {
+        if self.fenced(thread_id) {
+            return Err(crate::turn_control::FENCED_REFUSAL.into());
+        }
         if creating || by_nexus || origin() == Some(Origin::Gateway) {
             return Ok(());
         }

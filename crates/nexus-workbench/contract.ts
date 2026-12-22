@@ -1880,8 +1880,20 @@ export interface Commands {
    */
   wb_queue_hold: { args: { threadId: string; seq: number; on: boolean }; result: null };
   wb_queue_steer: { args: { threadId: string; seq: number }; result: null };
-  /** Stops the current turn; the agent keeps the conversation. */
-  wb_interrupt: { args: { threadId: string }; result: null };
+  /**
+   * Stops the current turn; the agent keeps the conversation. With `messageId`, in a session Gateway owns: stops that
+   * input's turn only, and sets no halt. `interrupted`: its turn ran and stops. `not_started`: it never began, and a
+   * later delivery of it is refused. `ended`: its turn had already ended.
+   */
+  wb_interrupt: {
+    args: { threadId: string; messageId?: string };
+    result: null | { result: "interrupted" | "not_started" | "ended" };
+  };
+  /**
+   * Closes a session Gateway owns for good: every later send, its resume included, is refused with `fenced:`, its
+   * waiting inputs are cancelled, and its running turn stops. Fencing again changes nothing more.
+   */
+  wb_thread_fence: { args: { threadId: string }; result: null };
   /**
    * Stops one sub-agent or background command, when `ThreadSummary.capabilities.stop` lists its kind. Claude Code
    * also stops its foreground sub-agents and commands and lets its background sub-agents run on; Codex ends a child's

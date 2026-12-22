@@ -75,7 +75,7 @@ pub(crate) fn owned(store: &Store, thread_id: &str) -> Result<bool> {
 }
 
 /// Logs the last end of `receipt`'s input, which never ran to an end of its own, for `reason`.
-fn settle(store: &Store, thread_id: &str, receipt: &Receipt, reason: &str, at: i64) -> Result<StoredEvent> {
+pub(crate) fn settle(store: &Store, thread_id: &str, receipt: &Receipt, reason: &str, at: i64) -> Result<StoredEvent> {
     let event = WbEvent::TurnEnd {
         turn_id: receipt.turn_id.clone().unwrap_or_default(),
         status: TurnStatus::Interrupted,
