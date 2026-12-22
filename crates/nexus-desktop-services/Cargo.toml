@@ -78,6 +78,7 @@ core-foundation = "=0.10.1"
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["fs"] }
 # Dictation from a chosen microphone (`dictation.rs`): PipeWire's ALSA device opened with the source's name.
 alsa = "0.9"
 
@@ -85,6 +86,9 @@ alsa = "0.9"
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 rusqlite = "0.41.1"
+# tests/first_run_os: the agent lookup on each system, which crates.yml tests on Linux only.
+nexus-agents = { path = "../nexus-agents" }
+nexus-local-agents = { path = "../nexus-local-agents" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 nexus-workbench = { path = "../nexus-workbench", features = ["local-acp-test-support"] }

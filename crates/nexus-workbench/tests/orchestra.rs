@@ -1765,6 +1765,7 @@ async fn a_sandboxed_child_cannot_report_after_sign_in_changes() {
     s.host
         .antigravity_sandbox
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    *s.host.antigravity_program.lock().expect("fixture program") = Some(support::fake_acp_install(&s.root));
     {
         let mut env = s.host.extra.lock().expect("fixture environment");
         env.insert("FAKE_AGY_VERSION".into(), "1.5.24".into());

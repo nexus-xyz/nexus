@@ -21,8 +21,9 @@
 //! connected server (`nexus_remote::cleanup`). Both loops belong to the runner, so they run only while this build
 //! holds the store's lock, and they stop when the runner goes.
 //!
-//! Session sync runs with the store too. It is on by default, and runs only with the managed `AllowLocalCache`, a
-//! sign-in and this computer's device key. The backend comes from `nexus_desktop_core::session_sync`.
+//! Session sync and Remote control are off in this build (`nexus_workbench::session_sync::AVAILABLE`): the runner
+//! starts neither. With them on, sync runs only with the managed `AllowLocalCache`, a sign-in and this computer's
+//! device key. The backend comes from `nexus_desktop_core::session_sync`.
 //!
 //! With "Keep agents running when Nexus quits" on, the runner does not take the lock: the background service holds it
 //! and runs the sessions (`service.rs`). The commands go there (`nexus_remote::engine`), the service runs its own upkeep,
@@ -52,7 +53,7 @@ use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
 use nexus_workbench::owner::StoreOwner;
-use nexus_workbench::process::{self, Shell};
+use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
@@ -577,13 +578,16 @@ async fn upkeep(workbench: Workbench, tick: Duration) {
     workbench.end_lost_sessions().await;
     // A schedule's webhook listens from the start; its runs wait for the first tick.
     workbench.serve_triggers().await;
-    loop {
-        tokio::time::sleep(tick).await;
-        workbench.reap_idle();
-        workbench.continue_at_resets(nexus_workbench::now_ms()).await;
-        // Read the clock again: the resets can wait on Gateway for a while.
-        workbench.run_schedules(nexus_workbench::now_ms()).await;
-    }
+    let ticks = async {
+        loop {
+            tokio::time::sleep(tick).await;
+            workbench.reap_idle();
+            workbench.continue_at_resets(nexus_workbench::now_ms()).await;
+            // Read the clock again: the resets can wait on Gateway for a while.
+            workbench.run_schedules(nexus_workbench::now_ms()).await;
+        }
+    };
+    tokio::join!(ticks, workbench.delete_copies_until_shutdown());
 }
 
 /// The worktree sweep on this computer: after `sweep_first`, then every
@@ -966,17 +970,19 @@ impl CodeRunner {
                 swept.clone(),
             ))
             .abort_handle();
-        // It asks the host for a backend on each pass: none while the switch is off.
+        // Off in this build (`session_sync::AVAILABLE`): no sync worker, no link host and no `serve` socket.
         let computer = api.clone();
         let sync = api.workbench().clone();
-        let syncs = runtime
-            .spawn_boxed(async move {
-                tokio::join!(
-                    sync.run_session_sync_until_shutdown(),
-                    computer.run_computer_control_until_shutdown()
-                );
-            })
-            .abort_handle();
+        let syncs = nexus_workbench::session_sync::AVAILABLE.then(|| {
+            runtime
+                .spawn_boxed(async move {
+                    tokio::join!(
+                        sync.run_session_sync_until_shutdown(),
+                        computer.run_computer_control_until_shutdown()
+                    );
+                })
+                .abort_handle()
+        });
         let runner = CodeRunner {
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
@@ -989,7 +995,7 @@ impl CodeRunner {
             secrets,
             app_socket,
             outside,
-            syncs: Some(syncs),
+            syncs,
             settings: loops.settings.clone(),
             keep_running: loops.keep_running.clone(),
             #[cfg(unix)]
@@ -1791,11 +1797,12 @@ impl CodeRunner {
         decision: Decision,
         message: Option<String>,
         suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
     ) -> Answer<Value> {
         let sessions = self.local_sessions();
         self.ask(move |_| async move {
             sessions
-                .approve(thread, request, decision, message, suggestion, None)
+                .approve(thread, request, decision, message, suggestion, answers)
                 .await?;
             Ok(Value::Null)
         })
@@ -2045,9 +2052,10 @@ impl CodeRunner {
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         let (done, answer) = futures::channel::oneshot::channel();
+        let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
             let written = api
-                .project_links_set(gateway, links, &*still)
+                .project_links_set(gateway, links, still)
                 .await
                 .map_err(|error| error.to_string());
             let _ = done.send(written.clone());
@@ -2717,9 +2725,9 @@ impl Host for GpuiHost {
         crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
-    /// source is for another Gateway.
+    /// source is for another Gateway. Archive ends a cloud child's machine as the sidebar's Archive does.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        let sessions = crate::cloud::AppCloudSessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -3143,9 +3151,7 @@ impl Host for GpuiHost {
         };
         Box::pin(async move {
             let mut launch = launched.await?;
-            // With the switch on, an agent's `nexus` does not use the person's CLI sign-in; Nexus's own agent takes its
-            // conversation along, a file copy, so off the async workers.
-            if nexus_desktop_core::agent_cli_config::enabled() {
+            if agent_kind != SessionAgent::Nexus && nexus_desktop_core::agent_cli_config::enabled() {
                 launch = nexus_task::spawn_blocking(move || {
                     let dir = crate::paths::agent_cli_config_dir();
                     let spawn = &mut launch.spawn;
@@ -3161,6 +3167,25 @@ impl Host for GpuiHost {
                 .map_err(|e| e.to_string())?;
             }
             Ok(launch)
+        })
+    }
+
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let data = self.data.clone();
+        Box::pin(async move {
+            if !nexus_desktop_core::agent_cli_config::enabled() {
+                return Ok(None);
+            }
+            nexus_desktop_core::agent_cli_config::desktop::prepare_launch(
+                spawn,
+                home(),
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
+            .await
         })
     }
 
@@ -3586,21 +3611,9 @@ async fn subscription_check(client: Option<Client>) -> Result<bool, String> {
     }
 }
 
-/// An agent on this computer: where it is and its version, its models not read yet.
 fn agent_info(agent: SessionAgent) -> AgentInfo {
-    // Nexus's own agent is no coding agent: it is the nexus CLI.
-    if agent == SessionAgent::Nexus {
-        return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
-    }
-    let path = agent.coding().and_then(|_| find(agent));
-    let version = path.as_deref().and_then(version);
-    AgentInfo {
-        agent,
-        path: path.map(|p| p.to_string_lossy().to_string()),
-        version,
-        models: None,
-        problem: None,
-    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+    nexus_workbench::agent_launch::agent_info(agent, &agent_env(), &cwd)
 }
 
 /// The vendor login checks used by start readiness; each command has the shared five-second deadline. With them, the
@@ -3789,7 +3802,10 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
         )
         .await;
         for (agent, models) in agents.iter_mut().zip(models) {
-            agent.models = models;
+            match models {
+                Ok(models) => agent.models = models,
+                Err(error) => agent.problem = Some(error),
+            }
         }
         let _ = answer.send(agents.to_vec());
     });
@@ -3818,8 +3834,9 @@ pub fn agent_env() -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
     let home = Some(home()).filter(|home| !home.as_os_str().is_empty());
-    let path =
-        PATH.get_or_init(|| process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell()));
+    let path = PATH.get_or_init(|| {
+        nexus_workbench::process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell())
+    });
     env.insert("PATH".into(), path.clone());
     env
 }
@@ -3850,31 +3867,6 @@ pub fn find(agent: SessionAgent) -> Option<PathBuf> {
     let env = agent_env();
     let cwd = std::env::current_dir().unwrap_or_else(|_| home());
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
-}
-
-/// `<path> --version`, once per path, giving up after five seconds.
-fn version(path: &Path) -> Option<String> {
-    static VERSIONS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let versions = VERSIONS.get_or_init(Default::default);
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(path).cloned()) {
-        return known;
-    }
-    let found = version_of(path);
-    if let Ok(mut versions) = versions.lock() {
-        versions.insert(path.to_path_buf(), found.clone());
-    }
-    found
-}
-
-fn version_of(path: &Path) -> Option<String> {
-    let mut version = process::command(path);
-    version
-        .arg("--version")
-        .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let (status, stdout) = process::stdout_within(version, Duration::from_secs(5))?;
-    // Only the first line: a leftover process may print into the output after the command exited.
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    status.success().then(|| line.to_string())
 }
 
 use nexus_workbench::agent_launch::{Catalog, refresh_catalog, session_end};
@@ -4314,29 +4306,19 @@ pub mod tests {
     }
 
     #[test]
-    fn session_sync_runs_with_the_store_and_stops_with_the_runner() {
+    fn the_runner_starts_no_session_sync_and_no_remote_control() {
         let scope = format!("{GATEWAY}|org-sync");
         let data = store_with_a_missed_schedule("sync", &scope);
         let (runner, _events) = CodeRunner::start_in(data.clone(), GATEWAY, &scope, quick(Duration::from_secs(60)))
             .expect("the store opens")
             .expect("free, so taken");
-        let syncs = runner.syncs.clone().expect("this build runs session sync");
-        assert!(
-            !syncs.is_finished(),
-            "the sync loop runs while this build owns the store"
-        );
-        // Sync has no switch, but the test's sign-in source gives no client (`loops`): no backend, so no Gateway call
-        // and no device key read. Tests keep the keychain in memory too (`keychain::vault`).
+        assert!(runner.syncs.is_none(), "no sync worker and no link host");
         assert!(runner.host.session_sync().is_none());
         assert!(
             runner.host.sign_in().is_none(),
             "signed out: no device key goes to the service"
         );
         drop(runner);
-        assert!(
-            wait_for(Duration::from_secs(5), || syncs.is_finished()),
-            "the sync loop ended with the lock"
-        );
         let _ = std::fs::remove_dir_all(data);
     }
 

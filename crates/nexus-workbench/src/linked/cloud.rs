@@ -128,7 +128,32 @@ pub trait CloudSessions: Send + Sync + 'static {
     fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>>;
     /// The latest page of the events the session's machine stored for `thread`, as Gateway answers it.
     fn history(&self, machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>>;
+    /// Archives the session as the person's Archive does: its machine is deleted and its session stops. A machine
+    /// holding commits that are on no remote stays, and the answer names them. Only the Nexus app deletes machines, so
+    /// elsewhere this refuses ([`NO_ARCHIVE`]).
+    fn archive(&self, _id: String) -> BoxFuture<'static, Result<CloudArchive, CloudRefusal>> {
+        Box::pin(async {
+            Err(CloudRefusal {
+                status: 0,
+                code: None,
+                message: NO_ARCHIVE.into(),
+            })
+        })
+    }
 }
+
+/// How archiving a cloud session went ([`CloudSessions::archive`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudArchive {
+    /// Its machine is deleted and its session stopped.
+    Archived,
+    /// Its machine holds commits that are on no remote, in these worktrees: nothing changed.
+    Unpushed(Vec<String>),
+}
+
+/// Why a cloud session can't be archived here: only the Nexus app deletes the machine it runs on.
+pub(crate) const NO_ARCHIVE: &str = "Only the Nexus app can archive a cloud session: ask the person to archive it \
+                                     from the sidebar.";
 
 /// [`CloudSessions`] over Gateway's HTTP client.
 pub struct GatewaySessions {
@@ -280,6 +305,7 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);
         }
+        self.allow_nexus(&parent, child.agent)?;
         let ceiling = self.cloud_parent_checks(&parent)?;
         let key = match &child.key {
             Some(key) if key.is_empty() || key.chars().count() > MAX_KEY => {

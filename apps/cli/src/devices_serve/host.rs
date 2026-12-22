@@ -384,7 +384,7 @@ impl Machine for ServeMachine {
         &self,
         _: &AgentInfo,
         _: &str,
-    ) -> BoxFuture<'static, Option<Vec<nexus_workbench::agent_models::Model>>> {
-        Box::pin(async { None })
+    ) -> BoxFuture<'static, Result<Option<Vec<nexus_workbench::agent_models::Model>>, String>> {
+        Box::pin(async { Ok(None) })
     }
 }
