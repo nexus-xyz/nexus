@@ -13,19 +13,19 @@ use crate::app_relay::bot_turn::TOOLS;
 /// A host that answers each request with `answer(message)`, or closes the connection without a reply when it gives
 /// None. It keeps every request it got, envelope included.
 fn host(answer: fn(&Value) -> Option<Value>) -> (SocketAddr, Arc<Mutex<Vec<Value>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("address");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
+            let mut stream = stream.expect("connection");
             let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            let request: Value = serde_json::from_str(line.trim()).unwrap();
-            log.lock().unwrap().push(request.clone());
+            BufReader::new(&stream).read_line(&mut line).expect("request");
+            let request: Value = serde_json::from_str(line.trim()).expect("request json");
+            log.lock().expect("log").push(request.clone());
             if let Some(reply) = answer(&request["message"]) {
-                writeln!(stream, "{reply}").unwrap();
+                writeln!(stream, "{reply}").expect("reply");
             }
         }
     });
@@ -35,7 +35,7 @@ fn host(answer: fn(&Value) -> Option<Value>) -> (SocketAddr, Arc<Mutex<Vec<Value
 /// The messages the host got, without their envelope.
 fn messages(seen: &Mutex<Vec<Value>>) -> Vec<Value> {
     seen.lock()
-        .unwrap()
+        .expect("log")
         .iter()
         .map(|request| request["message"].clone())
         .collect()
@@ -91,14 +91,14 @@ fn a_local_tool_runs_without_the_host() {
         Some(json!("local"))
     });
     assert_eq!(answer, Some(json!("local")));
-    assert!(seen.lock().unwrap().is_empty());
+    assert!(seen.lock().expect("log").is_empty());
 }
 
 #[test]
 fn a_refused_call_answers_with_the_refusal_and_never_runs() {
     let (address, _) = host(|_| Some(json!({ "refused": "The turn ended." })));
     let answer = forward(address).around(&call("createPage"), &[], || panic!("a refused call ran"));
-    let answer = answer.unwrap();
+    let answer = answer.expect("an answer");
     assert_eq!(answer["id"], 7);
     assert_eq!(answer["result"]["isError"], true);
     assert_eq!(answer["result"]["content"][0]["text"], "The turn ended.");
@@ -112,14 +112,14 @@ fn an_open_call_sends_its_requests_through_the_host_then_closes() {
     let body = json!({ "title": "Notes" });
     let answer = forward.around(&call("createPage"), &[], || {
         let sent = forward.send(Some("key".into()), &headers, &Method::POST, "/v1/pages", Some(&body));
-        Some(sent.unwrap().unwrap())
+        Some(sent.expect("sent through the host").expect("a result"))
     });
     assert_eq!(answer, Some(json!({ "ok": true })));
     assert!(
         send(&forward, "/v1/x").is_none(),
         "a request after the call went through the host"
     );
-    let requests = seen.lock().unwrap().clone();
+    let requests = seen.lock().expect("log").clone();
     assert!(
         requests
             .iter()
@@ -144,11 +144,14 @@ fn a_send_the_host_fails_or_refuses_is_an_error() {
     let (address, _) = host(opens);
     let forward = forward(address);
     forward.around(&call("createPage"), &[], || {
-        match send(&forward, "/v1/forbidden").unwrap() {
+        match send(&forward, "/v1/forbidden").expect("sent through the host") {
             Err(Error::Core(error)) => assert_eq!((error.status, error.code.as_deref()), (403, Some("forbidden"))),
             other => panic!("Gateway's 403 came back as {other:?}"),
         }
-        assert!(matches!(send(&forward, "/v1/gone").unwrap(), Err(Error::Transport(_))));
+        assert!(matches!(
+            send(&forward, "/v1/gone").expect("sent through the host"),
+            Err(Error::Transport(_))
+        ));
         None
     });
 }
