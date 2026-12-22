@@ -1,11 +1,52 @@
-//! A test fake for [`super::ports::Disk`]: a disk a test can crash after any step.
+//! Test fakes for [`super::ports`]: a disk a test can crash after any step, and queues whose push fails after or
+//! before its rename.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::ports::Disk;
+use nexus_agent_memory::{ChangeQueue, PushError, QueuedChange, Uuid};
+
+use super::ports::{Changes, Disk};
+
+/// A queue whose push renames the new queue into place, then fails, as a failed folder sync does.
+pub(crate) struct SyncFails(pub(crate) ChangeQueue);
+
+impl Changes for SyncFails {
+    fn changes(&self) -> io::Result<Vec<QueuedChange>> {
+        self.0.changes()
+    }
+
+    fn push(&self, change: QueuedChange) -> Result<(), PushError> {
+        self.0.push(change).map_err(PushError::Refused)?;
+        Err(PushError::Unsynced(
+            "The note was not saved: the folder did not sync".into(),
+        ))
+    }
+
+    fn done(&self, id: Uuid) -> io::Result<()> {
+        self.0.done(id)
+    }
+}
+
+/// A queue whose push fails before its rename, as a disk error does, and leaves the queue unreadable after.
+pub(crate) struct DiskFails(pub(crate) PathBuf);
+
+impl Changes for DiskFails {
+    fn changes(&self) -> io::Result<Vec<QueuedChange>> {
+        ChangeQueue::new(self.0.clone()).changes()
+    }
+
+    fn push(&self, _: QueuedChange) -> Result<(), PushError> {
+        std::fs::write(&self.0, "not json").expect("spoil the queue");
+        Err(PushError::Refused("The note was not saved: the disk failed".into()))
+    }
+
+    fn done(&self, id: Uuid) -> io::Result<()> {
+        ChangeQueue::new(self.0.clone()).done(id)
+    }
+}
 
 #[derive(Clone)]
 enum Step {
