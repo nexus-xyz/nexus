@@ -6,6 +6,7 @@ use nexus_agent_memory::project::{Access, Change, NextRead, ProjectCache, Projec
 use nexus_client::project_memory::{
     self as routes, ChangesPage, PAGE_LIMIT, Refusal, ResetReason, SnapshotPage, refusal,
 };
+use nexus_workbench::project_memory_launch;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -38,6 +39,16 @@ pub async fn sync_once(
     project: &str,
     now: fn() -> u64,
 ) -> io::Result<Status> {
+    sync_once_with_page_refresh(cache, gateway, project, now, project_memory_launch::touch).await
+}
+
+pub(super) async fn sync_once_with_page_refresh(
+    cache: &mut ProjectCache,
+    gateway: &dyn Gateway,
+    project: &str,
+    now: fn() -> u64,
+    refresh_page: impl FnOnce(),
+) -> io::Result<Status> {
     let known = cache.memory_generation().ok().flatten();
     let status = match run(cache, gateway, project, now).await {
         // A reset, purge or removal moved the cache under this pass: the next pass starts from what it is now.
@@ -47,7 +58,7 @@ pub async fn sync_once(
     // A purge dropped the notes an open Memory page shows: it reads again, even when the rest of this pass retries.
     let now = cache.memory_generation().ok().flatten();
     if known.is_some_and(|known| now.is_some_and(|now| now > known)) {
-        nexus_workbench::project_memory_launch::touch();
+        refresh_page();
     }
     status
 }
