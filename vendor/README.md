@@ -208,6 +208,9 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   exactly 0.1.3; the copy takes any 0.1 from 0.1.3, so the workspace resolves with `nexus-theme-rules`, which needs
   0.1.5. `apps/web` turns off GPUI Kit's `web-threads` feature, so this crate builds without
   `wasm_thread` (nightly Rust only) and the page needs no cross-origin isolation headers.
+- `gpui_platform_web/src/events.rs`: with a field in focus, Ctrl+V (Cmd+V on a Mac) is left to the browser, whose `paste`
+  event carries the text. Upstream sends the key to the field, which reads the clipboard itself: the browser asks the
+  person's permission, and a letter typed before the answer drops the paste.
 - `gpui_platform_web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
   `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
   Reload button in place of the raw error text.
