@@ -9,6 +9,8 @@
 //!   [`Settings::answer_wait`]: 60 minutes unless the person chose another time, 0 for none. After it, the machine
 //!   sleeps as idle, and the agent's question waits in its session.
 //!
+//! - **A session hold.** "Until I archive the session" from the person's app ([`SessionHold`]): the machine stays
+//!   awake while the session is neither archived nor deleted, at most the machine limit from when it was set.
 //! - **The person's settings from Gateway** ([`cloud`]). They come with each heartbeat's answer. When present, their
 //!   answer wait replaces the machine's own, and they choose which work counts and how long it may hold the machine
 //!   ([`running`]).
@@ -99,9 +101,25 @@ pub struct Hold {
     pub thread: String,
 }
 
+/// The person's hold on one session: "Until I archive the session". It keeps the machine awake while the session is
+/// neither archived nor deleted, and at most the machine limit from when it was set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHold {
+    /// The session's id.
+    pub session: String,
+    /// Epoch ms: when the person set it.
+    pub since: i64,
+    /// Epoch ms: when it ends if the session is still open.
+    pub ends_at: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct State {
+    /// The person's session holds, one per session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    session_holds: Vec<SessionHold>,
     #[serde(default)]
     settings: Settings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +252,75 @@ impl MachineAwake {
         Ok(hold)
     }
 
+    /// Holds the machine while `session` is open ("Until I archive the session"), at most the machine limit from `now`
+    /// (Gateway's `machineHoldMinutes`, or its default). A new hold on the same session replaces the older one.
+    pub fn hold_session(&self, session: &str, now: i64) -> Result<SessionHold, String> {
+        let mut state = self.state();
+        let minutes = state
+            .keep_awake
+            .map_or(DEFAULT_MACHINE_HOLD_MINUTES, |cloud| cloud.machine_hold_minutes);
+        let hold = SessionHold {
+            session: session.to_string(),
+            since: now,
+            ends_at: now.saturating_add(i64::from(minutes) * 60_000),
+        };
+        let mut next = state.clone();
+        next.session_holds.retain(|held| held.session != session);
+        next.session_holds.push(hold.clone());
+        self.save(&next)?;
+        *state = next;
+        Ok(hold)
+    }
+
+    /// Ends the person's hold on `session`. True when there was one.
+    pub fn release_session(&self, session: &str) -> Result<bool, String> {
+        self.drop_session_holds(|held| held.session == session)
+    }
+
+    /// The session holds that have not run out at `now`, oldest first.
+    pub fn session_holds(&self, now: i64) -> Vec<SessionHold> {
+        self.state()
+            .session_holds
+            .iter()
+            .filter(|held| held.ends_at > now)
+            .cloned()
+            .collect()
+    }
+
+    /// The claims of the session holds at `now` ([`crate::lease::Work::SessionHold`]): those whose session is still
+    /// `open`. A hold that ran out, or whose session was archived or deleted, is dropped.
+    pub(crate) fn session_claims(&self, now: i64, open: impl Fn(&str) -> bool) -> Vec<crate::lease::Claim> {
+        let holds = self.state().session_holds.clone();
+        let (kept, gone): (Vec<SessionHold>, Vec<SessionHold>) = holds
+            .into_iter()
+            .partition(|held| held.ends_at > now && open(&held.session));
+        if !gone.is_empty()
+            && let Err(error) = self.drop_session_holds(|held| gone.contains(held))
+        {
+            eprintln!("nexus-workbench: keep-awake: {error}");
+        }
+        kept.into_iter()
+            .map(|held| {
+                let mut claim =
+                    crate::lease::Claim::new(&held.session, crate::lease::Work::SessionHold).until(held.ends_at);
+                claim.since = Some(held.since);
+                claim
+            })
+            .collect()
+    }
+
+    fn drop_session_holds(&self, drop: impl Fn(&SessionHold) -> bool) -> Result<bool, String> {
+        let mut state = self.state();
+        if !state.session_holds.iter().any(&drop) {
+            return Ok(false);
+        }
+        let mut next = state.clone();
+        next.session_holds.retain(|held| !drop(held));
+        self.save(&next)?;
+        *state = next;
+        Ok(true)
+    }
+
     /// Ends the hold now ("Let it sleep"). Answers the hold it ended, if one ran at `now`.
     pub fn release(&self, now: i64) -> Result<Option<Hold>, String> {
         let mut state = self.state();
@@ -263,6 +350,11 @@ impl crate::Workbench {
     /// The cloud machine's hold and settings; None off a cloud machine.
     pub fn machine_awake(&self) -> Option<std::sync::Arc<MachineAwake>> {
         self.config().machine_awake.clone()
+    }
+
+    /// Whether session `id` exists and is not archived: a session hold lasts while it is.
+    pub fn session_open(&self, id: &str) -> bool {
+        matches!(self.store().thread(id), Ok(Some(record)) if !record.summary.archived)
     }
 }
 

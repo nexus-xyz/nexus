@@ -287,8 +287,7 @@ impl WebWindow {
                 None => return,
             };
 
-            let dpr = inner.browser_window.device_pixel_ratio();
-            let dpr_f32 = dpr as f32;
+            let mut dpr = inner.browser_window.device_pixel_ratio();
 
             let (physical_width, physical_height, logical_width, logical_height) =
                 if inner.has_device_pixel_support {
@@ -298,6 +297,13 @@ impl WebWindow {
                         .unchecked_into();
                     let pw = size.inline_size() as u32;
                     let ph = size.block_size() as u32;
+                    // Nexus: the scale is device pixels per CSS pixel, measured on the canvas. Chrome's device
+                    // emulation reports a devicePixelRatio that disagrees with the device-pixel box (one or the
+                    // other stays 1), and the window then drew at half or double size.
+                    let rect = entry.content_rect();
+                    if rect.width() > 0.0 && pw > 0 {
+                        dpr = pw as f64 / rect.width();
+                    }
                     let lw = pw as f64 / dpr;
                     let lh = ph as f64 / dpr;
                     (pw, ph, lw as f32, lh as f32)
@@ -310,6 +316,7 @@ impl WebWindow {
                     let ph = (lh as f64 * dpr).round() as u32;
                     (pw, ph, lw, lh)
                 };
+            let dpr_f32 = dpr as f32;
 
             let scale_changed = inner.notify_scale.replace(false);
             let prev = inner.last_physical_size.get();

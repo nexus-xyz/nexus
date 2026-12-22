@@ -225,12 +225,12 @@ impl Workspace {
             self.unsent(thread_id, text, attachments, error, window, cx);
             return;
         }
-        let refused = crate::outgoing::Refused {
+        let refused = nexus_desktop_sessions::held_back::Refused {
             text,
             attachments: kept(attachments),
             error: in_words(error),
         };
-        self.cloud_ui.outgoing.refuse(thread_id, refused);
+        self.cloud_ui.held.refuse(thread_id, refused);
         cx.notify();
     }
 
@@ -245,16 +245,14 @@ impl Workspace {
             return;
         };
         let id = route.thread().to_string();
-        let Some(message) = self.cloud_ui.outgoing.take_refused(&id, ix) else {
+        let Some(message) = self.cloud_ui.held.take_refused(&id, ix) else {
             return;
         };
-        self.sending_to_cloud(&id, cx);
         let queued = self.code_running();
         if let Some((text, attachments)) = self.hold_behind(&id, message.text, message.attachments, queued) {
             let message_id = nexus_desktop_sessions::send_once::new_id();
-            let place = self.cloud_ui.outgoing.place_for(&id, queued);
-            let outgoing = &mut self.cloud_ui.outgoing;
-            outgoing.sent(&id, message_id.clone(), text.clone(), after, place);
+            let place = self.cloud_ui.sessions.outgoing().place_for(&id, queued);
+            self.sending(&id, message_id.clone(), text.clone(), after, place, cx);
             runs.send(&route, message_id, text, attachments, queued);
         }
         cx.notify();
@@ -266,7 +264,7 @@ impl Workspace {
             return;
         };
         let id = view.id.clone();
-        let Some(message) = self.cloud_ui.outgoing.take_refused(&id, ix) else {
+        let Some(message) = self.cloud_ui.held.take_refused(&id, ix) else {
             return;
         };
         self.draft = ahead(message.attachments, std::mem::take(&mut self.draft));

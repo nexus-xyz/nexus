@@ -1119,7 +1119,7 @@ pub fn analytics_command(cmd: &Cmd, group_by: Option<&str>) -> Result<i32> {
             );
         }
         let from = from_days(cmd, true)?;
-        let query = exports::filters(cmd, exports::USAGE_FILTERS, from);
+        let query = exports::filters(cmd, exports::USAGE_FILTERS, from, None);
         return exports::write_file(cmd, "/v1/analytics/usage/export", format, &query);
     }
     let by = group_by.or_else(|| cmd.args.flag_set("by")).unwrap_or("team");
