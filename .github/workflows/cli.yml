@@ -10,7 +10,7 @@ on:
     branches: [main]
     # Wider than the decision: crates/** and vendor/** for the CLI's crates. The first step narrows it as on every
     # event. .github/scripts/test_cargo_closure.py fails when these miss a path the decision runs on.
-    paths: ["apps/cli/**", "crates/**", "vendor/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py"]
+    paths: ["apps/cli/**", "crates/**", "vendor/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py", ".github/scripts/queue_proof.py", ".github/scripts/test_queue_proof.py"]
 
 permissions:
   contents: read
@@ -32,10 +32,15 @@ env:
     docs/protocol/README.md packages/kit/recipes/** packages/kit/fixtures/** packages/kit/src/fixtures/**
     packages/kit/src/link/*.fixture.json .github/workflows/cli.yml
     .github/scripts/ci_changed.py .github/scripts/cargo_closure.py .github/scripts/test_ci_changed.py
-    .github/scripts/test_cargo_closure.py
+    .github/scripts/test_cargo_closure.py .github/scripts/queue_proof.py .github/scripts/test_queue_proof.py
   CI_CARGO_CLOSURE: apps/cli
   # A push to main diffs its `before` against its head, so a push outside the closure skips too.
   CI_PUSH_DIFFS: "true"
+  # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
+  # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
+  # A step proves the checks ran, as in crates.yml. The diff rule above decides first: a push it would run still skips
+  # on this proof.
+  CI_QUEUE_PROOF: "cli :: cargo nextest"
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -51,6 +56,9 @@ jobs:
     # ubuntu-latest. This picks a machine; it is not a security boundary.
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the merge queue's run on this commit, read by the decision on a push
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -63,6 +71,8 @@ jobs:
         env:
           # A push's `before` is all zeros when it creates the branch: git cannot diff it, so the checks run.
           BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
+          # Only a push asks the API whether the merge queue ran these checks (queue_proof.py).
+          CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
       - name: Test the path decision
         if: ${{ steps.paths.outputs.run != 'false' }}
