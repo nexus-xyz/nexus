@@ -507,7 +507,7 @@ mod tests {
     #[test]
     fn the_sidebar_names_the_person_once_gateway_says_who_they_are() {
         let mut session: Session =
-            serde_json::from_str(r#"{"token":"t","tenant":{"name":"Acme","slug":"acme"}}"#).unwrap();
+            serde_json::from_str(r#"{"token":"t","tenant":{"name":"Acme","slug":"acme"}}"#).expect("a session");
         let shown = |session: &Session| {
             let names = names(Some(session));
             (names.person.to_string(), names.organization.to_string(), names.personal)
@@ -515,7 +515,7 @@ mod tests {
         // Still loading, or the read failed.
         assert_eq!(shown(&session), ("You".into(), "Acme".into(), false));
 
-        let account = |json: &str| Some(serde_json::from_str(json).unwrap());
+        let account = |json: &str| Some(serde_json::from_str(json).expect("an account"));
         session.account = account(
             r#"{"user":{"name":"Ada Lovelace","email":"ada@example.com"},"tenant":{"name":"Acme Labs","kind":"company"}}"#,
         );

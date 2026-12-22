@@ -78,7 +78,7 @@ mod tests {
     fn a_person_without_a_name_goes_by_their_email() {
         let person = |user| {
             let answer = json!({ "user": user, "tenant": { "id": "ten_1", "name": null } });
-            serde_json::from_value::<Account>(answer).unwrap().person()
+            serde_json::from_value::<Account>(answer).expect("an account").person()
         };
         assert_eq!(
             person(json!({ "name": " Ada Lovelace ", "email": "ada@example.com" })).as_deref(),
