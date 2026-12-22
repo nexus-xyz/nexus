@@ -432,7 +432,11 @@ async fn a_sync_before_the_first_poll_never_connects_to_a_machine_the_sign_ins_n
     }
     let relay = rig.cloud.inner.live_get(&machine).and_then(|live| live.remote());
     assert!(relay.is_none(), "the first sync connected to the bot's machine");
-    assert_eq!(rig.gateway.host_calls(&machine), Vec::new(), "nothing went through Gateway");
+    assert_eq!(
+        rig.gateway.host_calls(&machine),
+        Vec::new(),
+        "nothing went through Gateway"
+    );
     assert!(rig.calls("/bots/plan/claim").is_empty(), "a sync claims nothing");
 }
 

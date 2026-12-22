@@ -1,5 +1,5 @@
 //! A plan bot's one-time sign-in. A custom bot on its owner's Claude plan runs as one long conversation on a machine
-//! Gateway reserves for it. Gateway holds no plan sign-in (ADR 0021), so the owner's desktop writes it on that machine
+//! Gateway reserves for it. Gateway holds no plan sign-in, so the owner's desktop writes it on that machine
 //! once, over SSH only, and tells Gateway. This never starts, claims or sends a run.
 //!
 //! Each poll ([`Inner::poll_once`]) works for one sign-in only, the one it read first:
@@ -197,9 +197,7 @@ impl Inner {
             return;
         };
         let read = self.read_bot_sign_ins(owner).await;
-        if self.owns(owner) {
-            self.name_from(&read);
-        }
+        self.name_from(owner, &read);
         let _ = self.sync().await;
         if !self.owns(owner) {
             return;
@@ -236,9 +234,17 @@ impl Inner {
 
     /// Every machine a read of the sign-ins names is a bot's, even one Gateway's machine list does not mark yet: no
     /// sync connects to it. A relay opened to one of them before it was named closes now. A failed read names nothing.
-    fn name_from(&self, read: &Result<Option<bc::SignIns>, String>) {
+    /// So does the empty answer while cloud machines are unavailable: it does not count as a read. The names are kept
+    /// only while `owner` is the sign-in, so an end of it never leaves them behind for the next one.
+    fn name_from(&self, owner: Owner, read: &Result<Option<bc::SignIns>, String>) {
         let Ok(list) = read else { return };
-        for machine in self.bot_sign_ins.name_machines(list.as_ref()) {
+        if self.unavailable().is_some() {
+            return;
+        }
+        let new = self
+            .while_owner(owner, || self.bot_sign_ins.name_machines(list.as_ref()))
+            .unwrap_or_default();
+        for machine in new {
             self.let_go(&machine);
         }
     }
@@ -251,9 +257,7 @@ impl Inner {
             return;
         }
         let read = self.read_bot_sign_ins(owner).await;
-        if self.owns(owner) {
-            self.name_from(&read);
-        }
+        self.name_from(owner, &read);
     }
 
     /// Whether sign-in `owner` may claim plan runs now ([`claims`]), from a fresh read of the sign-ins.
@@ -357,8 +361,14 @@ impl Inner {
         };
         self.still(owner)?;
         let machine = answer.machine_id.clone();
-        if let Ok(mut named) = self.bot_sign_ins.named.lock() {
-            named.insert(machine.clone(), "bot_conversation".into());
+        let new = self
+            .bot_sign_ins
+            .named
+            .lock()
+            .is_ok_and(|mut named| named.insert(machine.clone(), "bot_conversation".into()).is_none());
+        // A relay a sync opened before this reservation named the machine closes, as for a read's names.
+        if new {
+            self.let_go(&machine);
         }
         // Saved here as a bot's machine, so nothing connects to it in the ordinary way.
         if self.setting(&machine).is_none() {
