@@ -87,11 +87,9 @@ export default {
     t.gateway.stream.words = Array(400).fill("word");
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("long one"); await app.wait(800);
-    await app.page.keyboard.press("Escape"); await app.wait(600);
-    const before = (await app.text()).messages.length;
-    await app.wait(300); await t.shot("stopped");
-    const text = await app.text();
-    t.check(before === 14 && text.messages[13].text.startsWith("word") && text.messages[13].text.length < 1900, "Escape stops the answer and keeps what came");
+    await app.page.keyboard.press("Escape");
+    const text = await app.until(answered(14), 5000); await t.shot("stopped");
+    t.check(text.messages.length === 14 && text.messages[13].text.startsWith("word") && text.messages[13].text.length < 1900, "Escape stops the answer and keeps what came");
     t.check(text.alert === "", `a stopped answer is no failure, got "${text.alert}"`);
     t.check(t.gateway.core.calls.filter(({ call }) => call === "interruptSession").length === 1, "Gateway is told once");
   },
