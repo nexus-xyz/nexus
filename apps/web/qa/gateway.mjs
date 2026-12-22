@@ -45,6 +45,8 @@ export class Gateway {
     this.expired = new Set();
     this.titles = ["Release plan", "Wasm size", "Trip to Lisbon", "Hiring loop"];
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
+    /** The person's projects, `{ id, name, org }`, for Code sessions to be in. */
+    this.projects = [];
     this.sockets = new Set();
     this.core = new Core(this);
   }
