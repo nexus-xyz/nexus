@@ -8,9 +8,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Sidebar;
-use super::rail::{column, empty, focusable, list_head};
+use super::rail::{column, empty, list_head};
 use crate::i18n::tr;
 use crate::palette::Palette;
+use crate::ui::buttons::focusable;
 use crate::workspace::channels::ChannelsOpen;
 use crate::workspace::{View, Workspace, glyph};
 

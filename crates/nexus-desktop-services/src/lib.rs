@@ -37,6 +37,7 @@ pub mod feedback;
 pub mod frame_prefetch;
 pub mod gateway_call;
 pub mod gateway_identity;
+pub mod groups_file;
 #[cfg(any(test, feature = "test-support"))]
 pub mod guest;
 pub mod http;

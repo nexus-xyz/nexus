@@ -140,7 +140,7 @@ impl ProjectPage {
                 control.track_focus(&self.runs_focus)
             })
             .on_key_down(on_key)
-            .focus(|style| style.shadow(vec![palette.focus_ring()]))
+            .focus(|style| style.shadow(vec![palette.focus_ring_inside()]))
             .p(px(2.))
             .gap(px(2.))
             .rounded_full()

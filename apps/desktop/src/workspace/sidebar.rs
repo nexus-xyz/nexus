@@ -43,7 +43,7 @@ mod project_row_count_tests;
 
 // The new design's rail and its lists (Settings › Appearance › New design).
 #[path = "sidebar_rail.rs"]
-pub(super) mod rail;
+mod rail;
 #[path = "sidebar_rail_account.rs"]
 pub(super) mod rail_account;
 #[path = "sidebar_rail_chat.rs"]
@@ -533,7 +533,7 @@ impl Workspace {
                             .justify_center()
                             .rounded(px(crate::tokens::radius::CONTROL))
                             .hover(move |style| style.bg(palette.hover))
-                            .focus_visible(move |style| style.shadow(vec![palette.focus_ring()]))
+                            .focus_visible(move |style| style.shadow(vec![palette.focus_ring_inside()]))
                             .child(glyph(chevron, palette.icon).size(px(14.)))
                             .on_click(sb.on(|sb, _, _, cx| {
                                 cx.stop_propagation();
@@ -2041,7 +2041,7 @@ impl Workspace {
         let menu_row = move |id: &'static str, icon: Lucide, label: SharedString, palette: Palette| {
             let row = menu_row(id, icon, label.clone(), palette);
             if rail {
-                rail::focusable(row, palette)
+                crate::ui::buttons::focusable(row, palette)
                     .role(gpui_kit::accesskit::Role::Button)
                     .aria_label(label)
             } else {
