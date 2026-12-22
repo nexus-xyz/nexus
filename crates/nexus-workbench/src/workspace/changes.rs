@@ -41,6 +41,12 @@ impl Compared {
         Ok((self.from.clone(), to))
     }
 
+    /// The ids of the files' contents in two of [`Self::trees`]. A snapshot is a commit, and its own id differs each time.
+    fn contents(&self, (from, to): &(String, String)) -> Found<String> {
+        let trees = [format!("{from}^{{tree}}"), format!("{to}^{{tree}}")];
+        git::git(&self.dir, &["rev-parse", &trees[0], &trees[1]]).map_err(git_said)
+    }
+
     /// A text that differs when the list of changes may differ. It costs less than the list, and writes nothing.
     fn state(&self) -> Found<String> {
         use std::fmt::Write as _;
@@ -348,7 +354,9 @@ pub struct ChangesFeed {
     against: Against,
     /// The state of the last look, when it was read whole.
     state: Option<String>,
-    shown: Option<Vec<ChangedFile>>,
+    /// What the list this gave last compared ([`Compared::contents`]). An edit can keep every count, so equal lists can
+    /// hide a change.
+    shown: Option<String>,
 }
 
 impl ChangesFeed {
@@ -361,7 +369,7 @@ impl ChangesFeed {
         }
     }
 
-    /// The list, when it is not the one this gave last. It reads files and runs git, so it blocks.
+    /// The list, when some file changed since this gave the last one. It reads files and runs git, so it blocks.
     pub fn next(&mut self, workbench: &Workbench) -> Found<Option<Vec<ChangedFile>>> {
         let root = workbench.session_folder(&self.session)?;
         let compared = workbench.compared(&self.session, &root, &self.against)?;
@@ -372,19 +380,24 @@ impl ChangesFeed {
         if self.state.as_ref() == Some(&state) {
             return Ok(None);
         }
-        let files = match &compared {
+        let (contents, files) = match &compared {
             Some(compared) => {
-                let (from, to) = compared.trees()?;
-                compared.files(&from, &to)?
+                let trees = compared.trees()?;
+                let contents = compared.contents(&trees)?;
+                let files = match self.shown.as_ref() == Some(&contents) {
+                    true => Vec::new(),
+                    false => compared.files(&trees.0, &trees.1)?,
+                };
+                (contents, files)
             }
-            None => Vec::new(),
+            None => Default::default(),
         };
         // Read before the list, so a change meanwhile makes the next state another one.
         self.state = Some(state);
-        if self.shown.as_ref() == Some(&files) {
+        if self.shown.as_ref() == Some(&contents) {
             return Ok(None);
         }
-        self.shown = Some(files.clone());
+        self.shown = Some(contents);
         Ok(Some(files))
     }
 }

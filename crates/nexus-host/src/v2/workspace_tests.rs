@@ -114,6 +114,28 @@ fn a_folder_with_no_repository_has_files_and_no_changes() {
 }
 
 #[test]
+fn an_edit_that_keeps_the_line_counts_sends_the_list_again() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let folder = host.folder().to_path_buf();
+        let setup = json!({"files": {"a.txt": {"text": "old\n"}}});
+        make(&folder, &serde_json::from_value(setup).expect("a setup"));
+        write(&folder, "a.txt", "new\n");
+        let args = json!({"session": "a", "against": {"kind": "head"}});
+        call(&mut host, "watchSessionChanges", args).await;
+        let first = frame(&mut host).await["payload"].take();
+        assert_eq!(first["total"], json!({"files": 1, "added": 1, "removed": 1}));
+        write(&folder, "a.txt", "newer\n");
+        host.advance(3_000).await;
+        assert_eq!(frame(&mut host).await["payload"], first);
+        // Written again with nothing new in it: the next frame is the answer to another call.
+        write(&folder, "a.txt", "newer\n");
+        host.advance(3_000).await;
+        assert!(call(&mut host, "ping", json!({})).await["ok"].is_object());
+    });
+}
+
+#[test]
 fn a_watch_of_changes_ends_with_its_session() {
     on_a_still_clock(async {
         let mut host = host(&["a"], json!({})).await;
