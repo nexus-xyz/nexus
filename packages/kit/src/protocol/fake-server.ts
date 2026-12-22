@@ -1,8 +1,9 @@
 // An in-memory core protocol server with a fake clock and a fake engine, for tests. It is the twin of the Rust fake
 // (crates/nexus-protocol-fake): both play every scenario in crates/nexus-protocol/conformance. It keeps no byte
 // limit and does not merge waiting deltas: a queue fills by message count only.
-import type { Json, JsonObject, Received, Setup, Target } from "./conformance";
+import type { Json, JsonObject, Received, Setup, SetupStart, SetupTool, Target } from "./conformance";
 import { type Answer, Refusal } from "./fake-refusal";
+import { refused, resolveStart } from "./fake-start";
 import { FakeTerminal } from "./fake-terminals";
 import { decode, FakeWorkspace, page, total } from "./fake-workspace";
 
@@ -21,6 +22,7 @@ const LIMITS = {
   subscriptions: 200,
   turnWaitMs: 60_000,
   turnTextUnits: 100_000,
+  tools: 200,
   fileBytes: 512 * 1024,
   diffBytes: 512 * 1024,
   folderEntries: 1_000,
@@ -34,9 +36,12 @@ const LIMITS = {
 
 /** The token of a person each session is shared with. A scenario names it, and the fake needs no value for it. */
 const GUEST_TOKEN = "$var:guestToken";
+/** The token of a third-party app that the owner allowed, with every scope. */
+const APP_TOKEN = "$var:appToken";
 
-/** The internal operations the fake offers: only the session's owner may call them. */
-const OWNER_ONLY = new Set([
+/** The internal operations the fake offers: only the session's owner may call them, from a Nexus app. */
+const INTERNAL = new Set([
+  "answerUiRequest",
   "deleteSession",
   "writeSessionFile",
   "runSessionGit",
@@ -85,6 +90,11 @@ const REQUIRED: Record<string, string[]> = {
   sendSessionMessage: ["session", "text"],
   answerSessionPrompt: ["session", "requestId", "decision"],
   deleteSession: ["session"],
+  listSessionTools: ["session"],
+  uploadAttachment: ["upload", "name", "mediaType", "data", "done"],
+  resolveSessionStart: ["project", "text"],
+  createSession: ["project", "text"],
+  answerUiRequest: ["request"],
   listSessionFiles: ["session"],
   searchSessionFiles: ["session", "query", "by"],
   readSessionFile: ["session", "path"],
@@ -113,9 +123,19 @@ interface Turn {
 
 interface Prompt {
   requestId: string;
-  kind: "approval";
+  kind: "approval" | "ui";
   summary: string;
   options: JsonObject[];
+  /** The app feature a `ui` prompt waits for. */
+  feature?: string;
+}
+
+/** A tool that waits for an app. Its prompt has the same id. */
+interface UiWait {
+  session: string;
+  /** The `uiRequest` payload. */
+  request: JsonObject;
+  deadline: number;
 }
 
 interface Session {
@@ -130,6 +150,7 @@ interface Session {
   lastText: Map<string, string>;
   workspace: FakeWorkspace;
   terminals: FakeTerminal[];
+  tools: SetupTool[];
 }
 
 interface Queued {
@@ -167,12 +188,21 @@ export class FakeServer implements Target {
   private remembered = new Map<string, { call: string; args: string; answer: Answer }>();
   private turnCounter = 100;
   private terminalCounter = 100;
+  private sessionCounter = 100;
+  private attachmentCounter = 100;
+  private attachments = new Set<string>();
+  private start: SetupStart = {};
+  private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
 
   private helloed = false;
   /** The connection is a guest's, not the owner's. */
   private guest = false;
+  /** The connection is a third-party app's. */
+  private thirdParty = false;
+  /** The features the app listed in its hello. */
+  private offered: string[] = [];
   private openedAt = 0;
   private closing?: number;
   private outbox: Queued[] = [];
@@ -186,16 +216,12 @@ export class FakeServer implements Target {
     this.tokenExpiresMs = setup.tokenExpiresMs;
     this.queueLimit = setup.queue ?? QUEUE;
     this.limits = { ...LIMITS, ...setup.limits };
-    for (const { row, events = [], workspace, terminals = [] } of setup.sessions ?? []) {
+    this.start = setup.start ?? {};
+    for (const { row, events = [], workspace, terminals = [], tools = [] } of setup.sessions ?? []) {
       const session: Session = {
-        row: { ...row },
-        events: [],
-        partials: new Map(),
-        prompts: new Map(),
-        turns: new Map(),
-        queue: [],
-        lastText: new Map(),
+        ...this.emptySession({ ...row }),
         workspace: new FakeWorkspace(workspace ?? {}, this.now()),
+        tools,
         terminals: terminals.map(({ id, kind, state = "running", output = "" }) => {
           const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now());
           terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
@@ -205,6 +231,21 @@ export class FakeServer implements Target {
       this.sessions.set(String(row.id), session);
       for (const event of events) this.store(session, event);
     }
+  }
+
+  private emptySession(row: JsonObject): Session {
+    return {
+      row,
+      events: [],
+      partials: new Map(),
+      prompts: new Map(),
+      turns: new Map(),
+      queue: [],
+      lastText: new Map(),
+      workspace: new FakeWorkspace({}, this.now()),
+      terminals: [],
+      tools: [],
+    };
   }
 
   connect(): void {
@@ -254,6 +295,7 @@ export class FakeServer implements Target {
 
   advance(ms: number): void {
     this.clock += ms;
+    this.endUiWaits();
     if (this.closing !== undefined) return;
     this.answerWaits((wait) => wait.deadline <= this.clock);
     if (!this.helloed && this.clock - this.openedAt >= HELLO_WITHIN_MS) this.closing = 1008;
@@ -329,7 +371,10 @@ export class FakeServer implements Target {
     } else {
       this.helloed = true;
       this.guest = hello.token === GUEST_TOKEN;
+      this.thirdParty = hello.token === APP_TOKEN;
+      this.offered = Array.isArray(hello.features) ? hello.features.map(String) : [];
       this.push({ frame: { hello: this.serverHello() } });
+      for (const { request } of this.uiWaits) this.sendRequest(request);
     }
   }
 
@@ -375,7 +420,8 @@ export class FakeServer implements Target {
     const checked = Refusal.answer(() => {
       if (!required) throw new Refusal("unknown_call", `The fake server does not offer ${name}.`);
       // Before any other check: a guest learns nothing from which check fails, and never gets the owner's answer.
-      if (this.guest && OWNER_ONLY.has(name)) throw new Refusal("owner_only", "Only the session's owner may do this.");
+      if (this.guest && INTERNAL.has(name)) throw new Refusal("owner_only", "Only the session's owner may do this.");
+      if (this.thirdParty && INTERNAL.has(name)) throw new Refusal("client_scope", `${name} is for Nexus apps only.`);
       if (changes && typeof args.idempotencyKey !== "string") {
         throw new Refusal("idempotency_key_required", `${name} changes state: send idempotencyKey.`, "idempotencyKey");
       }
@@ -395,7 +441,10 @@ export class FakeServer implements Target {
       return { error: new Refusal("idempotency_key_reused", "This key went with other arguments.", "idempotencyKey").object() };
     }
     const answer = Refusal.answer(() => this.change(name, args, after));
-    this.remembered.set(key, { call: name, args: fingerprint, answer });
+    // An answer that names a wrong argument is not a first answer: the app fixes the call and sends it again.
+    if (!("error" in answer && answer.error.code === "invalid_request")) {
+      this.remembered.set(key, { call: name, args: fingerprint, answer });
+    }
     return answer;
   }
 
@@ -422,12 +471,28 @@ export class FakeServer implements Target {
         return this.watch(args, after);
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
+      case "listSessionTools": {
+        const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({
+          name: tool,
+          ...(server === undefined ? {} : { server }),
+          requires,
+          available: requires.every((feature) => this.offers(feature)),
+        }));
+        const { items, next } = page(tools, args, this.limits.tools);
+        return { tools: items, ...next };
+      }
+      case "resolveSessionStart":
+        return resolveStart(this.start, args, this.thirdParty);
+      case "answerUiRequest":
+        return this.answerRequest(args, after);
       default:
         return this.readWorkspace(name, args, after);
     }
   }
 
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
+    if (name === "createSession") return this.createSession(args, after);
+    if (name === "uploadAttachment") return this.upload(args);
     const session = this.session(args.session);
     const sessionId = String(args.session);
     switch (name) {
@@ -447,8 +512,14 @@ export class FakeServer implements Target {
       }
       case "answerSessionPrompt": {
         const requestId = String(args.requestId);
-        if (!session.prompts.has(requestId)) {
-          throw new Refusal("prompt_not_open", `Prompt ${requestId} is not open.`, "requestId");
+        const prompt = session.prompts.get(requestId);
+        if (!prompt) throw new Refusal("prompt_not_open", `Prompt ${requestId} is not open.`, "requestId");
+        if (prompt.feature !== undefined) {
+          this.mustOffer(prompt.feature);
+          if (args.decision !== "deny") {
+            throw new Refusal("invalid_request", "Answer this prompt with answerUiRequest, or deny.", "decision");
+          }
+          this.uiWaits = this.uiWaits.filter((wait) => wait.request.id !== requestId);
         }
         session.prompts.delete(requestId);
         const event = { kind: "approvalResolved", requestId, decision: String(args.decision), message: args.message ?? null };
@@ -458,6 +529,7 @@ export class FakeServer implements Target {
       case "deleteSession":
         after.push(() => {
           this.sessions.delete(sessionId);
+          this.uiWaits = this.uiWaits.filter((wait) => wait.session !== sessionId);
           for (const [sub, watch] of this.watches) {
             if (watch.session !== sessionId) continue;
             this.watches.delete(sub);
@@ -469,6 +541,110 @@ export class FakeServer implements Target {
       default:
         return this.changeWorkspace(name, session, args, after);
     }
+  }
+
+  // Starting a session.
+
+  private createSession(args: JsonObject, after: (() => void)[]): JsonObject {
+    const attachments = Array.isArray(args.attachments) ? args.attachments.map(String) : [];
+    const text = String(args.text);
+    if (text === "" && attachments.length === 0) {
+      throw new Refusal("invalid_request", "A session starts with a message or an attachment.", "text");
+    }
+    const { start } = resolveStart(this.start, args, this.thirdParty);
+    if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
+    const id = `cs_${this.sessionCounter++}`;
+    const turn = `tu_${this.turnCounter++}`;
+    const value = (field: string): Json => start[field]?.value ?? null;
+    const session = this.emptySession({
+      id,
+      kind: "code",
+      title: text,
+      state: "running",
+      where: value("where"),
+      org: null,
+      project: String(args.project),
+      agent: value("agent"),
+      model: value("model"),
+      parent: null,
+      archived: false,
+      createdAt: this.now(),
+      updatedAt: this.now(),
+    });
+    session.turns.set(turn, { id: turn, state: "queued" });
+    const row = this.row(session);
+    this.sessions.set(id, session);
+    after.push(() => {
+      this.emit({ session: id, event: { kind: "user", text } });
+      this.emit({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
+    });
+    return { row, start, turn };
+  }
+
+  /** The fake keeps no bytes: the last chunk gives the attachment its id. */
+  private upload(args: JsonObject): JsonObject {
+    if (args.session !== undefined) this.session(args.session);
+    if (args.done !== true) return { attachment: null };
+    const id = `at_${this.attachmentCounter++}`;
+    this.attachments.add(id);
+    return { attachment: id };
+  }
+
+  // The requests that wait for one of the owner's apps.
+
+  /** Whether this connection is the owner's Nexus app and offers the feature. */
+  private offers(feature: string): boolean {
+    return this.helloed && !this.guest && !this.thirdParty && this.offered.includes(feature);
+  }
+
+  private mustOffer(feature: string): void {
+    if (this.offers(feature)) return;
+    throw new Refusal("feature_required", `Only the owner's Nexus app that offers ${feature} may answer this.`);
+  }
+
+  /** A tool asks an app: an open prompt, and a `uiRequest` to an app that offers the feature. */
+  private askApp(sessionId: string, ui: JsonObject): void {
+    const { id = null, feature = null, command = null, args = null, summary = null, waitMs } = ui;
+    const event = {
+      kind: "approval",
+      requestId: id,
+      toolUseId: null,
+      tool: command,
+      input: args,
+      description: summary,
+      suggestions: [],
+      feature,
+    };
+    this.emit({ session: sessionId, event });
+    const request = { id, session: sessionId, feature, command, args };
+    this.uiWaits.push({ session: sessionId, request, deadline: this.clock + Number(waitMs ?? 600_000) });
+    this.sendRequest(request);
+  }
+
+  private sendRequest(request: JsonObject): void {
+    if (this.offers(String(request.feature))) this.push({ frame: { event: "uiRequest", payload: request } });
+  }
+
+  /** The app did the work. The answer goes to the engine only: the event that closes the prompt does not hold it. */
+  private answerRequest(args: JsonObject, after: (() => void)[]): JsonObject {
+    const wait = this.uiWaits.find(({ request }) => request.id === args.request);
+    if (!wait) throw new Refusal("prompt_not_open", `Request ${String(args.request)} is not open.`, "request");
+    this.mustOffer(String(wait.request.feature));
+    this.uiWaits = this.uiWaits.filter((other) => other !== wait);
+    after.push(() => this.closeRequest(wait, "allow", null));
+    return {};
+  }
+
+  private closeRequest({ session, request }: UiWait, decision: string, message: string | null): void {
+    const event = { kind: "approvalResolved", requestId: request.id ?? null, decision, message };
+    this.emit({ session, event });
+  }
+
+  /** Closes the prompts whose tool waited long enough. The tool gets `ui_unavailable`. */
+  private endUiWaits(): void {
+    const ended = this.uiWaits.filter((wait) => wait.deadline <= this.clock);
+    this.uiWaits = this.uiWaits.filter((wait) => wait.deadline > this.clock);
+    for (const wait of ended) this.closeRequest(wait, "deny", "ui_unavailable");
   }
 
   private watch(args: JsonObject, after: (() => void)[]): JsonObject {
@@ -642,7 +818,7 @@ export class FakeServer implements Target {
   private act(emit: JsonObject): void {
     const session = this.session(emit.session);
     const sessionId = String(emit.session);
-    const { file, print, exit } = emit as { [key: string]: JsonObject | undefined };
+    const { file, print, exit, ui } = emit as { [key: string]: JsonObject | undefined };
     if (file) {
       session.workspace.agentWrites(String(file.path), typeof file.text === "string" ? file.text : undefined);
       this.changed(sessionId);
@@ -655,7 +831,7 @@ export class FakeServer implements Target {
       const code = typeof exit.exitCode === "number" ? exit.exitCode : undefined;
       terminal.end(code === 0 ? "completed" : "failed", code);
       this.exited(sessionId, terminal);
-    }
+    } else if (ui) this.askApp(sessionId, ui);
   }
 
   /** Sends the list of changes to each watch whose list differs now. */
@@ -708,8 +884,15 @@ export class FakeServer implements Target {
     const answer = { ...turn } as unknown as JsonObject;
     const text = turn.result?.text;
     if (typeof text === "string") {
-      const start = Math.min(typeof offset === "number" ? offset : 0, text.length);
-      const end = Math.min(start + this.limits.turnTextUnits, text.length);
+      // The second half of a surrogate pair: a page neither starts nor ends before it.
+      const inside = (at: number) => /[\uDC00-\uDFFF]/.test(text.charAt(at));
+      const start = typeof offset === "number" ? offset : 0;
+      if (start > text.length || inside(start)) {
+        throw new Refusal("invalid_request", "offset is not a nextOffset of this text.", "offset");
+      }
+      let end = Math.min(start + this.limits.turnTextUnits, text.length);
+      // Never an empty page: a limit of one unit still gives the whole character.
+      if (inside(end)) end += end - start > 1 ? -1 : 1;
       const nextOffset = end < text.length ? end : null;
       answer.result = { ...turn.result, text: text.slice(start, end), textLength: text.length, nextOffset };
     }
@@ -803,6 +986,9 @@ export class FakeServer implements Target {
             { decision: "allowSession", label: "Allow for this session" },
             { decision: "deny", label: "Deny" },
           ],
+          ...(typeof event.feature === "string"
+            ? { kind: "ui", feature: event.feature, options: [{ decision: "deny", label: "Deny" }] }
+            : {}),
         });
         break;
       case "approvalResolved":
