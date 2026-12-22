@@ -409,12 +409,12 @@ impl NexusWeb {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let row = focusable(panel::person_row(name, self.shell.person_menu, palette), palette).on_click(
-            cx.listener(|this, _, _, cx| {
+        let row = focusable(panel::person_row(name, self.shell.person_menu, palette), palette).on_click(cx.listener(
+            |this, _, _, cx| {
                 this.shell.person_menu = !this.shell.person_menu;
                 cx.notify();
-            }),
-        );
+            },
+        ));
         let leave = if self.is_preview() {
             tr("Leave preview")
         } else {
@@ -422,12 +422,12 @@ impl NexusWeb {
         };
         panel::person_foot(row, div()).when(self.shell.person_menu, |foot| {
             let sign_out = nexus_desktop_sidebar::rows::menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
-            let menu = panel::person_menu(sidebar_width(window), palette).child(
-                focusable(sign_out, palette).on_click(cx.listener(|this, _, _, cx| {
+            let menu = panel::person_menu(sidebar_width(window), palette).child(focusable(sign_out, palette).on_click(
+                cx.listener(|this, _, _, cx| {
                     this.shell.person_menu = false;
                     this.sign_out(cx);
-                })),
-            );
+                }),
+            ));
             foot.child(
                 div().absolute().top_0().left(px(8.)).child(
                     deferred(
