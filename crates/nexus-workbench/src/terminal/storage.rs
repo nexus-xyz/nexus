@@ -22,13 +22,6 @@ create table if not exists terminal_command_events (
   body text not null,
   primary key(command_id, seq)
 );
--- Reject live snapshots after recovery, including writes from a previous version of Nexus.
--- A Workbench that loaded the row from history can still edit it.
-create trigger if not exists terminal_commands_keep_recovery before update of body on terminal_commands
-when json_extract(old.body, '$.restored') and not coalesce(json_extract(new.body, '$.restored'), 0)
-begin
-  select raise(ignore);
-end;
 ";
 
 impl Store {
@@ -163,10 +156,12 @@ impl Store {
 fn save_terminal(tx: &rusqlite::Transaction<'_>, info: &Info, kind: &str, input: Option<&str>) -> Result<()> {
     let snapshot = info.for_storage();
     let body = serde_json::to_string(&snapshot).map_err(sql)?;
+    // A live worker cannot overwrite a recovered receipt. History edits keep the restored flag.
     let changed = tx
         .execute(
-            "update terminal_commands set body = ?2 where id = ?1",
-            params![info.id, body],
+            "update terminal_commands set body = ?2 where id = ?1
+             and (?3 or not coalesce(json_extract(body, '$.restored'), 0))",
+            params![info.id, body, snapshot.restored],
         )
         .map_err(sql)?;
     if changed == 0 {
