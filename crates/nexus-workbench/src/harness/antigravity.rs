@@ -49,8 +49,8 @@ static APP_HTTP: AppHttp = AppHttp {
     prepare: Some(|_, spawn| {
         Box::pin(async {
             let probe = super::acp_http::probe_spawn(spawn);
-            super::acp_http::check_http(&probe)
-                .await
+            super::acp_http::check_http(crate::event::SessionAgent::Antigravity, &probe)
+                .await?
                 .ok_or_else(|| crate::acp::app_http_unchecked("Antigravity"))
         })
     }),

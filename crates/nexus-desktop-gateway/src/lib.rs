@@ -345,6 +345,9 @@ pub struct Account {
     pub permissions: Vec<String>,
     /// Gateway serves bots to this sign-in (`features.bots`, [`nexus_client::bots::served`]).
     pub bots_served: bool,
+    /// Gateway runs custom bots as one conversation for this sign-in (`features.botConversation`,
+    /// [`nexus_client::bot_conversation::served`]).
+    pub bot_conversation: bool,
 }
 
 impl Account {
@@ -382,6 +385,7 @@ impl Account {
                 .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
             bots_served: nexus_client::bots::served(me),
+            bot_conversation: nexus_client::bot_conversation::served(me),
             org_id: field(Some(tenant), "id"),
             org,
         })
@@ -2148,6 +2152,11 @@ impl Gateway {
     /// at most): this computer's notification device is revoked, and its Remote control yes is withdrawn. Then the
     /// keychain entry goes.
     pub fn sign_out(&self) {
+        drop(self.start_sign_out());
+    }
+
+    /// [`Gateway::sign_out`]'s task. It ends once Gateway answered for every token to revoke, or [`REVOKE_WAIT`] passed.
+    fn start_sign_out(&self) -> tokio::task::JoinHandle<()> {
         let gateway = self.clone();
         self.inner.runtime.spawn_boxed(async move {
             // Reserve sign-out before revocation waits on the network. An earlier organization
@@ -2177,7 +2186,7 @@ impl Gateway {
                     Err(_) => eprintln!("nexus-desktop-gpui: sign-out: Gateway did not revoke a token in time"),
                 }
             }
-        });
+        })
     }
 
     /// The end of a sign-out, under the credential lock: the saved token goes (`forget`), then the active one, then
@@ -4240,7 +4249,7 @@ fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
         .build()
         .expect("runtime");
     let (url, seen) = runtime.block_on(recording_gateway());
-    let (gateway, _events) = Gateway::at(runtime.handle().clone(), &url);
+    let (gateway, mut events) = Gateway::at(runtime.handle().clone(), &url);
     let logouts = |seen: &Arc<Mutex<Vec<String>>>| {
         seen.lock()
             .unwrap()
@@ -4249,16 +4258,20 @@ fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
             .cloned()
             .collect::<Vec<_>>()
     };
-    let settle = |runtime: &tokio::runtime::Runtime| {
-        // Built inside the runtime: a sleep made outside it has no timer to register with.
-        runtime.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(300)).await });
+    // Each wait is for the work itself, so a slow computer only makes the test slower: the sign-out's task ends after
+    // every revocation, and `SignedIn` goes out once the new token is in place.
+    let sign_out = |gateway: &Gateway| runtime.block_on(gateway.start_sign_out()).expect("sign-out");
+    let signed_in = |events: &mut UnboundedReceiver<Event>| {
+        use futures::StreamExt;
+        runtime
+            .block_on(async { while !matches!(events.next().await.expect("the gateway is open"), Event::SignedIn) {} });
     };
 
     // A browser sign-in: Gateway gave the token, so sign-out ends it there too.
     let attempt = gateway.begin_device_attempt().expect("attempt");
     assert!(runtime.block_on(gateway.finish_device_sign_in(&attempt, "nx_browser".into())));
-    gateway.sign_out();
-    settle(&runtime);
+    signed_in(&mut events);
+    sign_out(&gateway);
     assert_eq!(
         logouts(&seen),
         [format!("POST {} nx_browser", nexus_client::account::LOGOUT)],
@@ -4268,10 +4281,9 @@ fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
 
     // A pasted API key is the person's: sign-out forgets it here and never revokes it.
     gateway.sign_in_with_key("nx_pasted".into());
-    settle(&runtime);
+    signed_in(&mut events);
     assert_eq!(gateway.client().options().api_key.as_deref(), Some("nx_pasted"));
-    gateway.sign_out();
-    settle(&runtime);
+    sign_out(&gateway);
     assert_eq!(
         logouts(&seen).len(),
         1,
@@ -4283,13 +4295,13 @@ fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
     // Signed in again in the browser after a key: Gateway gave this token, so it is the app's again.
     let attempt = gateway.begin_device_attempt().expect("attempt");
     assert!(runtime.block_on(gateway.finish_device_sign_in(&attempt, "nx_org_a".into())));
+    signed_in(&mut events);
     // Another organization: its token is the sign-in's now, and the first one is kept to switch back.
     gateway.switch_org_keeping("b".into(), Some("org_a".into()), Some("org_b".into()));
-    settle(&runtime);
+    signed_in(&mut events);
     assert_eq!(gateway.client().options().api_key.as_deref(), Some("nx_org_b"));
     assert_eq!(gateway.peer_tokens(), [("org_a".to_string(), "nx_org_a".to_string())]);
-    gateway.sign_out();
-    settle(&runtime);
+    sign_out(&gateway);
     let mut ended = logouts(&seen)[1..].to_vec();
     ended.sort();
     assert_eq!(

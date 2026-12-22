@@ -20,6 +20,7 @@ use gpui_kit::{
 #[cfg(target_family = "wasm")]
 use crate::browser;
 use crate::chat::{ASK, hold_focus};
+use crate::chats::KeptSidebar;
 use crate::cloud::{Cloud, Listed, Unsent};
 use crate::code::{Asked, CodeSession};
 use crate::composer::Drafts;
@@ -34,9 +35,7 @@ use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{buttons, kit_theme, tokens};
-use nexus_view_models::sidebar::{Arrangement, Input, Sidebar};
-#[cfg(any(target_family = "wasm", test))]
-use nexus_view_models::sidebar::{DEFAULT_SECTION, Row, project_key};
+use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Sidebar, project_key};
 
 /// Where the app stands with the person's sign-in.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +114,9 @@ pub struct NexusWeb {
     /// Hears `chat` change, and what `code` asks for.
     _chat_changes: Vec<Subscription>,
     open: OpenChat,
+    /// The sidebar as it draws, and [`Self::whole`].
+    drawn_sidebar: KeptSidebar,
+    whole_sidebar: KeptSidebar,
     /// The base path of the app's addresses (`route::base`).
     base: String,
     /// nexus.inc's sign-in, sign-out and session route for this page. Native builds sign in nowhere.
@@ -211,6 +213,8 @@ impl NexusWeb {
             chat,
             code: None,
             open: OpenChat::default(),
+            drawn_sidebar: KeptSidebar::default(),
+            whole_sidebar: KeptSidebar::default(),
             base,
             links,
             org: None,
@@ -331,16 +335,15 @@ impl NexusWeb {
         let error = error
             .or_else(|| self.paste_note.as_ref().map(|note| note.to_string()))
             .or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
+        let whole = self.whole(cx);
         Snapshot {
             title: self.open.title.clone(),
             new_chat: self.path(None),
             pages: self.pages(),
-            chats: self
-                .listed(cx)
-                .into_iter()
+            chats: crate::chats::listed(&whole)
                 .map(|chat| Link {
                     href: self.chat_path(&chat.id).unwrap_or_default(),
-                    title: chat.title,
+                    title: chat.title.clone(),
                     current: chat.open,
                 })
                 .collect(),
@@ -686,34 +689,32 @@ impl NexusWeb {
         }
     }
 
-    /// Every session of the sidebar in one list, by the shared rules, for the accessibility copy.
-    #[cfg(any(target_family = "wasm", test))]
-    pub(crate) fn listed(&self, cx: &App) -> Vec<Row> {
+    /// The sidebar with nothing folded and every session shown.
+    pub(crate) fn whole(&self, cx: &App) -> Rc<Sidebar> {
         let mut all = Arrangement::default();
         all.show_all.insert(format!("section:{DEFAULT_SECTION}"));
         let projects = self.cloud.read(cx).projects(cx).iter();
         all.show_all.extend(projects.map(|project| project_key(&project.id)));
-        let sidebar = self.arranged(&all, cx);
-        // The browser has no place of its own yet for the sessions put aside on Desktop: they come last.
-        let aside = sidebar.snoozed.into_iter().chain(sidebar.settled);
-        let listed = sidebar.groups.into_iter().flat_map(|group| group.rows);
-        listed.chain(aside).collect()
+        self.kept(&self.whole_sidebar, &all, cx)
     }
 
     /// The sidebar with the person's folds.
-    pub(crate) fn arranged(&self, arrangement: &Arrangement, cx: &App) -> Sidebar {
+    pub(crate) fn arranged(&self, arrangement: &Arrangement, cx: &App) -> Rc<Sidebar> {
+        self.kept(&self.drawn_sidebar, arrangement, cx)
+    }
+
+    fn kept(&self, kept: &KeptSidebar, arrangement: &Arrangement, cx: &App) -> Rc<Sidebar> {
         let cloud = self.cloud.read(cx);
         let now = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX));
-        Sidebar::of(Input {
-            sessions: cloud.rows(),
-            projects: cloud.projects(cx),
+        kept.read(
+            cloud.rows(),
+            cloud.projects(cx),
             arrangement,
-            open: self.open.id.as_deref(),
-            query: "",
+            self.open.id.as_deref(),
             now,
-        })
+        )
     }
 
     /// Opens the chat again when it did not open, or asks the question again whose answer failed.

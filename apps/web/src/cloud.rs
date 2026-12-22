@@ -63,8 +63,8 @@ pub struct Cloud {
     preview: bool,
     health: Health,
     start: web_time::Instant,
-    /// The cloud chats, as the server's list has them.
-    rows: Vec<SessionRow>,
+    /// The cloud chats, as the server's list has them. New ones each time the list changes.
+    rows: Rc<[SessionRow]>,
     /// The sessions of the list that do not show here.
     elsewhere: HashSet<String>,
     loaded: bool,
@@ -95,7 +95,7 @@ impl Cloud {
             preview: false,
             health: Health::new(Duration::ZERO),
             start: cx.background_executor().now(),
-            rows: Vec::new(),
+            rows: Rc::default(),
             elsewhere: HashSet::new(),
             loaded: false,
             list: None,
@@ -132,7 +132,7 @@ impl Cloud {
     /// Shows the sample chats.
     pub fn show_samples(&mut self, cx: &mut Context<Self>) {
         self.preview = true;
-        self.rows = samples::rows();
+        self.rows = samples::rows().into();
         self.loaded = true;
         cx.notify();
     }
@@ -216,7 +216,7 @@ impl Cloud {
     // The list.
 
     /// The chats, as the server's list has them. The sidebar's rules sort them.
-    pub fn rows(&self) -> &[SessionRow] {
+    pub fn rows(&self) -> &Rc<[SessionRow]> {
         &self.rows
     }
 
