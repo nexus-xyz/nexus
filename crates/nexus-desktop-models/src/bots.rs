@@ -225,6 +225,8 @@ pub struct Bots {
     list: Load<Vec<Bot>>,
     /// How many times a write changed the list here: a list read that started before the last one is stale.
     list_writes: u64,
+    /// A list read is out and has not answered.
+    list_out: bool,
     runs: HashMap<String, Load<Vec<BotRun>>>,
     memory: HashMap<String, Load<Vec<BotMemoryItem>>>,
     creating: WriteState,
@@ -343,8 +345,10 @@ impl Bots {
             return;
         };
         self.list.start();
+        self.list_out = true;
         let writes = self.list_writes;
         self.call(Call::List, request, cx, move |this, answer, cx| {
+            this.list_out = false;
             if this.list_writes != writes {
                 // A write changed the list after this read went out: its answer is older than what shows.
                 this.read_list_again(cx);
@@ -361,6 +365,14 @@ impl Bots {
         // The next read waits from this one's start, answered or not: a read that never answers still ends.
         self.follow_list(cx);
         cx.notify();
+    }
+
+    /// Read the list again when a window gets the focus, unless a read is already out: switching windows quickly, or the
+    /// first focus while the first read is on its way, sends no second read.
+    pub fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if !self.list_out {
+            self.refresh(cx);
+        }
     }
 
     /// Read the list again now, from outside the read that found its answer stale.

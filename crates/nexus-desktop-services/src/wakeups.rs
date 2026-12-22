@@ -19,15 +19,16 @@ pub fn pace(focused: Duration, cx: &AsyncApp) -> Duration {
 /// `focused` while a Nexus window has the focus, else `idle`: for a poll the window also reads when it gets the focus,
 /// so it may wait longer than [`UNFOCUSED`] meanwhile.
 pub fn pace_idle(focused: Duration, idle: Duration, cx: &AsyncApp) -> Duration {
-    cx.update(|cx| if cx.active_window().is_some() { focused } else { idle })
+    cx.update(|cx| if has_focus(cx) { focused } else { idle })
 }
 
 fn paced(focused: Duration, cx: &App) -> Duration {
-    if cx.active_window().is_some() {
-        focused
-    } else {
-        focused.max(UNFOCUSED)
-    }
+    if has_focus(cx) { focused } else { focused.max(UNFOCUSED) }
+}
+
+/// A Nexus window has the focus.
+fn has_focus(cx: &App) -> bool {
+    cx.active_window().is_some()
 }
 
 /// A signal each time the Code store's files change on disk (`workbench.sqlite3` and its `-wal`), whoever writes them.

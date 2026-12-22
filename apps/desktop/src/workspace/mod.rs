@@ -2421,7 +2421,7 @@ impl Workspace {
         }
         // The bots list reads slowly while no window has the focus (`Bots::refresh`).
         if let Some(bots) = self.org_scope.bots.clone() {
-            bots.update(cx, |bots, cx| bots.refresh(cx));
+            bots.update(cx, |bots, cx| bots.catch_up(cx));
         }
     }
 
