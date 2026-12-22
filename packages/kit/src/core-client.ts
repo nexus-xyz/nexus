@@ -941,6 +941,14 @@ export function createCoreClient(options: CoreClientOptions) {
       return open(`${base.replace(/^http/, "ws")}/v1/cloud/machines/${encodeURIComponent(machineId)}/connect`, headers);
     },
     /**
+     * The core protocol's socket (`GET /v1/core`). `open` gets its address and the token, which goes in the hello and
+     * never in the address.
+     */
+    coreConnect: <T>(open: (url: string, token: string) => T): T => {
+      if (!/^https?:\/\//.test(base) || !options.apiKey) throw new Error("The core protocol needs the Gateway's full address and a sign-in.");
+      return open(`${base.replace(/^http/, "ws")}/v1/core`, options.apiKey);
+    },
+    /**
      * A private link to a port on your cloud machine (a dev server's preview, until the machine sleeps), or to its
      * desktop stream. 403 `cloud_trial_no_links` on the cloud trial. Always sends `Idempotency-Key`.
      */
