@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 use super::Workspace;
 use crate::code::CodeProject;
 
+/// An undo refused because a newer pick or drop of the folder came since the change it undoes.
+const STALE_UNDO: &str =
+    "The folder's project changed since that step, so this undo would put back an old pick. Nothing changed.";
+
 /// Why the window refuses to link `local` to `gateway` (None: unlink), given what it knows: whether it is in Gateway
 /// mode, whether the organization's `project-groups.json` is read (before the account read it has nowhere to save),
 /// the Gateway projects it lists (None before the first list), and this computer's projects. `gateway`'s flag is an
@@ -104,13 +108,11 @@ pub(super) fn link(
         return Err(OrchError::new(OrchCode::Failed, notice));
     }
     // An undo puts the folder back only as the change it undoes left it: a newer pick or drop, from any window, stays.
+    let stale_undo = || OrchError::new(OrchCode::Failed, STALE_UNDO);
     if let Some(expected) = if_rev
         && workspace.groups.groups.gateway_link_rev(local) != Some(expected)
     {
-        return Err(OrchError::new(
-            OrchCode::Failed,
-            "The folder's project changed since that step, so this undo would put back an old pick. Nothing changed.",
-        ));
+        return Err(stale_undo());
     }
     let shown = workspace.groups.groups.gateway_link(local).map(str::to_string);
     let mut was = on_disk.unwrap_or_else(|| shown.clone());
@@ -142,6 +144,10 @@ pub(super) fn link(
             if let Some((groups, unsaved)) = before_undo {
                 workspace.groups.groups = groups;
                 workspace.groups.unsaved = unsaved;
+                // Refused under the lock, as the check above refuses: the undo ends as it should, with no notice.
+                if notice.contains(project_groups::PICK_CHANGED) {
+                    return Err(stale_undo());
+                }
             }
             workspace.notice = Some(notice.clone().into());
             return Err(OrchError::new(OrchCode::Failed, notice));

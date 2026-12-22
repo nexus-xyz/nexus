@@ -706,6 +706,9 @@ pub fn save(org: &str, groups: &Groups) -> Result<Groups, String> {
     save_at(&file().ok_or("No data folder")?, org, groups)
 }
 
+/// A save's error when a folder's pick is no longer at the revision the groups expect ([`Groups::expect_pick_rev`]).
+pub const PICK_CHANGED: &str = "a folder's project changed since that step";
+
 /// One read, merge and write of the groups file at a time, for every window of the app.
 static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -713,12 +716,12 @@ pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String
     let _one = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut all = read_all(file)?;
     let on_file = all.get(org).cloned().unwrap_or_default();
-    for (local, rev) in &groups.expected_revs {
-        if on_file.gateway_link_rev(local) != Some(*rev) {
-            return Err(format!(
-                "the project of {local} changed since that step, so nothing changed"
-            ));
-        }
+    if groups
+        .expected_revs
+        .iter()
+        .any(|(local, rev)| on_file.gateway_link_rev(local) != Some(*rev))
+    {
+        return Err(PICK_CHANGED.into());
     }
     let mut saved = groups.clone();
     saved.expected_revs.clear();
