@@ -68,10 +68,19 @@ pub const SELF_KNOWLEDGE_GUIDANCE: &str = "You are running inside Nexus, the ope
 /// What the workbench adds to every agent's system prompt: Claude Code's `--append-system-prompt`, Codex's
 /// `developerInstructions`. The commit trailer's note holds with or without the hook (only some accounts get it), so every session gets it.
 pub fn instructions() -> String {
+    instructions_with_terminal(true)
+}
+
+pub(crate) fn instructions_with_terminal(terminal: bool) -> String {
+    let terminal = if terminal {
+        format!("{TERMINAL_GUIDANCE}\n\n")
+    } else {
+        String::new()
+    };
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     let browser = crate::browser_routing::GUIDANCE;
     format!(
-        "{QUESTION_GUIDANCE}\n\n{SELF_KNOWLEDGE_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{QUESTION_GUIDANCE}\n\n{SELF_KNOWLEDGE_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{terminal}{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
     )
 }
 

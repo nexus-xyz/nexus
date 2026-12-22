@@ -70,6 +70,19 @@ fn read(row: &rusqlite::Row) -> rusqlite::Result<Option<CloudChild>> {
 }
 
 impl Reader {
+    /// The local session that started this Gateway child.
+    pub(crate) fn cloud_parent_thread(&self, child: &str) -> Result<Option<String>> {
+        self.with(|db| {
+            db.query_row(
+                "select parent_thread_id from cloud_children where id = ?1",
+                [child],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)
+        })
+    }
+
     /// Every cloud child this computer started, oldest first. The app files each one under its parent.
     pub fn cloud_children(&self) -> Result<Vec<CloudChild>> {
         self.with(|db| {
