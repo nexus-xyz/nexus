@@ -15,6 +15,9 @@ fn facts(changes: &Value) -> StartFacts {
     for (name, fact) in changes.as_object().into_iter().flatten() {
         facts[name] = fact.clone();
     }
+    // A build without an agent does not know its id.
+    let agents = facts["agents"].as_array_mut().expect("agents");
+    agents.retain(|known| known["agent"].as_str().and_then(SessionAgent::parse).is_some());
     serde_json::from_value(facts).expect("facts")
 }
 
