@@ -349,6 +349,9 @@ impl GroupsState {
                 empty.keep_picks(&mine);
                 self.groups = empty;
             } else {
+                // The window drew the default section over what it read: that is no change of the person's.
+                let mut read = read;
+                read.ensure_default_section(&tr("General"));
                 self.groups.keep_changes(&read, &mine);
                 self.groups.keep_picks(&mine);
                 self.ensure_default_section();
@@ -1489,6 +1492,8 @@ mod tests {
         let mut moved = Groups::default();
         moved.add("Moved project", 1);
         let moved_section = moved.add_section("Moved", 2);
+        // The old handle had renamed its default section: the window's drawn "General" is no change to keep.
+        moved.ensure_default_section("Inbox");
         save_at(&file, "acme", &moved).unwrap();
 
         let notice = state.reload_with(
@@ -1512,6 +1517,20 @@ mod tests {
             assert_eq!(groups.projects.len(), 1, "the moved project stays");
             assert_eq!(groups.gateway_link("l-web"), Some("prj_web"));
             assert_eq!(groups.gateway_pin("g-pinned"), Some(true));
+            assert_eq!(
+                groups.default_section().map(|section| section.name.as_str()),
+                Some("Inbox")
+            );
+            let order: Vec<&str> = groups.sections().iter().map(|section| section.id.as_str()).collect();
+            assert_eq!(
+                order,
+                [
+                    moved_section.as_str(),
+                    crate::project_groups::DEFAULT_SECTION,
+                    work.as_str()
+                ],
+                "the moved order stays, and the window's new section goes at the end"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

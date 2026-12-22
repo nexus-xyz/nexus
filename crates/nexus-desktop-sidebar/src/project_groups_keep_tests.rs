@@ -32,8 +32,8 @@ fn the_windows_changes_since_its_read_apply_on_the_groups_read_now() {
 
     now.keep_changes(&read, &mine);
 
-    // The window's order first, then the section only the new read has.
-    assert_eq!(names(&now), ["Kept", "New name", "Added", "Moved section"]);
+    // No section moved, so the new read's order stays, and the window's new section goes at the end.
+    assert_eq!(names(&now), ["Kept", "New name", "Moved section", "Added"]);
     assert!(now.sections.iter().all(|section| section.id != removed));
     assert!(now.sections.iter().any(|section| section.id == moved));
     assert_eq!(now.gateway_pins.get("g-pinned"), Some(&false));
@@ -46,6 +46,22 @@ fn the_windows_changes_since_its_read_apply_on_the_groups_read_now() {
     assert!(now.gateway_hidden.contains("g-hidden"));
     assert_eq!(now.mixed_order, [added, kept]);
     assert_eq!(now.projects.len(), 1, "the moved project stays");
+}
+
+/// A section the window dragged takes the window's order; a section only the new read has follows.
+#[test]
+fn a_section_the_window_moved_takes_the_windows_order() {
+    let mut read = Groups::default();
+    let first = read.add_section("First", 1);
+    let second = read.add_section("Second", 2);
+    let mut mine = read.clone();
+    mine.set_section_order(&[second, first]);
+    let mut now = read.clone();
+    now.add_section("Moved", 3);
+
+    now.keep_changes(&read, &mine);
+
+    assert_eq!(names(&now), ["Second", "First", "Moved"]);
 }
 
 /// No change since the read leaves the groups read now as they are.

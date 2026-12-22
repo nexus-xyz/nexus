@@ -84,8 +84,9 @@ fn whole(to: &mut Vec<String>, read: &[String], mine: &[String]) {
     }
 }
 
-/// A list of items with ids: each item `mine` removed leaves, and each it added or changed takes `mine`'s value. When
-/// `mine` changed the order of the ids, `mine`'s order wins, and the items only `to` has follow in their own order.
+/// A list of items with ids: each item `mine` removed leaves, and each it added or changed takes `mine`'s value. An
+/// added item goes at the end. When `mine` moved items that `read` also has, `mine`'s order wins, and the items only
+/// `to` has follow in their own order.
 fn by_id<T: Clone + PartialEq>(to: &mut Vec<T>, read: &[T], mine: &[T], id: fn(&T) -> &String) {
     let has = |list: &[T], key: &String| list.iter().any(|item| id(item) == key);
     for item in read.iter().filter(|item| !has(mine, id(item))) {
@@ -100,8 +101,14 @@ fn by_id<T: Clone + PartialEq>(to: &mut Vec<T>, read: &[T], mine: &[T], id: fn(&
             None => to.push(item.clone()),
         }
     }
-    let ids = |list: &[T]| list.iter().map(|item| id(item).clone()).collect::<Vec<_>>();
-    if ids(mine) != ids(read) {
+    // The order of the items both lists have: an item added or removed alone is no move.
+    let shared = |list: &[T], other: &[T]| {
+        list.iter()
+            .filter(|item| has(other, id(item)))
+            .map(|item| id(item).clone())
+            .collect::<Vec<_>>()
+    };
+    if shared(mine, read) != shared(read, mine) {
         let mut ordered: Vec<T> = mine
             .iter()
             .filter_map(|item| to.iter().find(|kept| id(kept) == id(item)).cloned())
