@@ -236,6 +236,12 @@ pub(crate) fn check_recall(id: Option<&str>, query: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs in [`Session::call`] right after it reads whether local notes are on: a test changes the switch there.
+    pub(crate) static AFTER_LOCAL_READ: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub store: Store,
@@ -298,14 +304,22 @@ impl Session {
         ) {
             Some(local) => Some(Self { project, ..local }),
             // Local memory is off: the session still has the project's notes, and no local ones.
-            None => project.map(|project| Self {
-                store,
-                repository: Repository::discover(cwd),
-                source: Source::Session { agent, session },
-                sharing: Sharing::Off,
-                copy: false,
-                project: Some(project),
-                launched_off: true,
+            None => project.map(|project| {
+                let repository = Repository::discover(cwd);
+                // The switch alone kept local notes off only when the session's own choice would have had them.
+                let chosen = match sharing.as_deref() {
+                    Some(value) => Sharing::from_env_value(value),
+                    None => store.sharing_or_repository(repository.as_ref()),
+                };
+                Self {
+                    store,
+                    repository,
+                    source: Source::Session { agent, session },
+                    sharing: Sharing::Off,
+                    copy: false,
+                    project: Some(project),
+                    launched_off: chosen != Sharing::Off,
+                }
             }),
         }
     }
@@ -388,11 +402,16 @@ impl Session {
         // Local notes as this call finds them: the session's choice, and the person's switch, which may have turned
         // off since the session started.
         let local = self.sharing != Sharing::Off && self.store.enabled().unwrap_or(true);
-        let notice =
-            |cache: Option<&ProjectCache>| self.project.as_ref().and_then(|project| project.notice(cache, local));
-        let before = notice(cache.as_ref());
+        #[cfg(test)]
+        AFTER_LOCAL_READ.with(|hook| hook.borrow().as_ref().map(|hook| hook()));
+        let notice = |cache: Option<&ProjectCache>, local: bool| {
+            self.project.as_ref().and_then(|project| project.notice(cache, local))
+        };
+        let before = notice(cache.as_ref(), local);
         let answer = self.call_here(name, args, before.as_deref(), cache.as_mut());
-        let Some(notice) = before.or_else(|| notice(cache.as_ref())) else {
+        // The switch may have turned off after the read above: the store's refusal says it did.
+        let local = local && !matches!(&answer, Err(error) if error == crate::STORE_OFF);
+        let Some(notice) = notice(cache.as_ref(), local).or(before) else {
             return answer;
         };
         // A session that can't reach the project's notes says why, rather than seem to have none.

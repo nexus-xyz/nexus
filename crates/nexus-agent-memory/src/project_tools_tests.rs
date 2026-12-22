@@ -251,6 +251,25 @@ fn local_and_project_memory_both_off_answer_in_two_paragraphs() {
         chose_off.call("recall", &json!({})).expect_err("nothing to read"),
         format!("{PROJECT_OFF}\n\n{project_off}")
     );
+
+    // This project's choice is off, and the switch was off at launch too: once the switch is on, the project's choice
+    // is what keeps local notes off, and a new session wouldn't have them either.
+    store.set_enabled(false).expect("off");
+    let both_off = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    store.set_enabled(true).expect("on since");
+    assert_eq!(
+        both_off.call("recall", &json!({})).expect_err("nothing to read"),
+        format!("{PROJECT_OFF}\n\n{project_off}")
+    );
+
+    // The switch turns off between the call's read of it and the store's own check: the store's refusal counts.
+    let mid_call = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let switch = store.clone();
+    crate::tools::AFTER_LOCAL_READ
+        .with(|hook| *hook.borrow_mut() = Some(Box::new(move || switch.set_enabled(false).expect("off mid-call"))));
+    let raced = mid_call.call("recall", &json!({}));
+    crate::tools::AFTER_LOCAL_READ.with(|hook| hook.borrow_mut().take());
+    assert_eq!(raced.expect_err("nothing to read"), both);
 }
 
 /// D100: a session started before the project's memory first synced has no project notes, and says so in each
