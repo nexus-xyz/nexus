@@ -398,15 +398,20 @@ pub(crate) mod tests {
     /// As `pdf_of`, with `catalog` added to the catalog and `first` to the first page's dictionary. Page `n` (from 1)
     /// is object `1 + 2n`.
     pub(crate) fn pdf_built(pages: usize, stream: &str, catalog: &str, first: &str) -> Vec<u8> {
-        pdf_assembled(&vec![stream; pages], catalog, first)
+        pdf_assembled(&vec![stream; pages], catalog, first, "")
     }
 
     /// A PDF of Letter pages, page `n` (from 0) drawn by `streams[n]`, as `pdf_of`.
     pub(crate) fn pdf_pages(streams: &[&str]) -> Vec<u8> {
-        pdf_assembled(streams, "", "")
+        pdf_assembled(streams, "", "", "")
     }
 
-    fn pdf_assembled(streams: &[&str], catalog: &str, first: &str) -> Vec<u8> {
+    /// As `pdf_pages`, with `catalog` added to the catalog and `trailer` to the trailer (an `/Info` dictionary).
+    pub(crate) fn pdf_described(streams: &[&str], catalog: &str, trailer: &str) -> Vec<u8> {
+        pdf_assembled(streams, catalog, "", trailer)
+    }
+
+    fn pdf_assembled(streams: &[&str], catalog: &str, first: &str, trailer: &str) -> Vec<u8> {
         let pages = streams.len();
         let mut objects = vec![
             format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
@@ -440,7 +445,7 @@ pub(crate) mod tests {
         }
         out.extend_from_slice(
             format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                "trailer\n<< /Size {} /Root 1 0 R {trailer} >>\nstartxref\n{xref}\n%%EOF\n",
                 objects.len() + 1
             )
             .as_bytes(),

@@ -1,5 +1,6 @@
 //! The PDF reader's selection: which glyph a point falls on, the text between two glyphs, and the boxes to tint, on a
-//! page and across pages; which link a point falls on; and which pages show together. Glyphs come from `pdf.rs` in
+//! page and across pages (leaving out the running headers and footers between pages); which link a point falls on;
+//! and which pages show together. Glyphs come from `pdf.rs` in
 //! the order the page draws them, with boxes in any one unit (the page's logical pixels, or its points).
 
 use super::pdf::{PageGlyph, PageLink};
@@ -123,18 +124,144 @@ pub fn span_on(a: Mark, b: Mark, page: usize, count: usize) -> Option<(usize, us
     Some((first.min(count - 1), last.min(count - 1)))
 }
 
+/// A page's glyphs and its height, in the glyphs' unit. A page whose text has not come, or one past the document's
+/// last, has no glyphs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Page<'a> {
+    pub glyphs: &'a [PageGlyph],
+    pub height: f32,
+}
+
+/// How far into a page from its top or bottom edge a running header or footer sits, as a share of the page's height.
+/// A LaTeX book's header sits about 14% down; a body line this near the edge never repeats on the pages around.
+const BAND: f32 = 0.15;
+
+/// How many pages either side a running header or footer is looked for on: two, as a book's left and right pages
+/// carry different ones.
+pub const AROUND: usize = 2;
+
+/// The lines of `glyphs`, each its first and last glyph, in the order the page draws them.
+fn lines(glyphs: &[PageGlyph]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for n in 1..=glyphs.len() {
+        if n == glyphs.len() || new_line(&glyphs[n - 1], &glyphs[n]) {
+            out.push((start, n - 1));
+            start = n;
+        }
+    }
+    out
+}
+
+/// A line's text with each run of digits as one `#`, so running heads that differ only in their numbers read the same
+/// ("38 3 Shallow neural networks" and "40 3 Shallow neural networks").
+fn masked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('#') {
+            out.push('#');
+        }
+    }
+    out
+}
+
+/// A line in the top or bottom band of a page: its first and last glyph, its masked text, its middle and its height.
+struct Banded {
+    span: (usize, usize),
+    text: String,
+    middle: f32,
+    tall: f32,
+}
+
+fn banded(page: Page<'_>) -> Vec<Banded> {
+    if page.height <= 0. {
+        return Vec::new();
+    }
+    lines(page.glyphs)
+        .into_iter()
+        .filter_map(|(first, last)| {
+            let ink = line_boxes(page.glyphs, first, last);
+            let top = ink.iter().map(|line| line[1]).fold(f32::MAX, f32::min);
+            let bottom = ink.iter().map(|line| line[3]).fold(f32::MIN, f32::max);
+            let middle = (top + bottom) / 2.;
+            if middle > page.height * BAND && middle < page.height * (1. - BAND) {
+                return None;
+            }
+            let text = masked(&text_between(page.glyphs, first, last));
+            (!text.is_empty()).then_some(Banded {
+                span: (first, last),
+                text,
+                middle,
+                tall: (bottom - top).max(1.),
+            })
+        })
+        .collect()
+}
+
+/// The running headers and footers of page `at`, each its first and last glyph; `page` gives any page. A line is one
+/// when it sits in the page's top or bottom band and a page up to `AROUND` either side has a line of the same text,
+/// numbers aside, at about the same height. A line on one page alone is never one.
+pub fn running_lines<'a>(at: usize, page: impl Fn(usize) -> Page<'a>) -> Vec<(usize, usize)> {
+    let own = banded(page(at));
+    if own.is_empty() {
+        return Vec::new();
+    }
+    let around: Vec<Banded> = (at.saturating_sub(AROUND)..=at + AROUND)
+        .filter(|&other| other != at)
+        .flat_map(|other| banded(page(other)))
+        .collect();
+    own.into_iter()
+        .filter(|line| {
+            around
+                .iter()
+                .any(|other| other.text == line.text && (other.middle - line.middle).abs() <= line.tall.max(other.tall))
+        })
+        .map(|line| line.span)
+        .collect()
+}
+
+/// The text from glyph `first` to glyph `last` as `text_between` gives it, leaving out the lines `dropped` (in page
+/// order).
+fn text_without(glyphs: &[PageGlyph], first: usize, last: usize, dropped: &[(usize, usize)]) -> String {
+    let mut parts = Vec::new();
+    let mut start = first;
+    for &(from, to) in dropped {
+        if to < start || from > last {
+            continue;
+        }
+        if from > start {
+            parts.push(text_between(glyphs, start, from - 1));
+        }
+        start = to + 1;
+    }
+    if start <= last {
+        parts.push(text_between(glyphs, start, last));
+    }
+    parts.retain(|part| !part.is_empty());
+    parts.join(" ")
+}
+
 /// The text of the selection from `a` to `b` (either order) in reading order, each page's as `text_between` gives it;
-/// `glyphs` gives a page's. Pages join with a space, as lines do, except a word broken by a hyphen at the end of one
-/// page that goes on in lower case on the next, which joins whole ("gener-" and "alize", "generalize").
-pub fn text_across<'a>(a: Mark, b: Mark, glyphs: impl Fn(usize) -> &'a [PageGlyph]) -> String {
+/// `page` gives a page's glyphs. A selection over pages leaves out their running headers and footers
+/// (`running_lines`), which sit between one page's text and the next. Pages join with a space, as lines do, except a
+/// word broken by a hyphen at the end of one page that goes on in lower case on the next, which joins whole ("gener-"
+/// and "alize", "generalize").
+pub fn text_across<'a>(a: Mark, b: Mark, page: impl Fn(usize) -> Page<'a>) -> String {
     let (from, to) = (a.min(b), a.max(b));
     let mut out = String::new();
-    for page in from.page..=to.page {
-        let on = glyphs(page);
-        let Some((first, last)) = span_on(from, to, page, on.len()) else {
+    for at in from.page..=to.page {
+        let on = page(at).glyphs;
+        let Some((first, last)) = span_on(from, to, at, on.len()) else {
             continue;
         };
-        let text = text_between(on, first, last);
+        let dropped = if from.page == to.page {
+            Vec::new()
+        } else {
+            running_lines(at, &page)
+        };
+        let text = text_without(on, first, last, &dropped);
         if text.is_empty() {
             continue;
         }
@@ -210,7 +337,10 @@ mod tests {
         assert_eq!(boxes[1], [0., 20., 80., 32.]);
     }
 
-    /// Pages of lines, each line `line`'s glyphs, 20 px apart.
+    /// How tall the test pages are: 800 px, so their top and bottom bands end 120 px in.
+    const TALL: f32 = 800.;
+
+    /// Pages of lines, each line `line`'s glyphs, 20 px apart from 200 px down (clear of the bands).
     fn pages(texts: &[&[&str]]) -> Vec<Vec<PageGlyph>> {
         texts
             .iter()
@@ -218,10 +348,26 @@ mod tests {
                 lines
                     .iter()
                     .enumerate()
-                    .flat_map(|(n, text)| line(text, 0., n as f32 * 20.))
+                    .flat_map(|(n, text)| line(text, 0., 200. + n as f32 * 20.))
                     .collect()
             })
             .collect()
+    }
+
+    /// Pages of lines, each at its own height.
+    fn placed(texts: &[&[(&str, f32)]]) -> Vec<Vec<PageGlyph>> {
+        texts
+            .iter()
+            .map(|lines| lines.iter().flat_map(|(text, top)| line(text, 0., *top)).collect())
+            .collect()
+    }
+
+    /// Page `n` of `book`, none past its end.
+    fn leaf<'a>(book: &'a [Vec<PageGlyph>]) -> impl Fn(usize) -> Page<'a> + 'a {
+        move |n| Page {
+            glyphs: book.get(n).map_or(&[], Vec::as_slice),
+            height: TALL,
+        }
     }
 
     fn mark(page: usize, glyph: usize) -> Mark {
@@ -231,7 +377,7 @@ mod tests {
     #[test]
     fn a_selection_across_a_page_break_takes_the_tail_of_one_page_and_the_head_of_the_next() {
         let book = pages(&[&["Shallow nets", "are wide"], &["and deep nets", "are narrow"]]);
-        let text = |a, b| text_across(a, b, |page| &book[page]);
+        let text = |a, b| text_across(a, b, leaf(&book));
         // From the "a" of "are" on the first page to the "p" of "deep" on the second, dragged either way.
         assert_eq!(text(mark(0, 11), mark(1, 6)), "are wide and deep");
         assert_eq!(text(mark(1, 6), mark(0, 11)), "are wide and deep");
@@ -241,7 +387,7 @@ mod tests {
         assert_eq!(span_on(mark(0, 11), mark(1, 6), 2, 9), None);
         assert_eq!(
             line_boxes(&book[1], 0, 6),
-            [[0., 0., 80., 12.]],
+            [[0., 200., 80., 212.]],
             "the second page's first line, to the end of \"deep\""
         );
     }
@@ -250,27 +396,24 @@ mod tests {
     fn a_selection_over_three_pages_takes_the_whole_middle_page() {
         let book = pages(&[&["one two"], &["three four", "five"], &["six seven"]]);
         let (from, to) = (mark(0, 3), mark(2, 2));
-        assert_eq!(text_across(from, to, |page| &book[page]), "two three four five six");
+        assert_eq!(text_across(from, to, leaf(&book)), "two three four five six");
         assert_eq!(span_on(from, to, 1, book[1].len()), Some((0, book[1].len() - 1)));
     }
 
     #[test]
     fn a_word_hyphenated_across_a_page_break_copies_whole() {
         let book = pages(&[&["models gener-"], &["alize well"]]);
-        assert_eq!(
-            text_across(mark(0, 0), mark(1, 4), |page| &book[page]),
-            "models generalize"
-        );
+        assert_eq!(text_across(mark(0, 0), mark(1, 4), leaf(&book)), "models generalize");
         // A capital after the break starts a name: the hyphen stays and the pages part with a space.
         let name = pages(&[&["pre-"], &["Bayesian"]]);
-        assert_eq!(text_across(mark(0, 0), mark(1, 7), |page| &name[page]), "pre- Bayesian");
+        assert_eq!(text_across(mark(0, 0), mark(1, 7), leaf(&name)), "pre- Bayesian");
     }
 
     #[test]
     fn a_selection_across_a_spread_reads_the_left_page_then_the_right() {
         // Pages 2 and 3 of a book (from 0: 1 and 2) face each other; dragged from the right page back to the left.
         let book = pages(&[&["title"], &["left page ends"], &["right page starts"]]);
-        let text = text_across(mark(2, 4), mark(1, 4), |page| &book[page]);
+        let text = text_across(mark(2, 4), mark(1, 4), leaf(&book));
         assert_eq!(text, "page ends right");
     }
 
@@ -280,10 +423,131 @@ mod tests {
         let single = pages(&[&["Shallow nets", "are wide"]]);
         let last = glyphs.len() - 1;
         assert_eq!(
-            text_across(mark(0, 0), mark(0, last), |_| &single[0]),
+            text_across(mark(0, 0), mark(0, last), leaf(&single)),
             text_between(&glyphs, 0, last)
         );
         assert_eq!(span_on(mark(0, 7), mark(0, 3), 0, glyphs.len()), Some((3, 7)));
+    }
+
+    /// Five pages of a book: each opens with a running header (the left pages' with the page and chapter numbers
+    /// first, the right pages' with the section and page numbers), and closes with a running footer that alternates
+    /// too. `body` gives each page's text, between them.
+    fn book_of(body: [&[&str]; 5]) -> Vec<Vec<PageGlyph>> {
+        let pages: Vec<Vec<(String, f32)>> = body
+            .iter()
+            .enumerate()
+            .map(|(n, lines)| {
+                let number = 38 + n;
+                let (header, footer) = if n % 2 == 0 {
+                    (
+                        format!("{number} 3 Shallow neural networks"),
+                        "Draft: send errata to the author.",
+                    )
+                } else {
+                    (
+                        format!("3.{} Universal approximation {number}", n / 2 + 1),
+                        "Subject to a license.",
+                    )
+                };
+                let mut placed = vec![(header, 108.)];
+                placed.extend(
+                    lines
+                        .iter()
+                        .enumerate()
+                        .map(|(row, text)| (text.to_string(), 200. + row as f32 * 20.)),
+                );
+                placed.push((footer.to_string(), 715.));
+                placed
+            })
+            .collect();
+        pages
+            .iter()
+            .map(|lines| lines.iter().flat_map(|(text, top)| line(text, 0., *top)).collect())
+            .collect()
+    }
+
+    /// The text of each line of `page` that `running_lines` finds.
+    fn running_texts(book: &[Vec<PageGlyph>], page: usize) -> Vec<String> {
+        running_lines(page, leaf(book))
+            .into_iter()
+            .map(|(first, last)| text_between(&book[page], first, last))
+            .collect()
+    }
+
+    #[test]
+    fn a_header_and_footer_that_the_pages_around_repeat_numbers_aside_are_running_ones() {
+        let book = book_of([&["one"], &["two"], &["three"], &["four"], &["five"]]);
+        // "40 3 Shallow neural networks" is "38 3 …" two pages back; the right pages' header and footer differ
+        // from the left pages', so each matches the page two away.
+        assert_eq!(
+            running_texts(&book, 2),
+            ["40 3 Shallow neural networks", "Draft: send errata to the author."]
+        );
+        assert_eq!(
+            running_texts(&book, 1),
+            ["3.1 Universal approximation 39", "Subject to a license."]
+        );
+        assert_eq!(running_texts(&book, 4).len(), 2, "the last page looks back");
+        assert_eq!(
+            masked("3.12 Universal approximation 140"),
+            "#.# Universal approximation #"
+        );
+    }
+
+    #[test]
+    fn a_line_near_the_edge_on_one_page_alone_is_not_a_running_one() {
+        // A caption at the bottom of one page, a title at the top of another: no page around repeats them.
+        let book = placed(&[
+            &[("Chapter 3", 60.), ("Figure 3.1 A shallow network.", 715.)],
+            &[("Shallow networks", 60.)],
+            &[("are wide", 60.)],
+        ]);
+        assert!(running_texts(&book, 0).is_empty());
+        assert!(running_texts(&book, 1).is_empty());
+        // The same words at another height are not the same line; nor is a repeated line in the middle of the page.
+        let moved = placed(&[
+            &[("Notes", 60.), ("Same words", 400.)],
+            &[("Notes", 715.), ("Same words", 400.)],
+        ]);
+        assert!(running_texts(&moved, 0).is_empty());
+        // One page alone never has any.
+        let alone = placed(&[&[("Draft: send errata to the author.", 715.)]]);
+        assert!(running_texts(&alone, 0).is_empty());
+    }
+
+    #[test]
+    fn a_copy_across_pages_leaves_out_the_running_header_and_footer_between_them_and_joins_the_hyphenated_word() {
+        let book = book_of([
+            &["one"],
+            &["two"],
+            &["Shallow networks can approximate", "any function, but deep ones gener-"],
+            &["alize better with fewer", "parameters."],
+            &["five"],
+        ]);
+        let start = book[2].iter().position(|glyph| glyph.text == "S").unwrap();
+        // To the end of the page, its footer included.
+        let end = book[3].len() - 1;
+        assert_eq!(
+            text_across(mark(2, start), mark(3, end), leaf(&book)),
+            "Shallow networks can approximate any function, but deep ones generalize better with fewer parameters."
+        );
+    }
+
+    #[test]
+    fn a_selection_inside_a_running_header_still_copies_it() {
+        let book = book_of([&["one"], &["two"], &["three"], &["four"], &["five"]]);
+        let header = running_lines(2, leaf(&book))[0];
+        assert_eq!(
+            text_across(mark(2, header.0), mark(2, header.1), leaf(&book)),
+            "40 3 Shallow neural networks"
+        );
+        // From the header down into the page's text, on one page: all of it.
+        let three = header.1 + 1;
+        assert_eq!(book[2][three].text, "t");
+        assert_eq!(
+            text_across(mark(2, 0), mark(2, three + 4), leaf(&book)),
+            "40 3 Shallow neural networks three"
+        );
     }
 
     #[test]

@@ -177,9 +177,14 @@ fn roman(mut n: usize) -> String {
     out
 }
 
-/// PDF text strings use UTF-16BE or UTF-8 with a byte-order mark, otherwise PDFDocEncoding.
+/// A label's prefix: a short text string without control characters.
 fn prefix_text(bytes: &[u8]) -> Option<String> {
-    if bytes.len() > 256 {
+    text_string(bytes, 256).filter(|text| !text.contains(char::is_control))
+}
+
+/// A PDF text string of at most `limit` bytes: UTF-16BE or UTF-8 with a byte-order mark, otherwise PDFDocEncoding.
+pub(crate) fn text_string(bytes: &[u8], limit: usize) -> Option<String> {
+    if bytes.len() > limit {
         return None;
     }
     let text = if let Some(data) = bytes.strip_prefix(&[0xfe, 0xff]) {
@@ -204,7 +209,7 @@ fn prefix_text(bytes: &[u8]) -> Option<String> {
             })
             .collect()
     };
-    (!text.contains(char::is_control)).then_some(text)
+    Some(text)
 }
 
 #[cfg(test)]
