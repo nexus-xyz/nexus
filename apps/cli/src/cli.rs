@@ -645,13 +645,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
-    // Devices for encrypted session sync: this computer, pairing, revoking.
+    // Devices: the person's devices, and revoking one.
     if (command == "devices" || command == "device")
         && (rest0 == Some("help") || (args.has("help") && rest.get(1).is_none()))
     {
         if json {
             return Ok(print(
-                &json!({ "usage": "nexus devices <command>", "commands": ["list", "pair", "revoke", "control"] }),
+                &json!({ "usage": "nexus devices <command>", "commands": ["list", "revoke"] }),
             ));
         }
         for line in crate::devices::devices_help(style) {
@@ -748,6 +748,20 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
     // decides who may.
     if command == "notices" {
         return notices::notices_command(&rest, ctx, config, style, json, args);
+    }
+
+    // The removed device commands ask Gateway nothing, so they answer signed out too: a login item that still starts one
+    // must not fail, and `serve --uninstall` removes it.
+    if (command == "devices" || command == "device") && rest0.is_some_and(crate::devices::removed) {
+        let cmd = Cmd {
+            core: cli_client(&config.url, config.api_key.as_deref()),
+            style,
+            json,
+            args,
+            ctx,
+            config,
+        };
+        return crate::devices::devices_command(&rest, &cmd);
     }
 
     let Some(api_key) = &config.api_key else {
@@ -867,7 +881,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "agents" | "agent" if agent_share => return agent_share::agent_share_command(&rest[1..], &cmd),
         "agents" | "agent" => {
             let format = exports::format(&cmd)?.unwrap_or("csv");
-            let query = exports::filters(&cmd, exports::SESSION_FILTERS, None);
+            let query = exports::filters(&cmd, exports::SESSION_FILTERS, None, None);
             return exports::write_file(&cmd, "/v1/agents/sessions/export", format, &query);
         }
         "spend" => {
@@ -1504,7 +1518,10 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
-                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
+                    // Session sync and Remote control are off in this build: the sign-in says nothing about them.
+                    if nexus_workbench::session_sync::AVAILABLE
+                        && let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key)
+                    {
                         ctx.io.out(&line);
                         // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
                         // Remote control, and a yes makes this computer start sessions for the phone.

@@ -53,6 +53,11 @@ pub(super) use view::build_locked;
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
+/// Whether the page shows session sync's and Remote control's parts: pairing and approvals, the phone, Remote control,
+/// other computers, Trust Gateway's list, the recovery key and a device reset. Off in this build
+/// ([`nexus_workbench::session_sync::AVAILABLE`]): the page keeps This device and the list with Revoke.
+const SYNC: bool = nexus_workbench::session_sync::AVAILABLE;
+
 /// How long a pending device can be approved after it registers: Gateway's `PAIRING_TTL_MS`.
 const PAIRING_TTL_MS: i64 = 15 * 60 * 1000;
 /// What a pairing QR code's text starts with; then the device id and its fingerprint, base64url.
@@ -142,7 +147,9 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     });
     // The Code callback reads Workspace. Wait until its page-construction update has ended.
     let control = view.clone();
-    cx.defer(move |cx| control.update(cx, |page, cx| page.load_control(cx)));
+    if SYNC {
+        cx.defer(move |cx| control.update(cx, |page, cx| page.load_control(cx)));
+    }
     Some(view.into())
 }
 
