@@ -7,7 +7,7 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::assets::APP_MARK;
-use nexus_desktop_ui::buttons::{self, focusable, focusable_inside};
+use nexus_desktop_ui::buttons::{self, focusable};
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
 use nexus_desktop_ui::floating_dock::floating_dock;
 use nexus_desktop_ui::message_text::MessageText;
@@ -265,7 +265,7 @@ impl NexusWeb {
             .child(
                 chat_message::action_button(("copy", index), icon, "Copy", palette)
                     // The latest answer's Copy always shows, so Tab reaches it.
-                    .when(always, |copy| focusable_inside(copy, palette))
+                    .when(always, |copy| focusable(copy, palette))
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_message(index, cx))),
             )
     }

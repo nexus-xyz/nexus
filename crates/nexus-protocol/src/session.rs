@@ -110,6 +110,31 @@ pub struct SessionLive {
     pub partials: Vec<Delta>,
     pub prompts: Vec<OpenPrompt>,
     pub turn: Option<Turn>,
+    /// The messages that wait for their turn, the next one first. A server that sends it also sends `sessionQueue` when
+    /// it changes. Absent: the server does not say, and the row's `queued` only counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Vec<QueuedMessage>>,
+}
+
+/// A message that waits for its turn. Whoever may read the session may read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueuedMessage {
+    /// The id its turn will have. `changeQueuedMessage` takes it as `message`.
+    pub turn: String,
+    pub text: String,
+    /// It waits until a person lets it go: a person held it, or in a chat the answer before it was
+    /// stopped or failed.
+    pub held: bool,
+    /// Why the server could not start it, such as a limit that was reached. It is `held` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorObject>,
+}
+
+/// `sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionQueue {
+    pub session: String,
+    pub queue: Vec<QueuedMessage>,
 }
 
 /// `sessionDelta`: streamed text of one item, before its final event. Deltas are never stored.
@@ -163,6 +188,7 @@ pub enum SessionPush {
     Events(SessionEvents),
     Live(SessionLive),
     Delta(SessionDelta),
+    Queue(SessionQueue),
     Lagged(Lagged),
     Ended(SubscriptionEnded),
 }
@@ -175,6 +201,7 @@ impl SessionPush {
             "sessionEvents" => SessionPush::Events(serde_json::from_value(payload)?),
             "sessionLive" => SessionPush::Live(serde_json::from_value(payload)?),
             "sessionDelta" => SessionPush::Delta(serde_json::from_value(payload)?),
+            "sessionQueue" => SessionPush::Queue(serde_json::from_value(payload)?),
             "lagged" => SessionPush::Lagged(serde_json::from_value(payload)?),
             "subscriptionEnded" => SessionPush::Ended(serde_json::from_value(payload)?),
             _ => return Ok(None),
