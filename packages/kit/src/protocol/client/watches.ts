@@ -2,6 +2,7 @@
 import type { ErrorObject, Pushes, Seq, StoredEvent } from "../types";
 import type { Answer, Calls } from "./calls";
 import { passes, retryAfter } from "./errors";
+import { LONGEST_MS } from "./limits";
 import { type Fields, isObject, readError } from "./frames";
 import type { Waits } from "./reconnect";
 
@@ -170,7 +171,7 @@ export class Watches {
       subject.give({ kind: "restarted", error: refusal });
       return this.#start(watched);
     }
-    if (passes(refusal)) return this.#later(watched, retryAfter(refusal) ?? this.deps.waits().base);
+    if (passes(refusal)) return this.#later(watched, Math.min(retryAfter(refusal) ?? this.deps.waits().base, LONGEST_MS));
     this.#end(watched, refusal);
   }
 

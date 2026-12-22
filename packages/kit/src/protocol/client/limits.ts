@@ -11,7 +11,7 @@ export interface ServerTimings {
 }
 
 /** No server timing counts for more: a wrong value must not keep an app offline, or on a dead connection, for days. */
-const LONGEST_MS = 600_000;
+export const LONGEST_MS = 600_000;
 
 const clamp = (value: unknown, fallback: number, least: number) =>
   Math.min(Math.max(typeof value === "number" && value >= 0 ? value : fallback, least), LONGEST_MS);

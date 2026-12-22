@@ -1,7 +1,7 @@
 // What to do after a connection ends: the close codes and the waits of docs/protocol, "Connections".
 import type { ErrorObject, Limits } from "../types";
 import { retryAfter } from "./errors";
-import { serverTimings } from "./limits";
+import { LONGEST_MS, serverTimings } from "./limits";
 
 /** Why a connection ended, or did not open. */
 export interface End {
@@ -69,7 +69,7 @@ export class Reconnect {
         case "rate_limit_error":
         case "server_error":
           // On top of the server's own wait, so the apps it told the same do not come back together.
-          return (retryAfter(end.error) ?? 0) + this.#wait(jitter);
+          return Math.min(retryAfter(end.error) ?? 0, LONGEST_MS) + this.#wait(jitter);
         default:
           return undefined;
       }

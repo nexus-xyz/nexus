@@ -6,7 +6,7 @@ import { FakeServer } from "./fake-server";
 import { scenarios } from "./scenarios";
 
 it("finds the scenarios", () => {
-  expect(scenarios.length).toBeGreaterThanOrEqual(15);
+  expect(scenarios.length).toBeGreaterThanOrEqual(44);
 });
 
 for (const scenario of scenarios) {

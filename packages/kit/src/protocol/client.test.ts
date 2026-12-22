@@ -604,6 +604,22 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       expect(brief(items)).toEqual(["ended session_not_found"]);
     });
 
+    it("waits at most ten minutes when the server asks for more", async () => {
+      start();
+      const error = { type: "server_error", code: "unavailable", message: "Wait.", nexus: { retryAfterMs: 2 ** 32 - 1 } };
+      bench.client.watchSession("cs_a", 0, () => {});
+      await bench.up({ limits: { ...LIMITS, pingIntervalMs: 1_000_000 } });
+      await bench.send({ id: (await bench.take("watchSession")).id, error });
+      await bench.pass(600_000);
+      await bench.take("watchSession");
+
+      await bench.end(1012);
+      await bench.pass(1_000);
+      await bench.send({ error });
+      await bench.end(1012);
+      expect(bench.client.status(), "ten minutes, and its own second wait").toMatchObject({ retryInMs: 602_000 });
+    });
+
     it("ends the subscription that a late answer to a timed-out watch brings", async () => {
       start();
       const items: WatchItem<SessionPush>[] = [];
