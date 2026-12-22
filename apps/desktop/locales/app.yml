@@ -605,6 +605,18 @@ _version: 2
 "has a copy of {project}":
   es: "tiene una copia de {project}"
   pt-BR: "tem uma cópia de {project}"
+"Can't connect":
+  es: "No se puede conectar"
+  pt-BR: "Não foi possível conectar"
+"Set up":
+  es: "Configurado"
+  pt-BR: "Configurado"
+"Not set up for {project}":
+  es: "Sin configurar para {project}"
+  pt-BR: "Não configurado para {project}"
+"Set up…":
+  es: "Configurar…"
+  pt-BR: "Configurar…"
 "Another session's machine":
   es: "La máquina de otra sesión"
   pt-BR: "A máquina de outra sessão"
@@ -1486,6 +1498,30 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
+"The machine slept at {at} while {label} ran":
+  es: "La máquina se durmió a las {at} mientras corría {label}"
+  pt-BR: "A máquina dormiu às {at} enquanto {label} rodava"
+"The machine slept while {label} ran":
+  es: "La máquina se durmió mientras corría {label}"
+  pt-BR: "A máquina dormiu enquanto {label} rodava"
+"It passed the {limit} limit for background tasks.":
+  es: "Superó el límite de {limit} para tareas en segundo plano."
+  pt-BR: "Passou do limite de {limit} para tarefas em segundo plano."
+"{n}-hour":
+  es: "{n} horas"
+  pt-BR: "{n} horas"
+"{n}-minute":
+  es: "{n} minutos"
+  pt-BR: "{n} minutos"
+"Your settings don't let this keep a machine awake.":
+  es: "Tu configuración no deja que esto mantenga despierta una máquina."
+  pt-BR: "Suas configurações não deixam isso manter uma máquina acordada."
+"Waking starts the machine again. The command does not resume.":
+  es: "Despertarla inicia la máquina de nuevo. El comando no se reanuda."
+  pt-BR: "Acordá-la inicia a máquina de novo. O comando não é retomado."
+"Reply to the agent. Sending wakes the machine.":
+  es: "Responde al agente. Enviar despierta la máquina."
+  pt-BR: "Responda ao agente. Enviar acorda a máquina."
 "Section in New session":
   es: "Sección en Nueva sesión"
   pt-BR: "Seção em Nova sessão"
@@ -1513,6 +1549,33 @@ _version: 2
 "Sign in to chat.":
   es: "Inicia sesión para chatear."
   pt-BR: "Entre para conversar."
+"Chats with Nexus":
+  es: "Chats con Nexus"
+  pt-BR: "Chats com o Nexus"
+"Loading channels…":
+  es: "Cargando canales…"
+  pt-BR: "Carregando canais…"
+"Couldn't load.":
+  es: "No se pudo cargar."
+  pt-BR: "Falha ao carregar."
+"No channels yet.":
+  es: "Aún no hay canales."
+  pt-BR: "Ainda não há canais."
+"No direct messages yet.":
+  es: "Aún no hay mensajes directos."
+  pt-BR: "Ainda não há mensagens diretas."
+"Loading chats…":
+  es: "Cargando chats…"
+  pt-BR: "Carregando chats…"
+"Couldn't load chats.":
+  es: "No se pudieron cargar los chats."
+  pt-BR: "Não foi possível carregar os chats."
+"Loading organizations…":
+  es: "Cargando organizaciones…"
+  pt-BR: "Carregando organizações…"
+"Add an organization":
+  es: "Agregar una organización"
+  pt-BR: "Adicionar uma organização"
 "New bot":
   es: "Nuevo bot"
   pt-BR: "Novo bot"

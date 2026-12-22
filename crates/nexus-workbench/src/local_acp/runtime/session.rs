@@ -69,7 +69,7 @@ pub(super) async fn launch(
             let mark = run_mark::RunMark::new();
             spec.env.insert(run_mark::RUN_VAR.into(), mark.to_string());
             let protected =
-                agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id()).map_err(|error| error.to_string())?;
+                agent_sandbox::wrapped(&spec, SessionAgent::Acp, Some(run.id())).map_err(|error| error.to_string())?;
             let mut driver = local_driver(start, cwd)?;
 
             let (child, mut state) = start.profile.while_approved(|| {

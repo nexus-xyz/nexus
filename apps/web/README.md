@@ -137,6 +137,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/preview.rs` | The sample chats. |
 | `src/platform.rs` | The browser as the ui's platform: no local machine, CEF or microphone (WebAssembly only). |
 | `src/saved.rs` | The ui's choices (zoom, chat width, language, ...) in the page's `localStorage`. |
+| `qa/` | Scripted runs of the built app in a browser, against a fake Gateway (`qa/README.md`). |
 | `web/` | `index.html`, `boot.js` and the static host's `vercel.json`. `build.sh` fills in the hashed names. |
 | `fonts/` | The fallback fonts, their list (`fonts.txt`) and their licence (SIL OFL 1.1). |
 
