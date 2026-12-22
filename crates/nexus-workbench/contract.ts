@@ -1538,7 +1538,7 @@ export interface Commands {
       model: string | null;
       permissionMode: PermissionMode;
       effort: Effort | null;
-      /** Start in fast mode: only for a model with a fast speed. Absent: without it. Gateway sends it for a bot's run. */
+      /** Start in fast mode: only for a model with a fast speed. Absent: without it. Gateway sends it for bot runs. */
       fast?: boolean;
       via: Via;
       /** Configured local provider instance on this computer. */
