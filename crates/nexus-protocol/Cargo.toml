@@ -7,7 +7,7 @@ name = "nexus-protocol"
 description = "The Nexus core protocol's messages, operations and errors, with their JSON Schema."
 version = "0.1.0"
 edition = "2024"
-rust-version.workspace = true
+rust-version = "1.94"
 publish = false
 license = "MIT"
 
