@@ -11,6 +11,7 @@
 //! - `crash`: exits with code 3 at once.
 //! - `model`: says the model it runs (`-c model=…`).
 //! - `signedout`: the turn fails as Codex's does when its sign-in is refused (`codexErrorInfo: unauthorized`).
+//! - `failturn`: the turn fails for another reason (`codexErrorInfo: badRequest`).
 //! - `subagent`: spawns a sub-agent as Codex 0.164.0 reports one (`subAgentActivity`); its own thread answers. After
 //!   the turn's last call it reports a call's tokens of its own and ends, before the turn does.
 //!
@@ -793,16 +794,21 @@ fn main() {
                 }
                 // "signedout": the turn fails as Codex's does when its sign-in is refused.
                 let signed_out = text.contains("signedout") && !interrupted;
+                let other_failure = text.contains("failturn") && !interrupted;
                 let status = if interrupted {
                     "interrupted"
-                } else if signed_out {
+                } else if signed_out || other_failure {
                     "failed"
                 } else {
                     "completed"
                 };
-                let error = signed_out.then(
-                    || json!({"message": "unexpected status 401 Unauthorized", "codexErrorInfo": "unauthorized"}),
-                );
+                let error = if signed_out {
+                    Some(json!({"message": "unexpected status 401 Unauthorized", "codexErrorInfo": "unauthorized"}))
+                } else if other_failure {
+                    Some(json!({"message": "bad request", "codexErrorInfo": "badRequest"}))
+                } else {
+                    None
+                };
                 if !interrupted {
                     if let Ok(title) = std::env::var("FAKE_CODEX_TITLE")
                         && let Some(prefix) = text.lines().find(|line| line.starts_with("[nexus-title:"))

@@ -175,6 +175,18 @@ impl Workbench {
         true
     }
 
+    /// Trips the tree of session `thread_id` at once, as crossing its cap does: for the tests of what a trip refuses.
+    #[doc(hidden)]
+    pub fn trip_tree_now(&self, thread_id: &str) -> crate::Result<()> {
+        let record = self.record(thread_id)?;
+        let root = self.root_of(&record)?;
+        self.trees().entry(root).or_default().trip = Some(SpendTrip {
+            cap_usd: 0.0,
+            spent_usd: 0.0,
+        });
+        Ok(())
+    }
+
     /// What the tree of `root` may still spend before it trips.
     pub(crate) fn spend_left(&self, root: &str) -> Option<f64> {
         let cap = self.config().orchestration.crew_spend_usd?;
