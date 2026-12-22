@@ -20,8 +20,8 @@ use serde_json::{Map, Value, json};
 /// The scenarios the client cannot play yet: they need a subscription it does not offer, or work that an app does for
 /// the agent. Take a name out when it does.
 const NOT_YET: [&str; 16] = [
-    "computer-offline",
     "session-list",
+    "computer-offline",
     "terminal-shell",
     "terminal-resume",
     "terminal-kept-bytes",
