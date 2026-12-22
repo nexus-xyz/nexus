@@ -1354,8 +1354,10 @@ mod tests {
         let ran = dir.join("ran");
         let bin = dir.join("agy");
         crate::output::write_fake_script(&bin, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
-        assert_eq!(status_output(Agent::Grok, &bin, &HashMap::new(), &dir), None);
-        assert!(!ran.exists(), "the agent ran for a sign-in check");
+        for agent in [Agent::Grok, Agent::Copilot, Agent::Vibe, Agent::Muse] {
+            assert_eq!(status_output(agent, &bin, &HashMap::new(), &dir), None, "{agent}");
+            assert!(!ran.exists(), "{agent} ran for a sign-in check");
+        }
         // The same program behind an entry with a check does run.
         assert!(status_output(Agent::Claude, &bin, &HashMap::new(), &dir).is_some());
         assert!(ran.exists());
