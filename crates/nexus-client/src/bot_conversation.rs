@@ -166,6 +166,18 @@ pub struct Conversation {
     pub enrolled: bool,
 }
 
+/// Why a run of a conversation bot ran on its own session instead of as a turn (`legacyReason` on its card, B60).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyReason {
+    /// The conversation could not start.
+    StartFailed,
+    /// The bot's machine kept failing, so Gateway stopped making new ones for a while.
+    GenerationChurn,
+    #[serde(other)]
+    Unknown,
+}
+
 /// What started a turn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

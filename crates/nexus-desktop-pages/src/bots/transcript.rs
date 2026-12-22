@@ -15,6 +15,7 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_client::bot_conversation::LegacyReason;
 use nexus_client::bot_sessions::RunCard;
 use nexus_client::bots::BotOwnerKind;
 use nexus_desktop_code_view::transcript_parts::render_receipt;
@@ -112,6 +113,8 @@ struct Foot {
     quiet: Option<String>,
     /// Where else the bot's answer went.
     posted: Vec<String>,
+    /// Why a conversation bot's run ran on its own session.
+    legacy: Option<LegacyReason>,
 }
 
 /// The line of the run at work, at the chat's end.
@@ -344,9 +347,11 @@ impl BotPage {
             },
             quiet: segment.quiet.clone(),
             posted: segment.posted.clone(),
+            legacy: segment.legacy,
         };
         let empty = foot.quiet.is_none()
             && foot.posted.is_empty()
+            && foot.legacy.is_none()
             && !foot.read_only
             && foot.answer.is_none()
             && foot.note.is_none()
@@ -412,7 +417,7 @@ impl BotPage {
         });
         let note = foot.note.map(|note| self.render_note(&run, note, p, cx));
         let marks = render_marks(&run, foot.marks, p);
-        let lines = BotPage::turn_lines(&run, foot.quiet.as_deref(), &foot.posted, p, cx);
+        let lines = BotPage::turn_lines(&run, foot.quiet.as_deref(), &foot.posted, foot.legacy, p, cx);
         let only_lines = foot.answer.is_none() && note.is_none() && closed.is_none() && row.is_none();
         v_flex()
             .debug_selector(move || format!("bot-run-foot-{run}"))

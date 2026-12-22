@@ -1681,3 +1681,12 @@ _version: 2
 "The bot is paused. These start when the pause ends.":
   es: "El bot está en pausa. Estos empiezan cuando termine la pausa."
   pt-BR: "O bot está pausado. Estes começam quando a pausa terminar."
+"This ran on its own: the bot's conversation could not start.":
+  es: "Esto se ejecutó por separado: la conversación del bot no pudo iniciarse."
+  pt-BR: "Isto rodou separadamente: a conversa do bot não pôde começar."
+"This ran on its own: the bot's machine kept failing.":
+  es: "Esto se ejecutó por separado: la máquina del bot seguía fallando."
+  pt-BR: "Isto rodou separadamente: a máquina do bot continuava falhando."
+"This ran on its own, outside the bot's conversation.":
+  es: "Esto se ejecutó por separado, fuera de la conversación del bot."
+  pt-BR: "Isto rodou separadamente, fora da conversa do bot."

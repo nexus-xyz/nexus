@@ -211,6 +211,7 @@ fn push_turn(
             false => turn.quiet_reason.clone().unwrap_or_default(),
         }),
         posted: turn.posted.iter().map(|posted| posted.target.clone()).collect(),
+        legacy: None,
     });
 }
 

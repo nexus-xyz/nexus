@@ -171,6 +171,9 @@ pub struct RunCard {
     /// The conversation's turn this run stands for. None for a run that ran on its own session.
     #[serde(default, deserialize_with = "crate::lenient::optional_object")]
     pub turn: Option<crate::bot_conversation::Turn>,
+    /// Why a conversation bot's run ran on its own session. None for a turn, and for a bot with no conversation.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub legacy_reason: Option<crate::bot_conversation::LegacyReason>,
 }
 
 /// `GET /v1/bots/{id}/sessions/{sessionId}`.

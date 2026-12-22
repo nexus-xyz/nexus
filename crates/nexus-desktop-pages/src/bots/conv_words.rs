@@ -1,6 +1,8 @@
 //! What a conversation's event rows say: the name of what woke the bot, the event's kind in words, and a fold's count.
 //! Plain functions; the rows (`conv_rows.rs`) translate the English with `tr`.
 
+use nexus_client::bot_conversation::LegacyReason;
+
 use super::conv_blocks::Fold;
 
 /// What woke the bot, named for a person: `time` is a schedule, `manual` is Run now.
@@ -34,6 +36,15 @@ pub fn fold_title(fold: &Fold) -> &'static str {
         "{count} quiet checks"
     } else {
         "{count} quiet events"
+    }
+}
+
+/// Why a conversation bot's run ran on its own session, in English for `tr`.
+pub fn legacy_words(reason: LegacyReason) -> &'static str {
+    match reason {
+        LegacyReason::StartFailed => "This ran on its own: the bot's conversation could not start.",
+        LegacyReason::GenerationChurn => "This ran on its own: the bot's machine kept failing.",
+        LegacyReason::Unknown => "This ran on its own, outside the bot's conversation.",
     }
 }
 

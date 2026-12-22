@@ -228,3 +228,32 @@ fn a_skipped_event_keeps_its_row_and_a_faint_skipped_line_and_never_folds_with_q
         .expect("its segment");
     assert_eq!(skipped.quiet.as_deref(), Some(super::SKIPPED));
 }
+
+#[test]
+fn a_run_that_left_the_conversation_draws_on_its_own_and_says_why() {
+    use nexus_client::bot_conversation::LegacyReason;
+    let legacy = |id: &str, at: &str, reason: &str| {
+        read_card(&json!({
+            "id": id, "botId": "bot_a", "status": "done", "queuedAt": format!("2026-12-12T{at}:00Z"), "message": "hi",
+            "botSessionId": "bss_1", "sessions": [], "legacyReason": reason
+        }))
+        .expect("a card")
+    };
+    // Newest first: a reason this app does not know yet, a churn fallback, then a turn of the conversation.
+    let cards = vec![
+        legacy("brun_3", "11:00", "something_new"),
+        legacy("brun_2", "10:00", "generation_churn"),
+        quiet("brun_1", "09:00", "time"),
+    ];
+    let chat = draw(&cards, true, &[]);
+    let reasons: Vec<Option<LegacyReason>> = chat.segments.iter().map(|segment| segment.legacy).collect();
+    assert_eq!(
+        reasons,
+        [None, Some(LegacyReason::GenerationChurn), Some(LegacyReason::Unknown)]
+    );
+    assert_eq!(
+        heads(&chat),
+        ["event brun_1"],
+        "the fallback runs draw as runs, not as turns"
+    );
+}

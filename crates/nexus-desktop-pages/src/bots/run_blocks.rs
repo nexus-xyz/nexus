@@ -1,6 +1,7 @@
 //! A bot's chat as the session transcript's blocks: each run, oldest first, is the person's message (or a trigger's
 //! notice), then what its own session did. The bot page draws them with the session's rows (`transcript.rs`).
 
+use nexus_client::bot_conversation::LegacyReason;
 use nexus_client::bot_sessions::{RunCard, RunReasonCode};
 use nexus_client::bots::BotRunStatus;
 use nexus_desktop_models::bots::chat::live;
@@ -35,6 +36,8 @@ pub struct Segment {
     pub quiet: Option<String>,
     /// Where else the bot's answer went, such as a Slack channel.
     pub posted: Vec<String>,
+    /// Why a conversation bot's run ran on its own session (`legacyReason`).
+    pub legacy: Option<LegacyReason>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -110,6 +113,7 @@ pub(super) fn push_run(chat: &mut ChatBlocks, n: usize, card: &RunCard, log: &Ru
         receipt: receipt(card, log),
         quiet: None,
         posted: Vec::new(),
+        legacy: card.legacy_reason,
     });
 }
 

@@ -1,7 +1,7 @@
-//! The rows of a bot's queue (design "Bot conversation: triggers", boards Q1 and Q2). In a conversation the person's
-//! messages wait before the events, and the events of one trigger merge into one row: Gateway gives the turn they
-//! will make one `group`, and Skip takes that group whole. A run with no turn waits on its own row, as before. A plain
-//! function: the view (`queue.rs`) draws the rows.
+//! The rows of a bot's queue (design "Bot conversation: triggers", boards Q1 and Q2), in the order Gateway runs them.
+//! In a conversation a run with no turn (from before the conversation, or moved out of it) goes first, then the
+//! person's messages, then the events. The events of one trigger merge into one row: Gateway gives the turn they will
+//! make one `group`, and Skip takes that group whole. A plain function: the view (`queue.rs`) draws the rows.
 
 use nexus_client::bot_sessions::RunCard;
 
@@ -37,13 +37,20 @@ pub fn queue_rows(queued: &[RunCard]) -> Vec<QueueRow> {
             .map(|card| QueueRow::Mine { card: card.clone() })
             .collect();
     }
+    // Runs from before the conversation, or moved out of it, drain first, in order: Gateway runs a run without a turn
+    // before the conversation takes its next turn.
+    let mut legacy = Vec::new();
     let mut mine = Vec::new();
     let mut events: Vec<(String, EventRow)> = Vec::new();
     for card in queued {
-        let Some(turn) = card.turn.as_ref().filter(|turn| !turn.kind.by_person()) else {
-            mine.push(QueueRow::Mine { card: card.clone() });
+        let Some(turn) = &card.turn else {
+            legacy.push(QueueRow::Mine { card: card.clone() });
             continue;
         };
+        if turn.kind.by_person() {
+            mine.push(QueueRow::Mine { card: card.clone() });
+            continue;
+        }
         let event = turn.members.iter().rev().find_map(|member| member.event.as_ref());
         let title = event
             .and_then(|event| event.title.clone())
@@ -69,8 +76,9 @@ pub fn queue_rows(queued: &[RunCard]) -> Vec<QueueRow> {
             )),
         }
     }
-    mine.extend(events.into_iter().map(|(_, row)| QueueRow::Event(row)));
-    mine
+    legacy.extend(mine);
+    legacy.extend(events.into_iter().map(|(_, row)| QueueRow::Event(row)));
+    legacy
 }
 
 #[cfg(test)]

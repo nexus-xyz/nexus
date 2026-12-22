@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_client::bot_conversation::LegacyReason;
 use nexus_desktop_ui::buttons::{disclosure, focusable, ghost_button, status_glyph};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
@@ -15,7 +16,7 @@ use nexus_desktop_ui::tokens::{GROUP_RADIUS, ROW_RADIUS};
 
 use super::BotPage;
 use super::conv_blocks::{EventHead, Fold, Head, SKIPPED, WorkerCard};
-use super::conv_words::{clock, fold_title, kind_words, source_name};
+use super::conv_words::{clock, fold_title, kind_words, legacy_words, source_name};
 use crate::palette::Palette;
 use crate::ui;
 
@@ -225,11 +226,13 @@ impl BotPage {
             .into_any_element()
     }
 
-    /// The faint lines under a turn: why the bot said nothing, and where else its answer went.
+    /// The faint lines under a turn: why the bot said nothing, where else its answer went, and why a run ran on its own
+    /// session (`legacy`).
     pub(super) fn turn_lines(
         run: &str,
         quiet: Option<&str>,
         posted: &[String],
+        legacy: Option<LegacyReason>,
         p: Palette,
         cx: &App,
     ) -> Vec<AnyElement> {
@@ -248,9 +251,11 @@ impl BotPage {
                 tr("Also posted in {places}.").replace("{places}", &posted.join(", ")),
             )
         });
+        let legacy = legacy.map(|reason| ("bot-legacy-line", tr(legacy_words(reason)).to_string()));
         quiet
             .into_iter()
             .chain(posted)
+            .chain(legacy)
             .map(|(id, words)| {
                 let line = h_flex()
                     .debug_selector(move || id.into())
