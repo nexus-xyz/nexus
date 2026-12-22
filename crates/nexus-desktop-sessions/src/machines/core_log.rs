@@ -92,6 +92,7 @@ impl Machines {
         if let Ok(mut slot) = self.core.lock() {
             *slot = Some(core);
         }
+        self.watch_rows();
     }
 
     /// Follows session `thread` on cloud machine `machine`, which shows events from Gateway's history. A window reads
