@@ -151,15 +151,20 @@ impl Workspace {
     /// (`pending_sends.rs`).
     pub(super) fn sending_here(&self, view: &CodeView) -> bool {
         pending_sends::in_transcript(self.cloud_delivering(&view.id), self.code_running())
-            && self.cloud_ui.outgoing.waiting(&view.id).next().is_some()
+            && self.cloud_ui.sessions.outgoing().waiting(&view.id).next().is_some()
     }
 
     /// The open session's clock starts with a send that draws in its transcript, as the now line's.
     /// What the now line says while a message is on its way: the step the workbench said it waits on, until the log
     /// shows it.
     fn sending_words(&self, view: &CodeView) -> String {
-        let unlogged = !self.cloud_ui.outgoing.unseen(&view.id, &view.blocks).is_empty();
-        pending_sends::words(self.cloud_ui.outgoing.step_of(&view.id).filter(|_| unlogged))
+        let unlogged = !self
+            .cloud_ui
+            .sessions
+            .outgoing()
+            .unseen(&view.id, &view.blocks)
+            .is_empty();
+        pending_sends::words(self.cloud_ui.sessions.outgoing().step_of(&view.id).filter(|_| unlogged))
     }
 
     pub(super) fn start_send_clock(&mut self) {
@@ -450,8 +455,6 @@ impl Workspace {
                 let after = crate::outgoing::last_logged(view.loaded, &view.blocks);
                 if let Some((runs, route)) = self.routed(&view.id) {
                     let id = route.thread().to_string();
-                    // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
-                    self.sending_to_cloud(&id, cx);
                     let mut draft = std::mem::take(&mut self.draft);
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
@@ -465,12 +468,12 @@ impl Workspace {
                         self.begin_upload(&mut draft, &prompt, window, cx);
                         // The message shows at once: in the transcript, with the now line under it, until the session
                         // logs it (`pending_sends.rs`), and leaves when the session answers it, by the id its sends carry
-                        // (`outgoing.rs`). While a cloud machine wakes for it, it shows where it was placed now: in the
-                        // transcript when it starts the next turn, else on the queue.
+                        // (`outgoing.rs`). To a cloud machine, the send wakes it and waits: the session shows as
+                        // working, and the message shows where it was placed now: in the transcript when it starts the
+                        // next turn, else on the queue.
                         let message_id = nexus_desktop_sessions::send_once::new_id();
-                        let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
-                        let outgoing = &mut self.cloud_ui.outgoing;
-                        outgoing.sent(&id, message_id.clone(), prompt.clone(), after, place);
+                        let place = self.cloud_ui.sessions.outgoing().place_for(&id, self.code_running());
+                        self.sending(&id, message_id.clone(), prompt.clone(), after, place, cx);
                         self.start_send_clock();
                         runs.send(&route, message_id, prompt, draft, queued);
                     }
@@ -2524,7 +2527,7 @@ impl Workspace {
         // their place (`pending_sends.rs`, `cloud_outgoing.rs`).
         let waiting = self.cloud_delivering(&view.id);
         let outgoing = pending_sends::shown_in_transcript(
-            &self.cloud_ui.outgoing,
+            self.cloud_ui.sessions.outgoing(),
             &view.id,
             &view.blocks,
             waiting,
@@ -2534,7 +2537,7 @@ impl Workspace {
             tail.push(self.render_outgoing_message(&view.id, ix, text, waiting, palette, cx));
         }
         // A message its machine refused: the bubble stays, with "Not sent", why, Try again and Edit.
-        for (ix, refused) in self.cloud_ui.outgoing.refused(&view.id).iter().enumerate() {
+        for (ix, refused) in self.cloud_ui.held.refused(&view.id).iter().enumerate() {
             let line = super::cloud_outgoing::refused_line(
                 ix,
                 &refused.error,
