@@ -3174,34 +3174,21 @@ impl Host for GpuiHost {
     }
 
     fn prepare_nexus_agent<'a>(
-        &self,
+        &'a self,
         spawn: &'a mut nexus_workbench::process::Spawn,
     ) -> BoxFuture<'a, Result<bool, String>> {
         let data = self.data.clone();
         Box::pin(async move {
-            let empty_config = nexus_desktop_core::agent_cli_config::enabled();
-            let sandbox = nexus_desktop_core::agent_sandbox::enabled();
-            if !empty_config && !sandbox {
+            if !nexus_desktop_core::agent_cli_config::enabled() {
                 return Ok(false);
             }
-            let mut prepared = spawn.clone();
-            let (prepared, missing_context) = nexus_task::spawn_blocking(move || {
-                let home = home();
-                let missing = if empty_config {
-                    let legacy = crate::paths::agent_cli_config_dir()
-                        .ok_or("Nexus could not locate its previous session folder. Restart Nexus and try again.")?;
-                    nexus_desktop_core::agent_cli_config::desktop::prepare(&mut prepared, &home, &data, &legacy, sandbox)
-                } else {
-                    nexus_desktop_core::agent_cli_config::desktop::restrict_cli_config(&mut prepared, &home)
-                        .map(|()| false)
-                }
-                .map_err(|error| format!("Nexus could not open its agent state. Check your home folder permissions and try again. {error}"))?;
-                Ok::<_, String>((prepared, missing))
-            })
+            nexus_desktop_core::agent_cli_config::desktop::prepare_launch(
+                spawn,
+                home(),
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
             .await
-            .map_err(|error| error.to_string())??;
-            *spawn = prepared;
-            Ok(missing_context)
         })
     }
 

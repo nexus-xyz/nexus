@@ -8,7 +8,7 @@
 //! machine needs neither: its host already points every agent's `NEXUS_CONFIG` at a config holding only the session's
 //! own agent key.
 //!
-//! The Desktop window gives Nexus's own agent a config and model context under `~/.nexus/desktop-agent-state`.
+//! Desktop gives Nexus's own agent a config and model context under `~/.nexus/desktop-agent-state`.
 //! Each Desktop data folder has its own state. The sandbox switch does not change this location.
 //! The first launch imports legacy model context only with the sandbox off. The legacy files stay in place.
 //!

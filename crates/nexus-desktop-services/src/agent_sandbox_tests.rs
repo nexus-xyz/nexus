@@ -910,7 +910,7 @@ fn bubblewrap_keeps_nexus_agent_state_closed_with_its_parent() {
         env: Default::default(),
         cwd: home.into(),
     };
-    nexus_workbench::agent_cli_config::desktop::prepare(&mut agent, home, &data, &data, false)
+    nexus_workbench::agent_cli_config::desktop::prepare(&mut agent, home, &data, false)
         .expect("protected Desktop state");
     ensure_folders(home, None).expect("sandbox folders");
     let config = Path::new(&agent.env["NEXUS_CONFIG"]);

@@ -414,7 +414,7 @@ pub trait Host: Send + Sync + 'static {
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>>;
 
     /// Prepare the Nexus agent's local state. True means the sandbox skipped legacy model context.
-    fn prepare_nexus_agent<'a>(&self, _spawn: &'a mut Spawn) -> BoxFuture<'a, Result<bool>> {
+    fn prepare_nexus_agent<'a>(&'a self, _spawn: &'a mut Spawn) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async { Ok(false) })
     }
     /// Current model choices for changing a saved server session.

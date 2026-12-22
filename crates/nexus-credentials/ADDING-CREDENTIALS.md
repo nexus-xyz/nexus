@@ -39,7 +39,7 @@ Then it moves to the Secret Service, and the file is used only when no Secret Se
 A locked keyring shows its unlock dialog; if the person leaves it locked, the sign-in is not saved to the file.
 A local agent gets the sign-in only when Gateway gives it no session token or agent tools token.
 With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, a local coding agent's `NEXUS_CONFIG` points at an empty config.
-The Desktop window keeps its own Nexus agent's empty config and model context under `~/.nexus/desktop-agent-state`.
+Desktop keeps its own Nexus agent's empty config and model context under `~/.nexus/desktop-agent-state`.
 Then `nexus` run by the agent does not use the key that `nexus auth login` saved.
 `NEXUS_HOST_AGENT_EMPTY_CLI_CONFIG` does the same for agents that `nexus devices serve` or `nexus-host` on a person's own server starts.
 A cloud machine's agents already get a config that holds only the session's own key.

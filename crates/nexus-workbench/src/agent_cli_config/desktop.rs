@@ -6,35 +6,43 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::{CONFIG_ENV, EmptyConfig, FILE, SESSIONS, session_id, valid_id, var};
+use super::{DIR, EmptyConfig, FILE, SESSIONS, session_id, valid_id};
 use crate::private_fs;
 
 const ROOT: &str = "desktop-agent-state";
 const POLICY: &str = "legacy-sessions";
 
+/// Give the window and background service the same profile and migration decision.
+pub async fn prepare_launch(
+    spawn: &mut crate::process::Spawn,
+    home: PathBuf,
+    data: PathBuf,
+    sandbox: bool,
+) -> Result<bool, String> {
+    let mut prepared = spawn.clone();
+    let (prepared, missing) = nexus_task::spawn_blocking(move || {
+        let missing = prepare(&mut prepared, &home, &data, sandbox).map_err(|error| {
+            format!("Nexus could not open its agent state. Check your home folder permissions and try again. {error}")
+        })?;
+        Ok::<_, String>((prepared, missing))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    *spawn = prepared;
+    Ok(missing)
+}
+
 /// Prepare the Desktop Nexus agent's config and carry the named CLI conversation.
 /// Return true if the sandbox skipped legacy history and the conversation has no protected copy.
-pub fn prepare(
-    spawn: &mut crate::process::Spawn,
-    home: &Path,
-    data: &Path,
-    legacy: &Path,
-    sandbox: bool,
-) -> io::Result<bool> {
+pub fn prepare(spawn: &mut crate::process::Spawn, home: &Path, data: &Path, sandbox: bool) -> io::Result<bool> {
     let resolved = absolute_home(home)?;
     if sandbox {
         check_sandbox_home(home, &resolved)?;
     }
-    prepare_in(spawn, &resolved, data, legacy, sandbox)
+    prepare_in(spawn, &resolved, data, sandbox)
 }
 
-fn prepare_in(
-    spawn: &mut crate::process::Spawn,
-    home: &Path,
-    data: &Path,
-    legacy: &Path,
-    sandbox: bool,
-) -> io::Result<bool> {
+fn prepare_in(spawn: &mut crate::process::Spawn, home: &Path, data: &Path, sandbox: bool) -> io::Result<bool> {
     let nexus = home.join(".nexus");
     ensure_dir(&nexus, false)?;
     let root = nexus.join(ROOT);
@@ -53,7 +61,7 @@ fn prepare_in(
     check_private_file(&lock.metadata()?)?;
     lock.lock()?;
     if missing_directory(&profile)? {
-        initialize(&root, &profile, legacy, sandbox)?;
+        initialize(&root, &profile, data, sandbox)?;
     }
     check_directory(&profile, true)?;
     let config = profile.join(FILE);
@@ -88,37 +96,6 @@ fn prepare_in(
     let config = config.to_str().ok_or(ErrorKind::InvalidInput)?;
     EmptyConfig(config.to_owned()).apply(&mut spawn.env);
     Ok(missing_context)
-}
-
-/// Keep a custom config out of the Nexus process when it is outside the protected CLI store.
-pub fn restrict_cli_config(spawn: &mut crate::process::Spawn, home: &Path) -> io::Result<()> {
-    let resolved = absolute_home(home)?;
-    check_sandbox_home(home, &resolved)?;
-    let nexus = resolved.join(".nexus");
-    let cli = nexus.join("factory");
-    ensure_dir(&nexus, false)?;
-    let config = cli.join(FILE);
-    if !missing_directory(&cli)? {
-        if let Some(file) = regular_if_present(&config)? {
-            check_private_file(&file.metadata()?)?;
-        }
-        let sessions = cli.join(SESSIONS);
-        if !missing_directory(&sessions)?
-            && let Some(id) = session_id(&spawn.args)
-            && let Some(file) = regular_if_present(&sessions.join(format!("{id}.json")))?
-        {
-            check_private_file(&file.metadata()?)?;
-        }
-    }
-    if var(&spawn.env, CONFIG_ENV).is_some_and(|path| Path::new(&path) != config) {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "Unset NEXUS_CONFIG or turn on NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG and try again.",
-        ));
-    }
-    let config = config.to_str().ok_or(ErrorKind::InvalidInput)?;
-    EmptyConfig(config.to_owned()).apply(&mut spawn.env);
-    Ok(())
 }
 
 /// Keep the closed Windows root and its ancestors in place for the life of a restricted process.
@@ -175,14 +152,19 @@ fn profile_dir(root: &Path, data: &Path) -> io::Result<PathBuf> {
 }
 
 /// Publish one decision and its complete copy. A later launcher never considers legacy writes.
-fn initialize(root: &Path, profile: &Path, legacy: &Path, sandbox: bool) -> io::Result<()> {
+fn initialize(root: &Path, profile: &Path, data: &Path, sandbox: bool) -> io::Result<()> {
     let staged = root.join(format!(".{}", uuid::Uuid::new_v4().simple()));
     private_fs::create_dir(&staged)?;
     let result = (|| {
         let sessions = staged.join(SESSIONS);
         private_fs::create_dir(&sessions)?;
-        if !sandbox && let Some(source) = SourceDirectory::open(&legacy.join(SESSIONS))? {
-            source.copy_sessions(&sessions)?;
+        if !sandbox {
+            // The window and service used separate legacy folders beside the same Desktop store.
+            for legacy in [data.with_file_name("nexus-desktop-gpui"), data.to_path_buf()] {
+                if let Some(source) = SourceDirectory::open(&legacy.join(DIR).join(SESSIONS))? {
+                    source.copy_sessions(&sessions)?;
+                }
+            }
         }
         private_fs::write(&staged.join(FILE), b"{}\n")?;
         private_fs::write(&staged.join(POLICY), if sandbox { b"skipped" } else { b"copied" })?;
