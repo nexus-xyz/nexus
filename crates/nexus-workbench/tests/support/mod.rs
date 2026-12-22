@@ -348,6 +348,18 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
+#[test]
+fn fixtures_with_the_same_name_keep_separate_stores() {
+    let first = setup_with("shared-name", Limits::default(), false, |config| config);
+    let second = setup_with("shared-name", Limits::default(), false, |config| config);
+    assert_ne!(first.root, second.root);
+    for fixture in [first, second] {
+        let root = fixture.root.clone();
+        drop(fixture);
+        std::fs::remove_dir_all(root).expect("remove fixture folder");
+    }
+}
+
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
     setup_with_workbench(name, limits, repository, config, open)
 }
@@ -370,8 +382,11 @@ fn build(
     open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
     trusted: bool,
 ) -> Setup {
-    let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = tempfile::Builder::new()
+        .prefix(&format!("nexus-workbench-linked-{name}-"))
+        .tempdir()
+        .expect("create fixture folder")
+        .keep();
     let (repo, memory) = (root.join("repo"), root.join("memory"));
     let _ = std::fs::create_dir_all(&repo);
     let _ = std::fs::create_dir_all(&memory);
