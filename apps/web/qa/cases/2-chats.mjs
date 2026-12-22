@@ -183,10 +183,13 @@ export default {
 
   async "a chat changed elsewhere follows"(t) {
     const app = await t.open("/acme/sessions/cs_1");
-    t.gateway.core.ask({ id: 1, call: "updateSession", args: { session: "cs_2", title: "Renamed elsewhere", idempotencyKey: "other-1" } });
-    t.gateway.core.ask({ id: 1, call: "deleteSession", args: { session: "cs_3", idempotencyKey: "other-2" } });
+    const said = await Promise.all([
+      t.gateway.core.ask({ id: 1, call: "updateSession", args: { session: "cs_2", title: "Renamed elsewhere", idempotencyKey: "other-1" } }),
+      t.gateway.core.ask({ id: 1, call: "deleteSession", args: { session: "cs_3", idempotencyKey: "other-2" } }),
+    ]);
+    t.check(said.every((one) => one.ok), `Gateway makes both changes, got ${JSON.stringify(said)}`);
     const { chats } = await app.until((x) => x.chats.length === 3, 5000);
-    t.check(chats.includes("Renamed elsewhere") && !chats.includes("Trip to Lisbon"), `the list follows, got ${JSON.stringify(chats)}`);
+    t.check(JSON.stringify(chats) === '["Release plan","Renamed elsewhere","Hiring loop"]', `the list follows, and a new name moves nothing, got ${JSON.stringify(chats)}`);
   },
 
   async "a long list of chats"(t) {
