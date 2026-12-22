@@ -9,8 +9,8 @@
 //!   and attachments. The app opens none of them while the service runs its sessions.
 //! - It has no sign-in of its own. The app hands it the app's Gateway sign-in in each hello, and again when the
 //!   person signs in to another organization (`host_sign_in`); the token stays in memory.
-//! - It stops by itself once no app has been connected and no session has been busy for [`Options::idle_exit`], so a
-//!   service whose app is gone (uninstalled, or the switch turned off while it was away) does not stay forever.
+//! - It stops by itself once no app has been connected and no session has been busy for a while, so a service whose app
+//!   is gone (uninstalled, or the switch turned off while it was away) does not stay forever ([`crate::lifetime`]).
 //! - Its agents get the built-in Nexus server, as the app's own do: the app's binary ([`Options::app_program`]) and
 //!   the app's socket, which the service serves and passes on to the app ([`crate::app_relay`]).
 //!
@@ -180,7 +180,7 @@ impl Options {
 /// Whether work holds the machine ([`nexus_workbench::lease`]): a turn, one that waits for the person too, or work
 /// left past it. The service's stop would end it.
 fn busy(server: &Server) -> bool {
-    server.api.workbench().lease().held()
+    server.api.workbench().lease().held() || crate::lifetime::stays(server)
 }
 
 /// Sends `quit` once no client has been connected and no session busy for `limit`.
@@ -191,10 +191,10 @@ pub async fn exit_when_idle(server: Arc<Server>, limit: Duration, quit: watch::S
         tokio::time::sleep(tick).await;
         if server.hub.clients() + server.hub.v2.connected() > 0 || busy(&server) {
             idle_since = tokio::time::Instant::now();
-        } else if idle_since.elapsed() >= limit {
+        } else if idle_since.elapsed() >= crate::lifetime::wait(&server, limit) && crate::lifetime::close(&server) {
             eprintln!(
                 "nexus-host: no app and nothing running for {}s; stopping.",
-                limit.as_secs()
+                idle_since.elapsed().as_secs()
             );
             let _ = quit.send(true);
             return;

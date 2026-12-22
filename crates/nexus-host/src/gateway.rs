@@ -1354,6 +1354,14 @@ impl Host for HeadlessHost {
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);
     }
+
+    fn wants_raw_deltas(&self) -> bool {
+        self.hub.wants_raw_deltas()
+    }
+
+    fn emit_raw_delta(&self, delta: nexus_workbench::event::Delta) {
+        self.hub.publish_raw_delta(delta);
+    }
 }
 
 /// What the shared commands need from this machine.

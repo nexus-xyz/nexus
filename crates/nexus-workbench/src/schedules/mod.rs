@@ -375,6 +375,19 @@ impl Workbench {
         earliest_run(&schedules)
     }
 
+    /// Whether the signed-in organization has work here that starts with no person: a schedule that is on and has a
+    /// time or a webhook, or a session set to continue when its plan's limit resets.
+    pub fn awaits_a_time(&self) -> bool {
+        let scope = self.config().scope;
+        let store = self.store();
+        let scheduled = store.schedules(&scope).is_ok_and(|schedules| {
+            schedules
+                .iter()
+                .any(|schedule| schedule.enabled && (schedule.next_run_at.is_some() || schedule.webhook))
+        });
+        scheduled || store.scheduled_continues(&scope).is_ok_and(|due| !due.is_empty())
+    }
+
     fn schedule_view(&self, schedule: Schedule) -> ScheduleView {
         let webhook_url = schedule
             .webhook
