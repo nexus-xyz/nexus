@@ -339,6 +339,43 @@ before. It only satisfies Android's rule.
   one) stays on the relay.
 - **iOS phone.** Unchanged: `ws://` from `direct`.
 
+### 10.10 Asking to turn Remote control on
+
+A phone can see a computer whose Remote control is off, but it cannot use it.
+The ask path lets the phone ask the computer's person to turn Remote control on.
+It never turns Remote control on, and it never lets a phone control the computer.
+
+- **Who keeps it open.** Only a computer with `Config::remote_control_asks`: the desktop app and its service.
+  A person sees their window there. `nexus devices serve`, a `nexus claude` or `nexus codex` run, a cloud machine and
+  a server keep no ask path.
+- **When.** While the Remote control switch is off, and the directory trusts this computer. The computer then holds
+  its Gateway host connection (section 2) as it does with Remote control on. The direct listener stays closed.
+- **Who may ask.** A phone that finishes the handshake and `auth` of section 4: a verified holder of the same
+  person's directory, on the same Gateway origin, tenant and person. A device of another account, or a revoked one,
+  fails the handshake. A device that the person removed on this computer can ask, but the person sees nothing.
+- **What the phone sends.** Its `auth` adds `"ask":"remote_control"`. The field is inside the encrypted link, after
+  the handshake, so the relay cannot add it or change it.
+- **What the computer answers.** One message, then the close: `{"type":"bye","reason":"remote_control_off",
+  "asked":true|false}` and close code 4003. `asked` is true when the person sees the question now. The computer sends
+  no `hello`, and it reads nothing that the phone sends after `auth`. It runs no command, serves no session, project
+  or history, and keeps no link session.
+- **Other phones.** A phone that does not ask gets `bye` `remote_control_off`, as before. While the organization's
+  content policy does not allow remote control, every phone gets `bye` `policy`, and the computer shows nothing.
+- **Limits.** The person sees one phone's ask at most once in 10 minutes, and the question stays for 10 minutes.
+  "Not now" quiets that phone for 1 hour, and its `asked` is false for that time. Turning Remote control on clears
+  every ask (`device_link/turn_on_storage.rs`).
+- **The person's answer.** "Turn on Remote control" does what the Settings › Devices switch does. Under the session
+  server, before the person's yes here, it is the yes to "Enable Remote control on this computer?". That yes needs a
+  sign-in within the last 18 hours. A phone still needs its own grant here (section 4): turning Remote control on
+  grants no phone. A phone without a grant then gets `not_allowed`, and the computer asks its person about that
+  phone.
+- **Why this does not widen control.** The ask path takes the same handshake as control, and it gives the phone less:
+  one bit, `asked`. The computer publishes its presence with `enabled:false`, as before, and Gateway's online list
+  shows it only as reachable.
+- **Old phones and old computers.** An old phone never asks, and gets `remote_control_off` instead of no answer. An
+  old computer ignores `ask` and holds no host connection while Remote control is off. The phone then shows the
+  computer off, with no error.
+
 ## This repository
 
 `crates/nexus-link` is the wire: the Noise handshake (`noise.rs`), the signed texts (`auth.rs`), the framing

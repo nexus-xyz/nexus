@@ -744,6 +744,10 @@ pub struct Config {
     /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
     /// and by default.
     pub desktop_link: Option<PathBuf>,
+    /// While Remote control is off, the link host keeps a path open on which one of the person's phones may only ask
+    /// to turn it on, and the desktop app asks the person ([`device_link::turn_on`]). The desktop app and its service
+    /// turn it on: a person sees their window. Off elsewhere, and by default.
+    pub remote_control_asks: bool,
 }
 
 impl Default for Config {
@@ -782,6 +786,7 @@ impl Default for Config {
             resume_cut_turns: false,
             machine_awake: None,
             desktop_link: None,
+            remote_control_asks: false,
         }
     }
 }

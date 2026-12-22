@@ -221,6 +221,13 @@ impl Projects {
         })
     }
 
+    /// "Not now" on a phone's ask to turn Remote control on: that phone's asks show nothing for an hour.
+    pub fn dismiss_turn_on_ask(&self, device_id: String) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.dismiss_turn_on_ask(device_id).await
+        })
+    }
+
     /// Set the setup script (blank takes it away); answers with what was saved.
     pub fn set_setup(&self, project: String, script: String) -> Answer<Option<String>> {
         let script = Some(script.trim().to_string()).filter(|script| !script.is_empty());

@@ -23,7 +23,7 @@
  *
  * Pure TypeScript with no React Native import, so vitest runs it. `use-computer-links.ts` gives it the platform.
  */
-import { endReason, LinkError, type LinkPeer, LinkSession, type LinkSocket, type LinkTransport, openLinkTransport, type TransportOptions, type WatchListener } from "@nexus/kit/link/device-link";
+import { endReason, LinkError, type LinkPeer, LinkSession, type LinkSocket, type LinkTransport, openLinkTransport, type TransportOptions, TURN_ON, type WatchListener } from "@nexus/kit/link/device-link";
 import { linkConnectHeaders } from "@nexus/kit/link/gateway-leg";
 import { certPin, type CommandState, directTlsUrl, directUrl, type LinkHello, type LinkScope, RELAY_CLOSE_CODES } from "@nexus/kit/link/protocol";
 
@@ -78,6 +78,9 @@ export type LinkStatus = "idle" | "connecting" | "live" | "offline";
 export type LinkProblem =
   | "revoked" | "remote_control_off" | "policy" | "computer_signed_out" | "taken_over" | "access_ended" | "phone_signed_out"
   | "forbidden" | "not_found" | "auth" | "approval_required" | "not_allowed";
+
+/** How a computer answered {@link ComputerLinks.askTurnOn}. */
+export type TurnOnAnswer = "asked" | "off" | "policy" | "on" | "unreachable";
 
 /** A computer's link as the person sees it (section 10.4). */
 export type LinkState =
@@ -455,6 +458,54 @@ export class ComputerLinks {
       if (slot.status === "live") void this.check(slot);
       else this.revive(slot);
     }
+  }
+
+  /**
+   * Asks a computer whose Remote control is off to ask its person to turn it on (LINK.md 10.10): one relay link whose
+   * `auth` carries the ask, answered by a `bye` alone. `asked`: the person sees the question now. `off`: the computer
+   * took the ask but shows nothing (its person put this phone off). `policy`: its organization does not allow remote
+   * control. `on`: it took this phone as a controller, so Remote control is on. `unreachable`: no answer, or an older
+   * computer with no ask path.
+   */
+  async askTurnOn(computerId: string): Promise<TurnOnAnswer> {
+    if (this.closed || this.deps.carrier?.linkless?.(computerId)) return "unreachable";
+    let peer: LinkPeerInfo | undefined;
+    try {
+      peer = await this.deps.peer(computerId);
+    } catch {
+      return "unreachable";
+    }
+    if (!peer) return "unreachable";
+    const open = this.deps.open ?? openLinkTransport;
+    try {
+      const proof = await linkConnectHeaders({ gatewayOrigin: peer.scope.gatewayOrigin, computerId, deviceId: peer.deviceId, now: this.deps.gatewayNow(), sign: peer.signText });
+      const transport = await open({
+        socket: this.deps.relay(computerId, proof),
+        scope: peer.scope,
+        phone: { deviceId: peer.deviceId, sign: peer.sign },
+        computer: peer.computer,
+        verify: this.deps.verify,
+        offerResume: false,
+        ask: TURN_ON,
+      });
+      transport.close();
+      return "on";
+    } catch (error) {
+      if (!(error instanceof LinkError)) return "unreachable";
+      const reason = endReason(error);
+      if (reason === "policy") return "policy";
+      if (reason === "remote_control_off") return error.detail.asked ? "asked" : "off";
+      return "unreachable";
+    }
+  }
+
+  /**
+   * The computer's presence changed since its link ended for Remote control off or a policy: try the link again now. It
+   * keeps its reason until a link opens.
+   */
+  reconnect(computerId: string) {
+    const slot = this.slots.get(computerId);
+    if (slot && slot.users > 0) this.revive(slot);
   }
 
   /** Sign-out or another organization: every link closes for good. */

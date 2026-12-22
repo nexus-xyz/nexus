@@ -879,6 +879,8 @@ impl CodeRunner {
             }),
             // A turn that quitting, a crash or an update cut goes on at the next start, as the service does.
             resume_cut_turns: true,
+            // A phone may ask to turn Remote control on while it is off: this window asks the person.
+            remote_control_asks: true,
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.

@@ -4,7 +4,7 @@ import { b64u, sign } from "@nexus/kit/e2e";
 import { fixtureDevice, fixtureDeviceKey, FIXTURE } from "@nexus/kit/synced-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LinkError } from "@nexus/kit/link/device-link";
-import type { ComputerLinks } from "./computer-links";
+import type { ComputerLinks, TurnOnAnswer } from "./computer-links";
 import { clearOff } from "./computer-off";
 import { computerSession, ComputerSession, requestedSettings, type ComputerSaved } from "./computer-session";
 
@@ -12,9 +12,11 @@ const scope = { gateway: "https://gateway.test", tenantId: "tenant", personId: "
 const computerId = "0192f3a4-5b6c-7d8e-9fa0-b1c2d3e4f507";
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const missing = () => json({ error: { code: "not_found", message: "Not found" } }, 404);
-async function setup({ asleep = false, replies = [], settings = false, threadId, controlOff = false, corrupt = false, pending = false }: { asleep?: boolean;
+async function setup({ asleep = false, replies = [], settings = false, threadId, controlOff = false, corrupt = false, pending = false, turnOn }: { asleep?: boolean;
   /** This phone is waiting for approval: its device is `pending`, so it trusts no computer yet. */
-  pending?: boolean; settings?: boolean; threadId?: string; replies?: ComputerResult[]; controlOff?: boolean; corrupt?: boolean } = {}) {
+  pending?: boolean; settings?: boolean; threadId?: string; replies?: ComputerResult[]; controlOff?: boolean; corrupt?: boolean;
+  /** The links can ask a computer to turn Remote control on, and it answers this. Without it, the phone is older. */
+  turnOn?: TurnOnAnswer } = {}) {
   const holder = await fixtureDeviceKey();
   let saved: ComputerSaved | undefined;
   /** Every Gateway path read, in order. */
@@ -23,6 +25,8 @@ async function setup({ asleep = false, replies = [], settings = false, threadId,
   const sent: Record<string, unknown>[] = [];
   const operations: ComputerOperation[] = [];
   const order: string[] = [];
+  /** The computers this phone asked to turn Remote control on. */
+  const asks: string[] = [];
   let awake = !asleep;
   /** The generation the computer's presence on Gateway carries: a restart publishes a new one. */
   const presenceGeneration = { value: 1 };
@@ -64,6 +68,13 @@ async function setup({ asleep = false, replies = [], settings = false, threadId,
       if (!result) throw new LinkError("closed");
       return { version: 1, kind: "computerReply", computerId, requestId: payload.id, runnerDeviceId: FIXTURE.deviceId, recipientDeviceId: FIXTURE.deviceId, result };
     },
+    // A computer that takes the question ends the link while Remote control is off, and Gateway still lists it.
+    ...(turnOn ? {
+      live: () => up() && !controlOff, online: () => up() && !controlOff, listed: up,
+      state: () => (controlOff ? { kind: "error", reason: "remote_control_off" } : { kind: "relay" }),
+      reconnect: notify,
+      askTurnOn: async (id: string) => { asks.push(id); return turnOn; },
+    } : {}),
   } as unknown as ComputerLinks;
   let unreadable = corrupt;
   const journal = {
@@ -74,13 +85,15 @@ async function setup({ asleep = false, replies = [], settings = false, threadId,
   const options = { core, scope, computerId, threadId, sender: { deviceId: FIXTURE.deviceId, holder }, journal, links };
   const session = new ComputerSession(options);
   await session.restore();
-  return { session, options, sent, reads, presenceGeneration, operations, order,
+  return { session, options, sent, reads, presenceGeneration, operations, order, asks,
     disconnect: () => { network = false; notify(); }, reconnect: () => { network = true; notify(); },
     sleep: () => { awake = false; notify(); }, wake: () => { awake = true; notify(); },
     saved: () => saved, publish: () => { synced = true; }, syncReads: () => syncReads,
     reopen: async () => { const reopened = new ComputerSession(options); await reopened.restore(); return reopened; },
     /** The computer turns Remote control on, or off: it publishes a new presence. */
-    control: (on: boolean) => { controlOff = !on; presenceGeneration.value++; } };
+    control: (on: boolean) => { controlOff = !on; presenceGeneration.value++; },
+    /** The computer's link status changes: the session checks again. */
+    nudge: notify };
 }
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -288,6 +301,45 @@ describe("a computer whose Remote control is off", () => {
     expect(sent).toHaveLength(1);
     expect(session.reach(session.snapshot().computers[0]!)).toBe("off");
     expect(session.snapshot().error).toBe("Turn on Remote control on Laptop. In the Nexus desktop app, open Settings › Devices.");
+  });
+
+  it("asks the computer to turn it on once each time the composer opens, and says the question shows there", async () => {
+    const { session, asks, control, reads, nudge } = await setup({ controlOff: true, turnOn: "asked" });
+    session.setActive(true);
+    try {
+      await vi.waitFor(() => expect(session.snapshot().asked).toBe(true));
+      // The phone keeps reading the presence, and asks no more while the composer stays open.
+      for (let check = 1; check <= 2; check++) {
+        const read = reads.length;
+        nudge();
+        await vi.waitFor(() => expect(reads.length).toBeGreaterThan(read));
+      }
+      expect(asks).toEqual([computerId]);
+      // The person opens the composer again: the phone asks again.
+      session.setActive(false);
+      session.setActive(true);
+      await vi.waitFor(() => expect(asks).toHaveLength(2));
+      // The person turns it on there: the question goes away here without a tap.
+      control(true);
+      nudge();
+      await vi.waitFor(() => expect(session.snapshot().asked).toBe(false));
+      expect(session.reach(session.snapshot().computers[0]!)).toBe("awake");
+      expect(asks).toHaveLength(2);
+    } finally {
+      session.setActive(false);
+    }
+  });
+
+  it("does not say it asked when the computer is older and does not take the question", async () => {
+    const { session, asks } = await setup({ controlOff: true, turnOn: "off" });
+    session.setActive(true);
+    try {
+      await vi.waitFor(() => expect(asks).toHaveLength(1));
+      await vi.waitFor(() => expect(session.snapshot().asked).toBe(false));
+      expect(session.reach(session.snapshot().computers[0]!)).toBe("off");
+    } finally {
+      session.setActive(false);
+    }
   });
 });
 

@@ -55,6 +55,8 @@ export interface ComputerState {
   notice?: string;
   /** Gateway lists this computer, but it does not verify here: why (`computer-status.ts`). */
   problem?: ComputerProblem;
+  /** Remote control is off on the computer, and this phone asked its person to turn it on: the question shows there. */
+  asked?: boolean;
   /** `stalled`: no synced key after {@link CREATED_WAIT_MS}; the computer may not sync this session. */
   created?: { threadId: string; origin: ExecutionOrigin; ready: boolean; stalled?: boolean };
   loaded: boolean;
@@ -96,6 +98,8 @@ export class ComputerSession {
   private createdSince = 0;
   /** Stops hearing the computer's link status. */
   private unlink?: () => void;
+  /** This phone asked the computer to turn Remote control on since the composer opened: at most once each time. */
+  private askedTurnOn = false;
   constructor(private readonly options: { core: CoreClient; scope: ComputerScope; computerId: string; threadId?: string; sender: { deviceId: string; holder: DeviceKey }; journal: ComputerJournal; links?: ComputerLinks }) {}
   /** A live device link to this computer: requests go over it, and nothing is polled. */
   private linked() { return !!this.options.links?.live(this.options.computerId); }
@@ -199,8 +203,14 @@ export class ComputerSession {
    * computer is and whether Remote control is on.
    */
   reach(computer: ComputerPresence): ComputerReach {
-    const online = !!this.options.links?.online(computer.computerId);
-    if (!online) return "offline";
+    const links = this.options.links;
+    const online = !!links?.online(computer.computerId);
+    if (!online) {
+      // Gateway lists the computer, and its link just ended for Remote control off: it is awake, with it off.
+      const link = links?.state?.(computer.computerId);
+      const linkOff = link?.kind === "error" && !!offReason(link.reason);
+      return linkOff && !!links?.listed(computer.computerId) ? "off" : "offline";
+    }
     return computer.enabled && !this.offReason(computer) ? "awake" : "off";
   }
   /**
@@ -218,6 +228,7 @@ export class ComputerSession {
   setActive(active: boolean) {
     this.active = active;
     this.offReads = 0;
+    if (active) this.askedTurnOn = false;
     clearTimeout(this.timer);
     if (!active) this.poll?.abort();
     this.unlink?.();
@@ -307,6 +318,29 @@ export class ComputerSession {
     this.offReads = this.servedOff() ? this.offReads + 1 : 0;
     const computer = computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer)) this.needsDescription = true;
+    // The presence says Remote control is on, and the link ended because it was off: open the link again now, so the
+    // composer is usable without the person doing anything here.
+    const link = this.options.links?.state?.(this.options.computerId);
+    if (computer?.enabled && link?.kind === "error" && offReason(link.reason)) this.options.links?.reconnect?.(this.options.computerId);
+  }
+  /**
+   * Remote control is off on the computer: ask its person to turn it on, once each time the composer opens (LINK.md
+   * 10.10). Not under a policy that forbids it. An older computer does not answer, and the composer says what it said.
+   */
+  private async askTurnOn(computer: ComputerPresence) {
+    const links = this.options.links;
+    if (this.reach(computer) !== "off") {
+      if (this.state.asked) this.update({ asked: false });
+      return;
+    }
+    if (!links?.askTurnOn || this.askedTurnOn || this.offReason(computer) === "policy") return;
+    this.askedTurnOn = true;
+    const answer = await links.askTurnOn(computer.computerId);
+    if (!this.active) return;
+    if (answer === "policy") noteOff(computer, "policy");
+    // It took this phone as a controller: the presence held here is out of date.
+    if (answer === "on") this.presenceStale = true;
+    this.update({ asked: answer === "asked" });
   }
   private async check() {
     if (this.checking) { this.checkAgain = true; return; }
@@ -327,6 +361,8 @@ export class ComputerSession {
         else this.waitForHistory(created);
       }
       const computer = this.state.computers.find((each) => each.computerId === this.options.computerId);
+      if (computer) await this.askTurnOn(computer);
+      if (controller.signal.aborted || !this.active) return;
       if (this.needsDescription && computer && this.awake(computer) && !this.submitting && !this.state.created && (!this.options.threadId || computer.capabilities.includes("settings"))) {
         await this.describe();
       } else if (this.refreshModel && !this.submitting && Date.now() >= this.modelReadAfter) {
@@ -446,7 +482,7 @@ export class ComputerSession {
       if (generation !== this.generation) return;
     }
     const reach = computer ? this.reach(computer) : "offline";
-    if (reach === "off") throw new Error(offText(computer?.name ?? "this computer", computer && this.offReason(computer)));
+    if (reach === "off") throw new Error(offText(computer?.name ?? "this computer", computer && this.offReason(computer), this.state.asked));
     if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));
     if (!computer || reach !== "awake") throw new Error("Waiting for the computer. Reconnects automatically when Nexus is available.");
     if (!this.linked()) throw new Error(`${computer.name} is online, but this phone couldn't connect to it. Make sure both are on a network that reaches Nexus, then try again.`);

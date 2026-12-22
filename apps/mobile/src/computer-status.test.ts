@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clearOff, noteOff, shownPresence } from "./computer-off";
-import { computerIssue, computerState, issueFix, issueText, issueWords, trustContext, linkStateText, linkStateWords, offReason, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, shortComputerName, STATE_WORDS } from "./computer-status";
+import { computerIssue, computerState, issueFix, issueText, issueWords, trustContext, linkStateText, linkStateWords, offReason, offText, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, shortComputerName, STATE_WORDS } from "./computer-status";
 
 describe("what the phone says about each computer", () => {
   it("names a verified computer's state: online, offline, or Remote control off", () => {
@@ -95,6 +95,11 @@ describe("what the phone says about a computer's device link", () => {
     expect(linkStateText({ kind: "error", reason: "taken_over" }, "Studio")).toMatch(/^Another Nexus took over this computer/);
     expect(linkStateText({ kind: "error", reason: "remote_control_off" }, "Studio")).toBe("Turn on Remote control on Studio. In the Nexus desktop app, open Settings › Devices.");
     expect(linkStateText({ kind: "offline" }, "Studio")).toBe("Studio is offline. Open Nexus on it to use it from here.");
+  });
+
+  it("says the question shows on the computer once the phone asked there, and not under a policy", () => {
+    expect(offText("Studio", "remote_control_off", true)).toBe("Turn on Remote control on Studio. Nexus asked on that computer.");
+    expect(offText("Studio", "policy", true)).toBe(offText("Studio", "policy"));
   });
 });
 

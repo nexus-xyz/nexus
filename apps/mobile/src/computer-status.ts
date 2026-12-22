@@ -54,10 +54,17 @@ export function offReason(code: string | undefined): OffReason | undefined {
 /** Where the person turns Remote control on, in the desktop app (its Settings page and section). */
 export const REMOTE_CONTROL_PLACE = "In the Nexus desktop app, open Settings › Devices.";
 
-/** What to do about a computer that takes no request for `reason`, naming the computer. */
-export function offText(name: string, reason: OffReason = "remote_control_off"): string {
-  return reason === "policy" ? POLICY_OFF_TEXT : `Turn on Remote control on ${name}. ${REMOTE_CONTROL_PLACE}`;
+/**
+ * What to do about a computer that takes no request for `reason`, naming the computer. `asked`: this phone asked the
+ * computer, and its person sees the question there now.
+ */
+export function offText(name: string, reason: OffReason = "remote_control_off", asked = false): string {
+  if (reason === "policy") return POLICY_OFF_TEXT;
+  return `Turn on Remote control on ${name}. ${asked ? ASKED_THERE : REMOTE_CONTROL_PLACE}`;
 }
+
+/** The phone asked the computer to turn Remote control on, and the computer shows the question. */
+export const ASKED_THERE = "Nexus asked on that computer.";
 
 /** The same, in a few words: a header or a row. */
 export function offWords(reason: OffReason = "remote_control_off"): string {

@@ -407,6 +407,9 @@ pub async fn serve_locked(
         // Every host resumes a turn its restart cut, within `restart_resume`'s limits: a cloud machine's reboot, and the
         // app's service after a quit, a crash or an update. A turn the person stopped never resumes.
         resume_cut_turns: true,
+        // The app's service keeps the path on which a phone asks to turn Remote control on: the app's window asks the
+        // person. A cloud machine or a server has no window.
+        remote_control_asks: local.is_some(),
         ..subsession_config(&mode, subsessions)
     };
     if let Some(cloud) = cloud_file {
