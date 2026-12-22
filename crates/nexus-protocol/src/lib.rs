@@ -11,6 +11,7 @@
 //! - [`ops`]: the operation table, and [`args`] for each operation's arguments and answer.
 //! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
+//! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
 //! - [`conformance`]: the scenario format and runner every server and client library must pass.
@@ -27,6 +28,7 @@ pub mod rows;
 pub mod schema;
 pub mod session;
 pub mod terminals;
+pub mod turn_events;
 pub mod turns;
 pub mod wire;
 pub mod workspace;
