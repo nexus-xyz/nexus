@@ -949,6 +949,11 @@ pub struct ThreadPatch {
     pub account: Option<Option<String>>,
 }
 
+struct UpdatedThread {
+    summary: ThreadSummary,
+    expired_message_ids: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopReason {
     /// The person stopped the agent.
@@ -4517,7 +4522,7 @@ impl Workbench {
         // Under its message gate no new message lands: each waiting one bounces, then its rows go with the session.
         let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
         let _gate = gate.lock().await;
-        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
+        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted, None);
         self.store().delete_thread(thread_id)?;
         self.inner
             .host
@@ -9523,9 +9528,19 @@ impl Workbench {
     }
 
     pub fn update(&self, thread_id: &str, patch: ThreadPatch) -> Result<ThreadSummary> {
+        self.update_with_archiver(thread_id, patch, None)
+            .map(|updated| updated.summary)
+    }
+
+    fn update_with_archiver(
+        &self,
+        thread_id: &str,
+        patch: ThreadPatch,
+        archiver: Option<&str>,
+    ) -> Result<UpdatedThread> {
         let gate = self.settings_gate(thread_id);
         let _guard = gate.lock().unwrap_or_else(|p| p.into_inner());
-        self.update_inner(thread_id, patch)
+        self.update_inner(thread_id, patch, archiver)
     }
 
     fn settings_gate(&self, id: &str) -> Arc<Mutex<()>> {
@@ -9536,7 +9551,7 @@ impl Workbench {
         gate
     }
 
-    fn update_inner(&self, thread_id: &str, patch: ThreadPatch) -> Result<ThreadSummary> {
+    fn update_inner(&self, thread_id: &str, patch: ThreadPatch, archiver: Option<&str>) -> Result<UpdatedThread> {
         let mut patch = patch;
         let before = self.record(thread_id)?.summary;
         if let Some(model) = &patch.model
@@ -9733,9 +9748,11 @@ impl Workbench {
         drop(status);
         // A running agent's mode is marked when it accepts it (`accepted`); this one was saved at once.
         self.mark_mode(thread_id, mode_was, &summary)?;
-        if archiving {
-            self.on_archived(&summary);
-        }
+        let expired_message_ids = if archiving {
+            self.on_archived(&summary, archiver)
+        } else {
+            Vec::new()
+        };
         // Dormant now: nothing of it runs on (`rest`).
         if (archiving || settling) && summary.dormant() {
             self.put_to_rest(&summary);
@@ -9752,7 +9769,10 @@ impl Workbench {
             self.lower_descendants(thread_id, mode);
         }
         self.forward_name(thread_id, renamed);
-        Ok(summary)
+        Ok(UpdatedThread {
+            summary,
+            expired_message_ids,
+        })
     }
 
     /// A name the store accepted reaches a running Claude Code as its own `/rename` (`Say::Rename`): no turn, no cost.
@@ -9801,13 +9821,13 @@ impl Workbench {
         }
     }
 
-    fn on_archived(&self, summary: &ThreadSummary) {
-        // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
-        self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived);
+    fn on_archived(&self, summary: &ThreadSummary, archiver: Option<&str>) -> Vec<i64> {
+        let expired_message_ids = self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived, archiver);
         self.forget_held_end(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::archived(summary));
+        expired_message_ids
     }
 
     /// Deletes an archived session's checkpoint refs from its project's repository (a worktree shares them), so they

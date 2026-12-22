@@ -315,7 +315,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                             it. A cloud subsession's machine is deleted, unless it holds commits on no remote: then \
                             it stays and the refusal names them. Its branch stays. Its worktree stays until the \
                             person's worktree cleanup removes it, which never drops uncommitted or unpushed work. Tell \
-                            the person.",
+                            the person. If any of your messages expire, expired_message_ids lists their IDs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": {"type": "string",
@@ -582,9 +582,13 @@ pub(crate) async fn call(
                 .archive_cloud_child(caller, &child)
                 .await
                 .map(|running| json!({"session_id": child, "status": "archived", "was_running": running})),
-            Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|was_running| {
-                json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
-                           "was_running": was_running})
+            Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|archived| {
+                let mut result = json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
+                                        "was_running": archived.was_running});
+                if !archived.expired_message_ids.is_empty() {
+                    result["expired_message_ids"] = json!(archived.expired_message_ids);
+                }
+                result
             }),
             Err(error) => Err(error),
         },

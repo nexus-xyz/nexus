@@ -1432,6 +1432,108 @@ fn tool_answer(answer: &Answer) -> (bool, Value) {
 }
 
 #[tokio::test]
+async fn archiving_a_child_reports_only_the_callers_expired_message() {
+    use nexus_workbench::MessageStatus;
+    use nexus_workbench::event::{InboxRelation, InboxStatus};
+
+    let lead = lead("archive-inbox-http").await;
+    let s = &lead.s;
+    let peer = root(s, new_root(&s.project, "Reviewer")).await;
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_NEXUS_ASK".into(), "1".into());
+    let worker = s
+        .workbench
+        .start_child(&lead.id, child(SessionAgent::Nexus, "tool"))
+        .await
+        .expect("start the child");
+    approval(&s.workbench, &worker.id).await;
+
+    let turns_left = || {
+        s.workbench
+            .list_children(&lead.id)
+            .expect("list children")
+            .limits
+            .turns_left
+    };
+    let before = turns_left();
+    let send = json!({"session_id": worker.id, "text": "Check the build."});
+    let (error, sent) = tool_answer(&post(&lead.at, &tool_call("inbox_send", &send)).await);
+    assert!(!error, "{sent}");
+    assert_eq!(sent["status"], "pending");
+    let caller_message_id = sent["message_id"].as_i64().expect("the caller's message id");
+    assert_eq!(turns_left(), before.map(|n| n - 1));
+
+    let sent = s
+        .workbench
+        .message_session(&peer.id, &worker.id, "Review the build.")
+        .await
+        .expect("send the peer's message");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let peer_message_id = sent.message_id.expect("the peer's message id");
+
+    let archive = tool_call("archive_session", &json!({"session_id": worker.id}));
+    let (error, archived) = tool_answer(&post(&lead.at, &archive).await);
+    assert!(!error, "{archived}");
+    assert!(thread(&s.workbench, &worker.id).archived);
+    assert_eq!(turns_left(), before);
+
+    let child_events = s.workbench.events(&worker.id, 0).expect("child log");
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the inbox store");
+    for id in [caller_message_id, peer_message_id] {
+        let state: (String, String) = db
+            .query_row("select state, reason from inbox where id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("the expired inbox row");
+        assert_eq!(state, ("expired".into(), "target_archived".into()));
+        assert!(child_events.iter().any(|event| matches!(
+            &event.event,
+            WbEvent::InboxState { inbox_id, state: InboxStatus::Expired, reason: Some(reason), .. }
+                if *inbox_id == id && reason == "target_archived"
+        )));
+    }
+
+    drop(db);
+
+    let notices = |id: &str| {
+        s.workbench
+            .events(id, 0)
+            .expect("sender log")
+            .into_iter()
+            .filter_map(|event| match event.event {
+                WbEvent::InboxSent {
+                    relation: InboxRelation::Notice,
+                    text,
+                    ..
+                } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(notices(&lead.id).is_empty(), "the caller received an expiry notice");
+    assert_eq!(
+        notices(&peer.id),
+        [format!(
+            "Your message i_{peer_message_id} to \"{}\" expired: that session was archived.",
+            thread(&s.workbench, &worker.id).title
+        )]
+    );
+    assert_eq!(
+        archived,
+        json!({"session_id": worker.id, "status": "archived", "was_running": true,
+               "expired_message_ids": [caller_message_id]})
+    );
+
+    let (error, archived_again) = tool_answer(&post(&lead.at, &archive).await);
+    assert!(!error, "{archived_again}");
+    assert!(archived_again.get("expired_message_ids").is_none(), "{archived_again}");
+    done(lead).await;
+}
+
+#[tokio::test]
 async fn a_lead_messages_its_child_through_the_server() {
     let lead = lead("message-http").await;
     let c = finished_child(&lead.s, &lead.id, child(SessionAgent::Claude, "Build it")).await;

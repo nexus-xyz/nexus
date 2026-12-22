@@ -286,6 +286,7 @@ impl Api {
                 effort: Some(settings.effort),
                 ..crate::ThreadPatch::default()
             },
+            None,
         )?;
         Ok(Outcome::SessionUpdated {
             session: self.settings_snapshot(&local, &choices)?,
