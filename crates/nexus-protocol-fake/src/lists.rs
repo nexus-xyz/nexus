@@ -52,8 +52,13 @@ impl FakeServer {
         }
     }
 
-    /// Sends each watch on the list what changed in it since its last push.
-    pub(crate) fn send_lists(&mut self) {
+    /// Sends each watch what changed since its last push: the messages that wait, and the list.
+    pub(crate) fn send_news(&mut self) {
+        self.send_queues();
+        self.send_lists();
+    }
+
+    fn send_lists(&mut self) {
         let subs: Vec<u32> = self.watches.keys().copied().collect();
         for sub in subs {
             let Some(Follows::Sessions { filter, sent }) = self.watches.get(&sub).map(|watch| &watch.follows) else {

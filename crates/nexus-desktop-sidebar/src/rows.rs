@@ -310,7 +310,7 @@ pub fn state_text(status: Status, waiting: usize) -> Option<SharedString> {
 /// working, working outranks work left in the background, and that outranks a wake-up. None when none of them works,
 /// waits or is scheduled.
 pub fn loudest(statuses: impl IntoIterator<Item = Status>) -> Option<Status> {
-    nexus_session_types::attention::loudest(statuses.into_iter().map(Status::mark)).map(Status::from)
+    nexus_workbench::attention::loudest(statuses.into_iter().map(Status::mark)).map(Status::from)
 }
 
 /// A place's shortcut at its row's end (canon `.nx-navrow .end`): one run of mono text, 12px, faint, with no space

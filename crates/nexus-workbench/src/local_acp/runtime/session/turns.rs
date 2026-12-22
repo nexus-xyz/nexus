@@ -52,10 +52,11 @@ impl<'a> Turns<'a> {
             _ => None,
         };
         self.wb.custom_acp_history().publish_scoped(self.run, || {
-            let send = || self.output.send(event).is_ok();
+            let send = || {
+                let _ = self.output.send(event);
+            };
             if let Some(id) = approval {
-                // Admission and publication are atomic. Take the owner gate before the approval gate.
-                self.approvals.publish(id, send);
+                self.approvals.publish(&id, send);
             } else {
                 send();
             }
@@ -120,7 +121,13 @@ impl<'a> Turns<'a> {
                 let id = Uuid::new_v4().to_string();
                 let driver_id = std::mem::replace(request_id, id.clone());
                 self.expire(driver_id.clone())?;
-                let seq = self.save(&event, ThreadStatus::Approval)?;
+                let seq = self.wb.custom_acp_history().append_live_then(
+                    self.run,
+                    now_ms(),
+                    &event,
+                    ThreadStatus::Approval,
+                    || self.approvals.register(id.clone()),
+                )?;
                 self.pending.insert(driver_id, id);
                 self.emit(LocalEvent::Recorded { seq, event });
                 Ok(())
