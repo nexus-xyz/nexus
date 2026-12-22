@@ -518,6 +518,12 @@ async fn run(
                                 .map(|api| Source::Messages(Opencode::new(api, id.clone()))),
                             #[cfg(feature = "grok")]
                             SessionAgent::Grok => Some(Source::Lines(Box::new(grok::Grok::new()))),
+                            #[cfg(feature = "copilot")]
+                            SessionAgent::Copilot => None,
+                            #[cfg(feature = "vibe")]
+                            SessionAgent::Vibe => None,
+                            #[cfg(feature = "muse")]
+                            SessionAgent::Muse => None,
                             _ => None,
                         };
                         match (logged, reader) {

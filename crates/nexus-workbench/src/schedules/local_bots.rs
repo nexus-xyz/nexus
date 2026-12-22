@@ -121,6 +121,12 @@ pub fn agent_of(id: &str) -> Option<SessionAgent> {
         SessionAgent::Opencode,
         #[cfg(feature = "grok")]
         SessionAgent::Grok,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse,
     ];
     agents.into_iter().find(|agent| agent_id(*agent) == Some(id))
 }

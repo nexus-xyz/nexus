@@ -12,6 +12,9 @@ license = "MIT"
 [features]
 # Grok on the person's subscription. The app turns it on with its own `grok` feature.
 grok = ["nexus-workbench/grok"]
+copilot = ["nexus-workbench/copilot"]
+vibe = ["nexus-workbench/vibe"]
+muse = ["nexus-workbench/muse"]
 # `grok_for_test`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
 test-support = []
 
