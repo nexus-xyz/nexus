@@ -1,5 +1,10 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
+use nexus_workbench::agent_sandbox::ProbeEnd;
 use nexus_workbench::process::{self, Spawn};
 
 use super::{Policy, SANDBOX_EXEC, SessionAgent, Use, classify, wrap};
@@ -50,14 +55,18 @@ fn assert_claude_wrap(test: &str, thread: Option<&str>) {
         cwd: home.into(),
     };
     let mut notice = None;
-    let wrapped = wrap(
-        &spawn,
-        SessionAgent::Claude,
-        thread,
-        Use::Agent(Policy::Desktop, &mut notice),
-    )
-    .expect("prepare the shared sandbox")
-    .expect("Claude must be wrapped");
+    let purpose = if thread.is_some() {
+        Use::Agent(Policy::Desktop, &mut notice)
+    } else {
+        Use::Probe(
+            Policy::Desktop,
+            Instant::now() + Duration::from_secs(5),
+            ProbeEnd::Immediate,
+        )
+    };
+    let wrapped = wrap(&spawn, SessionAgent::Claude, thread, purpose)
+        .expect("prepare the shared sandbox")
+        .expect("Claude must be wrapped");
     assert_eq!(wrapped.program, Path::new(SANDBOX_EXEC));
     assert_eq!(wrapped.args[3], "--settings");
     let settings: serde_json::Value = serde_json::from_str(&wrapped.args[4]).expect("inline launch settings");

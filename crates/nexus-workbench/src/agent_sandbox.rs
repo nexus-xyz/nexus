@@ -164,13 +164,7 @@ pub async fn prepare_probe(
     }
     let spawn = spawn.clone();
     nexus_local_agents::probe::prepare_async(deadline, move || {
-        wrap(
-            &spawn,
-            agent,
-            None,
-            Use::Probe(policy(agent), deadline, end),
-        )
-        .map(|protected| protected.unwrap_or(spawn))
+        wrap(&spawn, agent, None, Use::Probe(policy(agent), deadline, end)).map(|protected| protected.unwrap_or(spawn))
     })
     .await
     .map(Cow::Owned)
@@ -248,13 +242,7 @@ fn wrap_probe_command(
             agent.entry().identity.name
         ))
     })?;
-    let Some(protected) = wrap(
-        &spawn,
-        agent,
-        None,
-        Use::Probe(policy(agent), deadline, end),
-    )?
-    else {
+    let Some(protected) = wrap(&spawn, agent, None, Use::Probe(policy(agent), deadline, end))? else {
         return Ok(None);
     };
     let mut command = crate::process::command(&protected.program);
