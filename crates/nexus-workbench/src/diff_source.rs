@@ -168,14 +168,14 @@ pub fn diff(dir: &Path, source: &DiffSource, recorded: Option<&str>) -> Result<(
 }
 
 /// HEAD's commit; None on a branch without commits.
-fn head(dir: &Path) -> Option<String> {
+pub(crate) fn head(dir: &Path) -> Option<String> {
     git::git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
         .ok()
         .filter(|id| !id.is_empty())
 }
 
 /// The empty tree's id in this repository's hash, for a diff from nothing (a first commit, a branch with none).
-fn empty_tree(dir: &Path) -> Result<String> {
+pub(crate) fn empty_tree(dir: &Path) -> Result<String> {
     // stdin is empty: git's `output()` gives the child none.
     git::git(dir, &["hash-object", "-t", "tree", "--stdin"])
 }

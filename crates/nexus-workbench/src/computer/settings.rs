@@ -46,6 +46,12 @@ pub(super) fn phone_offers(agent: SessionAgent) -> bool {
         SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Antigravity => true,
         #[cfg(feature = "grok")]
         SessionAgent::Grok => true,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => true,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => true,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => true,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => true,
     }
