@@ -11,6 +11,8 @@ mod chat;
 #[cfg(test)]
 mod chat_tests;
 pub mod cloud;
+#[cfg(test)]
+mod cloud_tests;
 mod composer;
 pub mod conversation;
 mod direction;
@@ -22,7 +24,6 @@ pub mod notice;
 pub mod outbox;
 #[cfg(target_family = "wasm")]
 mod platform;
-mod preview;
 #[cfg(test)]
 mod reading_order_tests;
 pub mod route;

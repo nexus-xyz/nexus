@@ -10,7 +10,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_client_core::chat::{SessionSummary, epoch_day, epoch_ms};
+use nexus_client_core::chat::SessionSummary;
 use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
 use nexus_desktop_sidebar::filter::SidebarFilter;
 use nexus_desktop_sidebar::host::SidebarHost;
@@ -26,9 +26,10 @@ use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 use nexus_desktop_ui::status_marks::Marks;
 use nexus_desktop_ui::tokens;
 use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
+use nexus_session_types::attention::Mark;
 
-use crate::app::{NexusWeb, chat_title, narrow};
-use crate::gateway::{ChatSummary, Session};
+use crate::app::{NexusWeb, narrow};
+use crate::gateway::Session;
 
 /// The default section's name, as Desktop's sidebar shows the section that holds the chats in no project.
 const GENERAL: &str = "General";
@@ -123,16 +124,6 @@ impl Shell {
             edge_cue,
         };
         (shell, subscription)
-    }
-}
-
-/// A chat as the sidebar's rows read it.
-pub fn summary(chat: &ChatSummary) -> SessionSummary {
-    SessionSummary {
-        id: chat.id.clone(),
-        title: chat_title(chat),
-        day: epoch_day(&chat.updated_at),
-        at_ms: epoch_ms(&chat.updated_at),
     }
 }
 
@@ -329,11 +320,7 @@ impl NexusWeb {
     /// "Show N more".
     fn render_general(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let folded = sb.folded_sections.contains(SECTION);
-        let mut chats: Vec<SessionSummary> = self.chats().iter().map(summary).collect();
-        chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
-        let open = self.open().id.clone();
-        let keep: Vec<bool> = chats.iter().map(|chat| Some(&chat.id) == open.as_ref()).collect();
-        let (shown, hidden) = sessions_list::limited(&keep, sb.section_show_all.contains(SECTION));
+        let (chats, hidden) = self.listed(sb.section_show_all.contains(SECTION), cx);
         let head = focusable_inside(chat_rows::section_head(SECTION, palette), palette)
             .cursor_pointer()
             .on_click(sb.on(|sb, _, _, cx| {
@@ -341,14 +328,20 @@ impl NexusWeb {
                 sb.fold_section(SECTION, !folded, cx);
             }))
             .child(div().flex_1().min_w(px(0.)).truncate().child(tr(GENERAL)));
+        let empty = chats.is_empty() && self.cloud.read(cx).has_loaded();
         let rows = chats
             .iter()
-            .zip(shown)
-            .filter(|(_, shown)| *shown && !folded)
-            .map(|(chat, _)| {
-                let selected = Some(&chat.id) == open.as_ref();
-                let answering = selected && self.open().streaming.is_some();
-                let row = chat_rows::chat_row(sb, chat, selected, answering, false, None, true, palette);
+            .filter(|_| !folded)
+            .map(|chat| {
+                // The list can hear of a new answer after the chat does.
+                let answering = chat.mark == Mark::Running || (chat.open && self.open().streaming.is_some());
+                let summary = SessionSummary {
+                    id: chat.id.clone(),
+                    title: chat.title.clone(),
+                    day: None,
+                    at_ms: None,
+                };
+                let row = chat_rows::chat_row(sb, &summary, chat.open, answering, false, None, true, palette);
                 focusable_inside(row, palette)
                     .on_click(cx.listener({
                         let id = chat.id.clone();
@@ -370,7 +363,8 @@ impl NexusWeb {
                         }
                     }))
                     .into_any_element()
-            });
+            })
+            .collect::<Vec<_>>();
         let more = (hidden > 0 && !folded).then(|| {
             focusable_inside(
                 chat_rows::show_more_link("section-show-more-general".into(), palette),
@@ -382,7 +376,7 @@ impl NexusWeb {
             }))
             .child(div().underline().child(sessions_list::show_more_label(hidden)))
         });
-        let empty = self.chats().is_empty().then(|| {
+        let empty = empty.then(|| {
             div()
                 .px(px(8.))
                 .pt(px(4.))

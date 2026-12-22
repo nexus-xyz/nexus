@@ -55,16 +55,11 @@ impl Transcript {
         self.to_end();
     }
 
-    /// The person sent a message: the end shows, wherever they were reading.
-    pub fn sent(&self, rows: usize) {
-        self.changed(rows);
-        self.to_end();
-    }
-
-    /// The last message grew or gave way to its final text. Messages before it are not measured again.
-    pub fn changed(&self, rows: usize) {
+    /// The transcript has `rows` rows now, and none before row `first` changed. Those are not measured again.
+    pub fn changed(&self, first: usize, rows: usize) {
         let known = self.list.item_count() - 1;
-        let first = known.min(rows).saturating_sub(1);
+        // The row before a new one can give up its place as the last one.
+        let first = first.min(known).min(rows).saturating_sub(usize::from(known != rows));
         if known == rows {
             self.list.remeasure_items(first..rows + 1);
         } else {

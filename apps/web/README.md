@@ -21,7 +21,8 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
               │                                • /app/gpui-bundle/* → this bundle's static host
               │
               ├─ POST /app/api/session ─────── nexus.inc trades its session cookie for a Gateway token
-              └─ /v1/chat/... ──────────────── nexus.inc forwards /v1/* to Gateway
+              ├─ /v1/core ──────────────────── a WebSocket to Gateway: the chat list, chats, messages
+              └─ POST /v1/chat/sessions ────── nexus.inc forwards /v1/* to Gateway
 ```
 
 - **Served from nexus.inc, not its own domain.** Gateway answers browsers on nexus.inc's origin only (no CORS), and
@@ -31,8 +32,15 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
   Sign out opens the page the boot data names (below). Away from nexus.inc (the link above) both go to nexus.inc.
   The app knows it is on nexus.inc's page by its `<meta name="nexus-base">` tag or its boot data, never by its host
   or path. So a preview or a local run of nexus.inc's web app signs in and out on its own origin.
+- **One connection.** The chat list, the open chat and every message go over the core protocol
+  (`docs/protocol`), with the clients Desktop shares: `nexus-protocol-client`, `nexus-session-store` and
+  `nexus-view-models`. Gateway sends each change, so the app never polls. Two calls stay HTTP, because the protocol has
+  none for them: a new chat (`POST /v1/chat/sessions`) and who is signed in (`GET /v1/tenants/me`).
+- **A Gateway without the core protocol.** The app says "This server can't open Nexus on the web yet." and keeps trying.
+  It opens by itself once the server has the protocol. There is no second path.
 - **Boot data.** nexus.inc's page puts JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
-  only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token) and `signOut`
+  only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token), `signOut`, and `core`
+  (the core protocol's address, when it is not `/v1/core` on the page's origin)
   (`src/route.rs`, `Boot` and `Links`). A page with no boot data under a base path (an older page) signs out at
   `<base>/sign-out`.
 - **Single-threaded.** Multithreaded WebAssembly needs nightly Rust and cross-origin isolation headers on the page.
@@ -75,8 +83,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 
 - Messages are Markdown, drawn with gpui-kit's `TextView`: select and copy (Ctrl or Cmd + C), links open in a new tab.
 - Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
-- Enter sends and Shift + Enter starts a line. Each chat keeps its own unsent text while the page is open
-  (`src/composer.rs`).
+- Enter sends and Shift + Enter starts a line. Each chat keeps its own unsent text, also over a reload or a new
+  sign-in in the same tab (`src/composer.rs`).
 - Tab moves between the composer and the sidebar's rows; Enter presses a row. Page Up, Page Down, Home and End scroll
   the open chat.
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
@@ -95,7 +103,9 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   right, as `dir="auto"` does in a browser (`src/direction.rs`). The whole message follows its first letter: GPUI Kit's
   Markdown view has no direction per paragraph yet.
 - GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
-- A failed request or a dropped answer says so in one sentence (`src/notice.rs`).
+- An answer goes on in Nexus, whoever watches: after another chat, a reload, sleep or a lost network, the app shows
+  the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
+- A message that did not go out returns to the composer. A failed answer offers "Try again".
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
 
@@ -129,7 +139,12 @@ lints the WebAssembly build, runs them and builds the bundle.
 | File | What it is |
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
-| `src/app.rs` | The one view and its state: the sign-in, the chats, the open chat. |
+| `src/app.rs` | The one view and its state: the sign-in, and what the window shows. |
+| `src/cloud.rs` | The connection, the chat list, and the chats opened last. |
+| `src/conversation.rs` | One live chat: its stored events, the answer that streams, what the person sent. |
+| `src/lines.rs` | A chat's events as the lines the transcript shows. |
+| `src/outbox.rs` | Messages on their way to Nexus. |
+| `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
 | `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
@@ -140,8 +155,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
-| `src/gateway.rs` | The browser's `fetch` as `nexus-client-core`'s transport, and the nexus.inc session token. |
-| `src/preview.rs` | The sample chats. |
+| `src/gateway.rs` | The nexus.inc session token, and the two HTTP calls, over the browser's `fetch`. |
+| `src/samples.rs` | The sample chats. |
 | `src/platform.rs` | The browser as the ui's platform: no local machine, CEF or microphone (WebAssembly only). |
 | `src/saved.rs` | The ui's choices (zoom, chat width, language, ...) in the page's `localStorage`. |
 | `qa/` | Scripted runs of the built app in a browser, against a fake Gateway (`qa/README.md`). |

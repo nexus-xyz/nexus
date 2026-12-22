@@ -7,7 +7,7 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::assets::APP_MARK;
-use nexus_desktop_ui::buttons::{focusable, focusable_inside};
+use nexus_desktop_ui::buttons::{self, focusable, focusable_inside};
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
 use nexus_desktop_ui::floating_dock::floating_dock;
 use nexus_desktop_ui::message_text::MessageText;
@@ -17,6 +17,7 @@ use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
 use crate::app::{NexusWeb, narrow};
 use crate::composer::{PageDown, PageUp};
+use crate::lines::Kind;
 use crate::transcript::Move;
 use crate::{direction, fonts};
 
@@ -100,7 +101,7 @@ impl NexusWeb {
                 let row = row.pt(chat_message::space_over(ix == 0));
                 row.child(app.render_message(ix, palette, cx))
             } else {
-                row.child(app.render_tail(palette))
+                row.child(app.render_tail(palette, cx))
             };
             // The list lays an item out by itself, where the column's own margins do not center it.
             div().w_full().child(row).into_any_element()
@@ -136,22 +137,24 @@ impl NexusWeb {
                 answer(index, text, true, palette).into_any_element()
             };
         };
-        if message.role == "user" {
-            return self.render_question(index, &message.content, palette, cx);
+        match message.kind {
+            Kind::Question => return self.render_question(index, &message.text, palette, cx),
+            Kind::Note => return note(message.text.clone(), palette).into_any_element(),
+            Kind::Answer => {}
         }
         let latest = index + 1 == open.messages.len() && open.streaming.is_none();
         v_flex()
             .group(group(index))
             .w_full()
             .gap(px(8.))
-            .child(answer(index, &message.content, false, palette))
+            .child(answer(index, &message.text, false, palette))
             .child(self.render_actions(index, latest, palette, cx))
             .into_any_element()
     }
 
     /// What follows the last message: the loading lines, a failure, and the room for the composer over the
     /// transcript's foot.
-    fn render_tail(&self, palette: Palette) -> impl IntoElement {
+    fn render_tail(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.open();
         let over = |first| div().w_full().pt(chat_message::space_over(first));
         let first = open.rows() == 0;
@@ -164,8 +167,19 @@ impl NexusWeb {
             .children(
                 self.error
                     .clone()
-                    .map(|error| over(first).child(error_row(error, palette))),
+                    .map(|error| over(first).child(self.render_error(error, palette, cx))),
             )
+    }
+
+    /// What is wrong, and Try again when there is something to try: the rest comes back by itself.
+    fn render_error(&self, error: SharedString, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let again = self.open().again && self.open().trouble.as_ref() == Some(&error);
+        error_row(error, palette).when(again, |row| {
+            row.child(
+                buttons::button("try-again", "Try again", palette)
+                    .on_click(cx.listener(|this, _, _, cx| this.try_again(cx))),
+            )
+        })
     }
 
     /// Page Up, Page Down, Home and End scroll the open chat, as in any web page. Home and End belong to the message while
@@ -226,7 +240,7 @@ impl NexusWeb {
         let Some(message) = self.open().messages.get(index) else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(message.content.clone()));
+        cx.write_to_clipboard(ClipboardItem::new_string(message.text.to_string()));
         self.copied = Some(index);
         self._copied_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED_FOR).await;
@@ -320,8 +334,13 @@ fn answer(index: usize, text: &str, streaming: bool, palette: Palette) -> Div {
     }
 }
 
+/// A step this version cannot show, said in its place.
+fn note(text: SharedString, palette: Palette) -> Div {
+    div().w_full().text_sm().text_color(palette.muted).child(text)
+}
+
 /// A failure, at the transcript's foot, with Copy, as Desktop's chat shows one.
-fn error_row(error: SharedString, palette: Palette) -> impl IntoElement {
+fn error_row(error: SharedString, palette: Palette) -> Div {
     h_flex()
         .gap(px(10.))
         .text_sm()
