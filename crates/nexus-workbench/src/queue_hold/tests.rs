@@ -508,6 +508,114 @@ async fn an_acp_tightening_refused_live_is_saved_when_the_agent_exits() {
 }
 
 #[tokio::test]
+async fn acp_context_readings_are_paced_and_never_replaced_by_usage_rows() {
+    let (workbench, _) = fixture();
+    let protocol = crate::title::hide(Box::new(crate::acp::test_context_usage_driver(false)));
+    let (live, _input) = crate::test_live::live_in(protocol, "scope-a");
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live.clone());
+    let reading = || {
+        let summary = workbench.record("t").expect("read session summary").summary;
+        (summary.context_tokens, summary.context_window)
+    };
+    let call = || Out::Call {
+        model: "fixture".into(),
+        usage: Usage {
+            input_tokens: 700,
+            output_tokens: 20,
+            ..Usage::default()
+        },
+        parent: None,
+    };
+
+    workbench.handle("t", &live, call()).expect("handle fixture output");
+    assert_eq!(reading(), (None, None));
+    let activity = live.state().last_activity;
+    workbench
+        .handle(
+            "t",
+            &live,
+            Out::ContextUsage {
+                used: Some(20),
+                size: Some(70),
+            },
+        )
+        .expect("handle fixture output");
+    workbench
+        .handle(
+            "t",
+            &live,
+            Out::ContextUsage {
+                used: None,
+                size: Some(100),
+            },
+        )
+        .expect("handle fixture output");
+    assert_eq!(live.state().last_activity, activity);
+    assert_eq!(reading(), (None, None));
+
+    live.state().usage_written = Some(Instant::now() - crate::USAGE_EVERY);
+    workbench
+        .flush_context_when_due("t", &live)
+        .await
+        .expect("flush context when due");
+    assert_eq!(reading(), (Some(20), Some(100)));
+    workbench
+        .handle(
+            "t",
+            &live,
+            Out::ContextUsage {
+                used: Some(8),
+                size: None,
+            },
+        )
+        .expect("handle fixture output");
+    workbench.handle("t", &live, call()).expect("handle fixture output");
+    assert_eq!(reading(), (Some(20), Some(100)));
+
+    live.state().usage_written = Some(Instant::now() - crate::USAGE_EVERY);
+    workbench
+        .flush_context_when_due("t", &live)
+        .await
+        .expect("flush context when due");
+    assert_eq!(reading(), (Some(8), Some(100)));
+    assert_eq!(live.state().turns.len(), 1);
+}
+
+#[tokio::test]
+async fn an_idle_context_reading_does_not_resurface_the_session() {
+    let (workbench, _) = fixture();
+    let (live, _input) = test_live(crate::acp::test_context_usage_driver(false));
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live.clone());
+    let before = workbench.record("t").expect("read session summary").summary;
+
+    workbench
+        .handle(
+            "t",
+            &live,
+            Out::ContextUsage {
+                used: Some(12),
+                size: Some(100),
+            },
+        )
+        .expect("handle fixture output");
+
+    let after = workbench.record("t").expect("read session summary").summary;
+    assert_eq!((after.context_tokens, after.context_window), (Some(12), Some(100)));
+    assert_eq!((after.updated_at, after.status), (before.updated_at, before.status));
+    assert!(live.state().turns.is_empty());
+}
+
+#[tokio::test]
 async fn a_reaped_run_leaves_model_changes_for_the_next_launch() {
     let (workbench, live) = fixture();
     live.mark_reaped();

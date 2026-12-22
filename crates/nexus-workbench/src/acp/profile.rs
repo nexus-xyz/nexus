@@ -31,6 +31,7 @@ impl Profile {
             modes: None,
             mode_option: None,
             usage: super::UsageCounts::PER_TURN,
+            context_from_usage_update: false,
             auto: None,
             reports_auto_offered: false,
             levels: None,

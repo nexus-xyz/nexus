@@ -1470,6 +1470,7 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
+    context_from_usage_update: bool,
     idle_result_seq: Option<i64>,
     started_mode: PermissionMode,
     antigravity_launch: Option<harness::antigravity::LaunchSettings>,
@@ -6800,6 +6801,7 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
+            context_from_usage_update: protocol.context_from_usage_update(),
             idle_result_seq: idle_result.then_some(seq),
             started_mode: run.mode,
             antigravity_launch,
@@ -7572,6 +7574,11 @@ impl Workbench {
             loop {
                 let quiet = live.protocol().quiet_after();
                 tokio::select! {
+                    saved = this.flush_context_when_due(&thread_id, &live) => {
+                        if let Err(error) = saved {
+                            eprintln!("nexus-workbench: {thread_id}: {error}");
+                        }
+                    }
                     () = billing.tick(&live) => {}
                     // Raw lines, decoded leniently: one bad byte must not stop the reading, or the agent blocks on a
                     // full pipe. A line cut off by another branch stays in `buffer`, and the next read goes on with it.
@@ -7712,6 +7719,38 @@ impl Workbench {
         Ok(false)
     }
 
+    async fn flush_context_when_due(&self, thread_id: &str, live: &Live) -> Result<()> {
+        let deadline = if live.context_from_usage_update {
+            let state = live.state();
+            state
+                .unwritten
+                .and(state.usage_written)
+                .map(|written| written + USAGE_EVERY)
+        } else {
+            None
+        };
+        let Some(deadline) = deadline else {
+            return std::future::pending().await;
+        };
+        tokio::time::sleep_until(deadline.into()).await;
+        self.flush_usage(thread_id, live)
+    }
+
+    fn flush_usage(&self, thread_id: &str, live: &Live) -> Result<()> {
+        let (due, touch) = {
+            let state = &mut *live.state();
+            let touch = !live.context_from_usage_update || state.has_open_turn();
+            (
+                usage_due(&mut state.unwritten, &mut state.usage_written, None, Instant::now()),
+                touch,
+            )
+        };
+        if let Some(due) = due {
+            self.change_at(thread_id, touch, |record| due.apply(record))?;
+        }
+        Ok(())
+    }
+
     fn handle(&self, thread_id: &str, live: &Live, out: Out) -> Result<()> {
         if self
             .live(thread_id)
@@ -7722,7 +7761,7 @@ impl Workbench {
 
         // An answer to our own request about a task is not the agent at work: an output view that keeps reading must
         // not keep an idle agent alive.
-        if !matches!(out, Out::Answered { .. } | Out::Observe(_)) {
+        if !matches!(out, Out::Answered { .. } | Out::Observe(_) | Out::ContextUsage { .. }) {
             live.state().last_activity = Instant::now();
         }
         match out {
@@ -7767,13 +7806,7 @@ impl Workbench {
                     self.change(thread_id, |_| {})?;
                 }
                 // Calls' cost and context held back (`usage_due`) go out with the next event a second on.
-                let due = {
-                    let state = &mut *live.state();
-                    usage_due(&mut state.unwritten, &mut state.usage_written, None, Instant::now())
-                };
-                if let Some(due) = due {
-                    self.change(thread_id, |record| due.apply(record))?;
-                }
+                self.flush_usage(thread_id, live)?;
                 // A task's report goes through the book, which may hold it or drop it; tool rows tell it whose work
                 // shows in the log. Held progress now due goes first.
                 let (held, event, agent_ended) = {
@@ -8029,6 +8062,20 @@ impl Workbench {
                     self.quiet_if_tripped(thread_id);
                 }
             }
+            Out::ContextUsage { used, size } => {
+                {
+                    let mut state = live.state();
+                    let total = state.base_cost + state.confirmed + state.estimate;
+                    let held = state.unwritten.get_or_insert(Unwritten {
+                        total,
+                        context: None,
+                        window: None,
+                    });
+                    held.context = used.or(held.context);
+                    held.window = size.or(held.window);
+                }
+                self.flush_usage(thread_id, live)?;
+            }
             Out::Call { model, usage, parent } => {
                 if parent.is_none() && live.state().connection.model.as_ref() != Some(&model) {
                     live.state().connection.model = Some(model.clone());
@@ -8045,7 +8092,7 @@ impl Workbench {
                 } else {
                     self.inner.host.price(&model, &usage).unwrap_or(0.0)
                 };
-                let context = parent.is_none().then_some(
+                let context = (parent.is_none() && !live.context_from_usage_update).then_some(
                     usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,
                 );
                 let due = {
@@ -10021,6 +10068,7 @@ struct Unwritten {
     total: f64,
     /// The latest main-agent call's context (a sub-agent's calls leave it as it was).
     context: Option<u64>,
+    window: Option<u64>,
 }
 
 impl Unwritten {
@@ -10028,6 +10076,9 @@ impl Unwritten {
         record.summary.cost_usd = self.total;
         if let Some(context) = self.context {
             record.summary.context_tokens = Some(context);
+        }
+        if let Some(window) = self.window {
+            record.summary.context_window = Some(window);
         }
     }
 }
@@ -10085,7 +10136,11 @@ fn usage_due(
     now: Instant,
 ) -> Option<Unwritten> {
     if let Some((total, context)) = call {
-        let held = unwritten.get_or_insert(Unwritten { total, context: None });
+        let held = unwritten.get_or_insert(Unwritten {
+            total,
+            context: None,
+            window: None,
+        });
         held.total = total;
         if context.is_some() {
             held.context = context;
@@ -10280,7 +10335,8 @@ mod tests {
             first,
             Some(Unwritten {
                 total: 1.0,
-                context: Some(10)
+                context: Some(10),
+                window: None,
             })
         );
         // Held back within the second; a sub-agent's call keeps the main context.
@@ -10299,7 +10355,8 @@ mod tests {
             due,
             Some(Unwritten {
                 total: 3.0,
-                context: Some(20)
+                context: Some(20),
+                window: None,
             })
         );
         // Nothing held: nothing due, and the clock does not move.

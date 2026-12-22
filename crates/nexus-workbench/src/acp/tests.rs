@@ -6,6 +6,7 @@ use crate::harness::{
 use nexus_agents::Antigravity;
 
 mod antigravity_app;
+mod context_usage;
 mod generic;
 mod grok;
 mod levels;
@@ -1957,4 +1958,18 @@ fn slash_commands_belong_to_the_open_acp_session_and_go_back_in_the_prompt() {
     );
     let input = Driver::prompt_params(SESSION, "/fixture hello", vec![]);
     assert_eq!(input["prompt"][0]["text"], "/fixture hello");
+}
+
+pub(crate) fn test_context_usage_driver(resume: bool) -> Driver {
+    Driver::new(
+        &Start {
+            resume,
+            native_id: SESSION,
+            ..start()
+        },
+        Profile {
+            context_from_usage_update: true,
+            ..ACP_PROFILE
+        },
+    )
 }

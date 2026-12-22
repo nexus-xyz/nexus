@@ -212,6 +212,10 @@ impl Titled {
 }
 
 impl Protocol for Titled {
+    fn context_from_usage_update(&self) -> bool {
+        self.inner.context_from_usage_update()
+    }
+
     fn session_mcp(&mut self, mcp: crate::mcp_servers::SessionMcp) {
         self.inner.session_mcp(mcp);
     }

@@ -401,6 +401,8 @@ pub enum Out {
         model: Option<String>,
         version: Option<String>,
     },
+    /// The current context reported separately from model call usage.
+    ContextUsage { used: Option<u64>, size: Option<u64> },
     /// One API call finished: what it used. `parent` is the sub-agent's tool call, if any.
     Call {
         model: String,
@@ -482,6 +484,11 @@ pub enum Background {
 
 /// One agent's protocol, for one run of its process.
 pub trait Protocol: Send {
+    /// Whether context comes from its own report instead of the model call counts.
+    fn context_from_usage_update(&self) -> bool {
+        false
+    }
+
     /// The MCP servers the host launched this run with, for an agent that takes them in its session
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
