@@ -4,6 +4,11 @@
 //! sidebar reads them ([`code_sessions`]), a custom agent's artwork ([`profile_image`]), and the small types those
 //! name.
 //!
+//! It also holds the rules that read a session's log, so every app reads it the same way: its agents
+//! ([`crew_fold`]), where a sub-agent's events go ([`subagent`]), the messages that wait ([`queued_delivery`]), a cut
+//! turn ([`interrupt`]), the setup script ([`setup_timeline`]), how work folds into cards ([`work_folds`]) and what an
+//! opened call shows ([`tool_rows`]).
+//!
 //! No I/O: nothing here reads files, runs processes or opens connections, so the crate builds for every target,
 //! WebAssembly included. Desktop and the browser app share it. `nexus-workbench` re-exports each module at its old
 //! path, and keeps the methods that touch the computer as extension traits (`SessionAgentExt`, `HostOfRepo`).
@@ -14,17 +19,26 @@ pub mod branch_changes;
 pub mod code_sessions;
 pub mod crew;
 pub mod crew_chips;
+pub mod crew_fold;
 pub mod event;
+pub mod interrupt;
 pub mod limit_stop;
 pub mod picker_values;
 pub mod placement;
 pub mod plain_project;
 pub mod profile_image;
+pub mod queued_delivery;
 pub mod reply_paragraphs;
 pub mod reply_reveal;
+pub mod send_step;
 pub mod session_choice;
+pub mod session_lines;
 pub mod session_name;
 pub mod session_tree;
+pub mod setup_timeline;
 pub mod snooze;
 pub mod source_host;
+pub mod subagent;
+pub mod tool_rows;
 pub mod turn_files;
+pub mod work_folds;

@@ -11,7 +11,7 @@ const MAX_LINES: usize = 400;
 const ACP_TITLE_PREFIX: &str = "acp::title::";
 
 /// Keep an ACP title from being interpreted as a known tool name in the transcript.
-pub(crate) fn acp_title_name(title: &str) -> String {
+pub fn acp_title_name(title: &str) -> String {
     use crate::work_folds::{Kind, kind};
 
     if kind(title) != Kind::Other || title.starts_with(ACP_TITLE_PREFIX) {

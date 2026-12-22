@@ -321,7 +321,7 @@ mod tests {
         // A person's queue control naming the row changes nothing.
         let cancelled = fold(json!([user("a"), start(), peer, {"kind":"queueCancel","seq":2}]));
         assert!(cancelled.cancelled.is_empty());
-        let batch_text = format!("{}\nresults", crate::linked::results::RESULTS_HEADER);
+        let batch_text = format!("{}\nresults", crate::session_lines::RESULTS_HEADER);
         let batch = json!({"kind":"user","text":batch_text,"from": from});
         assert!(fold(json!([user("a"), start(), batch])).waiting.is_empty());
     }

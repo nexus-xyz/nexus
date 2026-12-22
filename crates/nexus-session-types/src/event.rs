@@ -56,6 +56,15 @@ impl SessionAgent {
         }
     }
 
+    /// The agent as people name it.
+    pub fn label(self) -> &'static str {
+        match self.kind() {
+            SessionKind::Coding(agent) => agent.entry().identity.name,
+            SessionKind::Nexus => "Nexus",
+            SessionKind::Acp => "Custom ACP",
+        }
+    }
+
     /// Parse an agent id on built-in request and storage paths. ACP requires a local profile.
     pub fn parse(value: &str) -> Option<SessionAgent> {
         match value {

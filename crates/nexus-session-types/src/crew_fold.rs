@@ -1,6 +1,6 @@
 //! A session's agent tree, read from its log: the session's own agent (the lead), its sub-agents (Claude Code's Task /
 //! Agent calls, Codex's sub-agent threads), their sub-agents, and the commands they left running in the background.
-//! The Nexus app folds it in TypeScript; this is the same fold for Nexus GPUI, with
+//! The Nexus app folds it in TypeScript; this is the same fold for Nexus GPUI and the browser app, with
 //! crew.ts's rules and tests (`crew_fold/tests.rs`). The Workbench's Agents tool and the crew map read it.
 //!
 //! The agents' own `task` reports are the truth when there are any; without them a status is read from the log's shape
@@ -13,13 +13,10 @@ use serde_json::Value;
 
 use crate::event::{
     AgentCapabilities, BackgroundTask, NoticeKind, SessionAgent, StoredEvent, TaskDetail, TaskStatus, TurnStatus,
-    WbEvent,
+    WatchEnd, WbEvent,
 };
 
-use crate::harness::harness;
-
-/// How an agent stands, at its old path: plain data in `nexus-session-types`, so the browser app can draw it too.
-pub use nexus_session_types::crew::AgentStatus;
+pub use crate::crew::AgentStatus;
 
 /// `Linked`: a full session another session started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -218,7 +215,7 @@ const fn off(reason: &'static str) -> Control {
 
 /// The agent's name as people see it (`AGENT_NAMES`).
 pub fn agent_name(agent: SessionAgent) -> &'static str {
-    crate::driver::label(agent)
+    agent.label()
 }
 
 /// "2 agents running", "1 agent and 1 command running", "1 command running", else "3 tasks".
@@ -274,6 +271,44 @@ pub fn shell_id(output: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// What the controls say when an agent does not offer a task operation.
+struct TaskControlHints {
+    update_to_stop: &'static str,
+    cannot_background: &'static str,
+}
+
+/// Every agent states its words, so a new one does not build until it chooses. Claude Code's are the shared fallback.
+fn task_control_hints(agent: SessionAgent) -> TaskControlHints {
+    let (update_to_stop, cannot_background) = match agent {
+        SessionAgent::Claude | SessionAgent::Nexus | SessionAgent::Antigravity => (
+            "Update Claude Code to 2.1.292 or later to stop one sub-agent.",
+            "Only a command can move to the background.",
+        ),
+        SessionAgent::Codex => (
+            "Update Codex to 0.164.0 or later to stop one sub-agent.",
+            "Codex sub-agents always run beside the session.",
+        ),
+        SessionAgent::Acp => (
+            "This agent does not offer task controls.",
+            "This agent does not offer background tasks.",
+        ),
+        #[cfg(feature = "opencode")]
+        SessionAgent::Opencode => (
+            "OpenCode does not offer task stop in Nexus.",
+            "OpenCode does not offer background controls in Nexus.",
+        ),
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => (
+            "Grok does not offer task stop in Nexus.",
+            "Grok does not offer background controls in Nexus.",
+        ),
+    };
+    TaskControlHints {
+        update_to_stop,
+        cannot_background,
+    }
 }
 
 /// A subsession's controls: Stop while it works (the person's Stop on that session, which reaches the subsessions it
@@ -336,7 +371,7 @@ pub fn controls_of(node: &AgentNode, capabilities: Option<&AgentCapabilities>) -
         (_, Some(other)) => other,
     };
     let can = |kinds: &[String]| kinds.iter().any(|named| named == kind);
-    let hints = harness(node.provider).task_control_hints();
+    let hints = task_control_hints(node.provider);
     Controls {
         stop: if can(&capabilities.stop) {
             ON
@@ -393,8 +428,7 @@ fn read_end(output: &str) -> Option<AgentStatus> {
 }
 
 /// How a watched command's exit notice says it ended.
-fn notice_end(end: crate::terminal::WatchEnd) -> AgentStatus {
-    use crate::terminal::WatchEnd;
+fn notice_end(end: WatchEnd) -> AgentStatus {
     match end {
         WatchEnd::Exited(0) => AgentStatus::Done,
         WatchEnd::Exited(_) | WatchEnd::NoCode => AgentStatus::Failed,
