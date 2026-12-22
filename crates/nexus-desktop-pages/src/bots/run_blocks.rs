@@ -4,12 +4,14 @@
 use nexus_client::bot_sessions::{RunCard, RunReasonCode};
 use nexus_client::bots::BotRunStatus;
 use nexus_desktop_models::bots::chat::live;
-use nexus_desktop_models::bots::runs::RunLog;
+use nexus_desktop_models::bots::runs::{RunEvent, RunLog};
 use nexus_desktop_models::code_blocks::Block;
 use nexus_desktop_sessions::code;
 use nexus_desktop_sessions::machines::OMITTED;
 use nexus_desktop_sessions::transcript_reading::Receipt;
 use nexus_workbench::event::{TurnStatus, WbEvent};
+
+pub use super::conv_blocks::Head;
 
 /// Each run's rows number from `run << RUN_BITS`, so two runs never share a row's number.
 const RUN_BITS: u32 = 32;
@@ -29,6 +31,10 @@ pub struct Segment {
     /// Its message's number, when a person's message started it.
     pub message: Option<i64>,
     pub receipt: Receipt,
+    /// A conversation's turn the bot ended with nothing to say: its faint line, under the event.
+    pub quiet: Option<String>,
+    /// Where else the bot's answer went, such as a Slack channel.
+    pub posted: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -36,9 +42,16 @@ pub struct ChatBlocks {
     pub blocks: Vec<Block>,
     /// Oldest first.
     pub segments: Vec<Segment>,
+    /// The rows the bot page draws itself, by row: a conversation's events, folds and worker sessions.
+    pub heads: Vec<(usize, Head)>,
 }
 
 impl ChatBlocks {
+    /// What row `ix` draws, when the bot page draws it itself.
+    pub fn head(&self, ix: usize) -> Option<&Head> {
+        self.heads.iter().find(|(at, _)| *at == ix).map(|(_, head)| head)
+    }
+
     /// The run row `ix` belongs to.
     pub fn segment(&self, ix: usize) -> Option<&Segment> {
         self.segments
@@ -69,51 +82,69 @@ pub fn chat_blocks<'a>(
 ) -> ChatBlocks {
     let mut chat = ChatBlocks::default();
     for (n, card) in cards.iter().rev().enumerate().filter(|(_, card)| shown(card)) {
-        let base = (n as i64 + 1) << RUN_BITS;
-        let first = chat.blocks.len();
-        chat.blocks.push(match &card.message {
-            Some(text) => Block::User {
-                seq: base,
-                at: ms(&card.run.queued_at),
-                text: text.clone(),
-                from: None,
-                rewound: false,
-                images: 0,
-                image_data: Vec::new(),
-            },
-            None => Block::Notice(TRIGGERED.into()),
-        });
-        let mut blocks = run_blocks(log(&card.run.id), base);
-        if card
-            .reason
-            .as_ref()
-            .is_some_and(|reason| reason.code == RunReasonCode::BudgetLimit)
-        {
-            drop_budget_errors(&mut blocks);
-        }
-        chat.blocks.extend(blocks);
-        chat.segments.push(Segment {
-            run: card.run.id.clone(),
-            first,
-            last: chat.blocks.len() - 1,
-            live: live(card.run.status),
-            message: card.message.is_some().then_some(base),
-            receipt: receipt(card, log(&card.run.id)),
-        });
+        push_run(&mut chat, n, card, log(&card.run.id));
     }
     chat
+}
+
+/// The first row number of the `n`th run, oldest first.
+pub(super) fn base(n: usize) -> i64 {
+    (n as i64 + 1) << RUN_BITS
+}
+
+/// Run `card`, the `n`th oldest, with what `log` read of it: its message or the trigger's notice, then its rows.
+pub(super) fn push_run(chat: &mut ChatBlocks, n: usize, card: &RunCard, log: &RunLog) {
+    let base = base(n);
+    let first = chat.blocks.len();
+    chat.blocks.push(match &card.message {
+        Some(text) => message(base, card, text),
+        None => Block::Notice(TRIGGERED.into()),
+    });
+    chat.blocks.extend(answer(card, log.events(), base));
+    chat.segments.push(Segment {
+        run: card.run.id.clone(),
+        first,
+        last: chat.blocks.len() - 1,
+        live: live(card.run.status),
+        message: card.message.is_some().then_some(base),
+        receipt: receipt(card, log),
+        quiet: None,
+        posted: Vec::new(),
+    });
+}
+
+/// The person's message `text` that started `card`'s run, numbered `base`.
+pub(super) fn message(base: i64, card: &RunCard, text: &str) -> Block {
+    Block::User {
+        seq: base,
+        at: ms(&card.run.queued_at),
+        text: text.to_string(),
+        from: None,
+        rewound: false,
+        images: 0,
+        image_data: Vec::new(),
+    }
+}
+
+/// The rows of what `card`'s run did after its prompt, from its `events`.
+pub(super) fn answer(card: &RunCard, events: &[RunEvent], base: i64) -> Vec<Block> {
+    let mut blocks = run_blocks(events, base);
+    if card
+        .reason
+        .as_ref()
+        .is_some_and(|reason| reason.code == RunReasonCode::BudgetLimit)
+    {
+        drop_budget_errors(&mut blocks);
+    }
+    blocks
 }
 
 /// Where `card`'s message stands with the bot: read at the first event of its own session after its prompt, which the
 /// agent answers to. The run's start says only that its machine is up. A run whose steps are not here was read once it
 /// answered.
 pub fn receipt(card: &RunCard, log: &RunLog) -> Receipt {
-    let events = log.events();
-    let prompt = events
-        .iter()
-        .position(|(_, _, event)| matches!(event, Some(WbEvent::User { .. })));
-    if let Some((_, at, _)) = prompt.and_then(|prompt| events.get(prompt + 1)) {
-        return Receipt::Read(Some(*at));
+    if let Some(at) = answered_at(log.events()) {
+        return Receipt::Read(Some(at));
     }
     match card.run.status {
         BotRunStatus::Done | BotRunStatus::NeedsDecision => {
@@ -124,12 +155,20 @@ pub fn receipt(card: &RunCard, log: &RunLog) -> Receipt {
     }
 }
 
-/// What run `log` did, numbered from `base`. The first message is the prompt Gateway put together from the person's
-/// message and the bot's instructions: the person's own message stands for it. An approval shows on the run's state,
-/// not as a row a person could answer here.
-fn run_blocks(log: &RunLog, base: i64) -> Vec<Block> {
+/// When the agent answered: the time of the first event after its prompt.
+pub(super) fn answered_at(events: &[RunEvent]) -> Option<i64> {
+    let prompt = events
+        .iter()
+        .position(|(_, _, event)| matches!(event, Some(WbEvent::User { .. })))?;
+    events.get(prompt + 1).map(|(_, at, _)| *at)
+}
+
+/// What a run did, from its `events`, numbered from `base`. The first message is the prompt Gateway put together from
+/// the person's message and the bot's instructions: the person's own message stands for it. An approval shows on the
+/// run's state, not as a row a person could answer here.
+fn run_blocks(events: &[RunEvent], base: i64) -> Vec<Block> {
     let mut prompt = true;
-    let events = log.events().iter().filter_map(|(seq, at, event)| {
+    let events = events.iter().filter_map(|(seq, at, event)| {
         if prompt && matches!(event, Some(WbEvent::User { .. })) {
             prompt = false;
             return None;

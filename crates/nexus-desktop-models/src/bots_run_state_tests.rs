@@ -212,3 +212,28 @@ fn a_run_the_budget_refused_says_so_once_and_offers_the_plan() {
     let line = note(alone(&Bot::default(), &team, after(1)));
     assert_eq!(line.detail.as_deref(), Some("A Nexus budget refused this run."));
 }
+
+#[test]
+fn a_turn_that_ended_in_doubt_says_so_and_offers_a_message_again_only_when_it_may_not_have_arrived() {
+    let bot = Bot::default();
+    let turn = |state: &str| json!({ "kind": "message", "generation": 1, "state": state });
+    let reason = |code: &str| json!({ "code": code });
+    let uncertain = card(json!({ "status": "cancelled", "startedAt": QUEUED, "turn": turn("stopped_uncertain") }));
+    let note_of = |card: &RunCard| note(alone(&bot, card, after(1)));
+    let stopped = note_of(&uncertain);
+    assert_eq!((stopped.title.as_str(), stopped.act), (STOP_UNCERTAIN, None));
+
+    let lost = card(json!({ "status": "failed", "turn": turn("failed"), "reason": reason("delivery_uncertain") }));
+    let lost = note_of(&lost);
+    assert_eq!(
+        (lost.title.as_str(), lost.act),
+        (DELIVERY_UNCERTAIN, Some(Act::SendAgain))
+    );
+
+    let off = card(json!({ "status": "failed", "turn": turn("failed"), "reason": reason("history_off") }));
+    assert_eq!(note_of(&off).title, HISTORY_OFF);
+
+    // A run with no turn is read as it always was.
+    let plain = card(json!({ "status": "failed", "reason": reason("delivery_uncertain") }));
+    assert_ne!(note_of(&plain).title, DELIVERY_UNCERTAIN);
+}

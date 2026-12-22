@@ -1600,3 +1600,48 @@ _version: 2
 "Reduce motion is on, so the mark shows still for the hold, then goes.":
   es: "Reducir movimiento está activado: la marca se muestra quieta durante la pausa y luego desaparece."
   pt-BR: "Reduzir movimento está ativado: a marca aparece parada durante a pausa e depois some."
+"{count} events · {title}":
+  es: "{count} eventos · {title}"
+  pt-BR: "{count} eventos · {title}"
+"{count} quiet checks":
+  es: "{count} revisiones sin novedades"
+  pt-BR: "{count} verificações sem novidades"
+"{count} quiet events":
+  es: "{count} eventos sin novedades"
+  pt-BR: "{count} eventos sem novidades"
+"Nothing to report between {from} and {to}.":
+  es: "Nada que informar entre {from} y {to}."
+  pt-BR: "Nada a relatar entre {from} e {to}."
+"Nothing to report.":
+  es: "Nada que informar."
+  pt-BR: "Nada a relatar."
+"Also posted in {places}.":
+  es: "También publicado en {places}."
+  pt-BR: "Também publicado em {places}."
+"Finished":
+  es: "Terminada"
+  pt-BR: "Concluída"
+"Working…":
+  es: "Trabajando…"
+  pt-BR: "Trabalhando…"
+"A session it started":
+  es: "Una sesión que inició"
+  pt-BR: "Uma sessão que ele iniciou"
+"Schedule":
+  es: "Programación"
+  pt-BR: "Agendamento"
+"Webhook":
+  es: "Webhook"
+  pt-BR: "Webhook"
+"Another bot":
+  es: "Otro bot"
+  pt-BR: "Outro bot"
+"Run now":
+  es: "Ejecutar ahora"
+  pt-BR: "Executar agora"
+"Event":
+  es: "Evento"
+  pt-BR: "Evento"
+"Trigger":
+  es: "Disparador"
+  pt-BR: "Gatilho"

@@ -7,12 +7,14 @@
 //! session again every few seconds, and reads the bot's runs when one ends, so the sidebar's dot follows. A read that
 //! fails keeps the cards on screen and is tried again a little later.
 
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gpui_kit::Context;
 use nexus_client::bot_sessions::{self, BotSession, RunCard};
 use nexus_client::bots::BotRunStatus;
 use nexus_desktop_services::gateway_call::Verb;
+use nexus_desktop_services::wakeups;
 
 use super::{Bots, BotsEvent, Call, Load, WriteState};
 
@@ -220,13 +222,33 @@ impl Bots {
         });
     }
 
-    /// While bot `id`'s chat has a live card, read it again after `wait`. One wait at a time per bot.
+    /// Keep reading bot `id`'s chat while the returned watch is held, though nothing in it is live: a conversation's
+    /// turn from a trigger, or a worker's end, arrives without the person. Reads only. Dropping it stops it.
+    pub fn watch_chat(&mut self, id: &str, cx: &mut Context<Self>) -> ChatWatch {
+        let watch = Rc::new(());
+        self.chat_watches.insert(id.into(), Rc::downgrade(&watch));
+        self.follow(id, FOLLOW_EVERY, cx);
+        ChatWatch(watch)
+    }
+
+    /// Whether a page holds a watch on conversation bot `id`'s chat.
+    fn watched(&self, id: &str) -> bool {
+        self.is_conversation(id)
+            && self
+                .chat_watches
+                .get(id)
+                .is_some_and(|watch| watch.strong_count() > 0)
+    }
+
+    /// While bot `id`'s chat has a live card, read it again after `wait`; while it is only watched, after
+    /// [`IDLE_EVERY`]. One wait at a time per bot.
     fn follow(&mut self, id: &str, wait: Duration, cx: &mut Context<Self>) {
-        let Some(session) = self
+        let watched = self.watched(id);
+        let Some((session, live)) = self
             .chat(id)
             .ready()
-            .filter(|chat| chat.live())
-            .map(|chat| chat.session.id.clone())
+            .filter(|chat| chat.live() || watched)
+            .map(|chat| (chat.session.id.clone(), chat.live()))
         else {
             self.calls.remove(&Call::Follow(id.to_string()));
             return;
@@ -238,10 +260,12 @@ impl Bots {
         let key = id.to_string();
         let org = self.org.clone();
         let task = cx.spawn(async move |this, cx| {
+            let wait = if live { wait } else { wakeups::pace(IDLE_EVERY, cx) };
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |this, cx| {
                 this.calls.remove(&Call::Follow(key.clone()));
-                if this.org == org {
+                let wanted = this.chat(&key).ready().is_some_and(Chat::live) || this.watched(&key);
+                if this.org == org && wanted {
                     this.read_chat(&key, &session, cx);
                 }
             });
@@ -249,3 +273,12 @@ impl Bots {
         self.calls.insert(call, task);
     }
 }
+
+/// How long a watched conversation chat with nothing live waits before it reads its session again.
+pub const IDLE_EVERY: Duration = Duration::from_secs(15);
+
+/// Held by the bot page while its Chat tab shows ([`Bots::watch_chat`]).
+pub struct ChatWatch(#[allow(dead_code)] Rc<()>);
+
+/// The watches of the conversation chats that show.
+pub(super) type Watches = std::collections::HashMap<String, Weak<()>>;

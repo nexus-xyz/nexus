@@ -13,7 +13,7 @@ use std::time::Duration;
 use gpui_kit::{AsyncApp, Context, WeakEntity};
 use nexus_client::bot_sessions::{CardRole, RunCard};
 use nexus_client::bots::BotRunStatus;
-use nexus_client::{Error, agent_routes, sessions};
+use nexus_client::{Error, agent_routes, bot_conversation, sessions};
 use nexus_cloud::desktop::history::{HistoryPage, MAX_PAGE, Page};
 use nexus_desktop_services::gateway_call::Verb;
 use nexus_workbench::event::{TurnStatus, WbEvent};
@@ -99,7 +99,11 @@ pub fn run_session(card: &RunCard) -> Option<&str> {
 
 /// Whether `card`'s run can be stopped: it works, and its agent started. Before that, Gateway would end the session
 /// and then start the run again.
+/// A conversation's turn is stopped through the bot, while it is on its way to the bot's machine or with it.
 pub fn can_stop(card: &RunCard, log: &RunLog) -> bool {
+    if let Some(turn) = &card.turn {
+        return turn.state.stoppable();
+    }
     card.run.status == BotRunStatus::Running
         && matches!(log, RunLog::Read(read) if read.started && Some(read.session.as_str()) == run_session(card))
 }
@@ -273,25 +277,40 @@ impl Bots {
         let Some(gateway) = self.gateway.clone() else {
             return;
         };
-        let stoppable = self.card(id, run).is_some_and(|card| can_stop(card, self.run_log(run)));
-        let Some(session) = self.session_of_run(id, run).filter(|_| stoppable) else {
+        let Some(turn) = self
+            .card(id, run)
+            .filter(|card| can_stop(card, self.run_log(run)))
+            .map(|card| card.turn.is_some())
+        else {
             return;
+        };
+        // A turn has no session of its own: the bot's machine ends it, and the card says when (`stopping`, then
+        // `stopped` or `stopped_uncertain`).
+        let path = match (turn, self.session_of_run(id, run)) {
+            (true, _) => bot_conversation::stop_run(id, run),
+            (false, Some(session)) => agent_routes::session_stop(&session),
+            (false, None) => return,
         };
         if *self.stopping(run) == WriteState::Sending {
             return;
         }
         self.stopping.insert(run.into(), WriteState::Sending);
-        let call = gateway.write_keyed(
-            Verb::Post,
-            agent_routes::session_stop(&session),
-            None,
-            uuid::Uuid::new_v4().to_string(),
-        );
+        let call = gateway.write_keyed(Verb::Post, path, None, uuid::Uuid::new_v4().to_string());
         let (id, key) = (id.to_string(), run.to_string());
-        self.call(Call::Stop(key.clone()), call, cx, move |this, answer, cx| {
-            // A stop Gateway took stays "sending" until the run ends: the chat follows the run meanwhile.
-            if let Err(line) = answer {
-                this.stopping.insert(key, WriteState::Failed(line));
+        self.call_detailed(Call::Stop(key.clone()), call, cx, move |this, answer, cx| {
+            // A stop Gateway took stays "sending" until the run ends: the chat follows the run meanwhile. A turn's card
+            // says when its machine took the stop, so the chat reads it now. A turn that ended first refuses (409):
+            // its card says how it ended, with no line here.
+            match answer {
+                Ok(_) if turn => this.open_chat(&id, cx),
+                Ok(_) => {}
+                Err(Error::Core(error)) if turn && error.status == 409 => {
+                    this.stopping.remove(&key);
+                    this.open_chat(&id, cx);
+                }
+                Err(error) => {
+                    this.stopping.insert(key, WriteState::Failed(error.to_string()));
+                }
             }
             cx.emit(BotsEvent::Chat(id));
         });

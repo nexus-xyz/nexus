@@ -2,6 +2,7 @@
 //! the bot can take it, then in the chat. A finished run says nothing of itself: its answer is the end. No state and
 //! no Gateway: the views call [`stand`].
 
+use nexus_client::bot_conversation::TurnState;
 use nexus_client::bot_sessions::{RunCard, RunReason, RunReasonCode};
 use nexus_client::bots::{Bot, BotPauseReason, BotRun, BotRunStatus};
 use nexus_desktop_services::model::epoch_ms;
@@ -74,6 +75,9 @@ pub fn stand(bot: &Bot, card: &RunCard, cards: &[RunCard], read: bool, now_ms: i
         place: Place::Chat,
         line,
     };
+    if let Some(note) = turn_doubt(card) {
+        return chat(Line::Note(note));
+    }
     match run.status {
         BotRunStatus::Queued if held(bot) || !next(run, cards) => Standing {
             place: Place::Queue,
@@ -106,6 +110,38 @@ pub fn stand(bot: &Bot, card: &RunCard, cards: &[RunCard], read: bool, now_ms: i
         })),
         BotRunStatus::Done | BotRunStatus::Unknown => chat(Line::None),
     }
+}
+
+/// A conversation's turn that may not have reached the bot (`delivery_uncertain`).
+pub const DELIVERY_UNCERTAIN: &str = "Nexus can't tell if the bot got this message";
+
+/// A conversation's turn that ended because cloud history went off (`history_off`).
+pub const HISTORY_OFF: &str = "This turn couldn't finish: cloud history was turned off";
+
+/// A conversation's turn whose Stop the machine never confirmed (`stopped_uncertain`).
+pub const STOP_UNCERTAIN: &str = "Nexus couldn't confirm that this turn stopped";
+
+/// What a conversation's turn that ended in doubt says: it may have run in part, or not reached the bot. None for
+/// any other run.
+fn turn_doubt(card: &RunCard) -> Option<Note> {
+    let turn = card.turn.as_ref()?;
+    let code = card.reason.as_ref().map(|reason| reason.code);
+    let (title, detail, act) = if turn.state == TurnState::StoppedUncertain {
+        (STOP_UNCERTAIN, Some("Part of it may have run."), None)
+    } else if code == Some(RunReasonCode::DeliveryUncertain) {
+        let again = card.message.is_some().then_some(Act::SendAgain);
+        (DELIVERY_UNCERTAIN, Some("Send it again if you still need it."), again)
+    } else if code == Some(RunReasonCode::HistoryOff) {
+        (HISTORY_OFF, None, None)
+    } else {
+        return None;
+    };
+    Some(Note {
+        trouble: true,
+        title: title.into(),
+        detail: detail.map(String::from),
+        act,
+    })
 }
 
 /// What the composer's queue says over its rows while a pause holds `bot`'s runs.
@@ -178,6 +214,8 @@ fn waits_for(reason: &RunReason) -> Option<Note> {
         RunReasonCode::BudgetLimit
         | RunReasonCode::CloudUnavailable
         | RunReasonCode::StartFailed
+        | RunReasonCode::DeliveryUncertain
+        | RunReasonCode::HistoryOff
         | RunReasonCode::Unknown => return None,
     };
     Some(Note {

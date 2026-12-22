@@ -28,6 +28,9 @@ use crate::palette::Palette;
 
 mod closed_line;
 mod composer;
+mod conv_blocks;
+mod conv_rows;
+mod conv_words;
 #[cfg(test)]
 mod fixture;
 pub(crate) mod model_panel;
@@ -94,6 +97,8 @@ pub struct BotPage {
     memory_grants_on: bool,
     /// Opens a project's page from a Project memory row; None until the window gives it.
     open_project: Option<OpenProject>,
+    /// While the Chat tab shows, a conversation's chat keeps reading though nothing in it is live.
+    chat_watch: Option<nexus_desktop_models::bots::chat::ChatWatch>,
     _watch: Subscription,
 }
 
@@ -118,9 +123,10 @@ impl BotPage {
             BotsEvent::Listed | BotsEvent::Reset => cx.notify(),
             _ => {}
         });
-        bots.update(cx, |bots, cx| {
+        let chat_watch = bots.update(cx, |bots, cx| {
             bots.load_runs(&id, cx);
             bots.open_chat(&id, cx);
+            (Tab::default() == Tab::Chat).then(|| bots.watch_chat(&id, cx))
         });
         Self {
             bots,
@@ -141,6 +147,7 @@ impl BotPage {
             projects: Vec::new(),
             memory_grants_on: crate::services::config::project_memory_enabled(),
             open_project: None,
+            chat_watch,
             _watch: watch,
         }
     }
@@ -181,6 +188,10 @@ impl BotPage {
             let (bots, id) = (self.bots.clone(), self.id.clone());
             let open = self.pay.links.as_ref().map(|links| links.open_session.clone());
             cx.new(|cx| history::BotHistory::new(bots, id, open, cx))
+        });
+        self.chat_watch = (tab == Tab::Chat).then(|| {
+            let id = self.id.clone();
+            self.bots.update(cx, |bots, cx| bots.watch_chat(&id, cx))
         });
         cx.notify();
     }
@@ -320,7 +331,11 @@ impl BotPage {
             Load::Ready(chat) if chat.cards.is_empty() => self
                 .render_intro(
                     bot,
-                    Some("Message it, or wait for a trigger. Each message starts a run."),
+                    Some(if self.bots.read(cx).is_conversation(&self.id) {
+                        "Message it, or wait for a trigger. It keeps one conversation."
+                    } else {
+                        "Message it, or wait for a trigger. Each message starts a run."
+                    }),
                     palette,
                     false,
                 )

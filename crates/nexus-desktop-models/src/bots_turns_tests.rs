@@ -157,6 +157,84 @@ fn a_conversation_is_read_once_for_all_its_turns_and_reading_it_only_reads(cx: &
 }
 
 #[gpui_kit::test]
+fn a_turn_stops_through_its_bot_once_it_is_on_its_way_to_the_bots_machine(cx: &mut TestAppContext) {
+    let with_state = |state: &str| {
+        let mut card = turn_card("brun_1", "running", None, None);
+        card["turn"]["state"] = json!(state);
+        card
+    };
+    let stop = "/v1/bots/bot_a/runs/brun_1/stop";
+    let f = opened(cx, vec![with_state("leased")]);
+    f.bots.update(cx, |bots, cx| bots.stop_run("bot_a", "brun_1", cx));
+    assert!(
+        writes(&f).iter().all(|path| path != stop),
+        "a leased turn has no Stop yet"
+    );
+
+    f.bots.update(cx, |bots, cx| bots.open_chat("bot_a", cx));
+    f.gateway.answer(SESSION, Ok(detail(vec![with_state("sending")])));
+    cx.run_until_parked();
+    f.bots.update(cx, |bots, cx| bots.stop_run("bot_a", "brun_1", cx));
+    assert!(writes(&f).iter().any(|path| path == stop), "the bot's stop route");
+    assert!(
+        writes(&f).iter().all(|path| !path.starts_with("/v1/sessions/")),
+        "never the conversation session's own stop, which would end every turn"
+    );
+    // A second press before Gateway answers sends nothing more.
+    f.bots.update(cx, |bots, cx| bots.stop_run("bot_a", "brun_1", cx));
+    assert_eq!(writes(&f).iter().filter(|path| *path == stop).count(), 1);
+
+    // The turn ended first, so Gateway refuses: the card says how it ended, with no failed Stop under it.
+    let conflict = nexus_client::error::CoreError {
+        status: 409,
+        message: "no".into(),
+        code: None,
+        interval: None,
+        details: None,
+    };
+    f.gateway.answer(stop, Err(conflict.into()));
+    cx.run_until_parked();
+    f.bots
+        .read_with(cx, |bots, _| assert_eq!(bots.stopping("brun_1"), &WriteState::Idle));
+}
+
+#[gpui_kit::test]
+fn a_shown_conversation_reads_its_chat_while_idle_and_never_sends_anything(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.enter("acme", cx);
+    let mut company = bot("bot_a", "custom", "Alpha");
+    company["ownerKind"] = json!("company");
+    f.gateway.answer("/v1/bots", Ok(json!({ "bots": [company] })));
+    cx.run_until_parked();
+    f.bots.update(cx, |bots, cx| bots.set_conversation_served(true, cx));
+    let watch = f.bots.update(cx, |bots, cx| {
+        bots.open_chat("bot_a", cx);
+        bots.watch_chat("bot_a", cx)
+    });
+    f.gateway.answer(SESSIONS, Ok(json!({ "id": "bss_1", "botId": "bot_a" })));
+    cx.run_until_parked();
+    f.gateway.answer(SESSION, Ok(detail(vec![turn_card("brun_1", "done", Some(1), Some(2))])));
+    cx.run_until_parked();
+    let reads = |f: &Fixture| f.gateway.paths().iter().filter(|path| *path == SESSION).count();
+    assert_eq!(reads(&f), 1);
+
+    // Nothing is live, but the chat shows: a trigger's turn may come in. With no window focused, at the unfocused pace.
+    let idle = crate::bots::chat::IDLE_EVERY.max(nexus_desktop_services::wakeups::UNFOCUSED);
+    cx.executor().advance_clock(idle);
+    cx.run_until_parked();
+    assert_eq!(reads(&f), 2, "the idle chat reads again");
+    f.gateway.answer(SESSION, Ok(detail(vec![turn_card("brun_1", "done", Some(1), Some(2))])));
+    cx.run_until_parked();
+
+    // The page went to another tab: the chat stops reading.
+    drop(watch);
+    cx.executor().advance_clock(idle * 3);
+    cx.run_until_parked();
+    assert_eq!(reads(&f), 2, "no watch, no reads");
+    assert_eq!(writes(&f), [SESSIONS], "no claim, message, stop or sign-in");
+}
+
+#[gpui_kit::test]
 fn a_late_reply_for_a_conversation_the_chat_let_go_of_changes_nothing(cx: &mut TestAppContext) {
     let f = opened(cx, vec![turn_card("brun_1", "running", Some(1), None)]);
     follow(&f, cx);

@@ -120,6 +120,10 @@ pub enum RunReasonCode {
     CloudUnavailable,
     /// The last attempt's session did not start; the run expired after its attempts.
     StartFailed,
+    /// A conversation's turn: its machine never confirmed it got the input.
+    DeliveryUncertain,
+    /// A conversation's turn: the organization turned cloud history off while it waited or worked.
+    HistoryOff,
     #[serde(other)]
     Unknown,
 }

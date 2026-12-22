@@ -247,6 +247,8 @@ pub struct Bots {
     memory_grants: HashMap<String, Load<Option<Vec<nexus_client::project_memory::BotGrant>>>>,
     /// Gateway serves bot conversations to this sign-in (`bots_conversation.rs`).
     conversation_served: bool,
+    /// The conversation chats that show, which keep reading while idle (`bots_chat.rs`).
+    chat_watches: chat::Watches,
     calls: HashMap<Call, Task<()>>,
 }
 
