@@ -32,7 +32,7 @@ pub fn active(seen: Option<Seen>) -> Option<bool> {
     seen.map(|seen| seen.idle < AWAY_AFTER && !seen.locked)
 }
 
-/// [`active`] now: what the workbench asks before a push (`Host::person_active`).
+/// [`active`] now.
 pub fn person_active() -> Option<bool> {
     active(crate::idle::seen())
 }

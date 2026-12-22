@@ -18,7 +18,7 @@ use tokio::sync::{Notify, mpsc};
 use crate::default_setup::LocalSetup;
 use crate::event::{Image, SetupStatus, ThreadSummary, WbEvent};
 use crate::process::{self, Shell, Spawn};
-use crate::{AdmittedExecution, Result, Workbench};
+use crate::{Result, Workbench};
 
 /// A setup that prints nothing for this long is stopped as hung. One that keeps printing runs as long as it needs: a
 /// first `npm ci` or a cold build in a big repository can take far longer than ten minutes.
@@ -443,23 +443,13 @@ impl Workbench {
 
     /// A new session's first message while its setup runs: sent from here, so making the session doesn't wait for the
     /// setup. Sending fails into the session's log, where the person is by then.
-    pub(crate) fn send_after_setup(
-        &self,
-        thread_id: String,
-        text: String,
-        images: Vec<Image>,
-        context: String,
-        admitted: Option<AdmittedExecution>,
-    ) {
+    pub(crate) fn send_after_setup(&self, thread_id: String, text: String, images: Vec<Image>, context: String) {
         let wb = self.clone();
         // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.
         let timing = crate::start_timing::current();
         let direct = crate::app_actions::setup_rights::direct_input();
         let send = async move {
-            if let Err(text) = wb
-                .send_creation_message(&thread_id, &text, images, &context, admitted.as_ref())
-                .await
-            {
+            if let Err(text) = wb.send_creation_message(&thread_id, &text, images, &context).await {
                 crate::start_timing::failed();
                 let _ = wb.append(&thread_id, WbEvent::Error { text, detail: None });
             }

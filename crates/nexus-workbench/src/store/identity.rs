@@ -33,19 +33,8 @@ pub(super) fn install(db: &Connection) -> Result<()> {
         Ok(parsed(ctx.get_raw(0), ctx.get_raw(1)).is_some())
     })
     .map_err(sql)?;
-    db.create_scalar_function("can_sync", 1, flags, |ctx| {
-        Ok(ctx
-            .get_raw(0)
-            .as_str()
-            .ok()
-            .and_then(SessionAgent::parse)
-            .is_some_and(crate::session_sync::syncs))
-    })
-    .map_err(sql)?;
     db.execute_batch(
-        "create temp view if not exists known_threads as select * from main.threads where known_identity(agent, via);
-        create temp view if not exists eligible_bindings as select s.* from main.session_sync_threads s
-        join known_threads t on t.id=s.thread_id and t.scope=s.scope;",
+        "create temp view if not exists known_threads as select * from main.threads where known_identity(agent, via);",
     )
     .map_err(sql)
 }

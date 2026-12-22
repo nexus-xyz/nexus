@@ -226,7 +226,7 @@ pub async fn prepare_with_auto(
     }
     let path_env = env.get("PATH").cloned().unwrap_or_default();
     let mut routed_effort = None;
-    crate::computer::settings::check_launch_payer(request, program.to_path_buf(), env).await?;
+    crate::computer::check_launch_payer(request, program.to_path_buf(), env).await?;
     // agy's model is its own id, as `agy models` lists it. The session sets it as it opens
     // (`session/set_config_option`), never on agy's command line; none is agy's default.
     let model = if !through_gateway {
@@ -1135,7 +1135,7 @@ pub(crate) mod tests {
         check_local_subscription(SessionAgent::Codex, payer, &plan)
             .await
             .expect("local login");
-        crate::computer::settings::check_spawn_payer(
+        crate::computer::check_spawn_payer(
             payer,
             SessionAgent::Codex,
             Via::Subscription,

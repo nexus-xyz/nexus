@@ -677,53 +677,6 @@ impl Host for HeadlessHost {
         Ok(())
     }
 
-    fn computer_choices(
-        &self,
-        agents: Vec<SessionAgent>,
-        claude_account: Option<PathBuf>,
-    ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
-        let profiles = claude_account
-            .into_iter()
-            .map(|dir| (SessionAgent::Claude, dir))
-            .collect();
-        self.computer_choices_by_account(agents, profiles)
-    }
-
-    fn computer_choices_by_account(
-        &self,
-        agents: Vec<SessionAgent>,
-        profiles: nexus_workbench::computer::settings::AccountProfiles,
-    ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
-        let client = self.client();
-        let shell = self.shell.clone();
-        Box::pin(async move {
-            let env = agent_env(&shell);
-            let infos = nexus_task::spawn_blocking({
-                let env = env.clone();
-                move || {
-                    agents
-                        .into_iter()
-                        .map(|agent| {
-                            if agent == SessionAgent::Nexus {
-                                return nexus_runtime::info(&nexus_runtime::select(&env));
-                            }
-                            let path = find(agent, &shell);
-                            AgentInfo {
-                                agent,
-                                path: path.map(|p| p.to_string_lossy().into_owned()),
-                                version: None,
-                                models: None,
-                                problem: None,
-                            }
-                        })
-                        .collect()
-                }
-            })
-            .await
-            .map_err(|_| "Could not inspect the installed agents.")?;
-            nexus_workbench::computer::settings::native_choices_by_account(client, infos, env, profiles).await
-        })
-    }
     fn session_choice_identity(&self) -> Option<String> {
         self.current()
             .token

@@ -85,10 +85,6 @@ impl Harness for Acp {
         "Custom ACP"
     }
 
-    fn log_title(&self) -> &'static str {
-        "Custom ACP session"
-    }
-
     fn fault_component(&self) -> &'static str {
         "agent_spawn.acp"
     }
@@ -110,10 +106,6 @@ impl Harness for Acp {
     }
 
     fn switches(&self) -> bool {
-        false
-    }
-
-    fn syncs(&self) -> bool {
         false
     }
 

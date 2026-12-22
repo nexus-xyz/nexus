@@ -962,7 +962,6 @@ export interface AgentModel {
 }
 
 export interface Overview {
-  executionIdentities?: import("./remote-computers").ExecutionIdentity[];
   projects: Project[];
   threads: ThreadSummary[];
   /**
@@ -1385,38 +1384,6 @@ export interface BrowserRequest { id: string; threadId: string; url: string; tab
 export type SentFile = { name: string; data: string } | { name: string; upload: string };
 
 export interface Commands {
-  wb_computer_list: { args: Record<string, never>; result: import("@nexus/kit").ComputerList };
-  /** Remove from list: an offline computer leaves the list and keeps its device. `online`: Gateway refused, it is online. `unsupported`: an older Gateway with no such route. */
-  wb_computer_remove_from_list: { args: { computerId: string }; result: "removed" | "online" | "unsupported" };
-  wb_computer_info: { args: Record<string, never>; result: import("./remote-computers").ComputerInfo };
-  wb_computer_name_set: { args: { name: string }; result: import("./remote-computers").ComputerInfo };
-  wb_computer_join_begin: { args: { link: string }; result: { inviteId: string; computerId: string; computerName: string; state: "pending" | "approved" | "cancelled" | "expired" } };
-  wb_computer_join_poll: { args: { inviteId: string }; result: Commands["wb_computer_join_begin"]["result"] };
-  wb_computer_join_allow: { args: { inviteId: string }; result: Commands["wb_code_control"]["result"] };
-  wb_computer_request: { args: { computerId: string; requestId: string; operation: import("@nexus/kit").ComputerOperation }; result: import("./remote-computers").ComputerReceipt };
-  wb_computer_request_get: { args: { computerId: string; requestId: string }; result: import("./remote-computers").ComputerReceipt };
-  wb_local_history: { args: { cursor?: string; limit?: number }; result: import("./remote-computers").LocalHistoryPage };
-  wb_synced_thread_page: { args: { threadId: string; before?: number; after?: number; limit?: number }; result: import("./remote-computers").SyncedPage };
-  /** `computerId`: the computer the session runs on. With it, the command goes over the device link when that computer is on it. */
-  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction; computerId?: string }; result: import("@nexus/kit").CodeCommand };
-  wb_synced_command_get: { args: { threadId: string; requestId: string }; result: import("@nexus/kit").CodeCommand };
-  wb_phone_invitation_begin: { args: Record<string, never>; result: import("@nexus/kit").PhoneInvitation };
-  wb_phone_invitation_poll: { args: { inviteId: string }; result: { state: "waiting" | "approving" | "connected" | "expired" | "cancelled"; deviceId: string | null; name: string | null; code: string | null } };
-  wb_phone_invitation_approve: { args: { inviteId: string; deviceId: string; code: string }; result: Commands["wb_phone_invitation_poll"]["result"] };
-  wb_phone_invitation_cancel: { args: { inviteId: string }; result: null };
-  /** `reason`: why Remote control is unavailable, or can't take commands now. Absent when nothing stands in its way. */
-  wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean; reason?: string } };
-  wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
-  /** Whether phones on this computer's network reach it straight, without the relay. Off by default: the direct listener opens a port only while this and Remote control are on. */
-  wb_same_network_set: { args: { on: boolean }; result: Commands["wb_code_control"]["result"] };
-  /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes needs `signedInAt` (Unix ms) within 18 hours and turns Remote control on. */
-  wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
-  /** The person's answer, on this computer, about one of their devices: `allow` lets it control this computer, `decline` stops its request for a day, `remove` takes its control away. Gateway never sets this. */
-  wb_controller_answer: { args: { deviceId: string; answer: "allow" | "decline" | "remove" }; result: Commands["wb_code_control"]["result"] };
-  /** Before sign-out, while the token works: Gateway forgets this device's yes, and the answer here goes, so the next sign-in asks again. */
-  wb_remote_control_sign_out: { args: Record<string, never>; result: null };
-  /** The device whose command this computer last ran in the session, in the last 10 minutes; null otherwise. `at`: Unix ms. */
-  wb_control_recent: { args: { threadId: string }; result: { deviceId: string; name?: string; at: number } | null };
   /** The session's pull request: the watch's last read, or a read now (which starts a watch when it finds one open). */
   wb_pull_watch: { args: { threadId: string }; result: PullWatch };
   /** Every pull request the core watches or read. */

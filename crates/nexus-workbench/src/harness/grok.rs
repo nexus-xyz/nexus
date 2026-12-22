@@ -222,10 +222,6 @@ impl Harness for Grok {
         self.entry().identity.name
     }
 
-    fn log_title(&self) -> &'static str {
-        self.label()
-    }
-
     fn fault_component(&self) -> &'static str {
         "agent_spawn.grok"
     }
@@ -248,10 +244,6 @@ impl Harness for Grok {
 
     fn switches(&self) -> bool {
         false
-    }
-
-    fn syncs(&self) -> bool {
-        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {

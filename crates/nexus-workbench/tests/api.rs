@@ -871,7 +871,6 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "agents": agents,
             "persistent": true,
             "agentSubscriptions": true,
-            "executionIdentities": [],
             "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
@@ -1294,51 +1293,6 @@ async fn every_shared_command_takes_the_contracts_arguments() {
     let t = json!("no-such-session");
     let p = json!("no-such-project");
     let calls = [
-        ("wb_computer_list", json!({})),
-        ("wb_computer_remove_from_list", json!({ "computerId": "computer" })),
-        ("wb_computer_info", json!({})),
-        ("wb_computer_name_set", json!({ "name": "Test computer" })),
-        (
-            "wb_computer_join_begin",
-            json!({ "link": "nexus://connect#invite=example" }),
-        ),
-        ("wb_computer_join_poll", json!({ "inviteId": "invite" })),
-        ("wb_computer_join_allow", json!({ "inviteId": "invite" })),
-        (
-            "wb_computer_request",
-            json!({ "computerId": "computer", "requestId": "request", "operation": { "kind": "describeProjects" } }),
-        ),
-        (
-            "wb_computer_request_get",
-            json!({ "computerId": "computer", "requestId": "request" }),
-        ),
-        ("wb_local_history", json!({ "limit": 10 })),
-        ("wb_synced_thread_page", json!({ "threadId": t, "limit": 10 })),
-        (
-            "wb_synced_command",
-            json!({ "threadId": t, "requestId": "request", "action": { "kind": "stop" } }),
-        ),
-        (
-            "wb_synced_command_get",
-            json!({ "threadId": t, "requestId": "request" }),
-        ),
-        ("wb_phone_invitation_begin", json!({})),
-        ("wb_phone_invitation_poll", json!({ "inviteId": "invite" })),
-        (
-            "wb_phone_invitation_approve",
-            json!({ "inviteId": "invite", "deviceId": "device", "code": "code" }),
-        ),
-        ("wb_phone_invitation_cancel", json!({ "inviteId": "invite" })),
-        ("wb_code_control", json!({})),
-        ("wb_code_control_set", json!({ "enabled": false })),
-        ("wb_same_network_set", json!({ "on": false })),
-        ("wb_remote_control_answer", json!({ "accept": false })),
-        (
-            "wb_controller_answer",
-            json!({ "deviceId": "device", "answer": "decline" }),
-        ),
-        ("wb_remote_control_sign_out", json!({})),
-        ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
         ("wb_threads", json!({})),
         ("wb_agent_models", json!({})),

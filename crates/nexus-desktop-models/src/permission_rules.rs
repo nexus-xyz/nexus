@@ -34,8 +34,7 @@ pub fn place_line(place: &RunsOn) -> String {
     }
 }
 
-/// The rule "Allow for this session" keeps, as the phone's answer picks it (`session_sync/control/answer.rs`'s
-/// `session_rule`): Codex's and Nexus's `acceptForSession`, else a rule the agent already scoped to the session. A rule
+/// The rule "Allow for this session" keeps: Codex's and Nexus's `acceptForSession`, else a rule the agent already scoped to the session. A rule
 /// saved past the session never stands in for it, so with none the button does not show.
 pub fn session_suggestion(suggestions: &[PermissionSuggestion]) -> Option<usize> {
     let raw = |ix: usize| &suggestions[ix].raw;

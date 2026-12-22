@@ -36,7 +36,6 @@ pub const TOP_PRICE: f64 = 0.001;
 
 #[derive(Default)]
 pub struct TestHost {
-    pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
     /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
     /// Gateway's session routes for cloud children, as a fake gives them (`tests/orchestra/session_place.rs`).
@@ -74,8 +73,6 @@ pub struct TestHost {
     pub agent_context_notice: Mutex<Option<String>>,
     /// The agents the workbench brought agent context for, in order.
     pub agent_context_calls: Mutex<Vec<SessionAgent>>,
-    /// The host reads its agents' choices for a phone: none to offer, and no error (`tests/device_link/away.rs`).
-    pub computer_choices: AtomicBool,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
@@ -116,26 +113,6 @@ impl Host for TestHost {
         self.grok_billing.load(Ordering::SeqCst)
     }
 
-    fn computer_choices(
-        &self,
-        _agents: Vec<SessionAgent>,
-        _claude_account: Option<PathBuf>,
-    ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
-        let answers = self.computer_choices.load(Ordering::SeqCst);
-        Box::pin(async move {
-            if !answers {
-                return Err("Execution settings are not available on this computer.".into());
-            }
-            Ok(nexus_workbench::computer::settings::NativeChoices {
-                agents: vec![],
-                logins: vec![],
-            })
-        })
-    }
-
-    fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
-        self.sync.lock().unwrap_or_else(|p| p.into_inner()).clone()
-    }
     fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
         self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }

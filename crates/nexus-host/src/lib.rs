@@ -380,12 +380,6 @@ pub async fn serve_as(
         resume_cut_turns: true,
         ..subsession_config(&mode, subsessions)
     };
-    if let Some(cloud) = cloud_file {
-        store.set_computer_origin(&nexus_workbench::computer::Origin::Cloud {
-            machine_id: cloud.machine_id,
-            name: None,
-        })?;
-    }
     // Read before the workbench takes the store: a cloud machine's history upload reads the log on its own connection.
     let log = store.reader();
     // And for the native sessions' crew members: each runs in its lead's session ([`session_runner`]).

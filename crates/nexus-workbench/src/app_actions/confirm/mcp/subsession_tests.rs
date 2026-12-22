@@ -226,36 +226,6 @@ async fn a_cli_message_in_the_same_inbox_batch_removes_setup_rights() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_remote_control_send_path_does_not_inherit_a_child_report() {
-    let t = Linked::new();
-    let (parent_id, parent) = t.root(true).await;
-    let (_, child) = t.start(&parent).await;
-    t.report(&child).await;
-    use crate::session_sync::{
-        control::{Action, OwnedDesktop},
-        control_loop::Performer,
-    };
-    OwnedDesktop(t.wb.clone())
-        .perform(
-            &parent_id,
-            None,
-            Action::Send {
-                text: "Continue from my phone.".into(),
-            },
-        )
-        .await
-        .expect("remote send");
-    assert!(
-        t.wb.reader()
-            .events_after(&parent_id, 0)
-            .expect("events")
-            .iter()
-            .any(|row| matches!(&row.event, WbEvent::User { text, .. } if text.contains("The docs server is needed.")))
-    );
-    assert_eq!(parent.propose(EXAMPLE).await["status"], "unavailable");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inbox_read_with_a_cli_message_strips_the_active_turns_rights() {
     let t = Linked::new();
     let (parent_id, parent) = t.root(true).await;

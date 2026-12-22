@@ -102,14 +102,10 @@ fn unknown_rows_are_display_only() -> Result<()> {
 }
 
 #[test]
-fn malformed_identity_isolated_from_search_sync_and_handoff() -> Result<()> {
+fn malformed_identity_isolated_from_search_and_handoff() -> Result<()> {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let path = dir.join("workbench.sqlite3");
     let store = Store::open(&path)?;
-    let identity = crate::session_sync::Identity {
-        scope: "s".into(),
-        user: "u".into(),
-    };
     for id in ["parent", "agent", "route", "future", "bad-agent", "bad-route"] {
         let mut saved = record(id, "s");
         saved.summary.orchestration = id == "parent";
@@ -117,7 +113,6 @@ fn malformed_identity_isolated_from_search_sync_and_handoff() -> Result<()> {
             saved.summary.parent_thread_id = Some("parent".into());
         }
         store.insert_thread(&saved)?;
-        store.sync_register(id, &identity)?;
         store.append(
             id,
             1,
@@ -152,16 +147,12 @@ fn malformed_identity_isolated_from_search_sync_and_handoff() -> Result<()> {
     let hits = reader.search("s", "needle", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].thread_id, "parent");
-    let targets = store.sync_targets(&identity)?;
-    assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].local, "parent");
     for id in ["agent", "route", "future", "bad-agent", "bad-route"] {
         assert!(store.thread(id).is_err());
-        assert!(store.sync_target(id)?.is_none());
     }
     let parent = store.thread("parent")?.expect("parent");
     let next = record("next", "s");
-    assert!(store.replace_for_handoff(&parent, &next, None)?.is_empty());
+    assert!(store.replace_for_handoff(&parent, &next)?.is_empty());
     assert_eq!(
         store
             .db

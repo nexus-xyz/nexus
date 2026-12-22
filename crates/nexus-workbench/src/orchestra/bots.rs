@@ -57,8 +57,7 @@ pub fn switch_by_env() -> Option<bool> {
 const ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Whether Gateway serves bots, by the person's account with the app's sign-in (`GET /v1/tenants/me`, whose
-/// `features` are whoami's, [`nexus_client::bots::served`]). Not whoami, which session sync asks. No answer in time, or
-/// an error: no.
+/// `features` are whoami's, [`nexus_client::bots::served`]). No answer in time, or an error: no.
 pub(crate) async fn served(gateway: &nexus_client::Client) -> bool {
     tokio::time::timeout(ACCOUNT_TIMEOUT, gateway.get(nexus_client::account::TENANT))
         .await
