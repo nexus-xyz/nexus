@@ -1,5 +1,6 @@
-//! The operations that change a session. The commands of one session run in the order the app sent them, and so do the
-//! chunks of one upload; anything else waits for neither. A command the host took goes on when its app leaves.
+//! The operations that change a session. The commands of one session run in the order the app sent them. So do the
+//! changes in its folder, and the chunks of one upload. None of these waits for another. A command the host took goes on
+//! when its app leaves.
 
 use std::collections::HashMap;
 
@@ -51,7 +52,10 @@ pub(super) fn is_command(name: &str) -> bool {
 fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
     if call.call == ops::UploadAttachment::INFO.name {
-        format!("{}\n{}", field("session"), field("upload"))
+        format!("upload\n{}\n{}", field("session"), field("upload"))
+    } else if ON_FOLDER.contains(&call.call.as_str()) {
+        // So an interrupt never waits behind a slow `pull`.
+        format!("folder\n{}", field("session"))
     } else {
         field("session").to_owned()
     }
