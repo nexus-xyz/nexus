@@ -140,6 +140,39 @@ fn an_open_under_the_gate_never_waits_long_on_a_busy_cache() {
     );
 }
 
+/// Judge round 2: a connection that holds the cache exclusively (a closing session that checkpoints, for one) keeps
+/// even a reader out. A restore's open under the gate gives up at once too.
+#[test]
+fn an_open_of_an_existing_cache_under_the_gate_never_waits_long_on_a_held_cache() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path();
+    let cache = ProjectCache::path(root, "gw|person|org", PROJECT);
+    drop(ProjectCache::open(&cache).expect("open"));
+    let session = rusqlite::Connection::open(&cache).expect("a session's connection");
+    session
+        .execute_batch("pragma locking_mode = exclusive; begin exclusive")
+        .expect("the exclusive lock");
+    let target = Target {
+        project_id: PROJECT.into(),
+        cache: cache.clone(),
+        root: root.to_path_buf(),
+        sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
+        epoch: gate::advance(root, |epoch| epoch),
+    };
+    let started = std::time::Instant::now();
+    assert!(matches!(target.open_existing(), Some(Err(_))), "held");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the open kept the gate {:?}",
+        started.elapsed()
+    );
+    drop(session);
+    assert!(
+        matches!(target.open_existing(), Some(Ok(Some(_)))),
+        "it opens once the session is done"
+    );
+}
+
 /// Polls `done` for up to 10 s; the sweep runs on a thread of its own.
 fn wait_until(done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);

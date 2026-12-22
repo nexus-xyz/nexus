@@ -343,6 +343,12 @@ impl ProjectCache {
     /// Open the cache at `path` only if it exists: a session's tools never create one, even when the app removes it
     /// while they look.
     pub fn open_existing(path: &Path) -> io::Result<Option<Self>> {
+        Self::open_existing_waiting(path, BUSY)
+    }
+
+    /// [`Self::open_existing`], waiting at most `busy` for a connection that holds the cache; the cache then waits as
+    /// usual. The app opens under a lock a sign-out also takes, so it waits there only briefly ([`Self::open_waiting`]).
+    pub fn open_existing_waiting(path: &Path, busy: std::time::Duration) -> io::Result<Option<Self>> {
         use rusqlite::OpenFlags;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = match Connection::open_with_flags(path, flags) {
@@ -352,11 +358,12 @@ impl ProjectCache {
             }
             Err(error) => return Err(sql(error)),
         };
-        db.busy_timeout(BUSY).map_err(sql)?;
+        db.busy_timeout(busy).map_err(sql)?;
         db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
         // A file the app has not set up yet holds no cache; nor does one of another layout, which only the app's
         // [`ProjectCache::open`] replaces. A session's tools never move or remake a file.
         let ready = matches!(found(&db)?, Found::Current);
+        db.busy_timeout(BUSY).map_err(sql)?;
         Ok(ready.then_some(Self {
             db,
             clock: now,

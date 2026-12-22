@@ -64,10 +64,10 @@ impl Target {
 
     /// Open the cache only if it exists, while the sync's epoch is current. None once the epoch moved, or while a
     /// sign-out's cleanup is unfinished; `Ok(None)` when there is no cache; an error when it exists but did not open
-    /// (busy, for one), which a caller may try again.
+    /// (busy, for one), which a caller may try again. Like [`Self::open`], it waits at most [`OPEN_BUSY`] under the gate.
     pub(super) fn open_existing(&self) -> Option<std::io::Result<Option<ProjectCache>>> {
         gate::within(&self.root, self.epoch, || {
-            cleanup::cleared(&self.root).then(|| ProjectCache::open_existing(&self.cache))
+            cleanup::cleared(&self.root).then(|| ProjectCache::open_existing_waiting(&self.cache, OPEN_BUSY))
         })
         .flatten()
     }
