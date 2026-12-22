@@ -20,7 +20,7 @@ use nexus_protocol::ops::CreateSession;
 use nexus_protocol::start::{CreateSessionArgs, StartIntent};
 use nexus_protocol_client::Client as Core;
 use nexus_protocol_client::transport::UnixTransport;
-use nexus_remote::client::{self, Connection};
+use nexus_remote::client::{self, Connection, Pushed};
 use nexus_remote::local::LocalService;
 use nexus_workbench::lease::RESERVE_CALL;
 use serde_json::{Value, json};
@@ -136,15 +136,27 @@ fn token(engine: &LocalService) -> Result<String> {
     Ok(text.trim().to_owned())
 }
 
+/// A connection to the engine on version 1, which has what version 2 lacks: its sign-in and its projects.
+struct Version1 {
+    connection: Connection,
+    version: String,
+    /// The connection ends when nothing takes its pushes.
+    _pushes: tokio::sync::mpsc::UnboundedReceiver<Pushed>,
+}
+
 /// The engine over version 1, and the version it is.
-async fn version_1(engine: &LocalService) -> Result<(Connection, String)> {
+async fn version_1(engine: &LocalService) -> Result<Version1> {
     engine.start().await.map_err(failed)?;
     let unreachable = |error: String| CliError::new(format!("Could not reach the sessions engine: {error}"));
     let stream = tokio::net::UnixStream::connect(&engine.socket).await;
     let stream = stream.map_err(|error| unreachable(error.to_string()))?;
     let opened = client::open(Box::new(stream), &token(engine)?, None).await;
-    let (connection, info, _) = opened.map_err(|error| unreachable(error.to_string()))?;
-    Ok((connection, info.version))
+    let (connection, info, pushes) = opened.map_err(|error| unreachable(error.to_string()))?;
+    Ok(Version1 {
+        connection,
+        version: info.version,
+        _pushes: pushes,
+    })
 }
 
 async fn ask(connection: &Connection, call: &str, args: Value) -> Result<Value> {
@@ -176,16 +188,18 @@ fn open(ctx: &Context, config: &Config, project: Option<&str>) -> Result<(Link, 
     let engine = engine(ctx)?;
     let sign_in = sign_in(config)?;
     let project = run(async {
-        let (mut connection, version) = version_1(&engine).await?;
+        let mut opened = version_1(&engine).await?;
         // Left over from another version of the CLI: replaced, unless something runs in it.
-        if version != nexus_host::VERSION && connection.call(RESERVE_CALL, json!({"for": "update"})).await.is_ok() {
-            connection.close();
+        let old = opened.version != nexus_host::VERSION;
+        if old && opened.connection.call(RESERVE_CALL, json!({"for": "update"})).await.is_ok() {
+            opened.connection.close();
             engine.stop().await.map_err(failed)?;
-            connection = version_1(&engine).await?.0;
+            opened = version_1(&engine).await?;
         }
-        ask(&connection, "host_sign_in", sign_in).await?;
+        let connection = &opened.connection;
+        ask(connection, "host_sign_in", sign_in).await?;
         let project = match project {
-            Some(path) => s(&ask(&connection, "wb_project_add", json!({"path": path})).await?, "id").map(str::to_owned),
+            Some(path) => s(&ask(connection, "wb_project_add", json!({"path": path})).await?, "id").map(str::to_owned),
             None => None,
         };
         connection.close();
