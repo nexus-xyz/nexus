@@ -38,6 +38,9 @@ pub struct SessionRow {
     /// Absent: use `createdAt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acted_at: Option<Time>,
+    /// When a person last had a reason to look: a turn ended, or the agent asked something. Absent: use `updatedAt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_at: Option<Time>,
 }
 
 open_enum! {

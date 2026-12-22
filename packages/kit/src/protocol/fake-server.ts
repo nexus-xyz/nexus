@@ -524,6 +524,7 @@ export class FakeServer implements Target {
     const stored: JsonObject = { seq, at, event };
     if (turnId) stored.turn = turnId;
     session.events.push(stored);
+    if (event.kind === "turnEnd" || event.kind === "approval") session.row.attentionAt = at;
     switch (event.kind) {
       case "turnStart": {
         const id = String(event.turnId);

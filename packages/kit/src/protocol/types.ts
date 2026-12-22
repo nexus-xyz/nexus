@@ -527,6 +527,8 @@ export type SessionRow = {
    * Absent: use `createdAt`.
    */
   actedAt?: Time | null;
+  /** When a person last had a reason to look: a turn ended, or the agent asked something. Absent: use `updatedAt`. */
+  attentionAt?: Time | null;
 };
 
 export type SessionState = "starting" | "running" | "stopped" | "failed" | (string & {});
