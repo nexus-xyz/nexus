@@ -1,0 +1,339 @@
+//! A Code session in the browser, on the protocol's fake server: what shows, what the agent asks, and what the app
+//! sends for each answer.
+
+use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
+
+use super::*;
+
+/// One cloud Code session, `cs_c`, whose first turn ended and whose second one runs.
+fn code_setup() -> Setup {
+    let mut code = row("cs_c", "Fix the login", "code", "cloud", 6);
+    code["agent"] = "claude".into();
+    code["busy"] = true.into();
+    code["project"] = "pr_1".into();
+    let events = json!([
+        {"kind": "user", "text": "Why does the login fail?"},
+        {"kind": "turnStart", "turnId": "tu_1"},
+        {"kind": "tool", "id": "t_1", "name": "Bash", "input": {"command": "npm test"}, "summary": "npm test"},
+        {"kind": "toolResult", "id": "t_1", "output": "1 failed", "isError": true, "truncated": false},
+        {"kind": "text", "id": "m_1", "text": "The token is read too late.", "parent": null},
+        {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": 0.4, "durationMs": 62_000,
+         "error": null},
+        {"kind": "user", "text": "Fix it"},
+        {"kind": "turnStart", "turnId": "tu_2"},
+    ]);
+    let mut setup = setup();
+    setup.projects = serde_json::from_value(json!([
+        {"id": "pr_1", "name": "website", "org": "org_1"},
+        {"id": "pr_2", "name": "empty", "org": "org_1"},
+    ]))
+    .expect("projects");
+    setup
+        .sessions
+        .push(serde_json::from_value(json!({"row": code, "events": events})).expect("a session"));
+    setup
+}
+
+fn open(cx: &mut TestAppContext) -> (Entity<NexusWeb>, Server, &mut VisualTestContext) {
+    let (app, server, _, cx) = signed_in_with(&code_setup(), Some("cs_c"), cx);
+    draw(cx);
+    (app, server, cx)
+}
+
+fn asks(server: &mut Server, id: &str, tool: &str, input: Value, cx: &mut VisualTestContext) {
+    let ask = json!({"kind": "approval", "requestId": id, "toolUseId": null, "tool": tool, "input": input,
+        "description": null, "suggestions": []});
+    server.emit_in("cs_c", ask, cx);
+    // The fields of a card are made in its first frame, and the keys go to it in the next.
+    draw(cx);
+    draw(cx);
+}
+
+fn press(selector: &'static str, server: &mut Server, cx: &mut VisualTestContext) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"));
+    cx.simulate_click(at.center(), Modifiers::default());
+    server.settle(cx);
+    draw(cx);
+}
+
+/// What the app sent for one answer, without its key.
+fn answer(server: &Server) -> Value {
+    let mut calls = server.calls("answerSessionPrompt");
+    assert_eq!(calls.len(), 1, "one answer goes out: {calls:?}");
+    let mut call = calls.remove(0);
+    let key = call.as_object_mut().and_then(|call| call.remove("idempotencyKey"));
+    assert!(key.is_some(), "a call sent twice must count once");
+    call
+}
+
+#[gpui_kit::test]
+fn a_code_session_reads_as_on_desktop(cx: &mut TestAppContext) {
+    let (app, _server, cx) = open(cx);
+    assert!(app.read_with(cx, |app, _| app.open().code));
+    let said = shown(&app, cx);
+    assert_eq!(
+        said,
+        [
+            "Why does the login fail?",
+            "Bash npm test failed: 1 failed",
+            "The token is read too late.",
+            "Fix it",
+        ]
+    );
+    // Desktop's own rows, not a chat's messages.
+    assert!(cx.debug_bounds("code-item-0").is_some());
+    assert!(cx.debug_bounds("message-0").is_none());
+    assert!(app.read_with(cx, |app, _| app.open().stoppable), "its second turn runs");
+}
+
+/// The to-do list is in the bar over the composer, and not in the conversation too.
+#[gpui_kit::test]
+fn the_agents_to_do_list_shows_once(cx: &mut TestAppContext) {
+    let (_app, mut server, cx) = open(cx);
+    let todos = json!([{"content": "Read the tests", "status": "in_progress", "activeForm": "Reading the tests"}]);
+    let call = json!({"kind": "tool", "id": "t_9", "name": "TodoWrite", "input": {"todos": todos}, "summary": ""});
+    server.emit_in("cs_c", call, cx);
+    draw(cx);
+    assert!(drawn("todo-bar", cx), "the bar is over the composer");
+    assert!(!drawn("plan-steps", cx), "the conversation has no second list");
+}
+
+#[gpui_kit::test]
+fn a_session_on_a_computer_does_not_show(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(cx);
+    assert_eq!(
+        listed(&app, cx),
+        ["Trip to Lisbon", "Release plan", "Fix the login"],
+        "cloud chats and cloud Code sessions, and nothing local"
+    );
+    app.update(cx, |app, cx| app.open_chat("cs_4".into(), cx));
+    server.settle(cx);
+    draw(cx);
+    app.read_with(cx, |app, _| {
+        assert!(app.open().missing);
+        assert!(app.open().messages.is_empty());
+    });
+}
+
+/// Whether `selector` is drawn.
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    draw(cx);
+    cx.debug_bounds(selector).is_some()
+}
+
+#[gpui_kit::test]
+fn a_session_sits_under_its_project_with_its_subsessions(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    let mut child = row("cs_d", "Write the test", "code", "cloud", 6);
+    child["project"] = "pr_1".into();
+    child["parent"] = "cs_c".into();
+    setup
+        .sessions
+        .push(serde_json::from_value(json!({"row": child})).expect("a session"));
+    let (_app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    assert!(drawn("project-pr_1", cx) && drawn("project-count-pr_1", cx));
+    assert!(drawn("projects-head", cx), "Projects is over them");
+    assert!(drawn("session-agent-cs_c", cx), "the row has its agent's logo");
+    assert!(
+        !drawn("project-pr_2", cx),
+        "a project with no session has nothing to do here"
+    );
+    let bounds = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).expect(selector);
+    let (parent, child) = (bounds("code-cs_c-title", cx), bounds("code-cs_d-title", cx));
+    assert!(
+        child.top() > parent.top() && child.left() > parent.left(),
+        "under it, and in"
+    );
+    // The parent's caret folds its subsessions, and the project's head folds them all.
+    press("session-fold-cs_c", &mut server, cx);
+    assert!(drawn("code-cs_c-title", cx) && !drawn("code-cs_d-title", cx));
+    press("project-pr_1", &mut server, cx);
+    assert!(!drawn("code-cs_c-title", cx));
+}
+
+#[gpui_kit::test]
+fn a_server_that_tells_no_projects_leaves_the_sessions_in_general(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    setup.projects.clear();
+    let (app, _server, _, cx) = signed_in_with(&setup, None, cx);
+    assert!(drawn("code-cs_c-title", cx) && !drawn("project-pr_1", cx));
+    assert!(!drawn("projects-head", cx), "a head over nothing");
+    assert_eq!(listed(&app, cx), ["Fix the login", "Trip to Lisbon", "Release plan"]);
+}
+
+#[gpui_kit::test]
+fn a_permission_goes_out_once_and_its_card_goes(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    // Only a request whose agent suggests it can be allowed for the rest of the session.
+    let ask = json!({"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash",
+        "input": {"command": "npm test"}, "description": null,
+        "suggestions": [{"type": "acceptForSession", "label": "Allow npm test", "raw": "acceptForSession"}]});
+    server.emit_in("cs_c", ask, cx);
+    draw(cx);
+    draw(cx);
+    for shows in [
+        "permission-allow-rq_1",
+        "permission-session-rq_1",
+        "permission-deny-rq_1",
+    ] {
+        assert!(cx.debug_bounds(shows).is_some(), "{shows}");
+    }
+    assert!(
+        cx.debug_bounds("permission-always-rq_1").is_none(),
+        "the protocol has no \"Allow always\""
+    );
+    press("permission-session-rq_1", &mut server, cx);
+    assert_eq!(
+        answer(&server),
+        json!({"session": "cs_c", "requestId": "rq_1", "decision": "allowSession"})
+    );
+    assert!(cx.debug_bounds("permission-allow-rq_1").is_none());
+}
+
+#[gpui_kit::test]
+fn an_enter_meant_for_the_composer_allows_nothing(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(cx);
+    cx.simulate_input("and add a te");
+    asks(&mut server, "rq_1", "Bash", json!({"command": "rm -r dist"}), cx);
+    cx.simulate_input("st");
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    assert_eq!(server.calls("answerSessionPrompt"), Vec::<Value>::new());
+    assert_eq!(server.calls("sendSessionMessage")[0]["text"], "and add a test");
+    assert_eq!(waiting(&app, cx), ["and add a test"]);
+}
+
+/// The log has a message from the moment it waits, and so has the server's list, which also names its turn.
+#[gpui_kit::test]
+fn another_apps_waiting_message_shows_once_and_can_be_taken_back(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(cx);
+    server.emit_in("cs_c", json!({"kind": "user", "text": "Then the docs"}), cx);
+    let args = json!({"session": "cs_c", "text": "Then the docs", "idempotencyKey": "k_other"});
+    server
+        .fake
+        .send(json!({"id": 9001, "call": "sendSessionMessage", "args": args}));
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), ["Then the docs"]);
+    app.update(cx, |app, cx| {
+        let key = app.open().waiting[0].key.clone();
+        app.chat()
+            .update(cx, |chat, cx| chat.change_waiting(&key, QueueChange::Cancel, cx));
+    });
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn escape_stops_the_turn_but_not_while_a_permission_waits(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(cx);
+    assert!(drawn("code-working-line", cx), "the turn runs");
+    asks(&mut server, "rq_1", "Bash", json!({"command": "npm test"}), cx);
+    // As on Desktop, the composer offers no Stop while the agent waits for the person, and only the card says so.
+    assert!(!app.read_with(cx, |app, _| app.open().stoppable));
+    assert!(!drawn("code-working-line", cx));
+    cx.simulate_keystrokes("escape");
+    server.settle(cx);
+    assert_eq!(server.calls("interruptSession"), Vec::<Value>::new());
+    press("permission-deny-rq_1", &mut server, cx);
+    assert_eq!(answer(&server)["decision"], "deny");
+    cx.simulate_keystrokes("escape");
+    server.settle(cx);
+    assert_eq!(server.calls("interruptSession").len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_question_takes_the_composers_place_and_its_answers_go_by_question(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    let option = |label: &str| json!({"label": label, "description": ""});
+    let questions = json!({"questions": [
+        {"question": "Which library?", "header": "Library", "multiSelect": false,
+         "options": [option("Luxon"), option("date-fns")]},
+        {"question": "Which browsers?", "header": "Browsers", "multiSelect": true,
+         "options": [option("Chrome"), option("Safari")]},
+    ]});
+    asks(&mut server, "rq_1", "AskUserQuestion", questions, cx);
+    assert!(cx.debug_bounds("composer-surface").is_none());
+    // The keys pick, as on Desktop: the second library, which goes on by itself, then both browsers.
+    cx.simulate_keystrokes("2");
+    draw(cx);
+    draw(cx);
+    cx.simulate_keystrokes("1 2 enter");
+    draw(cx);
+    draw(cx);
+    press("question-submit", &mut server, cx);
+    let sent = answer(&server);
+    assert_eq!(sent["decision"], "allow");
+    assert_eq!(
+        sent["answers"],
+        json!({"Which library?": ["date-fns"], "Which browsers?": ["Chrome", "Safari"]})
+    );
+    assert!(cx.debug_bounds("composer-surface").is_some(), "the composer is back");
+    cx.simulate_input("Thanks");
+    draw(cx);
+}
+
+#[gpui_kit::test]
+fn a_plans_yes_starts_it_with_edits_allowed(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    asks(
+        &mut server,
+        "rq_1",
+        "ExitPlanMode",
+        json!({"plan": "# Fix the login\n\n1. Read the token first."}),
+        cx,
+    );
+    press("plan-implement", &mut server, cx);
+    assert_eq!(answer(&server)["decision"], "allow");
+    let configured = server.calls("configureSession");
+    assert_eq!(configured.len(), 1, "{configured:?}");
+    assert_eq!(configured[0]["session"], "cs_c");
+    assert_eq!(configured[0]["mode"], "acceptEdits");
+}
+
+#[gpui_kit::test]
+fn an_answer_the_server_refuses_keeps_the_card(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    asks(&mut server, "rq_1", "Bash", json!({"command": "npm test"}), cx);
+    server.refuses = Some(("answerSessionPrompt", "internal_error"));
+    press("permission-allow-rq_1", &mut server, cx);
+    assert!(cx.debug_bounds("permission-allow-rq_1").is_some());
+    // Another app answered it: there is nothing left to ask.
+    server.refuses = Some(("answerSessionPrompt", "prompt_not_open"));
+    press("permission-allow-rq_1", &mut server, cx);
+    assert!(cx.debug_bounds("permission-allow-rq_1").is_none());
+}
+
+#[gpui_kit::test]
+fn a_machine_that_does_not_answer_is_said_until_it_does(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(cx);
+    assert!(cx.debug_bounds("machine-unreachable").is_none());
+    server.refuses = Some(("sendSessionMessage", "host_offline"));
+    cx.simulate_input("Are you there?");
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("machine-unreachable").is_some());
+    assert!(cx.debug_bounds("code-trouble").is_none(), "it is said once");
+    assert_eq!(draft(&app, cx), "Are you there?", "the message is not lost");
+    server.refuses = None;
+    server.emit_in(
+        "cs_c",
+        json!({"kind": "text", "id": "m_2", "text": "Back.", "parent": null}),
+        cx,
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("machine-unreachable").is_none());
+}
+
+#[gpui_kit::test]
+fn a_session_whose_machine_starts_says_so(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    for session in &mut setup.sessions {
+        session.row["state"] = "starting".into();
+    }
+    let (_app, _server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    assert!(cx.debug_bounds("machine-starting").is_some());
+}
