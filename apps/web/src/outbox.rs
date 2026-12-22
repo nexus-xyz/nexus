@@ -5,6 +5,8 @@ use nexus_protocol::session::{EventBody, QueuedMessage, StoredEvent};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
 
+use crate::notice;
+
 /// One message, until its own event arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sent {
@@ -27,6 +29,10 @@ pub struct Waiting {
     pub text: SharedString,
     /// The server has it, so it can change it.
     pub taken: bool,
+    /// It waits until a person lets it go: the last answer did not finish, or the server could not start it.
+    pub held: bool,
+    /// Why the server could not start it.
+    pub error: Option<SharedString>,
 }
 
 #[derive(Debug, Default)]
@@ -163,11 +169,15 @@ impl Outbox {
             key: message.turn.clone(),
             text: message.text.clone().into(),
             taken: true,
+            held: message.held,
+            error: message.error.as_ref().map(|error| notice::said(error).into()),
         });
         let sent = self.sent.iter().filter(|sent| sent.waits).map(|sent| Waiting {
             key: sent.key.clone(),
             text: sent.text.clone(),
             taken: sent.turn.is_some(),
+            held: false,
+            error: None,
         });
         listed.chain(sent).collect()
     }

@@ -386,19 +386,26 @@ fn messages_sent_while_an_answer_streams_wait_and_go_in_order(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn escape_stops_the_answer_and_what_waits_goes_on(cx: &mut TestAppContext) {
+fn escape_stops_the_answer_and_what_waits_waits_for_resume(cx: &mut TestAppContext) {
     let (app, mut server, cx) = two_wait(cx);
     server.stream("As far as it got", cx);
     cx.simulate_keystrokes("escape");
     server.settle(cx);
-    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got", "Second", "… "]);
+    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got"]);
     assert_eq!(error(&app, cx), None, "a stopped answer is no failure");
-    // Nothing waits after the last one: Escape ends the work.
-    for _ in 0..2 {
-        cx.simulate_keystrokes("escape");
-        server.settle(cx);
-    }
-    app.read_with(cx, |app, _| assert!(!app.open().stoppable));
+    app.read_with(cx, |app, _| {
+        assert!(!app.open().stoppable);
+        assert!(app.open().waiting.iter().all(|message| message.held));
+    });
+    assert_eq!(waiting(&app, cx), ["Second", "Third"]);
+    // Resume lets them go in order, one answer after the other.
+    app.update(cx, |app, cx| app.chat().update(cx, |chat, cx| chat.resume_waiting(cx)));
+    server.settle(cx);
+    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got", "Second", "… "]);
+    app.read_with(cx, |app, _| {
+        assert!(app.open().waiting.iter().all(|message| !message.held));
+    });
+    assert_eq!(waiting(&app, cx), ["Third"]);
 }
 
 #[gpui_kit::test]
