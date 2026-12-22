@@ -10,6 +10,9 @@ use std::time::Instant;
 use crate::event::{NoticeKind, SessionAgent};
 use crate::process::Spawn;
 
+/// Held by the Desktop service while its protected token is active.
+pub const DESKTOP_SERVICE_AUTH_LOCK: &str = "service-auth.lock";
+
 /// The policy selected for an agent launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {

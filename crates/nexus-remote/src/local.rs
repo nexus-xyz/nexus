@@ -14,6 +14,7 @@
 //! The files are nexus-host's layout (its src/files.rs): `token`, `run/host.lock` (held while it runs, with its
 //! process id) and `workbench.sqlite3`, all in the app's data folder; the socket where the app says.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,6 +37,9 @@ const LOG_LIMIT: u64 = 1 << 20;
 /// The app's Gateway sign-in now, as the service takes it (`{ gateway, token, scope }`); None when signed out.
 pub type SignIn = Arc<dyn Fn() -> Option<Value> + Send + Sync>;
 
+/// What a protected window says when a service started with the sandbox off.
+pub const LEGACY_SERVICE: &str = "The background service started without the agent sandbox. In Settings › App, turn off Keep agents running when Nexus quits. Then quit and open Nexus again.";
+
 /// The app's service: how to start it and where it is.
 #[derive(Clone)]
 pub struct LocalService {
@@ -44,6 +48,8 @@ pub struct LocalService {
     pub command: Vec<String>,
     /// The app's data folder: the service's token, lock, log and event log.
     pub data: PathBuf,
+    /// Desktop's protected credentials, even if this window wants to keep the sandbox off.
+    pub protected_credentials: Option<ProtectedCredentials>,
     /// Where it listens.
     pub socket: PathBuf,
     /// The app's worktree and review folders.
@@ -60,13 +66,47 @@ pub struct LocalService {
     pub sign_in: SignIn,
 }
 
+/// Locate either service mode, and apply the window's setting on the next start.
+#[derive(Clone)]
+pub struct ProtectedCredentials {
+    pub directory: PathBuf,
+    pub wanted: bool,
+}
+
 impl LocalService {
     fn lock(&self) -> PathBuf {
         self.data.join("run").join("host.lock")
     }
 
-    fn token_path(&self) -> PathBuf {
-        self.data.join("token")
+    fn protected_service_pid(&self) -> Result<Option<i32>> {
+        let Some(credentials) = &self.protected_credentials else {
+            return Ok(None);
+        };
+        let lock = credentials
+            .directory
+            .join(nexus_workbench::agent_sandbox::DESKTOP_SERVICE_AUTH_LOCK);
+        let read = || -> std::io::Result<Option<i32>> {
+            let mut file = std::fs::File::open(&lock)?;
+            match file.try_lock_shared() {
+                Ok(()) => Ok(None),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    let mut pid = String::new();
+                    file.read_to_string(&mut pid)?;
+                    pid.trim().parse().ok().filter(|pid| *pid > 0).map(Some).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "the service has not recorded its process ID",
+                        )
+                    })
+                }
+                Err(std::fs::TryLockError::Error(error)) => Err(error),
+            }
+        };
+        match read() {
+            Ok(pid) => Ok(pid),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("Could not check the background service's credentials. {error}")),
+        }
     }
 
     pub fn log(&self) -> PathBuf {
@@ -105,9 +145,13 @@ impl LocalService {
         })?
     }
 
-    fn token(&self) -> Result<String> {
-        let token = std::fs::read_to_string(self.token_path())
-            .map_err(|e| format!("Could not read the background service's token: {e}"))?;
+    fn token(&self, protected: Option<i32>) -> Result<String> {
+        let file = match (&self.protected_credentials, protected) {
+            (Some(credentials), Some(_)) => credentials.directory.join("token"),
+            _ => self.data.join("token"),
+        };
+        let token =
+            std::fs::read_to_string(file).map_err(|e| format!("Could not read the background service's token: {e}"))?;
         let token = token.trim();
         if token.len() < 32 {
             return Err("The background service's token is not there yet.".into());
@@ -115,12 +159,31 @@ impl LocalService {
         Ok(token.to_string())
     }
 
+    fn wants_protected(&self) -> bool {
+        self.protected_credentials
+            .as_ref()
+            .is_some_and(|credentials| credentials.wanted)
+    }
+
+    fn check_service_mode(&self) -> Result<Option<i32>> {
+        let protected = self.protected_service_pid()?;
+        if self.wants_protected() && protected.is_none() {
+            return Err(LEGACY_SERVICE.into());
+        }
+        Ok(protected)
+    }
+
     fn ready(&self) -> bool {
-        self.running().is_some() && self.socket.exists() && self.token().is_ok()
+        self.running().is_some()
+            && self.socket.exists()
+            && self.check_service_mode().and_then(|pid| self.token(pid)).is_ok()
     }
 
     /// Starts the service unless one runs, and waits until it listens.
     pub async fn start(&self) -> Result<()> {
+        if self.running().is_some() {
+            self.check_service_mode()?;
+        }
         if self.ready() {
             return Ok(());
         }
@@ -133,6 +196,9 @@ impl LocalService {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if self.running().is_some() {
+            self.check_service_mode()?;
         }
         Err(format!(
             "The background service did not start{}",
@@ -224,6 +290,17 @@ impl LocalService {
             .await
             .map_err(|e| format!("Could not reach the background service: {e}"))
     }
+    fn credentials_for(&self, stream: &tokio::net::UnixStream) -> Result<(String, bool)> {
+        let protected = self.check_service_mode()?;
+        if let Some(pid) = protected
+            && stream.peer_cred().ok().and_then(|peer| peer.pid()) != Some(pid)
+        {
+            return Err(
+                "Nexus could not verify the background service. Wait for it to restart, then try again.".into(),
+            );
+        }
+        Ok((self.token(protected)?, protected.is_some()))
+    }
 }
 
 impl Link for LocalService {
@@ -234,16 +311,27 @@ impl Link for LocalService {
             let stream = match self.connect().await {
                 Ok(stream) => stream,
                 // Running but not reachable (its socket was removed with the runtime folder): start it over.
-                Err(_) => {
+                Err(error) => {
+                    let protected = self.check_service_mode()?.is_some();
+                    if protected && !self.wants_protected() {
+                        return Err(error);
+                    }
                     self.stop().await?;
                     self.start().await?;
                     self.connect().await?
                 }
             };
+            let (token, protected) = self.credentials_for(&stream)?;
+            // A window with the sandbox off can use a protected service without replacing it.
+            let version = if protected && !self.wants_protected() {
+                None
+            } else {
+                self.version.clone()
+            };
             Ok(Opened {
                 stream: Box::new(stream),
-                token: self.token()?,
-                version: self.version.clone(),
+                token,
+                version,
                 keep: None,
                 protects_running_version: false,
                 sign_in: Some(sign_in),
@@ -329,6 +417,7 @@ mod tests {
             idle_exit: Duration::from_secs(60),
             app_program: Some(PathBuf::from("/nonexistent/nexus-desktop")),
             env: vec![],
+            protected_credentials: None,
             version: None,
             sign_in: Arc::new(|| None),
         }
@@ -353,6 +442,98 @@ mod tests {
             ]
         );
         assert_eq!(local.running(), None);
+    }
+
+    fn credentials_fixture(wanted: bool) -> (tempfile::TempDir, LocalService) {
+        let temp = tempfile::tempdir().expect("service fixture");
+        let mut local = service(temp.path().join("data"));
+        std::fs::create_dir_all(local.data.join("run")).expect("run folder");
+        local.socket = temp.path().join("service.sock");
+        local.version = Some("test-version".into());
+        local.sign_in = Arc::new(|| Some(serde_json::json!({"scope": "test"})));
+        local.protected_credentials = Some(ProtectedCredentials {
+            directory: temp.path().join("protected"),
+            wanted,
+        });
+        (temp, local)
+    }
+
+    const LEGACY_TOKEN: &str = "legacy-token-fixture-legacy-token-fixture";
+    const PROTECTED_TOKEN: &str = "protected-token-fixture-protected-token-fixture";
+
+    fn hold_lock(path: &Path, pid: u32) -> std::fs::File {
+        let file = std::fs::File::create(path).expect("lock file");
+        file.lock().expect("hold service lock");
+        std::fs::write(path, format!("{pid}\n")).expect("process ID");
+        file
+    }
+
+    #[tokio::test]
+    async fn a_protected_window_refuses_a_live_legacy_service_before_connecting() {
+        use futures::FutureExt;
+        let (_temp, local) = credentials_fixture(true);
+        let pid = std::process::id();
+        let _lock = hold_lock(&local.lock(), pid);
+        let listener = tokio::net::UnixListener::bind(&local.socket).expect("legacy listener");
+        std::fs::write(local.data.join("token"), LEGACY_TOKEN).expect("legacy token");
+
+        assert_eq!(local.open().await.err().as_deref(), Some(LEGACY_SERVICE));
+        assert!(listener.accept().now_or_never().is_none());
+        assert_eq!(local.running(), Some(pid as i32));
+    }
+
+    #[tokio::test]
+    async fn stale_legacy_files_do_not_block_a_protected_start() {
+        let (_temp, local) = credentials_fixture(true);
+        drop(hold_lock(&local.lock(), std::process::id()));
+        drop(tokio::net::UnixListener::bind(&local.socket).expect("stale socket"));
+        std::fs::write(local.data.join("token"), LEGACY_TOKEN).expect("stale token");
+
+        let error = local.start().await.expect_err("the fixture has no service executable");
+        assert!(error.starts_with("Could not start the background service"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_window_with_the_sandbox_off_uses_the_running_services_credentials() {
+        let (_temp, local) = credentials_fixture(false);
+        let pid = std::process::id();
+        let _lock = hold_lock(&local.lock(), pid);
+        let _listener = tokio::net::UnixListener::bind(&local.socket).expect("service listener");
+        let dir = &local.protected_credentials.as_ref().expect("credentials").directory;
+        std::fs::create_dir(dir).expect("protected folder");
+        let marker = dir.join(nexus_workbench::agent_sandbox::DESKTOP_SERVICE_AUTH_LOCK);
+        std::fs::write(dir.join("token"), PROTECTED_TOKEN).expect("protected token");
+        std::fs::write(local.data.join("token"), LEGACY_TOKEN).expect("legacy token");
+
+        let legacy = local.open().await.expect("attach to the legacy service");
+        assert_eq!(legacy.token, LEGACY_TOKEN);
+        assert_eq!(legacy.version, local.version);
+
+        let _active = hold_lock(&marker, pid);
+        let protected = local.open().await.expect("attach to the protected service");
+        assert_eq!(protected.token, PROTECTED_TOKEN);
+        assert_eq!(protected.version, None, "do not replace the protected service");
+        assert_eq!(local.running(), Some(pid as i32));
+    }
+
+    #[tokio::test]
+    async fn a_protected_connection_requires_the_service_process() {
+        let (_temp, local) = credentials_fixture(true);
+        let pid = std::process::id();
+        let _lock = hold_lock(&local.lock(), pid);
+        let _listener = tokio::net::UnixListener::bind(&local.socket).expect("listener");
+        let dir = &local.protected_credentials.as_ref().expect("credentials").directory;
+        std::fs::create_dir(dir).expect("protected folder");
+        let marker = dir.join(nexus_workbench::agent_sandbox::DESKTOP_SERVICE_AUTH_LOCK);
+        let _active = hold_lock(&marker, pid + 1);
+        std::fs::write(dir.join("token"), PROTECTED_TOKEN).expect("protected token");
+
+        let error = local
+            .open()
+            .await
+            .err()
+            .expect("the socket peer must match the protected service");
+        assert!(error.contains("could not verify the background service"));
     }
 
     #[tokio::test]

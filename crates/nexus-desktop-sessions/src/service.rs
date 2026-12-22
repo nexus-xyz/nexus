@@ -4,8 +4,10 @@
 //!
 //! The service is nexus-host's `local` mode. This build starts it from its own binary
 //! (`nexus-desktop-gpui service <flags>`), and reaches it through nexus-remote's `LocalService`: the shared socket,
-//! token, data folder and version check. So this app and an older Nexus install each reach a service the other
-//! started, and a service of another version is replaced once it is idle.
+//! token, data folder and version check. The window uses the token selected by the running service.
+//! A window with the sandbox on requires a protected service.
+//! A window with the sandbox off can connect to a service that uses protected credentials.
+//! On downgrade, stop a service that uses protected credentials before opening the older app.
 //!
 //! - **At launch** with the switch on, the runner (`code_run.rs`) does not take the store's lock: the service holds it.
 //!   The runner connects to a running service, or starts one, and sends it the shared `wb_*` commands
@@ -76,6 +78,8 @@ pub fn note(allow_local_cache: bool, enabled: bool, active: bool, status: Option
             )
         }
         Some(Status::Connecting { .. } | Status::Updating) => "On: starting the background service…".into(),
+        #[cfg(unix)]
+        Some(Status::Unreachable { error, .. }) if error == nexus_remote::local::LEGACY_SERVICE => error.clone(),
         Some(Status::Unreachable { error, .. }) => format!("On, but the background service is not running: {error}"),
         Some(Status::NeedsUpdate { .. }) => "On, but the background service runs another version.".into(),
         _ => "On: agents keep running when Nexus quits.".into(),
@@ -109,6 +113,7 @@ pub fn serve() -> Option<i32> {
             crate::desktop_settings::load().antigravity_sandboxed()
         }));
         nexus_host::local::set_desktop_secrets(nexus_desktop_services::agent_sandbox::service_secrets);
+        nexus_host::local::set_desktop_credentials(nexus_desktop_services::service_credentials::service_directory);
         nexus_host::local::set_subsessions_source(|| crate::desktop_settings::load().subsessions());
         // The service runs the person's hooks (Settings › Hooks); it shows no notifications.
         if let Some(source) = nexus_desktop_core::hooks::FromSettings::in_config_dir(None) {
@@ -150,12 +155,21 @@ mod unix {
     ) -> Result<LocalService, String> {
         // The same binary serves the built-in Nexus server the service's agents get.
         let program = nexus_desktop_core::service::program()?;
+        let sandbox = nexus_desktop_core::agent_sandbox::enabled();
+        let protected = nexus_desktop_services::service_credentials::directory(&data);
+        let protected_credentials = if sandbox { Some(protected?) } else { protected.ok() }.map(|directory| {
+            nexus_remote::local::ProtectedCredentials {
+                directory,
+                wanted: sandbox,
+            }
+        });
         Ok(LocalService {
             app_program: Some(program.clone()),
             program,
             command: vec!["service".into()],
             socket: nexus_desktop_core::service::socket_here(APP_ID, &data),
             data,
+            protected_credentials,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             idle_exit: nexus_host::local::IDLE_EXIT,

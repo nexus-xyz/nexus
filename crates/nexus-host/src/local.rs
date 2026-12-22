@@ -80,6 +80,21 @@ pub(crate) fn desktop_secrets(data: &std::path::Path) -> Option<PathBuf> {
     DESKTOP_SECRETS.get().map(|read| read(data))
 }
 
+type CredentialsDirectory = fn(&std::path::Path) -> Result<Option<PathBuf>, String>;
+static DESKTOP_CREDENTIALS: std::sync::OnceLock<CredentialsDirectory> = std::sync::OnceLock::new();
+
+/// The Desktop binary selects its service credentials. Standalone hosts leave the hook unset.
+pub fn set_desktop_credentials(source: CredentialsDirectory) {
+    let _ = DESKTOP_CREDENTIALS.set(source);
+}
+
+pub(crate) fn desktop_credentials(data: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    match DESKTOP_CREDENTIALS.get() {
+        Some(source) => source(data),
+        None => Ok(None),
+    }
+}
+
 /// How long the service waits with no app and nothing busy before it stops, unless the app says otherwise.
 pub const IDLE_EXIT: Duration = Duration::from_secs(15 * 60);
 

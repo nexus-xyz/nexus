@@ -77,6 +77,10 @@
 //! Commands the person writes or edits and shells they open run outside it.
 //! Agents in the Desktop sandbox cannot send input to those processes.
 //! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
+//! On Linux and macOS, the Desktop service token and outside access grants use a protected folder while sandboxed.
+//! A window with the sandbox on can connect only to a service that also started with the sandbox on.
+//! The first sandboxed launch asks clients to approve outside access again. Existing grants stay in place.
+//! Stop a running protected Desktop service before opening an older app.
 //! On Linux and macOS, Desktop outside access uses a separate socket from the background service.
 //! `nexus sessions send` needs a separate client grant and the session's own send token.
 //! Use `inbox_send` to send messages from inside the session.
