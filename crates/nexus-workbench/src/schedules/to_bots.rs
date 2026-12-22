@@ -57,6 +57,12 @@ pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
         SessionAgent::Opencode => "opencode",
         #[cfg(feature = "grok")]
         SessionAgent::Grok => "grok",
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => "copilot",
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => "vibe",
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => "muse",
     })
 }
 

@@ -180,6 +180,12 @@ async fn check_startup(agent: SessionAgent, prefix: &str) {
         SessionAgent::Grok => true,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => false,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => panic!("agent has no test process"),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => panic!("agent has no test process"),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => panic!("agent has no test process"),
         SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => {
             panic!("expected an ACP agent")
         }
@@ -297,6 +303,12 @@ fn startup(s: &Setup, agent: SessionAgent) -> String {
             }
             prompt
         }
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => panic!("agent has no test process"),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => panic!("agent has no test process"),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => panic!("agent has no test process"),
         SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => {
             panic!("expected an ACP agent")
         }
