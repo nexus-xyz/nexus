@@ -9,7 +9,8 @@
 //!   person for access; the app shows a prompt, and the reply is `{"token", "scope"}` once they approve, or an error.
 //!   `{"token", "message"}` carries one MCP JSON-RPC message (`initialize`, `tools/list`, `tools/call`…).
 //! - Grants ([`grants`]): one per approval, its scope read or act, listed in Settings with its last use, revocable.
-//!   A new grant never replaces another. A grant asked for from one of the app's sessions says so in its name.
+//!   A new grant replaces only the grant of the same name from the same kind of caller: a session's process never
+//!   replaces the person's grant, nor the person a session's. A session's grant also says so in its name.
 //!   Nothing runs for a client before the person approves it. A read grant lists and calls only the reading tools.
 //! - The tools ([`tools`], run by the app's [`Host`]): a start goes through the app's own New session path, so it takes the
 //!   project's route, model, worktree choice and permission mode; a mode asked for is used only when it is lower.
@@ -234,6 +235,7 @@ impl Outside {
 
     /// Asks the person for a grant. `from_session`: the socket found a process of one of the app's sessions. The prompt
     /// says so, and the grant's name says so, so it never passes for one of the person's own clients.
+    /// The grant replaces only an earlier one of the same name and the same kind of caller ([`Grants::add_as`]).
     fn connect(&self, host: &dyn Host, client: &Value, asked: &Value, from_session: bool) -> Value {
         let Some(client) = client_name(client) else {
             return error("bad_request", "Name the client: 1 to 64 characters.");
@@ -264,7 +266,7 @@ impl Outside {
         let decided = answer.recv_timeout(self.consent_wait);
         self.waiting().remove(&request.id);
         let reply = match decided {
-            Ok(Some(scope)) => match self.grants().add(&client, scope) {
+            Ok(Some(scope)) => match self.grants().add_as(&client, scope, from_session) {
                 Ok(token) => json!({"token": token, "scope": scope}),
                 Err(message) => error("failed", &message),
             },
