@@ -132,6 +132,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
 | `src/app.rs` | The one view and its state: the sign-in, the chats, the open chat. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
 | `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |

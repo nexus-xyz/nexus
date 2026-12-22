@@ -102,6 +102,8 @@ pub struct NexusWeb {
     #[cfg(target_family = "wasm")]
     mirror: Option<crate::a11y::Mirror>,
     pub(crate) error: Option<SharedString>,
+    /// Why the menu's Paste gave nothing (`paste.rs`).
+    pub(crate) paste_note: Option<SharedString>,
     pub(crate) composer: Entity<TextareaState>,
     /// The composer's placeholder as last set.
     pub(crate) placeholder: &'static str,
@@ -140,7 +142,11 @@ impl NexusWeb {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                 // Send follows the text, and the ring follows the focus.
-                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::Change => {
+                    this.paste_note = None;
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
                 InputEvent::PressEnter { .. } => {}
             },
         );
@@ -169,6 +175,7 @@ impl NexusWeb {
             #[cfg(target_family = "wasm")]
             mirror: Self::mirror(cx),
             error: None,
+            paste_note: None,
             composer,
             placeholder: ASK,
             composer_stacked: Rc::default(),
@@ -275,7 +282,9 @@ impl NexusWeb {
                 ..Snapshot::default()
             };
         }
-        let error = error.or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
+        let error = error
+            .or_else(|| self.paste_note.as_ref().map(|note| note.to_string()))
+            .or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
         Snapshot {
             title: self.open.title.clone(),
             new_chat: self.path(None),
@@ -428,6 +437,7 @@ impl NexusWeb {
     /// An empty chat on the right, made on Gateway with its first message.
     fn new_chat_draft(&mut self) {
         self.turn += 1;
+        self.paste_note = None;
         self.open = OpenChat {
             id: None,
             title: "New chat".into(),
@@ -509,6 +519,7 @@ impl NexusWeb {
             .map(|chat| chat.title.clone())
             .unwrap_or_default();
         self.error = None;
+        self.paste_note = None;
         if self.preview {
             let missing = !self.chats.iter().any(|chat| chat.id == id);
             self.open = OpenChat {

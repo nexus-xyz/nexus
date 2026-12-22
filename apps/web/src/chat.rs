@@ -288,7 +288,9 @@ impl NexusWeb {
             tools: vec![send],
         };
         let shell = composer::composer_shell(false, palette).children(composer::composer_body(true, body));
-        crate::composer::keys().child(composer::composer_frame(shell, focused, palette))
+        Self::takes_paste(crate::composer::keys(), cx)
+            .children(self.paste_note.clone().map(|note| crate::paste::note(note, palette)))
+            .child(composer::composer_frame(shell, focused, palette))
     }
 }
 

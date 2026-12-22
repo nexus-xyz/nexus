@@ -15,6 +15,7 @@ mod direction;
 pub mod fonts;
 pub mod gateway;
 mod notice;
+mod paste;
 #[cfg(target_family = "wasm")]
 mod platform;
 mod preview;

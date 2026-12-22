@@ -2,8 +2,8 @@
 
 use super::*;
 use gpui_kit::{
-    Bounds, ClipboardItem, Focusable as _, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
-    VisualTestContext, point,
+    Bounds, ClipboardItem, ClipboardReadError, Focusable as _, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
+    TestAppContext, VisualTestContext, point,
 };
 
 /// The app's window with the sample chats, and the composer focused.
@@ -309,4 +309,34 @@ fn keys_still_scroll_after_a_pressed_answer_scrolls_away(cx: &mut TestAppContext
     cx.simulate_keystrokes("home");
     draw(cx);
     assert!(cx.debug_bounds("message-0").is_some());
+}
+
+#[gpui_kit::test]
+fn a_refused_paste_says_so_until_the_text_changes(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    open_chat(&app, "preview-1", cx);
+    let read = |read, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| app.update(cx, |app, cx| app.pasted(read, window, cx)));
+        draw(cx);
+    };
+    read(Err(ClipboardReadError::Denied("NotAllowedError".into())), cx);
+    assert!(cx.debug_bounds("paste-note").is_some(), "the refusal shows");
+    assert_eq!(draft(&app, cx), "");
+
+    read(Ok(Some(ClipboardItem::new_string("two\nlines".into()))), cx);
+    assert_eq!(draft(&app, cx), "two\nlines");
+    assert!(cx.debug_bounds("paste-note").is_none(), "it goes with the next change");
+}
+
+#[gpui_kit::test]
+fn a_refused_paste_stays_with_its_chat(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    open_chat(&app, "preview-1", cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.pasted(Err(ClipboardReadError::Unavailable), window, cx)
+        });
+    });
+    open_chat(&app, "preview-2", cx);
+    assert!(cx.debug_bounds("paste-note").is_none());
 }
