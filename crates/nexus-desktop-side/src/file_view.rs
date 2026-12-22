@@ -313,10 +313,11 @@ impl PdfPages {
         ))
     }
 
-    /// The selected text, when a selection of two glyphs or more is made and the button is up.
+    /// The selected text, when a selection of two glyphs or more is made and the button is up (on the canvas, once
+    /// every page it spans has its text).
     fn selected_text(&self) -> Option<String> {
         if self.mode != ReadMode::OnePage {
-            return self.canvas.as_ref()?.selected_text();
+            return self.canvas.as_ref()?.selected_text()?.ok();
         }
         let (a, b) = self.selection.filter(|_| !self.selecting)?;
         (a != b).then(|| super::reader::text_between(&self.glyphs, a, b))
@@ -1912,13 +1913,18 @@ impl FileView {
         cx.notify();
     }
 
-    /// Copy the selected text of the PDF page (⌘C / Ctrl+C).
+    /// Copy the selected text of the PDF (⌘C / Ctrl+C). On the canvas a selection over pages whose text has not come
+    /// yet copies once it has.
     fn copy_selection(&mut self, _: &CopyPdfText, _: &mut Window, cx: &mut Context<Self>) {
-        if let State::Ready {
+        let State::Ready {
             body: Body::Pdf(pdf), ..
-        } = &self.state
-            && let Some(text) = pdf.selected_text()
-        {
+        } = &mut self.state
+        else {
+            return;
+        };
+        if let Some(canvas) = pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage) {
+            canvas.copy(cx);
+        } else if let Some(text) = pdf.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }

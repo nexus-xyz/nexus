@@ -587,6 +587,128 @@ fn back_after_following_a_link_returns_to_the_same_line_at_another_zoom_and_a_ne
     });
 }
 
+/// Three pages of one passage: the first ends on a word hyphenated over the break, the last starts a new sentence.
+fn passage_pdf() -> Vec<u8> {
+    super::super::pdf::tests::pdf_pages(&[
+        "BT /F1 12 Tf 72 720 Td (Chapter 1) Tj ET \
+         BT /F1 12 Tf 72 96 Td (Shallow networks can approximate) Tj 0 -16 Td (any function, but deep ones gener-) Tj ET",
+        "BT /F1 12 Tf 72 720 Td (alize better with fewer) Tj 0 -16 Td (parameters.) Tj ET",
+        "BT /F1 12 Tf 72 720 Td (Every layer folds the input space.) Tj ET",
+    ])
+}
+
+#[gpui_kit::test]
+fn copying_a_selection_over_pages_not_read_yet_waits_for_their_text_and_joins_the_hyphenated_word(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "passage.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    // Only the first page shows in the view, so only its text is read.
+    first_page_read(&view, cx);
+    view.update_in(cx, |view, window, cx| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        assert!(!canvas.texts.contains_key(&1) && !canvas.texts.contains_key(&2));
+        // From the "S" of "Shallow" to the end of the third page.
+        let first = canvas.texts[&0]
+            .glyphs
+            .iter()
+            .position(|glyph| glyph.text == "S")
+            .unwrap();
+        let mark = |page, glyph| super::super::reader::Mark { page, glyph };
+        canvas.selection = Some((mark(0, first), mark(2, usize::MAX)));
+        view.copy_selection(&super::CopyPdfText, window, cx);
+        assert!(
+            cx.read_from_clipboard().is_none(),
+            "nothing copied before every page has its text"
+        );
+    });
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some(
+            "Shallow networks can approximate any function, but deep ones generalize better with fewer parameters. \
+             Every layer folds the input space."
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn a_drag_held_below_the_view_scrolls_it_and_carries_the_selection_onto_the_next_pages(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, point, px, size};
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "passage.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    // The view as painted at the window's top left, 640 by 800; the press on the "S" of "Shallow", near its bottom.
+    let press = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas
+            .view
+            .set(Some(Bounds::new(point(px(0.), px(0.)), size(px(640.), px(800.)))));
+        let [left, top, _, bottom] = canvas.texts[&0]
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.text == "S")
+            .unwrap()
+            .rect;
+        let (x, y) = canvas.layout.as_ref().unwrap().place(0, left + 1., (top + bottom) / 2.);
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        point(px(x - scroll_x), px(y - scroll_y))
+    });
+    // Pressed there, then held just below the view: the view scrolls on its own, each frame painting.
+    view.update_in(cx, |view, window, cx| {
+        view.select_on_canvas(press, true, false, window, cx);
+        view.select_on_canvas(point(px(320.), px(820.)), false, false, window, cx);
+    });
+    for _ in 0..60 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(34));
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    }
+    view.update_in(cx, |view, window, cx| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert!(canvas.scrolled().1 > 800., "scrolled {:?}", canvas.scrolled());
+        let (from, to) = canvas.selection.unwrap();
+        assert_eq!(from.page, 0);
+        assert_eq!(to.page, 2, "held below the view, the selection reaches the third page");
+        view.select_on_canvas(point(px(320.), px(820.)), false, true, window, cx);
+    });
+    let text = view.update(cx, |view, _| pdf_of(view).selected_text()).unwrap();
+    assert!(
+        text.starts_with("Shallow networks") && text.contains("generalize better with fewer parameters."),
+        "{text}"
+    );
+}
+
+/// Draw until the first page's text has come.
+fn first_page_read(view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext) {
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        if view.update(cx, |view, _| {
+            pdf_of(view).canvas.as_ref().unwrap().texts.contains_key(&0)
+        }) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the first page's text never came");
+}
+
 fn pdf_of(view: &mut FileView) -> &mut super::PdfPages {
     match &mut view.state {
         State::Ready {
