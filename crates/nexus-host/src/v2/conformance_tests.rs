@@ -33,10 +33,15 @@ const SKIPPED: &[(&str, &str)] = &[
         "a slow app's events wait in the store, so no subscription ends",
     ),
     ("token-expiry", "the host's token does not end"),
+    ("workspace-shared-repository", GUEST),
+    ("workspace-shared-no-repository", GUEST),
+    ("workspace-owner-only", GUEST),
 ];
 
+const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
+
 /// The folders of scenarios for operations this host does not offer.
-const NOT_OFFERED: &[&str] = &["computer", "start", "terminals", "tools", "workspace"];
+const NOT_OFFERED: &[&str] = &["computer", "start", "terminals", "tools"];
 
 const SCOPE: &str = "gw|org_1";
 
@@ -75,10 +80,16 @@ pub(super) struct Host {
     app: Option<App>,
     paused: bool,
     stop: watch::Sender<bool>,
-    root: tempfile::TempDir,
+    _root: tempfile::TempDir,
+    folder: std::path::PathBuf,
 }
 
 impl Host {
+    /// Where every session's agent works.
+    pub(super) fn folder(&self) -> &std::path::Path {
+        &self.folder
+    }
+
     pub(super) fn new(token: &str) -> Host {
         let root = tempfile::tempdir().expect("a folder");
         std::fs::write(root.path().join(crate::files::CLOUD), "{}").expect("cloud.json");
@@ -97,6 +108,8 @@ impl Host {
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
         let home = root.path().to_path_buf();
+        let folder = home.join("folder");
+        std::fs::create_dir(&folder).expect("a folder");
         let server = Server {
             api: Api::new(
                 workbench,
@@ -128,7 +141,8 @@ impl Host {
             app: None,
             paused: false,
             stop: watch::channel(false).0,
-            root,
+            folder,
+            _root: root,
         }
     }
 
@@ -185,8 +199,11 @@ impl AsyncTarget for Host {
                 parent: text("parent"),
                 created_at: ms(row, "createdAt"),
                 updated_at: ms(row, "updatedAt"),
-                folder: self.root.path().to_path_buf(),
+                folder: self.folder().to_path_buf(),
             };
+            if let Some(workspace) = &session.workspace {
+                super::played_folder::make(self.folder(), workspace);
+            }
             let events: Vec<WbEvent> = session.events.iter().map(event).collect();
             let workbench = self.server.api.workbench();
             let played = workbench.play_session(&facts, &events).expect("a session");
@@ -237,6 +254,16 @@ impl AsyncTarget for Host {
 
     async fn emit(&mut self, emit: &Value) {
         self.settle().await;
+        if let Some(file) = emit.get("file") {
+            let path = file["path"].as_str().expect("a path");
+            match file["text"].as_str() {
+                Some(text) => super::played_folder::write(&self.folder, path, text),
+                None => std::fs::remove_file(self.folder.join(path)).expect("removed"),
+            }
+            // A watch finds it when it looks.
+            tokio::time::advance(super::workspace::LOOK_EVERY).await;
+            return;
+        }
         let session = &self.sessions[emit["session"].as_str().expect("a session")];
         session.does(event(&emit["event"])).expect("stored");
     }

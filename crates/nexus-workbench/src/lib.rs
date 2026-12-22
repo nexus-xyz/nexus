@@ -220,6 +220,7 @@ pub mod usage;
 mod voice_call;
 pub mod wake;
 pub mod work_folds;
+pub mod workspace;
 
 use crate::session_scope::SessionScope;
 use nexus_task::SpawnBoxed;

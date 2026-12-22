@@ -103,6 +103,21 @@ pub(crate) fn read(
     offset: u32,
     units: u32,
 ) -> std::result::Result<Turn, TurnError> {
+    match begin(reader, thread_id, id)? {
+        Begin::At(start) => started(reader, thread_id, id, start, offset, units),
+        Begin::Not(turn) => Ok(*turn),
+    }
+}
+
+/// Where a turn is in the log.
+enum Begin {
+    /// Its `TurnStart`.
+    At(i64),
+    /// It has none: what there is to say about it.
+    Not(Box<Turn>),
+}
+
+fn begin(reader: &Reader, thread_id: &str, id: &str) -> std::result::Result<Begin, TurnError> {
     // Whether the message waits is read before its `TurnStart`: the start is logged before the message is settled, so
     // a turn that starts between the two reads is still found.
     let message = reader
@@ -113,21 +128,53 @@ pub(crate) fn read(
         Some(seq) => reader.is_owed(thread_id, seq)?,
         None => false,
     };
-    let start = match (reader.turn_start(thread_id, id, 0)?, message) {
-        (Some(start), _) => start,
+    Ok(match (reader.turn_start(thread_id, id, 0)?, message) {
+        (Some(start), _) => Begin::At(start),
         (None, None) => return Err(TurnError::NotFound),
         (None, Some(seq)) => match fate(reader, thread_id, seq, waits)?.ok_or(TurnError::NotFound)? {
-            Fate::Waits => return Ok(bare(id, TurnState::Queued)),
-            Fate::Joined(None) => return Ok(bare(id, TurnState::Running)),
-            Fate::Joined(Some(start)) => start,
+            Fate::Waits => Begin::Not(Box::new(bare(id, TurnState::Queued))),
+            Fate::Joined(None) => Begin::Not(Box::new(bare(id, TurnState::Running))),
+            Fate::Joined(Some(start)) => Begin::At(start),
             Fate::Gone(at) => {
                 let mut turn = bare(id, TurnState::Interrupted);
                 turn.ended_at = Some(wire_time(at));
-                return Ok(turn);
+                Begin::Not(Box::new(turn))
             }
         },
+    })
+}
+
+/// Where a turn stands, for the folder's changes in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Span {
+    /// The agent did not start on it, or never will.
+    Nothing,
+    Running,
+    /// The event that ended it, and whether no turn started since.
+    Ended {
+        end: i64,
+        last: bool,
+    },
+}
+
+pub(crate) fn span(reader: &Reader, thread_id: &str, id: &str) -> std::result::Result<Span, TurnError> {
+    let Begin::At(start) = begin(reader, thread_id, id)? else {
+        return Ok(Span::Nothing);
     };
-    started(reader, thread_id, id, start, offset, units)
+    let marks = reader.events_of_kinds(thread_id, &["turnStart", "turnEnd"], start - 1, i64::MAX)?;
+    let Some(WbEvent::TurnStart { turn_id: own }) = marks.first().map(|mark| &mark.event) else {
+        return Err(TurnError::NotFound);
+    };
+    let rest = marks[1..].iter().map(|mark| (mark.seq, mark.at, &mark.event));
+    Ok(match turn_events::ended(own, rest) {
+        None => Span::Running,
+        Some(end) => Span::Ended {
+            end: end.seq,
+            last: !marks
+                .iter()
+                .any(|mark| mark.seq > end.seq && matches!(mark.event, WbEvent::TurnStart { .. })),
+        },
+    })
 }
 
 /// The turn that starts at event `start`, answered as turn `id`.
