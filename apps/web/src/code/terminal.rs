@@ -90,8 +90,8 @@ pub struct Terminal {
     composing: String,
     wheel: f32,
     scrollbar: Scrollbar,
-    /// The grid's top left and a cell's width, as it was painted.
-    place: Rc<Cell<Option<(Point<Pixels>, Pixels)>>>,
+    /// Where the grid was painted.
+    place: Rc<Cell<Option<Place>>>,
     selecting: bool,
     menu: Option<Point<Pixels>>,
     /// Why the last thing the person did here did not happen.
@@ -383,7 +383,7 @@ impl Terminal {
 
     /// The column and row under a window position, from 0, and which half of the cell.
     fn cell_at(&self, position: Point<Pixels>) -> Option<(usize, usize, Side)> {
-        let (origin, cell) = self.place.get()?;
+        let Place { origin, cell, .. } = self.place.get()?;
         Some(terminal_grid::cell_at(position, origin, cell, self.size))
     }
 
@@ -510,7 +510,7 @@ impl Terminal {
 
     /// The cursor's cell in the window, where an input method shows its choices.
     fn cursor(&self) -> Option<Bounds<Pixels>> {
-        let (origin, cell) = self.place.get()?;
+        let Place { origin, cell, .. } = self.place.get()?;
         let screen = self.screen.borrow();
         let at = screen.grid().cursor.point;
         let line = px(terminal_grid::LINE_HEIGHT);
@@ -646,7 +646,7 @@ impl Render for Terminal {
         let (screen, place, this) = (self.screen.clone(), self.place.clone(), cx.entity());
         let laid = this.downgrade();
         let read = move |at: Place, colors: &TermColors, font: &Font, cx: &mut App| {
-            place.set(Some((at.origin, at.cell)));
+            place.set(Some(at));
             laid.update(cx, |this, cx| this.laid_out((at.cols, at.rows), cx)).ok();
             Some(Frame::read(&screen.borrow(), colors, font))
         };
