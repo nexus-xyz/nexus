@@ -408,16 +408,26 @@ impl Session {
             self.project.as_ref().and_then(|project| project.notice(cache, local))
         };
         let before = notice(cache.as_ref(), local);
-        let answer = self.call_here(name, args, before.as_deref(), cache.as_mut());
+        #[cfg(test)]
+        between_steps();
+        // A project operation's refusal is made with `local` as read above: such a call never reaches the store, so
+        // the store's refusal below never changes it.
+        let seen = crate::project_tools::SeenOff::new(local);
+        let answer = self.call_here(name, args, before.as_deref(), cache.as_mut(), &seen);
+        #[cfg(test)]
+        between_steps();
         // The switch may have turned off after the read above: the store's refusal says it did, and the notice is
         // written again for no local notes. Otherwise the notice the call was given stays, so a refusal that is that
         // notice is still recognized as it.
         let turned_off = local && matches!(&answer, Err(error) if error == crate::STORE_OFF);
         let local = local && !turned_off;
-        let notice = if turned_off {
-            notice(cache.as_ref(), local).or(before)
-        } else {
-            before.or_else(|| notice(cache.as_ref(), local))
+        // A project operation read the off mark in the transaction that decided it: the answer says what that one
+        // saw, whatever changed since. Otherwise the notice read before the call, or the mark as it is now.
+        let notice = match (before, seen.get(), self.project.as_ref()) {
+            (before, ..) if turned_off => notice(cache.as_ref(), local).or(before),
+            (Some(before), ..) => Some(before),
+            (None, Some(off), Some(project)) => off.then(|| project.off_text(local)),
+            (None, ..) => notice(cache.as_ref(), local),
         };
         let Some(notice) = notice else {
             return answer;
@@ -449,8 +459,9 @@ impl Session {
         args: &Value,
         notice: Option<&str>,
         cache: Option<&mut ProjectCache>,
+        seen: &crate::project_tools::SeenOff,
     ) -> Result<Value, String> {
-        if let Some(answer) = self.call_project(name, args, notice, cache) {
+        if let Some(answer) = self.call_project(name, args, notice, cache, seen) {
             return answer;
         }
         if self.sharing == Sharing::Off {
@@ -664,6 +675,21 @@ pub(crate) fn optional_string<'a>(args: &'a Value, key: &str) -> Result<Option<&
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => Ok(Some(value)),
         Some(_) => Err(format!("Enter {key} as text.")),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: steps [`Session::call`] runs on this thread, in turn, after it reads the notice and after the
+    /// operation, such as a sync turning memory off between the two.
+    pub(crate) static BETWEEN_STEPS: std::cell::RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
+        Default::default();
+}
+
+#[cfg(test)]
+fn between_steps() {
+    if let Some(step) = BETWEEN_STEPS.with(|steps| steps.borrow_mut().pop_front()) {
+        step();
     }
 }
 
