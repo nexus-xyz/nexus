@@ -39,6 +39,8 @@ getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"
 uuid = { version = "=1.28.0", features = ["js"] }
 
 [dev-dependencies]
+# The tests draw in GPUI's test window.
+gpui = { version = "=0.3.0", features = ["test-support"] }
 # fonts.rs checks each fallback font file against the content hash in its name.
 hex = { workspace = true }
 sha2 = { workspace = true }
