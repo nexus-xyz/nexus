@@ -1,7 +1,7 @@
 //! The host plays the protocol's shared scenarios: its real socket code, workbench and store, with an agent the test
 //! plays ([`nexus_workbench::core_test`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use base64::Engine;
@@ -90,6 +90,30 @@ fn event(value: &Value) -> WbEvent {
 pub(super) struct App {
     sink: SplitSink<WebSocketStream<DuplexStream>, Message>,
     source: SplitStream<WebSocketStream<DuplexStream>>,
+    /// What it read while the clock ran, for the test to see.
+    read: VecDeque<Received>,
+}
+
+impl App {
+    /// What came, if anything did. Reading answers the host's pings.
+    fn next(&mut self) -> Option<Received> {
+        self.read.pop_front().or_else(|| self.comes())
+    }
+
+    fn comes(&mut self) -> Option<Received> {
+        loop {
+            return match self.source.next().now_or_never()? {
+                Some(Ok(Message::Text(text))) => {
+                    Some(Received::Frame(serde_json::from_str(&text).expect("a JSON frame")))
+                }
+                Some(Ok(Message::Close(frame))) => {
+                    Some(Received::Closed(frame.map_or(1005, |frame| frame.code.into())))
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => Some(Received::Closed(1006)),
+            };
+        }
+    }
 }
 
 /// A host on a cloud machine, with sessions a test plays the agents of, and one client.
@@ -189,18 +213,8 @@ impl Host {
 
     async fn next(&mut self) -> Option<Received> {
         for _ in 0..20 {
-            let app = self.app.as_mut().expect("a connection");
-            while let Some(message) = app.source.next().now_or_never() {
-                match message {
-                    Some(Ok(Message::Text(text))) => {
-                        return Some(Received::Frame(serde_json::from_str(&text).expect("a JSON frame")));
-                    }
-                    Some(Ok(Message::Close(frame))) => {
-                        return Some(Received::Closed(frame.map_or(1005, |frame| frame.code.into())));
-                    }
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => return Some(Received::Closed(1006)),
-                }
+            if let Some(read) = self.app.as_mut().expect("a connection").next() {
+                return Some(read);
             }
             self.round().await;
         }
@@ -271,7 +285,11 @@ impl AsyncTarget for Host {
         }
         let ours = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
         let (sink, source) = ours.split();
-        self.app = Some(App { sink, source });
+        self.app = Some(App {
+            sink,
+            source,
+            read: VecDeque::new(),
+        });
         self.paused = false;
         self.settle().await;
     }
@@ -298,8 +316,25 @@ impl AsyncTarget for Host {
         self.next().await.unwrap_or(Received::Quiet)
     }
 
-    async fn advance(&mut self, ms: u64) {
+    async fn advance(&mut self, mut ms: u64) {
+        // The app reads all the while, so the host hears its answers to the pings.
+        const STEP: u64 = 10_000;
         self.settle().await;
+        while ms > STEP {
+            ms -= STEP;
+            tokio::time::advance(std::time::Duration::from_millis(STEP)).await;
+            self.settle().await;
+            if let Some(app) = self.app.as_mut().filter(|_| !self.paused) {
+                while let Some(read) = app.comes() {
+                    let ends = matches!(read, Received::Closed(_));
+                    app.read.push_back(read);
+                    if ends {
+                        break;
+                    }
+                }
+            }
+            self.settle().await;
+        }
         tokio::time::advance(std::time::Duration::from_millis(ms)).await;
     }
 
