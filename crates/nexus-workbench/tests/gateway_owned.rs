@@ -169,6 +169,31 @@ async fn a_held_notice_waits_for_an_input_that_is_logged() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The agent of a bot's conversation cannot watch a command: its exit would start a turn that no input asked for. Any
+/// other session's agent can.
+#[tokio::test]
+async fn a_bots_agent_cannot_watch_a_command() {
+    let (s, workbench) = Setup::new("gateway-watch");
+    let owned = s.owned(&workbench).await;
+    let other = s.session(&workbench).await;
+    let watched = |id: String| {
+        let workbench = workbench.clone();
+        async move {
+            let run = json!({"command": "true", "request_id": format!("w-{id}"), "watch": true});
+            workbench.terminal(&id, "run", run, false).await
+        }
+    };
+    let refused = watched(owned).await;
+    assert_eq!(
+        refused.err().as_deref(),
+        Some(nexus_workbench::gateway_owned::WATCH_REFUSAL)
+    );
+    let ran = watched(other).await;
+    assert!(ran.is_ok(), "{ran:?}");
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// An input Gateway sends while a turn runs waits for it instead of joining it: two inputs, two turns.
 #[tokio::test]
 async fn each_gateway_input_is_its_own_turn() {

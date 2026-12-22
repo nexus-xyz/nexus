@@ -84,6 +84,7 @@ impl Setup {
             worktrees: Some(self.root.join("worktrees")),
             shell: nexus_workbench::process::Shell::sh(),
             resume_cut_turns,
+            terminal: true,
             ..Config::default()
         };
         Workbench::new(store, self.host.clone(), config).unwrap_or_else(|e| panic!("{e}"))

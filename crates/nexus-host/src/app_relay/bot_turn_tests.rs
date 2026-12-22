@@ -43,7 +43,7 @@ async fn a_session_gateway_does_not_own_sends_its_calls_itself() {
     let turns = Arc::new(bound(dir.path()));
     assert!(!turns.launch("t1", "run-a", "https://gateway.invalid"));
     let open = json!({ "open": { "tool": "createPage", "arguments": {} } });
-    let answer = tokio::task::spawn_blocking(move || turns.answer(&grant("run-a"), &open))
+    let answer = nexus_task::spawn_blocking(move || turns.answer(&grant("run-a"), &open))
         .await
         .expect("answer");
     assert_eq!(answer, json!({ "direct": true }));
@@ -67,7 +67,7 @@ async fn a_handle_lends_its_token_only_to_its_own_run() {
     lock(&turns.open).insert("h1".into(), open);
     let ask = |run: &'static str, message: Value| {
         let turns = turns.clone();
-        tokio::task::spawn_blocking(move || turns.answer(&grant(run), &message))
+        nexus_task::spawn_blocking(move || turns.answer(&grant(run), &message))
     };
     let call = json!({ "call": "h1", "method": "POST", "path": "/v1/pages", "apiKey": "nxk_child",
                        "headers": [[nexus_client::bot_turn::HEADER, "forged"]], "body": { "title": "T" } });
