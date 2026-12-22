@@ -36,6 +36,8 @@ nexus-credentials.workspace = true
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-agent-memory = { path = "../nexus-agent-memory" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode", "memory-mcp"] }
+# The core protocol, version 2 (src/v2/).
+nexus-protocol = { path = "../nexus-protocol" }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
 nexus-remote = { path = "../nexus-remote" }
@@ -82,6 +84,8 @@ rustix = { version = "=1.1.6", features = ["event", "process"] }
 [dev-dependencies]
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.
 tokio = { version = "=1.53.3", features = ["test-util"] }
+# The protocol's scenarios act on a session with no agent process (src/v2/conformance_tests.rs).
+nexus-workbench = { path = "../nexus-workbench", features = ["core-test-support"] }
 
 [lints.rust]
 unsafe_code = "forbid"

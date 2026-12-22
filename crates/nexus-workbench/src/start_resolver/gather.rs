@@ -134,6 +134,8 @@ fn project_facts(wb: &crate::Workbench, id: &str, scope: &str) -> Result<Project
     let project = wb.project(id)?;
     let path = Path::new(&project.path);
     let git = crate::git::project_branch(path).is_some();
+    // Its own statement: inside the struct below, the store would stay locked while `project_defaults` waits for it.
+    let in_gateway = wb.store().in_gateway_project(id, scope)?;
     Ok(ProjectFacts {
         git,
         bases: if git {
@@ -142,7 +144,7 @@ fn project_facts(wb: &crate::Workbench, id: &str, scope: &str) -> Result<Project
             Vec::new()
         },
         remotes: crate::git::remotes(path),
-        in_gateway: wb.store().in_gateway_project(id, scope)?,
+        in_gateway,
         defaults: wb.project_defaults(id)?,
     })
 }
