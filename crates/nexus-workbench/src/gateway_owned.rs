@@ -143,7 +143,7 @@ impl Workbench {
     }
 
     /// Whether Gateway owns session `thread_id`.
-    pub(crate) fn gateway_owned(&self, thread_id: &str) -> bool {
+    pub fn gateway_owned(&self, thread_id: &str) -> bool {
         self.inner.gateway.threads().contains(thread_id)
     }
 

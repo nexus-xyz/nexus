@@ -61,14 +61,27 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
             ..crate::gateway::client_options(&url, api_key)
         })
     };
+    // A run of a session Gateway owns: a tool call's Gateway requests go through the host, which adds the turn token
+    // (`crate::mcp_bot_turn`).
+    let forward = crate::mcp_bot_turn::Forward::from_env();
+    let call = |api_key: Option<String>,
+                headers: Vec<(String, String)>,
+                method: nexus_client::Method,
+                path: &str,
+                body: Option<Value>| {
+        runtime.block_on(async {
+            if let Some(forward) = &forward {
+                let body = redacted(redaction, body).await?;
+                if let Some(sent) = forward.send(api_key.clone(), &headers, &method, path, body.as_ref()) {
+                    return sent;
+                }
+                return gateway(api_key, headers).call(method, path, body).await;
+            }
+            call_gateway(gateway(api_key, headers), redaction, method, path, body).await
+        })
+    };
     let plain = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
-        runtime.block_on(call_gateway(
-            gateway(api_key, Vec::new()),
-            redaction,
-            method,
-            path,
-            body,
-        ))
+        call(api_key, Vec::new(), method, path, body)
     };
     // Connector changes go as this session's own agent link, as from the desktop app's built-in server.
     let label = match std::env::current_dir()
@@ -89,13 +102,7 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
     let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label).made_with(machine);
     let unfenced = |method: nexus_client::Method, path: &str, headers: Vec<(String, String)>, body: Option<Value>| {
         let with_headers = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
-            runtime.block_on(call_gateway(
-                gateway(api_key, headers.clone()),
-                redaction,
-                method,
-                path,
-                body,
-            ))
+            call(api_key, headers.clone(), method, path, body)
         };
         session.call(&plain, &with_headers, method, path, body)
     };
@@ -130,7 +137,13 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
     serve_lines(
         std::io::stdin().lock(),
         &mut |line| println!("{line}"),
-        &|message| nexus_client::mcp::handle_with(&tools, &local, version, message, &send),
+        &|message| {
+            let handle = || nexus_client::mcp::handle_with(&tools, &local, version, message, &send);
+            match &forward {
+                Some(forward) => forward.around(message, &local, handle),
+                None => handle(),
+            }
+        },
         relay,
     );
     session.end(&plain);
@@ -144,11 +157,15 @@ async fn call_gateway(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value> {
-    let body = match (redaction, body) {
+    let body = redacted(redaction, body).await?;
+    client.call(method, path, body).await
+}
+
+async fn redacted(redaction: Option<&Paths>, body: Option<Value>) -> Result<Option<Value>> {
+    Ok(match (redaction, body) {
         (Some(paths), Some(body)) => Some(redact(paths, body).await?),
         (_, body) => body,
-    };
-    client.call(method, path, body).await
+    })
 }
 
 // Only the redaction RPC's explicit refusal identifies a host failure. Transport and handshake errors can

@@ -50,6 +50,7 @@ async fn call(
         arguments,
         now_secs: uuid_secs(arguments),
         fresh: true,
+        turn: None,
     };
     write(gateway, cache, operations, &call)
         .await
@@ -270,11 +271,44 @@ async fn a_retry_of_a_settled_write_is_answered_by_gateways_replay_not_its_recor
         arguments: &arguments,
         now_secs: uuid_secs(&arguments),
         fresh: true,
+        turn: None,
     };
     let answer = write(&gateway, &mut cache, &operations, &other)
         .await
         .expect("answered");
     assert_eq!(text(&answer)["message"], answers::NOT_THIS_SESSION);
+}
+
+/// A session Gateway owns sends its write with the turn token, which is not recorded: the agent's retry in a later
+/// turn sends that turn's token, or none.
+#[tokio::test]
+async fn a_turn_token_goes_with_its_send_only() {
+    let (gateway, operations, mut cache) = (FakeGateway::default(), Operations::in_memory().expect("open"), synced());
+    let arguments = remember("Deploys need the VPN");
+    pulls(&gateway, 1, 2);
+    let request = request::derive("remember", &arguments, "prj_1", 1, None, "test-instance").expect("a create");
+    FakeGateway::script(&gateway.write, [error(503, "unavailable"), error(503, "unavailable")]);
+    let in_turn = |turn| Call {
+        project: "prj_1",
+        thread: "t1",
+        tool: "remember",
+        arguments: &arguments,
+        now_secs: uuid_secs(&arguments),
+        fresh: true,
+        turn,
+    };
+    write(&gateway, &mut cache, &operations, &in_turn(Some("turn-1")))
+        .await
+        .expect("answered");
+    write(&gateway, &mut cache, &operations, &in_turn(None))
+        .await
+        .expect("answered");
+    let turns = gateway.turns.lock().expect("turns").clone();
+    assert_eq!(turns, [Some("turn-1".to_string()), None]);
+    assert_eq!(
+        gateway.writes.lock().expect("writes").clone(),
+        [request.clone(), request]
+    );
 }
 
 #[tokio::test]

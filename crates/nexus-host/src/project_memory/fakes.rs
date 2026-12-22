@@ -20,6 +20,8 @@ pub(crate) struct FakeGateway {
     /// Every call: the route and its argument (page token, cursor, or the write's key).
     pub calls: Mutex<Vec<(&'static str, Option<String>)>>,
     pub writes: Mutex<Vec<WriteRequest>>,
+    /// Each write's turn token.
+    pub turns: Mutex<Vec<Option<String>>>,
 }
 
 pub(crate) fn ok(body: Value) -> Sent {
@@ -108,9 +110,10 @@ impl Gateway for FakeGateway {
         Box::pin(async move { self.next(&self.changes, "changes", Some(cursor.to_string())) })
     }
 
-    fn write<'a>(&'a self, request: &'a WriteRequest) -> BoxFuture<'a, Sent> {
+    fn write<'a>(&'a self, request: &'a WriteRequest, turn: Option<&'a str>) -> BoxFuture<'a, Sent> {
         Box::pin(async move {
             self.writes.lock().expect("writes").push(request.clone());
+            self.turns.lock().expect("turns").push(turn.map(String::from));
             self.next(&self.write, "write", Some(request.key.clone()))
         })
     }
@@ -130,8 +133,8 @@ impl Gateway for std::sync::Arc<FakeGateway> {
         self.as_ref().changes(project, cursor)
     }
 
-    fn write<'a>(&'a self, request: &'a WriteRequest) -> BoxFuture<'a, Sent> {
-        self.as_ref().write(request)
+    fn write<'a>(&'a self, request: &'a WriteRequest, turn: Option<&'a str>) -> BoxFuture<'a, Sent> {
+        self.as_ref().write(request, turn)
     }
 }
 

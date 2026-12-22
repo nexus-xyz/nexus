@@ -22,6 +22,11 @@ use crate::{Result, Workbench, now_ms};
 /// `owner` of a session whose inputs only Gateway sends.
 pub const OWNER_GATEWAY: &str = "gateway";
 
+/// The hello's feature for a host that runs Gateway's sessions one turn per input: receipts, the turn-scoped stop and
+/// fence, and the turn token on the Gateway calls of its own tools. A host advertises it only when its built-in
+/// server's Gateway calls can carry the token (the app tools socket is open).
+pub const FEATURE: &str = "bot-turns";
+
 /// A send of an input the host already cancelled (it was taken back, dropped, or refused before it arrived).
 pub const CANCELLED_REFUSAL: &str = "cancelled: This message was cancelled before it ran, so it is not sent again.";
 

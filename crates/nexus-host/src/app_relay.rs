@@ -117,7 +117,11 @@ pub struct AppRelay {
     /// The store owner creates and expires files, even while no window is connected.
     secret_files: std::sync::OnceLock<(FileLocation, tokio::runtime::Handle)>,
     written: Arc<secret_files::Grants>,
+    /// The Gateway calls of a session Gateway owns, sent here with its turn token ([`bot_turn`]).
+    bot_turns: bot_turn::BotTurns,
 }
+
+pub(crate) mod bot_turn;
 
 fn secret_error(message: &Value, text: &str) -> Value {
     json!({"jsonrpc":"2.0","id":message["id"],"result":{"content":[{"type":"text","text":text}],"isError":true}})
@@ -142,6 +146,7 @@ impl AppRelay {
             memory: std::sync::OnceLock::new(),
             project_memory: std::sync::OnceLock::new(),
             written: Arc::default(),
+            bot_turns: bot_turn::BotTurns::default(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -226,6 +231,12 @@ impl AppRelay {
         let _ = self.project_memory.set((memory, runtime));
     }
 
+    /// The sessions Gateway owns are `workbench`'s: their built-in server's Gateway calls carry the turn token, sent
+    /// here on `runtime` ([`bot_turn`]).
+    pub(crate) fn serve_bot_turns(&self, workbench: nexus_workbench::Workbench, runtime: tokio::runtime::Handle) {
+        self.bot_turns.bind(workbench, runtime);
+    }
+
     /// The organization the host is signed in to now (`<gateway>|<org>`).
     pub(crate) fn scope(&self) -> String {
         (self.current)().0
@@ -239,6 +250,7 @@ impl AppRelay {
     /// The run `run` ended: its credentials go, and the app hears it.
     pub fn end_run(&self, run: &str) {
         let ended = lock(&self.grants).end_run(run);
+        self.bot_turns.end_run(run);
         if self.written.end_run(run) {
             self.hub.push(secret_files::CHANGED, &Value::Null);
         }
@@ -287,6 +299,9 @@ impl AppRelay {
     /// Passes a granted call to the app and waits for its answer, as long as the built-in server waits.
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
+        if input["tools"] == bot_turn::TOOLS {
+            return self.bot_turns.answer(&grant, message);
+        }
         if input["tools"] == secret_files::OWNER_TOOLS {
             let files = self.secret_files.get().map(|_| self.written.as_ref());
             return secret_files::owner_reply(files, &grant, message, || {
@@ -305,8 +320,21 @@ impl AppRelay {
                 .map_or(0, |now| now.as_secs());
             // A first try's operationId was made for it by the session; any other is a retry (D94).
             let fresh = message["params"][nexus_workbench::memory::OPERATION_NEW] == true;
-            if let Handled::Answer(answer) = runtime.block_on(project.call(&grant.thread, tool, arguments, now, fresh))
-            {
+            // A session Gateway owns writes in the turn of the input it serves ([`bot_turn`]). The agent's call is
+            // matched as the agent made it: without the `operationId` its tools added to a first try.
+            let mut called = arguments.clone();
+            if fresh && let Some(object) = called.as_object_mut() {
+                object.remove(nexus_workbench::memory::OPERATION_ID);
+            }
+            let turn = match self.bot_turns.token_for(&grant.thread, tool, &called) {
+                Ok(turn) => turn,
+                Err(error) => {
+                    return json!({"jsonrpc": "2.0", "id": message["id"],
+                                            "result": {"content": [{"type": "text", "text": error}], "isError": true}});
+                }
+            };
+            let call = project.call_in_turn(&grant.thread, tool, arguments, now, fresh, turn.as_deref());
+            if let Handled::Answer(answer) = runtime.block_on(call) {
                 return json!({"jsonrpc": "2.0", "id": message["id"], "result": answer});
             }
         }
@@ -640,6 +668,13 @@ impl AppTools {
             }
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
+            // A session Gateway owns: the server's Gateway tool calls go through the host, which adds the turn token.
+            if relay.bot_turns.launch(thread, run, gateway) {
+                server.secrets.push(bot_turn::ENV.into());
+                own.entry(server.name.clone())
+                    .or_default()
+                    .insert(bot_turn::ENV.into(), "1".into());
+            }
             if mcp_servers::launcher_strips_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
             }

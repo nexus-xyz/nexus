@@ -34,6 +34,7 @@ pub mod keep_awake;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
+mod mcp_bot_turn;
 pub mod memory_queue;
 pub mod outputs;
 mod owner_key;
@@ -513,6 +514,11 @@ pub async fn serve_as(
                     held.upgrade().map(|browsers| browsers.claims()).unwrap_or_default()
                 }));
                 relay.browse_here(browsers);
+            }
+            // The sessions Gateway owns: their built-in server's Gateway calls carry the turn token, sent by the host.
+            if let Some(relay) = &relay {
+                relay.serve_bot_turns(workbench.clone(), tokio::runtime::Handle::current());
+                features.push(nexus_workbench::bot_turns::FEATURE.into());
             }
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {

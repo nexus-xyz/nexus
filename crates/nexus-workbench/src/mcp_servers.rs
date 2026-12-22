@@ -542,7 +542,7 @@ pub const APP_TOKEN_VAR: &str = nexus_credentials::loopback_grant::APP_ENV;
 /// another credential in the same environment. The launcher reads these first.
 pub const LAUNCH_ADDRESS_VAR: &str = "NEXUS_MCP_LAUNCH_ADDR";
 pub const LAUNCH_TOKEN_VAR: &str = nexus_credentials::loopback_grant::LAUNCH_ENV;
-pub(crate) const BUILTIN: &str = "nexus";
+pub const BUILTIN: &str = "nexus";
 
 /// What the built-in server's relayed calls say in `tools`, so the socket hands them to the pull request watch.
 pub const PULL_REQUEST_TOOLS: &str = "pull_request";
