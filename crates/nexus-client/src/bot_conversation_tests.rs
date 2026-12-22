@@ -127,3 +127,23 @@ fn a_sign_in_answer_without_a_machine_does_not_read() {
         None
     );
 }
+
+/// Gateway's sign-in list as the shared fixture has it. Gateway's own test checks that it serializes exactly this.
+#[test]
+fn the_sign_ins_fixture_reads_whole() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/bot_conversation/plan_sign_ins.json")).expect("JSON");
+    let read = read_sign_ins(&fixture);
+    let kinds: Vec<SignInKind> = read.sign_ins.iter().map(|entry| entry.kind).collect();
+    assert_eq!(
+        kinds,
+        [SignInKind::Generation, SignInKind::Generation, SignInKind::Worker]
+    );
+    assert_eq!(read.sign_ins[0].machine_id, None, "a conversation not reserved yet");
+    assert_eq!(read.sign_ins[1].generation, Some(2));
+    assert_eq!(read.sign_ins[1].machine_id.as_deref(), Some("cm_triage_2"));
+    assert_eq!(read.sign_ins[1].account_id.as_deref(), Some("acct_claude_main"));
+    assert_eq!(read.sign_ins[2].worker_session_id.as_deref(), Some("cs_worker_2"));
+    assert_eq!(read.sign_ins[2].machine_id.as_deref(), Some("cm_worker_2"));
+    assert!(read.legacy_waiting);
+}

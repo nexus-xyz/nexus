@@ -1,0 +1,20 @@
+{
+  "entries": [
+    { "kind": "generation", "botId": "bot_shepherd", "generation": 4 },
+    {
+      "kind": "generation",
+      "botId": "bot_triage",
+      "generation": 2,
+      "machineId": "cm_triage_2",
+      "accountId": "acct_claude_main"
+    },
+    {
+      "kind": "worker",
+      "botId": "bot_shepherd",
+      "workerSessionId": "cs_worker_2",
+      "machineId": "cm_worker_2",
+      "accountId": "acct_claude_main"
+    }
+  ],
+  "legacyWaiting": true
+}

@@ -102,6 +102,11 @@ fn list(shared: &Shared) -> Value {
     let Some(conversations) = slot.as_ref().ok().and_then(|slot| slot.as_ref()) else {
         return json!({});
     };
+    list_of(conversations)
+}
+
+/// The list `conversations` stand for, in Gateway's shape (the client's `plan_sign_ins.json` fixture).
+fn list_of(conversations: &Conversations) -> Value {
     let mut entries: Vec<Value> = conversations
         .waiting
         .iter()
@@ -202,3 +207,7 @@ fn acknowledge_worker(shared: &Shared, bot: &str, session: &str, body: &Value) -
         .insert(format!("{bot}/{session}"), body.clone());
     (200, json!({ "sessionId": session, "state": "opened" }))
 }
+
+#[cfg(test)]
+#[path = "fake_gateway_bot_conversation_tests.rs"]
+mod tests;
