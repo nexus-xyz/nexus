@@ -12,6 +12,9 @@ license = "MIT"
 [features]
 default = ["grok"]
 grok = ["nexus-desktop-sessions/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+copilot = ["nexus-desktop-sessions/copilot", "nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
+vibe = ["nexus-desktop-sessions/vibe", "nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
+muse = ["nexus-desktop-sessions/muse", "nexus-workbench/muse", "nexus-desktop-agents/muse", "nexus-desktop-setup/muse", "nexus-desktop-models/muse"]
 # Test-only fixtures and fakes the app's tests use (`cfg(test)` never reaches a dependent crate's tests).
 test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/test-support"]
 

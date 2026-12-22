@@ -17,9 +17,14 @@ mod commands;
 mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
+#[cfg(test)]
+mod played_folder;
 mod watch;
 #[cfg(test)]
 mod watch_tests;
+mod workspace;
+#[cfg(test)]
+mod workspace_tests;
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -58,11 +63,6 @@ pub(crate) fn limits() -> Limits {
         calls_per_minute: Some(CALLS_PER_MINUTE),
         // Of operations it does not offer yet.
         tools: None,
-        file_bytes: None,
-        diff_bytes: None,
-        folder_entries: None,
-        search_matches: None,
-        changed_files: None,
         terminals: None,
         terminal_output_bytes: None,
         terminal_write_bytes: None,
@@ -148,7 +148,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
             connection: format!("co_{}_{number}", std::process::id()),
             machine: Some(server.info.machine.clone()),
         },
-        features: vec![Feature::Sessions],
+        features: vec![Feature::Sessions, Feature::Workspace],
         limits,
         auth: None,
         now: now(),
