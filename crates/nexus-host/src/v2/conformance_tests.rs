@@ -41,9 +41,14 @@ const SKIPPED: &[(&str, &str)] = &[
     ("continue-after-limit", NOT_SAID),
     ("fast-mode", NOT_SAID),
     ("session-name", NOT_SAID),
+    ("queue", NO_WORDS),
+    ("interrupt", NO_WORDS),
+    ("queue-words", NO_WORDS),
+    ("stop-holds-queue", NO_WORDS),
 ];
 
 const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
+const NO_WORDS: &str = "this host does not send the words of the messages that wait yet";
 
 /// The folders of scenarios for operations this host does not offer.
 const NOT_OFFERED: &[&str] = &["computer", "start", "terminals", "tools", "workspace"];
