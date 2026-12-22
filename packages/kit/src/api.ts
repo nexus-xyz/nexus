@@ -47,6 +47,8 @@ export interface GatewayFeatures {
   apps?: boolean;
   /** Coding agent sessions write `agent_session.*` audit events (`NEXUS_AUDIT_AGENT_SESSIONS`). An older Gateway leaves it out: off. */
   agentSessionAudit?: boolean;
+  /** Nexus Bots (`NEXUS_BOTS`). Gateway sends it only when bots are on. An older Gateway leaves it out: off. */
+  bots?: boolean;
 }
 
 /** `GET /v1/auth/whoami`'s `kind`: which credential called. */

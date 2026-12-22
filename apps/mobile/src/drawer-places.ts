@@ -40,3 +40,13 @@ export function assistantPlace(agent: unknown) {
 export function drawerPlaces(): readonly DrawerPlace[] {
   return [ARTIFACTS, CUSTOMIZE, MORE];
 }
+
+const BOTS = { id: "bots", label: "Bots", href: "/bots" } as const;
+
+/**
+ * The row after the place strip. One Bots destination when this Gateway serves bots, and nothing when it does not.
+ * It does not create a bot.
+ */
+export function botsPlace(on: boolean): readonly (typeof BOTS)[] {
+  return on ? [BOTS] : [];
+}

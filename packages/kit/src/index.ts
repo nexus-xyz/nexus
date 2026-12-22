@@ -20,6 +20,7 @@ export * from "./connector-names";
 export * from "./sent-using";
 export * as diagnostics from "./diagnostics";
 export * from "./features";
+export * from "./bots";
 export * from "./manifest";
 export * from "./markdown-parse";
 export * from "./money";

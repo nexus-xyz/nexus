@@ -245,6 +245,7 @@ import type {
   VoiceToken,
   Whoami,
 } from "./api";
+import { readBot, readBotList, readBotDetail, readBotTriggers, readBotRunCard, readBotRuns, readBotSession, readBotSessionDetail, type CreateBotBody, type UpdateBotBody } from "./bots";
 import { Etags, needsIfMatch, readPathOf, readsFirst } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
 import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
@@ -678,6 +679,34 @@ export function createCoreClient(options: CoreClientOptions) {
      * operation this client has no method for.
      */
     request: call,
+    /** `GET /v1/bots`. A bot with an empty id is dropped. */
+    bots: async () => readBotList(await call<unknown>("GET", "/v1/bots")),
+    /** `POST /v1/bots`. Null when the answer has no id. */
+    createBot: async (body: CreateBotBody) => readBot(await call<unknown>("POST", "/v1/bots", body)),
+    /** `POST /v1/bots/{id}/pause`, with no body, as desktop sends it. Gateway answers with the bot. Null when it has no id. */
+    pauseBot: async (id: string) => readBot(await call<unknown>("POST", `/v1/bots/${encodeURIComponent(id)}/pause`)),
+    /** `POST /v1/bots/{id}/resume`, with no body, as desktop sends it. Gateway answers with the bot. Null when it has no id. */
+    resumeBot: async (id: string) => readBot(await call<unknown>("POST", `/v1/bots/${encodeURIComponent(id)}/resume`)),
+    /** `GET /v1/bots/{id}`. Null when the answer has no id. */
+    bot: async (id: string) => readBotDetail(await call<unknown>("GET", `/v1/bots/${encodeURIComponent(id)}`)),
+    /** `DELETE /v1/bots/{id}`, as desktop sends it. A bot deleted already answers 404, which the caller may count as deleted. */
+    deleteBot: async (id: string) => {
+      await call<unknown>("DELETE", `/v1/bots/${encodeURIComponent(id)}`);
+    },
+    /** `GET /v1/bots/{id}/triggers`: what wakes the bot. */
+    botTriggers: async (id: string) => readBotTriggers(await call<unknown>("GET", "/v1/bots/" + encodeURIComponent(id) + "/triggers")),
+    /** `PATCH /v1/bots/{id}`: change a bot, a field at a time, as desktop renames it. Gateway answers with the bot. */
+    updateBot: async (id: string, body: UpdateBotBody) => readBotDetail(await call<unknown>("PATCH", "/v1/bots/" + encodeURIComponent(id), body)),
+    /** `GET /v1/bots/{id}/runs`, with no query. */
+    botRuns: async (id: string) => readBotRuns(await call<unknown>("GET", `/v1/bots/${encodeURIComponent(id)}/runs`)),
+    /** `POST /v1/bots/{id}/sessions`. The body is empty. The answer is that session. */
+    openBotSession: async (id: string) => readBotSession(await call<unknown>("POST", `/v1/bots/${encodeURIComponent(id)}/sessions`, {})),
+    /** `GET /v1/bots/{id}/sessions/{sessionId}`. A card with an empty id is dropped. */
+    botSession: async (id: string, sessionId: string) =>
+      readBotSessionDetail(await call<unknown>("GET", `/v1/bots/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`)),
+    /** `POST /v1/bots/{id}/sessions/{sessionId}/messages` with `{ "text" }`. An empty card id reads as null. */
+    sendBotSessionMessage: async (id: string, sessionId: string, text: string) =>
+      readBotRunCard(await call<unknown>("POST", `/v1/bots/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}/messages`, { text })),
     /**
      * One exchange as `request` sends it (key, headers, retries, versions), answered whole and never thrown for its
      * status: for a caller that reads every answer itself, such as project memory's sync (`project-memory-client.ts`).

@@ -1,4 +1,4 @@
-import type { ChatSessionSummary } from "@nexus/kit";
+import { botsOn, type ChatSessionSummary } from "@nexus/kit";
 import * as Clipboard from "expo-clipboard";
 import { router, usePathname } from "expo-router";
 import { useDrawerStatus, type DrawerContentComponentProps } from "expo-router/drawer";
@@ -15,7 +15,7 @@ import { cloudHref } from "@/cloud-sessions";
 import { useCloudList } from "@/use-cloud-list";
 import { ChatMenu } from "@/chat-menu";
 import { keepProjectStart } from "@/connection-intent";
-import { assistantPlace, drawerPlaces, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
+import { assistantPlace, botsPlace, drawerPlaces, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
 import { DrawerMenuRow } from "@/drawer-shell-menu";
 import { activeSession } from "@/drawer-groups";
 import { DrawerSessions } from "@/drawer-sessions";
@@ -51,8 +51,8 @@ const AFTER_CONTEXT_MENU_MS = Platform.OS === "ios" ? 400 : 0;
 
 /**
  * The drawer: the organization's name (a tap switches it) and Search at the head; the Assistant, Inbox, Artifacts,
- * Customize and More; then Projects and Recents (`drawer-sessions.tsx`). The foot holds you, which opens Settings
- * (your profile, organizations and Sign out live there), and New session.
+ * Customize and More; Bots when this Gateway serves them; then Projects and Recents (`drawer-sessions.tsx`).
+ * The foot holds you, which opens Settings (your profile, organizations and Sign out live there), and New session.
  * The list scrolls under the head and the foot. All of it loads each time it opens, so a session just had is in the list.
  *
  * A chat has no project.
@@ -185,10 +185,21 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   };
 
   const hiddenPlaces = useHiddenMobilePlaces(opened);
+  // A second read of who you are, on mount: the Bots row follows features, and a failed or missing answer hides it.
+  const [botsOnRow, setBotsOnRow] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setBotsOnRow(false);
+    core.me().then(
+      (me) => { if (active) setBotsOnRow(!!me && botsOn(me)); },
+      () => { if (active) setBotsOnRow(false); },
+    );
+    return () => { active = false; };
+  }, [core]);
   const assistant = assistantPlace(agent);
   const assistantVisibility = mobilePlaceVisibility("assistant", hiddenPlaces, role);
   // The places, one short strip of tiles under New and Search, so the sessions start right after them: Inbox (with its
-  // unread count), then the drawer's places (`drawer-places.ts`). More opens Archived and help.
+  // unread count), then the drawer's places (`drawer-places.ts`). More opens Archived and help. Bots follows the strip.
   const strip: StripPlace[] = [
     { key: "inbox", label: "Inbox", icon: "inbox", badge: unread, selected: pathname === "/inbox", onPress: () => go("/inbox") },
     ...drawerPlaces().flatMap((place: DrawerPlace): StripPlace[] => {
@@ -242,6 +253,15 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
             onPress={place.onPress}
             accessibilityLabel={[place.label, place.hiddenForMembers ? "Hidden for members" : undefined, place.badge ? `${place.badge} unread` : undefined].filter(Boolean).join(", ")}
             accessibilityHint={place.hint}
+          />
+        ))}
+        {botsPlace(botsOnRow).map((place) => (
+          <NavRow
+            key={place.id}
+            leading={<NavIcon name="chats" />}
+            label={place.label}
+            selected={pathname === place.href}
+            onPress={() => go(place.href)}
           />
         ))}
 

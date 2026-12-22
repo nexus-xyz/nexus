@@ -29,7 +29,20 @@ vi.mock("react-native", () => {
     Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode; onPress: () => void; disabled?: boolean; accessibilityLabel?: string }) =>
       createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, children),
     TextInput: ({ value, onChangeText, accessibilityLabel }: { value: string; onChangeText: (text: string) => void; accessibilityLabel: string }) => createElement("input", { value, "aria-label": accessibilityLabel, onChange: (event) => onChangeText(event.currentTarget.value) }),
-    StyleSheet: { create: (value: unknown) => value }, Platform: { OS: "ios" },
+    StyleSheet: {
+      create: (value: unknown) => value,
+      // As React Native's: later entries of a style array win, and null/undefined/false are skipped.
+      flatten: (style: unknown): Record<string, unknown> | undefined => {
+        const flat = (value: unknown): Record<string, unknown> | undefined => {
+          if (value == null || value === false) return undefined;
+          if (!Array.isArray(value)) return typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+          const out: Record<string, unknown> = {};
+          for (const entry of value) Object.assign(out, flat(entry) ?? {});
+          return out;
+        };
+        return flat(style);
+      },
+    }, Platform: { OS: "ios" },
     AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
   };
 });

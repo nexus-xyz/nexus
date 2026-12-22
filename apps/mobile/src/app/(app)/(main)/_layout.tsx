@@ -97,6 +97,8 @@ export default function MainLayout() {
         <Stack.Screen name="pages" options={{ title: "Artifacts", headerTitle: "", ...grouped }} />
         {/* A page owns the screen (P20): its bar is at its foot (`page-bar.tsx`). */}
         <Stack.Screen name="page/[id]" options={{ title: "", headerShown: false }} />
+        {/* Bots owns its bar, the same way the desktop section does: a list, then a chat. */}
+        <Stack.Screen name="bots" options={{ title: "Bots", headerShown: false }} />
         {/* A site's overview and deploys (P20 Site), from its page's More. */}
         <Stack.Screen name="site/[id]/index" options={{ title: "Site", ...grouped }} />
         <Stack.Screen name="site/[id]/deploys" options={{ title: "Deploys", ...grouped }} />

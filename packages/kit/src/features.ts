@@ -21,3 +21,8 @@ export function appsOn(me: { features?: GatewayFeatures } | null | undefined): b
 export function agentSessionAuditOn(me: { features?: GatewayFeatures } | null | undefined): boolean {
   return me?.features?.agentSessionAudit === true;
 }
+
+/** Whether the Gateway that answered serves bots. An older Gateway, with no `bots`, reads as off. */
+export function botsOn(me: { features?: GatewayFeatures } | null | undefined): boolean {
+  return me?.features?.bots === true;
+}
