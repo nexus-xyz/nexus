@@ -245,31 +245,6 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
     })
 }
 
-/// `<path> --version`, once per path, giving up after five seconds.
-fn version(path: &Path, shell: &Shell) -> Option<String> {
-    static VERSIONS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let versions = VERSIONS.get_or_init(Default::default);
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(path).cloned()) {
-        return known;
-    }
-    let found = version_of(path, shell);
-    if let Ok(mut versions) = versions.lock() {
-        versions.insert(path.to_path_buf(), found.clone());
-    }
-    found
-}
-
-fn version_of(path: &Path, shell: &Shell) -> Option<String> {
-    let mut version = process::command(path);
-    version
-        .arg("--version")
-        .env("PATH", agent_env(shell).get("PATH").cloned().unwrap_or_default());
-    let (status, stdout) = process::stdout_within(version, Duration::from_secs(5))?;
-    // Only the first line: a leftover process may print into the output after the command exited.
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    status.success().then(|| line.to_string())
-}
-
 /// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.
 fn end_refused(error: &nexus_client::Error) -> bool {
     matches!(error, nexus_client::Error::Core(core)
@@ -1434,18 +1409,8 @@ impl Machine for HeadlessMachine {
     }
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
-        if agent == SessionAgent::Nexus {
-            return nexus_runtime::info(&nexus_runtime::select(&agent_env(&self.host.shell)));
-        }
-        let path = find(agent, &self.host.shell);
-        let version = path.as_deref().and_then(|path| version(path, &self.host.shell));
-        AgentInfo {
-            agent,
-            path: path.map(|p| p.to_string_lossy().to_string()),
-            version,
-            models: None,
-            problem: None,
-        }
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        nexus_workbench::agent_launch::agent_info(agent, &agent_env(&self.host.shell), &cwd)
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {

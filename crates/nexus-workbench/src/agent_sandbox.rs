@@ -240,34 +240,53 @@ mod tests {
     const SESSION_PROGRAM: &str = "agent-sandbox-hook-test";
     #[cfg(unix)]
     const PROBE_PROGRAM: &str = "agent-sandbox-probe-test";
+    #[cfg(unix)]
+    const INFO_FOLDER: &str = "agent-sandbox-info-test";
 
+    /// Tests run at the same time, so each waits until the first has set the launch hook and the probe hook.
     fn install_fixture() {
-        install(
-            |spawn, agent, thread, _| match spawn.program.file_name().and_then(|name| name.to_str()) {
-                Some(SESSION_PROGRAM) => {
-                    assert_eq!(agent, SessionAgent::Claude);
-                    if thread == Some("blocked-session") {
-                        return Err(io::Error::other("cannot prepare sandbox"));
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            install(
+                |spawn, agent, thread, _| match spawn.program.file_name().and_then(|name| name.to_str()) {
+                    Some(SESSION_PROGRAM) => {
+                        assert_eq!(agent, SessionAgent::Claude);
+                        if thread == Some("blocked-session") {
+                            return Err(io::Error::other("cannot prepare sandbox"));
+                        }
+                        let mut spawn = spawn.clone();
+                        spawn.args.push(thread.expect("session id").to_string());
+                        Ok(Some(spawn))
                     }
-                    let mut spawn = spawn.clone();
-                    spawn.args.push(thread.expect("session id").to_string());
-                    Ok(Some(spawn))
-                }
-                #[cfg(unix)]
-                Some(PROBE_PROGRAM) => {
-                    assert_eq!(thread, None, "a probe must leave all session secrets closed");
-                    if spawn.env.contains_key("BLOCK_PROBE") {
-                        return Err(io::Error::other("cannot prepare sandbox"));
+                    #[cfg(unix)]
+                    Some(PROBE_PROGRAM) => {
+                        assert_eq!(thread, None, "a probe must leave all session secrets closed");
+                        if spawn.env.contains_key("BLOCK_PROBE") {
+                            return Err(io::Error::other("cannot prepare sandbox"));
+                        }
+                        assert_eq!(agent, SessionAgent::Claude);
+                        let mut spawn = spawn.clone();
+                        spawn.env.insert("SANDBOXED".into(), "1".into());
+                        Ok(Some(spawn))
                     }
-                    assert_eq!(agent, SessionAgent::Claude);
-                    let mut spawn = spawn.clone();
-                    spawn.env.insert("SANDBOXED".into(), "1".into());
-                    Ok(Some(spawn))
-                }
-                _ => Ok(None),
-            },
-            |_, _| Policy::Exempt,
-        );
+                    #[cfg(unix)]
+                    _ if spawn
+                        .program
+                        .parent()
+                        .is_some_and(|folder| folder.ends_with(INFO_FOLDER)) =>
+                    {
+                        if spawn.program.with_extension("blocked").exists() {
+                            return Err(io::Error::other("cannot prepare sandbox"));
+                        }
+                        let mut spawn = spawn.clone();
+                        spawn.env.insert("SANDBOXED".into(), "1".into());
+                        Ok(Some(spawn))
+                    }
+                    _ => Ok(None),
+                },
+                |_, _| Policy::Exempt,
+            );
+        });
     }
 
     #[test]
@@ -313,6 +332,39 @@ fi
         let found = nexus_local_agents::local_with(nexus_agents::Agent::Claude, Some(&program), &env, folder.path());
         assert_eq!(found.version.as_deref(), Some("9.9.9"));
         assert_eq!(found.login, Some(nexus_local_agents::Login::Plan));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_info_checks_the_version_in_the_sandbox_and_retries_after_its_error() {
+        install_fixture();
+        let root = tempfile::tempdir().expect("temporary home");
+        let folder = root.path().join(INFO_FOLDER);
+        std::fs::create_dir(&folder).expect("agent folder");
+        let program = folder.join("claude");
+        crate::process::write_fake_script(
+            &program,
+            "#!/bin/sh\nprintf started > \"$0.started\"\ntest \"$SANDBOXED\" = 1 && printf '9.9.9\\n'\n",
+        );
+        let env = [
+            ("HOME".into(), root.path().display().to_string()),
+            ("PATH".into(), folder.display().to_string()),
+        ]
+        .into();
+        let info = || crate::agent_launch::agent_info(SessionAgent::Claude, &env, root.path());
+
+        let blocked = program.with_extension("blocked");
+        std::fs::write(&blocked, "").expect("block the sandbox");
+        let refused = info();
+        assert_eq!(refused.path.as_deref(), program.to_str());
+        assert_eq!(refused.version, None);
+        assert_eq!(refused.problem.as_deref(), Some("cannot prepare sandbox"));
+        assert!(!program.with_extension("started").exists());
+
+        std::fs::remove_file(&blocked).expect("restore the sandbox");
+        let found = info();
+        assert_eq!(found.version.as_deref(), Some("9.9.9"));
+        assert_eq!(found.problem, None);
     }
 
     #[cfg(unix)]
