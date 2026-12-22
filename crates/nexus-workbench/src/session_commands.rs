@@ -235,7 +235,7 @@ impl Api {
         let prompt = open_prompts::opened(&opened, has_parent).ok_or(Refusal::PromptNotOpen)?;
         let offered = prompt.options.iter().any(|option| option.decision == args.decision);
         let decision = match args.decision {
-            Asked::Allow => Decision::Allow,
+            Asked::Allow if offered => Decision::Allow,
             // Both hand the agent one of its own rules. That rule says how long it holds.
             Asked::AllowSession | Asked::AllowAlways if offered => Decision::AllowSession,
             Asked::Deny => Decision::Deny,

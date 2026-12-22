@@ -105,18 +105,19 @@ impl OpenPrompt {
             input,
             description,
             suggestions,
+            feature,
             ..
         } = event
         else {
             return None;
         };
-        Some(Self::of_approval(
-            request_id,
-            tool,
-            input,
-            description.as_deref(),
-            suggestions,
-        ))
+        let mut prompt = Self::of_approval(request_id, tool, input, description.as_deref(), suggestions);
+        if let Some(feature) = feature {
+            prompt.kind = PromptKind::Ui;
+            prompt.feature = Some(feature.as_str().into());
+            prompt.options.retain(|option| option.decision == Decision::Deny);
+        }
+        Some(prompt)
     }
 
     /// The prompt of an approval's parts. It always has a summary, and a plain yes or no: a server that lost the event

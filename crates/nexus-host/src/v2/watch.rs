@@ -106,6 +106,7 @@ pub(super) fn is_watch(name: &str) -> bool {
         ops::WatchSession::INFO.name,
         ops::WatchSessions::INFO.name,
         ops::WatchSessionChanges::INFO.name,
+        ops::WatchTerminal::INFO.name,
     ]
     .contains(&name)
 }
@@ -141,7 +142,12 @@ impl Pushes {
     }
 
     pub(super) async fn end(&self, error: ErrorObject) -> Over {
-        let frame = self.push("subscriptionEnded", &SubscriptionEnded { error });
+        self.last("subscriptionEnded", &SubscriptionEnded { error }).await
+    }
+
+    /// A push that ends the subscription.
+    pub(super) async fn last(&self, event: &str, payload: &impl Serialize) -> Over {
+        let frame = self.push(event, payload);
         let ends = Some(self.sub);
         let _ = self.outbox.send(Out { frame, ends }).await;
         Over
@@ -157,6 +163,8 @@ pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mps
         session(&client, call, &pushes, moves).await
     } else if call.call == ops::WatchSessionChanges::INFO.name {
         super::workspace::watch(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchTerminal::INFO.name {
+        super::terminals::watch(&client, call, &pushes, moves).await
     } else {
         sessions(&client, call, &pushes, moves).await
     };

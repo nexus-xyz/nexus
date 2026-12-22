@@ -2,6 +2,9 @@
 //
 //   NEXUS_CORE_URL=wss://… NEXUS_CORE_TOKEN=… node second-client.mjs <session>
 //
+// From this folder, Node runs it without a build: see run-ts.mjs. The engine's own test does
+// (crates/nexus-host/src/v2/independence_tests.rs).
+//
 // It prints one JSON object per line: each step, then `{"kind":"done"}` with what it learned. Exit code 0: it got there.
 // A server's own tests keep a copy built with esbuild, as they have no access to this folder:
 //

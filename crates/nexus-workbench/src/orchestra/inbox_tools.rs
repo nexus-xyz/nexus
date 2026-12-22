@@ -89,8 +89,9 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
             "description": format!(
                 "Says how far a message this session sent with inbox_send got: pending (it waits in that session's \
                  inbox, and inbox_edit can still change it), delivered, read, cancelled, or expired (nobody took it \
-                 within {hours} hours, or that session was archived; this session also gets a notice), with the \
-                 reason when there is one. Its answer arrives as a message: never poll this to wait for it."
+                 within {hours} hours, or that session was archived), with the reason when there is one. \
+                 This session gets an expiry notice unless its archive_session result listed the message. \
+                 Its answer arrives as a message: never poll this to wait for it."
             ),
             "inputSchema": message_ref,
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
