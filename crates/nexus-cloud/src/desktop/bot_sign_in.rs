@@ -304,6 +304,10 @@ impl Inner {
         if entry.kind == SignInKind::Generation && reserved(entry).is_none() && self.bot_sign_ins.held(&entry.bot_id) {
             return false;
         }
+        // A worker entry that names no session cannot sign in, and must not take its conversation's place meanwhile.
+        if entry.kind == SignInKind::Worker && entry.worker_session_id.is_none() {
+            return false;
+        }
         self.bot_sign_ins
             .running
             .lock()
@@ -363,13 +367,16 @@ impl Inner {
                 Signing::Conversation { bot, answer }
             }
         };
-        self.still(owner)?;
         let machine = signing.machine().to_string();
+        // Named only while `owner` is the sign-in, as a read's names are: an end of it never leaves this one behind.
         let new = self
-            .bot_sign_ins
-            .named
-            .lock()
-            .is_ok_and(|mut named| named.insert(machine.clone(), signing.by().into()).is_none());
+            .while_owner(owner, || {
+                self.bot_sign_ins
+                    .named
+                    .lock()
+                    .is_ok_and(|mut named| named.insert(machine.clone(), signing.by().into()).is_none())
+            })
+            .ok_or_else(|| CHANGED.to_string())?;
         // A relay a sync opened before this reservation named the machine closes, as for a read's names.
         if new {
             self.let_go(&machine);

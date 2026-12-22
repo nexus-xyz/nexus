@@ -6,6 +6,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::{Bot, BotOwnerKind, BotPays, BotRunsOn};
+use nexus_desktop_models::bots::WriteState;
 use nexus_desktop_ui::gauge_popover::{
     GaugeBody, GaugeLink, GaugeLook, Payer as GaugePayer, WhoPays, click, gauge_mark, gauge_popover, mark_for,
 };
@@ -88,10 +89,12 @@ impl NewBotForm {
 
     /// Holds every bot's first sign-in from Create bot until the login picked is saved
     /// ([`Self::save_account`]), so the app's poll cannot sign the new bot in on another login first. Nothing to hold
-    /// when no login is picked.
+    /// when no login is picked, or when nothing was sent.
     pub(super) fn hold_sign_ins(&mut self, cx: &App) {
-        self.pays.hold = self
-            .account_to_save(cx)
+        let sent = *self.bots.read(cx).creating() == WriteState::Sending;
+        self.pays.hold = sent
+            .then(|| self.account_to_save(cx))
+            .flatten()
             .and_then(|_| nexus_desktop_sessions::cloud::get())
             .map(|cloud| cloud.hold_bot_sign_ins(None));
     }

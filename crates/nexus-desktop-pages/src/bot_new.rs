@@ -151,8 +151,9 @@ impl NewBotForm {
                 cx.emit(NewBotEvent::Made(id.clone()));
             }
             _ => {
-                // Create bot failed: no bot to sign in, so the others' first sign-ins go on.
-                if matches!(this.bots.read(cx).creating(), WriteState::Failed(_)) {
+                // Create bot failed, or the organization changed and its answer will never come: no bot to sign in,
+                // so the others' first sign-ins go on.
+                if *event == BotsEvent::Reset || matches!(this.bots.read(cx).creating(), WriteState::Failed(_)) {
                     this.pays.hold = None;
                 }
                 cx.notify()
