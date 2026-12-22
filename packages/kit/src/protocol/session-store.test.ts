@@ -29,6 +29,7 @@ const PARTS: Record<string, (store: SessionStore) => unknown> = {
   partials: (store) => store.partials.map(({ id, text }) => [id, text]),
   prompts: (store) => store.prompts.map(({ requestId }) => requestId),
   options: (store) => store.prompts[0]?.options.map(({ decision }) => decision),
+  queue: (store) => store.queue?.map(({ text }) => text) ?? null,
   turn: (store) => store.currentTurn?.id ?? null,
   turns: (store) => store.turns.map(({ id, state }) => [id, state]),
 };
