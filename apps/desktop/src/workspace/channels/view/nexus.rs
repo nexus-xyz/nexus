@@ -184,7 +184,7 @@ impl Channels {
                     ))
                     .child(div().flex_1())
                     .child(
-                        crate::ui::buttons::focusable(h_flex().id("private-send"), p)
+                        crate::ui::buttons::focusable_filled(h_flex().id("private-send"), p)
                             .aria_label(if busy { "Stop Nexus" } else { "Ask Nexus" })
                             .size(px(30.))
                             .rounded_full()

@@ -330,6 +330,7 @@ impl Workspace {
             return;
         };
         let account = self.org_scope.account(cx);
+        let conversation = account.as_ref().is_some_and(|account| account.bot_conversation);
         let org = account
             .filter(|account| {
                 crate::models::bots_rows::shown(true, crate::services::config::bots_override(), account.bots_served)
@@ -338,7 +339,10 @@ impl Workspace {
         match (org, self.account_gateway()) {
             (Some(org), Some(gateway)) => {
                 let gateway = Rc::new(gateway) as Rc<dyn BotsGateway>;
-                bots.update(cx, |bots, cx| bots.enter(org, gateway, cx));
+                bots.update(cx, |bots, cx| {
+                    bots.enter(org, gateway, cx);
+                    bots.set_conversation_served(conversation, cx);
+                });
             }
             _ if bots.read(cx).org().is_some() => bots.update(cx, |bots, cx| bots.leave(cx)),
             _ => {}
@@ -549,11 +553,13 @@ impl Workspace {
             cx.observe(projects_mode, |this, _, cx| {
                 // A bot's Overview names projects from the list: it follows each change.
                 this.sync_bot_projects(cx);
+                this.follow_list_for_import(cx);
                 cx.notify();
             }),
             cx.subscribe(projects_mode, |this, _, event, cx| match event {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
+                    this.refresh_import_sheet(cx);
                     this.read_linked_for_offer(cx);
                     super::gateway_project_delete::GatewayDelete::say_left(this, cx);
                 }

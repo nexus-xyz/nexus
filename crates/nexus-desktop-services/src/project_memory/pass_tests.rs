@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use futures::executor::block_on;
 use nexus_agent_memory::project::{Access, Draft, OpState, ProjectCache, SyncState};
-use nexus_workbench::project_memory_launch as launch;
 
 use super::fake_gateway::{Fake, PROJECT};
+use super::pass::sync_once_with_page_refresh;
 use super::{Removal, Status, Verb, confirm_removed, sync_once};
 
 fn now() -> u64 {
@@ -22,6 +22,16 @@ fn cache(dir: &tempfile::TempDir) -> PathBuf {
 fn pass(path: &Path, gateway: &Fake) -> Status {
     let mut cache = ProjectCache::open(path).expect("open");
     block_on(sync_once(&mut cache, gateway, PROJECT, now)).expect("pass")
+}
+
+fn pass_and_count_refreshes(path: &Path, gateway: &Fake) -> (Status, usize) {
+    let mut cache = ProjectCache::open(path).expect("open");
+    let mut refreshes = 0;
+    let status = block_on(sync_once_with_page_refresh(&mut cache, gateway, PROJECT, now, || {
+        refreshes += 1;
+    }))
+    .expect("pass");
+    (status, refreshes)
 }
 
 fn draft(body: &str) -> Draft {
@@ -456,10 +466,10 @@ fn a_purge_in_a_state_that_does_not_read_still_drops_the_notes() {
         assert_eq!(pass(&path, &gateway), Status::Synced);
         assert_eq!(shown(&path).len(), 1, "readable before: {answer}");
         gateway.with(|state| state.state_answer = Some(answer.clone()));
-        let seen = launch::changes();
-        assert_eq!(pass(&path, &gateway), Status::Retry, "{answer}");
+        let (status, refreshes) = pass_and_count_refreshes(&path, &gateway);
+        assert_eq!(status, Status::Retry, "{answer}");
         // Judge #2287 r2: an open Memory page hears of the purge though the pass retries, and reads again.
-        assert!(launch::changes() > seen, "the page is told: {answer}");
+        assert_eq!(refreshes, 1, "the page is told: {answer}");
         let cache = ProjectCache::open(&path).expect("open");
         assert_eq!(cache.memory_generation().expect("generation"), Some(2), "{answer}");
         assert!(!cache.memory_off().expect("off"), "{answer}");
@@ -479,9 +489,9 @@ fn a_state_without_enabled_is_asked_again() {
     gateway.with(|state| {
         state.state_answer = Some(serde_json::json!({"generation": 1, "access": {"read": true, "write": true}}));
     });
-    let seen = launch::changes();
-    assert_eq!(pass(&path, &gateway), Status::Retry);
-    assert_eq!(launch::changes(), seen, "a retry with no purge leaves the page alone");
+    let (status, refreshes) = pass_and_count_refreshes(&path, &gateway);
+    assert_eq!(status, Status::Retry);
+    assert_eq!(refreshes, 0, "a retry with no purge leaves the page alone");
     let cache = ProjectCache::open(&path).expect("open");
     assert!(!cache.memory_off().expect("off"));
     assert_eq!(shown(&path).len(), 1, "the notes still show");

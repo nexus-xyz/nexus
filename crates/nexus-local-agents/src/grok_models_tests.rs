@@ -41,6 +41,7 @@ async fn lists_visible_models_in_cache_file_order() {
     let models = nexus_agents::Grok
         .models(Path::new("grok"), "", None, Some(&env))
         .await
+        .expect("sandbox available")
         .expect("visible models");
 
     assert_eq!(

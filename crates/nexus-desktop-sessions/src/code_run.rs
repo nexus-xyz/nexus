@@ -53,7 +53,7 @@ use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
 use nexus_workbench::owner::StoreOwner;
-use nexus_workbench::process::{self, Shell};
+use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
@@ -1797,11 +1797,12 @@ impl CodeRunner {
         decision: Decision,
         message: Option<String>,
         suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
     ) -> Answer<Value> {
         let sessions = self.local_sessions();
         self.ask(move |_| async move {
             sessions
-                .approve(thread, request, decision, message, suggestion, None)
+                .approve(thread, request, decision, message, suggestion, answers)
                 .await?;
             Ok(Value::Null)
         })
@@ -2052,9 +2053,10 @@ impl CodeRunner {
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         let (done, answer) = futures::channel::oneshot::channel();
+        let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
             let written = api
-                .project_links_set(gateway, links, drops, &*still)
+                .project_links_set(gateway, links, drops, still)
                 .await
                 .map_err(|error| error.to_string());
             let _ = done.send(written.clone());
@@ -3154,9 +3156,7 @@ impl Host for GpuiHost {
         };
         Box::pin(async move {
             let mut launch = launched.await?;
-            // With the switch on, an agent's `nexus` does not use the person's CLI sign-in; Nexus's own agent takes its
-            // conversation along, a file copy, so off the async workers.
-            if nexus_desktop_core::agent_cli_config::enabled() {
+            if agent_kind != SessionAgent::Nexus && nexus_desktop_core::agent_cli_config::enabled() {
                 launch = nexus_task::spawn_blocking(move || {
                     let dir = crate::paths::agent_cli_config_dir();
                     let spawn = &mut launch.spawn;
@@ -3172,6 +3172,25 @@ impl Host for GpuiHost {
                 .map_err(|e| e.to_string())?;
             }
             Ok(launch)
+        })
+    }
+
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let data = self.data.clone();
+        Box::pin(async move {
+            if !nexus_desktop_core::agent_cli_config::enabled() {
+                return Ok(None);
+            }
+            nexus_desktop_core::agent_cli_config::desktop::prepare_launch(
+                spawn,
+                home(),
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
+            .await
         })
     }
 
@@ -3619,21 +3638,9 @@ async fn subscription_check(client: Option<Client>) -> Result<bool, String> {
     }
 }
 
-/// An agent on this computer: where it is and its version, its models not read yet.
 fn agent_info(agent: SessionAgent) -> AgentInfo {
-    // Nexus's own agent is no coding agent: it is the nexus CLI.
-    if agent == SessionAgent::Nexus {
-        return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
-    }
-    let path = agent.coding().and_then(|_| find(agent));
-    let version = path.as_deref().and_then(version);
-    AgentInfo {
-        agent,
-        path: path.map(|p| p.to_string_lossy().to_string()),
-        version,
-        models: None,
-        problem: None,
-    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+    nexus_workbench::agent_launch::agent_info(agent, &agent_env(), &cwd)
 }
 
 /// The vendor login checks used by start readiness; each command has the shared five-second deadline. With them, the
@@ -3822,7 +3829,10 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
         )
         .await;
         for (agent, models) in agents.iter_mut().zip(models) {
-            agent.models = models;
+            match models {
+                Ok(models) => agent.models = models,
+                Err(error) => agent.problem = Some(error),
+            }
         }
         let _ = answer.send(agents.to_vec());
     });
@@ -3851,8 +3861,9 @@ pub fn agent_env() -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
     let home = Some(home()).filter(|home| !home.as_os_str().is_empty());
-    let path =
-        PATH.get_or_init(|| process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell()));
+    let path = PATH.get_or_init(|| {
+        nexus_workbench::process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell())
+    });
     env.insert("PATH".into(), path.clone());
     env
 }
@@ -3883,31 +3894,6 @@ pub fn find(agent: SessionAgent) -> Option<PathBuf> {
     let env = agent_env();
     let cwd = std::env::current_dir().unwrap_or_else(|_| home());
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
-}
-
-/// `<path> --version`, once per path, giving up after five seconds.
-fn version(path: &Path) -> Option<String> {
-    static VERSIONS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let versions = VERSIONS.get_or_init(Default::default);
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(path).cloned()) {
-        return known;
-    }
-    let found = version_of(path);
-    if let Ok(mut versions) = versions.lock() {
-        versions.insert(path.to_path_buf(), found.clone());
-    }
-    found
-}
-
-fn version_of(path: &Path) -> Option<String> {
-    let mut version = process::command(path);
-    version
-        .arg("--version")
-        .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let (status, stdout) = process::stdout_within(version, Duration::from_secs(5))?;
-    // Only the first line: a leftover process may print into the output after the command exited.
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    status.success().then(|| line.to_string())
 }
 
 /// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.

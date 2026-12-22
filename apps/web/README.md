@@ -111,7 +111,7 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
 - **Size.** `profile.web` (root `Cargo.toml`) builds with fat LTO, one codegen unit and `opt-level = "s"`. Measured
   on this bundle: fat LTO saves 3% of the brotli download over thin LTO; `"z"` saves 11% more but costs about 45% more
   CPU per frame. `wasm-opt` shrinks the raw file but grows the brotli one by 4%, so the build skips it. GPUI's image
-  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui-pre/Cargo.toml`).
+  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui/Cargo.toml`).
 - **Fallback fonts.** Not part of the first load. `fonts/` holds Noto cut to a few Unicode blocks each (9 to 72 KB with
   brotli), named by content hash. `fonts/fonts.txt` lists what each covers. `scripts/subset-fonts.sh` makes both from
   a pinned Noto commit; `build.sh` copies them to `assets/fonts/`.
@@ -135,6 +135,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/preview.rs` | The sample chats. |
 | `src/platform.rs` | The browser as the ui's platform: no local machine, CEF or microphone (WebAssembly only). |
 | `src/saved.rs` | The ui's choices (zoom, chat width, language, ...) in the page's `localStorage`. |
+| `qa/` | Scripted runs of the built app in a browser, against a fake Gateway (`qa/README.md`). |
 | `web/` | `index.html`, `boot.js` and the static host's `vercel.json`. `build.sh` fills in the hashed names. |
 | `fonts/` | The fallback fonts, their list (`fonts.txt`) and their licence (SIL OFL 1.1). |
 

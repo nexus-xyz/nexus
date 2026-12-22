@@ -57,6 +57,7 @@ mod cloud_questions;
 mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
+mod cloud_slept;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -305,6 +306,9 @@ mod project_clone_here_tests;
 mod project_clone_server;
 mod project_delete;
 mod project_files;
+mod project_settings_servers;
+#[cfg(test)]
+mod project_settings_servers_tests;
 use nexus_desktop_sidebar::project_list;
 mod project_match;
 mod project_memory_menu;
@@ -1916,6 +1920,7 @@ impl Workspace {
                 self.drop_kept_pages();
                 self.chat_skills = Default::default();
                 self.chat_share = None;
+                self.accounts.orgs.clear();
                 let before = std::mem::replace(&mut self.auth, Auth::SignedOut { error: None });
                 self.refresh_local_choice();
                 if !self.local_mode.remembered {
@@ -2573,9 +2578,13 @@ impl Workspace {
     }
 
     /// ⌃⌘O (Ctrl+Alt+O): open the account switcher, or close it, as the sidebar's header does.
-    fn on_switch_account(&mut self, _: &SwitchAccount, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_switch_account(&mut self, _: &SwitchAccount, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !matches!(self.auth, Auth::SignedIn) {
             cx.propagate();
+            return;
+        }
+        if crate::paths::new_design() {
+            sidebar::rail_account::switch(self, window, cx);
             return;
         }
         self.toggle_org_menu(cx);
@@ -3811,12 +3820,15 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
     if theme.popover != palette.menu
         || theme.border != palette.border
         || theme.popover_foreground != palette.foreground
+        || theme.table_head_foreground != palette.muted
         || editor_changed
     {
         Theme::update(cx, |theme| {
             theme.popover = palette.menu;
             theme.popover_foreground = palette.foreground;
             theme.border = palette.border;
+            // The kit's own dark header text is about 2:1 on the header's fill, too faint to read.
+            theme.table_head_foreground = palette.muted;
             if editor_changed {
                 let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
                 style.editor_gutter_background = gutter;
@@ -3835,8 +3847,17 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
 /// Whether the kit's theme already is the one `apply_kit_theme` would set: the mode, and the font it sets after.
 fn kit_theme_is(theme: &Theme, dark: bool) -> bool {
     theme.mode.is_dark() == dark
-        && theme.font_family.as_ref() == FONT
+        && holds_interface_font(theme.font_family.as_ref(), FONT)
         && theme.mono_font_family.as_ref() == crate::tokens::CODE_FONT
+}
+
+/// Whether `held`, the family on the kit's theme, is the interface font `ours`.
+///
+/// The kit names the installed family over the virtual `.SystemUIFont` when that font falls back. Setting the virtual
+/// name again on the next draw would have the kit replace it again, and refresh every window each time, without end.
+/// `.SystemUIFont` is also the kit's stock font, so nothing else needs to put it back.
+fn holds_interface_font(held: &str, ours: &str) -> bool {
+    held == ours || ours == ".SystemUIFont"
 }
 
 /// Up to two initials of a name, for the avatars: "Ada Lovelace" is "AL", "nexus-xyz" is "NE".
@@ -3852,8 +3873,10 @@ fn initials(name: &str) -> SharedString {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Hsla;
+
     use super::navigation::history_step;
-    use super::{FONT, Theme, ThemeMode, initials, kit_theme_is};
+    use super::{FONT, Theme, ThemeMode, holds_interface_font, initials, kit_theme_is};
 
     /// A title bar (a button, then plain space that moves the window) over a line of conversation text, laid out at
     /// known places.
@@ -4009,6 +4032,34 @@ mod tests {
         });
     }
 
+    /// WCAG's contrast of `text` on `fill`, itself over `page`.
+    fn contrast(text: Hsla, fill: Hsla, page: Hsla) -> f64 {
+        let opaque = |color: Hsla| {
+            let color = color.to_rgb();
+            let [r, g, b, a] = [color.r, color.g, color.b, color.a].map(f64::from);
+            nexus_theme_rules::Rgba { r, g, b, a }
+        };
+        let fill = page.blend(fill);
+        nexus_theme_rules::colour::contrast(opaque(fill.blend(text)), opaque(fill))
+    }
+
+    #[gpui_kit::test]
+    fn table_header_text_is_readable_in_light_and_dark(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.add_empty_window().update(|window, cx| {
+            for dark in [true, false] {
+                super::apply_kit_theme(dark, window, cx);
+                let page = gpui_kit::base::Theme::global(cx).tokens.colors.background;
+                let theme = Theme::global(cx);
+                let ratio = contrast(theme.table_head_foreground, theme.table_head, page);
+                assert!(
+                    ratio >= nexus_theme_rules::colour::MIN_CONTRAST,
+                    "dark {dark}: {ratio:.2}"
+                );
+            }
+        });
+    }
+
     /// Started in Light on a dark system, the kit was switched back to dark after the first frame while the
     /// workspace remembered having applied Light, so Markdown kept the dark theme's white text on the light page.
     #[test]
@@ -4021,9 +4072,31 @@ mod tests {
         theme.mode = ThemeMode::Dark;
         assert!(!kit_theme_is(&theme, false));
         assert!(kit_theme_is(&theme, true));
-        // `Theme::change` loads the stock font back: the interface font is set again.
-        theme.font_family = "Inter".into();
+        // `Theme::change` loads the stock fonts back: ours are set again.
+        theme.mono_font_family = "Menlo".into();
         assert!(!kit_theme_is(&theme, true));
+    }
+
+    #[test]
+    fn a_family_the_kit_named_for_the_system_font_is_kept() {
+        assert!(holds_interface_font(".SystemUIFont", ".SystemUIFont"));
+        assert!(holds_interface_font("Noto Sans", ".SystemUIFont"));
+        // A bundled font that the kit replaced is set again.
+        assert!(holds_interface_font("DM Sans", "DM Sans"));
+        assert!(!holds_interface_font(".SystemUIFont", "DM Sans"));
+    }
+
+    /// On macOS and Windows the kit swaps `.SystemUIFont` for an installed family after the update. Setting it back on
+    /// every draw refreshed the windows without end.
+    #[gpui_kit::test]
+    fn the_kit_theme_settles_after_one_apply(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let cx = cx.add_empty_window();
+        for dark in [true, false] {
+            cx.update(|window, cx| super::apply_kit_theme(dark, window, cx));
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(kit_theme_is(Theme::global(cx), dark)));
+        }
     }
 }
 

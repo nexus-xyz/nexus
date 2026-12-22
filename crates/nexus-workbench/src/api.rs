@@ -58,7 +58,7 @@ pub trait Machine: Send + Sync + 'static {
         &self,
         agent: &AgentInfo,
         path: &str,
-    ) -> BoxFuture<'static, Option<Vec<crate::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<crate::agent_models::Model>>>> {
         let (agent, path) = (agent.clone(), path.to_string());
         Box::pin(async move { crate::agent_models::discover(&agent, &path).await })
     }
@@ -73,8 +73,9 @@ pub struct AgentInfo {
     /// The installed agent's own model capabilities, when discovery succeeds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<crate::agent_models::Model>>,
-    /// Why the program found cannot run the agent, for a person (`path` is None then): a `nexus` that is the
-    /// JavaScript CLI or too old (`nexus_runtime::problem`).
+    /// Why the program found cannot run the agent, for a person: a `nexus` that is the JavaScript CLI or too old
+    /// (`nexus_runtime::problem`, `path` is None then), or a sandbox that could not be prepared for the version
+    /// check (`path` is set).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
@@ -2216,6 +2217,20 @@ impl Api {
     ) -> Result<()> {
         let wb = self.wb.clone();
         blocking(move || wb.set_project_links(&gateway, &links, &drops)).await
+    }
+
+    /// [`Api::project_links_set`] for a caller whose authority can end: `still` is asked again under the store's lock,
+    /// just before the write ([`crate::Workbench::set_project_links_while`]), so a window that left the account while
+    /// the write waited for a worker or for the store writes nothing.
+    pub async fn project_links_set_while(
+        &self,
+        gateway: String,
+        links: Vec<crate::project_links::ProjectLink>,
+        drops: Vec<crate::project_links::LinkDrop>,
+        still: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<()> {
+        let wb = self.wb.clone();
+        blocking(move || wb.set_project_links_while(&gateway, &links, &drops, &*still)).await
     }
 
     /// The command run in each new worktree of the project before its first turn ([`crate::setup`]), if any.
