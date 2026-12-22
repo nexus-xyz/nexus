@@ -331,6 +331,17 @@ async fn a_queued_machine_ends_with_gateways_reason_when_gateway_ends_the_start(
     assert_eq!(done, Ok(7));
 }
 
+/// A reopened start reads its session, then the machine list. A session Gateway ended needs no list: a list that
+/// can't be read does not hide Gateway's reason. A live session still needs the list.
+#[tokio::test]
+async fn a_reopened_start_keeps_gateways_end_when_the_machine_list_fails() {
+    let no_list = || async { Err(Error::Network("down".into())) };
+    let ended = session_then_machines(async { Ok(timed_out(DEADLINE)) }, no_list()).await;
+    assert_eq!(ended.ok().and_then(|session| session.error).as_deref(), Some(DEADLINE));
+    let live = session_then_machines(async { Ok(session(State::Starting, None, None)) }, no_list()).await;
+    assert!(matches!(live, Err(Error::Network(_))));
+}
+
 /// The app can't reach the machine, and Gateway ends the session at its deadline: the start says Gateway's reason, not
 /// that it could not confirm the start.
 #[tokio::test]

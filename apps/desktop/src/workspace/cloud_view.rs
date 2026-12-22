@@ -1790,7 +1790,8 @@ impl Workspace {
                     error
                 };
                 let retries = words::retries_note(machine.as_ref().and_then(|machine| machine.progress.as_ref()));
-                let stopped = is_stopped(pending);
+                // Gateway's deadline ended the session: as for a start whose machine is gone, only a new one starts it.
+                let stopped = is_stopped(pending) || start.is_some_and(|start| start.run.timed_out().is_some());
                 if stopped && self.cloud_ui.start_again.as_deref() == Some(view.id.as_str()) {
                     return Some(start_again_question(palette, cx));
                 }

@@ -266,6 +266,12 @@ impl ProjectRun {
         self.with(|state| state.note = Some(text.into()));
     }
 
+    /// Gateway's start deadline ended this start's session, as `reason` says.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ended_at_deadline(&self, reason: &str) {
+        self.with(|state| state.timed_out = Some(reason.into()));
+    }
+
     /// Why Gateway refused the start. Read once: Try again starts clean.
     pub fn take_refused(&self) -> Option<String> {
         self.with(|state| state.refused.take())
@@ -385,10 +391,11 @@ async fn start_run(
             start,
             RECONNECT,
             || machines.cloud(),
-            || async {
-                let session = cloud.gateway_session(&run.session().ok_or(Error::NotFound)?).await?;
-                cloud.sync().await.map_err(Error::Network)?;
-                Ok(session)
+            || {
+                session_then_machines(
+                    async { cloud.gateway_session(&run.session().ok_or(Error::NotFound)?).await },
+                    async { cloud.sync().await.map(drop).map_err(Error::Network) },
+                )
             },
         );
         let (session, machine, asleep) = clock.step("reconnect", reached.await)?;
@@ -477,7 +484,12 @@ async fn start_run(
         if nexus_workbench::cloud_agent::signs_in_on_machine(start.new.agent, start.new.via) {
             let waiting = start.waiting.clone();
             let ended = move || waiting.ended();
-            clock.step("codex", cloud.codex_sign_in(&machine, &ended).await)?;
+            // The sign-in can wait long for the person: Gateway's deadline still ends it.
+            let signed_in =
+                unless_gateway_ends(start, run, GATEWAY_LOOK, cloud.codex_sign_in(&machine, &ended), || {
+                    cloud.gateway_session(&session.id)
+                });
+            clock.step("codex", signed_in.await)?;
         }
         // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
         if let (Some(creation), None) = (creation, &session.thread_id)
@@ -628,6 +640,19 @@ where
         }
         tokio::time::sleep(patience.look).await;
     }
+}
+
+/// A reopened start's read: Gateway's `session`, then the `machines` list that names its machine. A session Gateway
+/// ended needs no machine, so a failed list read never hides why it ended.
+async fn session_then_machines(
+    session: impl Future<Output = Result<CloudSession, Error>>,
+    machines: impl Future<Output = Result<(), Error>>,
+) -> Result<CloudSession, Error> {
+    let session = session.await?;
+    if !session.ended() {
+        machines.await?;
+    }
+    Ok(session)
 }
 
 fn refuse(run: &ProjectRun, line: String) -> String {

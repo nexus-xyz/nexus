@@ -241,6 +241,33 @@ fn gateways_start_note_shows_on_the_row_and_once_the_session_is_made(cx: &mut Te
     });
 }
 
+/// Gateway's deadline ended the session: Start again uses a new machine, so it asks first, as for a start whose machine
+/// is gone.
+#[gpui_kit::test]
+fn a_start_gateway_ended_at_its_deadline_asks_before_it_uses_a_new_machine(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    let reason = "The session did not start within 30 minutes: the machine was still queued.";
+    workspace.update_in(cx, |workspace, window, cx| {
+        let start = workspace.starting_cloud().unwrap().clone();
+        start.run.ended_at_deadline(reason);
+        workspace.on_code_events(
+            vec![CodeEvent::StartFailed {
+                draft,
+                error: reason.into(),
+            }],
+            window,
+            cx,
+        );
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let again = cx.debug_bounds("start-retry").expect("Start again");
+    assert!(cx.debug_bounds("start-again-question").is_none());
+    cx.simulate_click(again.center(), gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("start-again-question").is_some(), "it asks first");
+}
+
 #[gpui_kit::test]
 fn a_hidden_start_keeps_its_reply_and_queued_messages(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
