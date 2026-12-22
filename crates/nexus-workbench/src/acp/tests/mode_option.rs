@@ -319,3 +319,104 @@ fn level_update(allow: &str) -> Value {
         {"id":"thought_level","currentValue":"high","options":[{"value":"high"}]}
     ]})
 }
+
+#[test]
+fn an_unavailable_opening_effort_cannot_release_the_first_prompt() {
+    let mut driver = Driver::new(
+        &Start {
+            mode: PermissionMode::Plan,
+            effort: Some(Effort::High),
+            ..start()
+        },
+        profile(),
+    );
+    let init = sent(&driver.open()).remove(0);
+    let open = sent(&result(&mut driver, &init, json!({"protocolVersion":1}))).remove(0);
+    user(&mut driver, "waiting");
+    let mut reply = opened("agent", Some("on"));
+    reply["configOptions"].as_array_mut().unwrap().push(json!({
+        "id":"thought_level","currentValue":"low","options":[{"value":"low"}]
+    }));
+    let out = result(&mut driver, &open, reply);
+    let option = setting(&out, "session/set_config_option", "value", "off");
+    let out = result(&mut driver, &option, config("off"));
+    let native = setting(&out, "session/set_mode", "modeId", "plan");
+    assert_eq!(methods(&result(&mut driver, &native, json!({}))), ["session/prompt"]);
+}
+
+#[test]
+fn a_mode_update_that_reverts_before_acknowledgement_stops_the_turn() {
+    let mut driver = ready(PermissionMode::BypassPermissions);
+    assert_eq!(methods(&user(&mut driver, "active")), ["session/prompt"]);
+    let out = mode(&mut driver, "tighten", PermissionMode::Plan);
+    let option = setting(&out, "session/set_config_option", "value", "off");
+    let out = result(&mut driver, &option, config("off"));
+    let native = setting(&out, "session/set_mode", "modeId", "plan");
+    let native_update = |id| json!({"sessionUpdate":"current_mode_update","currentModeId":id});
+    assert!(update(&mut driver, native_update("plan")).is_empty());
+    let out = update(&mut driver, native_update("agent"));
+    assert_eq!(methods(&out), ["session/cancel"]);
+    assert!(out.contains(&Out::Close));
+    assert!(result(&mut driver, &native, json!({})).is_empty());
+}
+
+#[test]
+fn a_failed_confirmation_closes_even_when_the_cached_tightening_matches() {
+    let mut driver = ready(PermissionMode::Default);
+    let out = mode(&mut driver, "tighten", PermissionMode::Plan);
+    let native = setting(&out, "session/set_mode", "modeId", "plan");
+    let out = result(&mut driver, &native, json!({}));
+    let option = setting(&out, "session/set_config_option", "value", "off");
+    let out = refused(&mut driver, &option);
+    assert!(out.contains(&Out::Close));
+    assert!(out.iter().all(|out| !matches!(out, Out::Ack { .. })));
+}
+
+#[test]
+fn a_failed_loosening_rollback_rejects_only_the_failed_request() {
+    let mut driver = ready(PermissionMode::Plan);
+    let out = mode(&mut driver, "loosen", PermissionMode::BypassPermissions);
+    let native = setting(&out, "session/set_mode", "modeId", "agent");
+    let out = result(&mut driver, &native, json!({}));
+    let option = setting(&out, "session/set_config_option", "value", "on");
+    assert!(mode(&mut driver, "newer", PermissionMode::Default).is_empty());
+    let out = refused(&mut driver, &option);
+    let restore = setting(&out, "session/set_mode", "modeId", "plan");
+    let out = refused(&mut driver, &restore);
+    assert!(out.contains(&Out::Close));
+    assert_eq!(
+        out.iter()
+            .filter_map(|out| match out {
+                Out::Ack {
+                    request_id,
+                    error: Some(_),
+                } => Some(request_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["loosen"],
+    );
+}
+
+#[test]
+fn a_complete_snapshot_missing_permissions_closes_the_session() {
+    let mut driver = ready(PermissionMode::Default);
+    let out = update(
+        &mut driver,
+        json!({"sessionUpdate":"config_option_update","configOptions":[]}),
+    );
+    assert!(out.contains(&Out::Close));
+
+    let mut driver = ready(PermissionMode::Default);
+    let request = sent(&driver.say(Say::Model {
+        request: "model".into(),
+        model: Some("next".into()),
+    }))
+    .remove(0);
+    let out = result(
+        &mut driver,
+        &request,
+        json!({"configOptions":[{"id":"model","currentValue":"next"}]}),
+    );
+    assert!(out.contains(&Out::Close));
+}

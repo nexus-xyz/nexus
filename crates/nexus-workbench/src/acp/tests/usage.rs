@@ -142,3 +142,20 @@ fn missing_cache_counts_leave_tokens_in_input_and_resume_from_a_new_cache_baseli
         Some((13, 5, 3, 4))
     );
 }
+
+#[test]
+fn exclusive_input_can_account_for_cache_reads_reported_after_an_omission() {
+    let mut totals = super::super::usage::Totals::default();
+    let settings = UsageCounts {
+        running_total: true,
+        input_includes_cached: false,
+    };
+    for (report, expected_cache) in [
+        (json!({"inputTokens":100,"outputTokens":10,"cachedReadTokens":30}), 30),
+        (json!({"inputTokens":200,"outputTokens":20}), 0),
+        (json!({"inputTokens":300,"outputTokens":30,"cachedReadTokens":60}), 30),
+    ] {
+        let usage = totals.read(&report, settings).unwrap();
+        assert_eq!((usage.input_tokens, usage.cache_read_tokens), (100, expected_cache));
+    }
+}

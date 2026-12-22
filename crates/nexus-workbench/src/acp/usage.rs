@@ -13,7 +13,7 @@ impl Totals {
         let counts = ["inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens"]
             .map(|key| usage.get(key).and_then(Value::as_u64));
         let counts = if settings.running_total {
-            self.difference(counts)?
+            self.difference(counts, settings.input_includes_cached)?
         } else {
             counts
         };
@@ -33,7 +33,7 @@ impl Totals {
         })
     }
 
-    fn difference(&mut self, counts: [Option<u64>; 4]) -> Option<[Option<u64>; 4]> {
+    fn difference(&mut self, counts: [Option<u64>; 4], input_includes_cached: bool) -> Option<[Option<u64>; 4]> {
         let [Some(_), Some(_), ..] = counts else {
             return None;
         };
@@ -45,6 +45,9 @@ impl Totals {
         {
             counts
         } else {
+            if !input_includes_cached {
+                self.0 = std::array::from_fn(|i| counts[i].or(previous[i]));
+            }
             // A missing cache count leaves its tokens in input. Its next report establishes a new baseline.
             std::array::from_fn(|i| counts[i].zip(previous[i]).map(|(now, before)| now - before))
         };

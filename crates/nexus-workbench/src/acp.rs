@@ -795,6 +795,12 @@ impl Driver {
                 ),
             }));
         }
+        if self.profile.mode_option.is_some() {
+            out.extend(self.start_mode_option(None, self.mode));
+            if self.closed {
+                return out;
+            }
+        }
         let pick = match self.effort {
             Some(effort) => match self.thought_level(effort) {
                 Some(value) => Some(LevelPick::Explicit(value)),
@@ -811,9 +817,6 @@ impl Driver {
         if let Some(pick) = pick {
             self.settling += 1;
             out.extend(self.set_level(None, pick));
-        }
-        if self.profile.mode_option.is_some() {
-            out.extend(self.start_mode_option(None, self.mode));
         }
         out.extend(self.send_deferred());
         out

@@ -36,6 +36,7 @@ pub(super) struct State {
     current: Option<Settings>,
     expected: Option<Part>,
     changed_unconfirmed: bool,
+    rejected_loosening: Option<String>,
     waiting: VecDeque<(String, PermissionMode)>,
 }
 
@@ -152,6 +153,7 @@ impl Driver {
     fn send_mode_part(&mut self, change: Change, part: Part) -> Out {
         self.mode_settings.expected = Some(part);
         self.mode_settings.changed_unconfirmed = false;
+        self.mode_settings.rejected_loosening = change.request.as_ref().filter(|_| change.refused.is_some()).cloned();
         let asked = Asked::ModePart(change, part);
         match part {
             Part::Native(mode) => {
@@ -183,12 +185,12 @@ impl Driver {
         let current = self.mode_settings.current.expect("opening mode settings");
         let next = current.with(part);
         let native_report = reported_native(result);
-        let option_report = option(result, option_id);
+        let require_option = matches!(part, Part::Option(_)) || result.get("configOptions").is_some();
+        let option_report = option(result, option_id).and_then(|option| field(option, "currentValue"));
         let confirmed = message["jsonrpc"] == "2.0"
             && result.is_object()
             && native_report.is_none_or(|reported| reported.as_str() == Some(next.native))
-            && option_report.is_none_or(|reported| field(reported, "currentValue") == Some(next.option))
-            && (!matches!(part, Part::Option(_)) || option_report.is_some());
+            && (!require_option || option_report == Some(next.option));
         if !confirmed {
             return self.fail_mode_option(&format!(
                 "The agent did not confirm the requested mode or {option_id} value."
@@ -212,7 +214,9 @@ impl Driver {
         let Some(actual) = self.mode_for(current) else {
             return self.fail_mode_option("The agent's current mode could not be confirmed.");
         };
-        if actual != change.target && change.before.is_none_or(|before| change.target.rank() < before.rank()) {
+        if (actual != change.target || reason.is_some())
+            && change.before.is_none_or(|before| change.target.rank() < before.rank())
+        {
             return self.fail_mode_option("The agent did not take the stricter mode.");
         }
         if let Some(reason) = reason
@@ -229,6 +233,7 @@ impl Driver {
             return vec![self.send_mode_part(change, restore)];
         }
 
+        self.mode_settings.rejected_loosening = None;
         let reason = reason.or(change.refused.as_deref());
         let mut out = Vec::new();
         if let Some(request_id) = change.request {
@@ -258,7 +263,13 @@ impl Driver {
         } else {
             Vec::new()
         };
-        // Workbench saves unanswered settings when the run ends.
+        if let Some(request_id) = self.mode_settings.rejected_loosening.take() {
+            out.push(Out::Ack {
+                request_id,
+                error: Some(reason.into()),
+            });
+        }
+        // Workbench saves the other unanswered settings when the run ends.
         if !self.first_prompt_sent {
             out.extend(self.refuse_opening_mode(reason));
         } else {
@@ -275,10 +286,23 @@ impl Driver {
         let config = self.profile.mode_option.as_ref().expect("mode option");
         let native = reported_native(update).or_else(|| (kind == Some("current_mode_update")).then_some(&Value::Null));
         let read_native = native.map_or(Some(current.native), Value::as_str);
-        let read_option =
-            option(update, config.option).map_or(Some(current.option), |reported| field(reported, "currentValue"));
+        let has_config = kind == Some("config_option_update") || update.get("configOptions").is_some();
+        let read_option = if has_config {
+            option(update, config.option).and_then(|option| field(option, "currentValue"))
+        } else {
+            Some(current.option)
+        };
         let matches = |settings: Settings| read_native == Some(settings.native) && read_option == Some(settings.option);
         if matches(current) {
+            let contradicted = self.mode_settings.changed_unconfirmed
+                && match self.mode_settings.expected {
+                    Some(Part::Native(_)) => native.is_some(),
+                    Some(Part::Option(_)) => has_config,
+                    None => false,
+                };
+            if contradicted {
+                return self.fail_mode_option("The agent contradicted its permission setting before confirming it.");
+            }
             return Vec::new();
         }
         if self
