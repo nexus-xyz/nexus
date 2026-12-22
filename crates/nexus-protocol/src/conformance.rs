@@ -336,6 +336,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "15-token-expiry",
     "16-subscription-ended",
     "17-commands-order",
+    "18-acted-at",
+    "19-attention-at",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.
