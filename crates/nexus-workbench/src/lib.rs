@@ -7242,6 +7242,23 @@ impl Workbench {
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
+        #[cfg(feature = "copilot")]
+        let copilot_files = if agent == SessionAgent::Copilot {
+            match nexus_local_agents::prepare_copilot_run(&mut launch.spawn.env) {
+                Ok(files) => Some(files),
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(
+                        self,
+                        format!("Nexus could not write the Copilot provider registry. {error}"),
+                        None,
+                    );
+                }
+            }
+        } else {
+            None
+        };
         live.state().sandbox = windows_policy;
         if record.summary.provider.is_none() && !launch.session_mcp.cloud_without_tools {
             self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
@@ -7279,6 +7296,24 @@ impl Workbench {
                 &launch.session_mcp,
                 &config,
                 session_memory.as_ref(),
+            );
+        }
+        #[cfg(feature = "copilot")]
+        if let Some(files) = copilot_files.as_ref()
+            && let Err(error) = harness::copilot::configure(
+                &mut launch.spawn,
+                record.summary.permission_mode,
+                &launch.session_mcp,
+                files.path(),
+                session_memory.as_ref().and_then(startup_memory::SessionPrompt::file),
+            )
+        {
+            drop(local_run.take());
+            self.end_unspawned(launch.nexus_session.clone()).await;
+            return fail(
+                self,
+                format!("Nexus could not write the Copilot session instructions. {error}"),
+                None,
             );
         }
         self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
@@ -7580,6 +7615,8 @@ impl Workbench {
         });
         let this = self.clone();
         nexus_task::spawn(async move {
+            #[cfg(feature = "copilot")]
+            let _copilot_files = copilot_files;
             let mut context_reset = context_reset;
             let pid = child.id();
             let mut exit = Box::pin(async move { child.wait().await.ok() });

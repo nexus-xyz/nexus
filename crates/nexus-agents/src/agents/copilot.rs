@@ -1,4 +1,4 @@
-use crate::{AgentEntry, AgentT, Billing, Identity, Install, Profile, Session, SignIn};
+use crate::{AgentEntry, AgentT, Billing, Identity, Install, Platform, Profile, Session, SignIn};
 
 /// GitHub Copilot's CLI (`copilot`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,8 +61,8 @@ static COPILOT: AgentEntry = AgentEntry {
     },
     session: Session {
         permission_settings: None,
-        platforms: &[],
-        cli_launcher: false,
+        platforms: &[Platform::Linux, Platform::MacOs],
+        cli_launcher: true,
         legacy_access: false,
         // https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference
         resume: "--resume={id}",

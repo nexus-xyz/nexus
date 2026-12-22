@@ -796,7 +796,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     // Gateway chooses `auto` within the organization's policies, and no policy applies to an agent without a Gateway
     // route (`/v1/agents/check` refuses it), so its model is the one the person names, or its own default.
     let plan_only = agent.entry().billing.gateway.is_none();
-    if plan_only && is_auto_name(asked.as_deref()) {
+    if plan_only && agent != Agent::Copilot && is_auto_name(asked.as_deref()) {
         return Err(CliError::usage(
             format!(
                 "--model {} is not available for {agent_label}.",
@@ -1306,7 +1306,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                         }
                     });
                     let plain = plain_args.as_deref().unwrap_or(&launch_args);
-                    run(&bin, plain, &launch_env, &cwd, ctx.interactive)
+                    run(agent, &bin, plain, &launch_env, &cwd, ctx.interactive)
                 })
             }
             None => match &agy_host {
@@ -1318,13 +1318,13 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                                 ctx.io.err(&style.dim(line));
                             }
                         });
-                        run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive)
+                        run(agent, &bin, &launch_args, &launch_env, &cwd, ctx.interactive)
                     }),
-                None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
+                None => run(agent, &bin, &launch_args, &launch_env, &cwd, ctx.interactive),
             },
         };
         #[cfg(not(unix))]
-        let ran = run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive);
+        let ran = run(agent, &bin, &launch_args, &launch_env, &cwd, ctx.interactive);
         ran
     };
     #[cfg(unix)]
@@ -1562,7 +1562,7 @@ fn launch_without_account(
     } else {
         forwarded
     };
-    if is_auto_name(named_model(agent, &forwarded).as_deref()) {
+    if agent != Agent::Copilot && is_auto_name(named_model(agent, &forwarded).as_deref()) {
         return Err(
             crate::byo::account_required("Letting Nexus choose the model (`--model auto`)", ctx, config).into(),
         );
@@ -1580,7 +1580,7 @@ fn launch_without_account(
         )));
     }
     let started = Instant::now();
-    let (exit_code, _signal) = run(bin, &launch_args, &env, &ctx.cwd, ctx.interactive).map_err(|error| {
+    let (exit_code, _signal) = run(agent, bin, &launch_args, &env, &ctx.cwd, ctx.interactive).map_err(|error| {
         CliError::hint(
             format!("Could not start {}: {error}.", bin.display()),
             format!(
@@ -2044,14 +2044,25 @@ fn current_user() -> Option<String> {
 /// SIGINT are passed on, so the agent ends cleanly and the session is closed after it. On a terminal, Ctrl-C already
 /// reaches the agent (the whole foreground process group gets it), so it is not sent twice.
 fn run(
+    agent: Agent,
     bin: &Path,
     args: &[String],
     env: &HashMap<String, String>,
     cwd: &Path,
     interactive: bool,
 ) -> std::io::Result<(i32, Option<String>)> {
+    let mut environment = std::borrow::Cow::Borrowed(env);
+    let _copilot_files = (agent == Agent::Copilot)
+        .then(|| nexus_client::local_agents::prepare_copilot_run(environment.to_mut()))
+        .transpose()
+        .map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("Nexus could not write the Copilot provider registry. {error}"),
+            )
+        })?;
     let mut command = agent_command(bin);
-    command.args(args).env_clear().envs(env).current_dir(cwd);
+    command.args(args).env_clear().envs(environment.iter()).current_dir(cwd);
     run_child(command, interactive)
 }
 

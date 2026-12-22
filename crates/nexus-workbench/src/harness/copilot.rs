@@ -1,55 +1,185 @@
-//! This harness refuses both launch routes before a process starts.
-//! The agent's own implementation will replace it.
+//! GitHub Copilot sessions on the person's local subscription.
+
+use std::{borrow::Cow, time::Duration};
 
 use nexus_agents::{AgentT, Copilot};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery, McpStatus,
     ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures,
     TaskControlHints, effort_under,
 };
-use crate::acp::{Driver, Profile};
+use crate::acp::{
+    AppHttp, Driver, McpTool, ModeMapping, ModeOption, Profile, ProfileKind, Steering, ThinkingLevels, UsageCounts,
+};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::mcp_servers::{McpServer, Values, session_servers};
+use crate::orchestra::AppToolAccess;
+
+#[path = "copilot_launch.rs"]
+mod launch;
+
+pub(crate) use launch::configure;
+
+const AGENT: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
+const PLAN: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
+const MODES: &[PermissionMode] = &[
+    PermissionMode::Default,
+    PermissionMode::Plan,
+    PermissionMode::Auto,
+    PermissionMode::BypassPermissions,
+];
+
+fn native(mode: PermissionMode) -> Option<&'static str> {
+    match mode {
+        PermissionMode::Plan => Some(PLAN),
+        PermissionMode::Default | PermissionMode::Auto | PermissionMode::BypassPermissions => Some(AGENT),
+        PermissionMode::AcceptEdits => None,
+    }
+}
+
+fn allow_all(mode: PermissionMode) -> Option<&'static str> {
+    match mode {
+        PermissionMode::Default | PermissionMode::Plan => Some("off"),
+        PermissionMode::Auto => Some("auto"),
+        PermissionMode::BypassPermissions => Some("on"),
+        PermissionMode::AcceptEdits => None,
+    }
+}
+
+fn restart(current: PermissionMode, next: PermissionMode) -> bool {
+    // Plan runs without sub-agents.
+    (current == PermissionMode::Plan) != (next == PermissionMode::Plan)
+}
+
+static APP_HTTP: AppHttp = AppHttp {
+    prepare: Some(|_, spawn| {
+        Box::pin(async {
+            let mut probe = super::acp_http::probe_spawn(spawn);
+            probe.args = vec!["--acp".into()];
+            nexus_local_agents::prepare_copilot_probe(&mut probe.env);
+            super::acp_http::check_http(crate::event::SessionAgent::Copilot, &probe)
+                .await?
+                .ok_or_else(|| crate::acp::app_http_unchecked("GitHub Copilot"))
+        })
+    }),
+    tool_access: |_| AppToolAccess::Full,
+    shell: "bash",
+    shell_aliases: &[],
+    supports: crate::acp::requires_http_advertisement,
+    shell_disabled_at_launch: true,
+    discovery_notification: None,
+};
+
+const PROFILE: Profile = Profile {
+    kind: ProfileKind::BuiltIn {
+        meta: |_, _, _, _| json!({}),
+        #[cfg(feature = "grok")]
+        plan_usage: None,
+    },
+    steering: Steering::Extension,
+    name: Cow::Borrowed("GitHub Copilot"),
+    sign_in: None,
+    subscription_auth: None,
+    sign_in_help: Cow::Borrowed("Run `copilot login` in a terminal"),
+    gateway_provider: None,
+    app_http: Some(&APP_HTTP),
+    modes: Some(ModeMapping {
+        native,
+        observed: |reported| match reported {
+            Some(AGENT) => Some(PermissionMode::Default),
+            Some(PLAN) => Some(PermissionMode::Plan),
+            _ => None,
+        },
+        confirm_opening: true,
+        accepts_unreported_opening: false,
+        requested: |mode, _| native(mode),
+        at_start: restart,
+        opening_notice: |_| None,
+    }),
+    mode_option: Some(ModeOption {
+        option: "allow_all",
+        value: allow_all,
+    }),
+    usage: UsageCounts {
+        running_total: true,
+        input_includes_cached: true,
+    },
+    context_from_usage_update: true,
+    auto: None,
+    reports_auto_offered: false,
+    levels: Some(ThinkingLevels {
+        option: "reasoning_effort",
+        value: |effort| Some(effort.as_str()),
+        unsupported: Cow::Borrowed("GitHub Copilot accepts the reasoning levels its model lists."),
+    }),
+    tool_presentation: None,
+    mcp_tool_name: Some(tool_name),
+    mcp_tool_output: None,
+    tool_session_failure: None,
+    wait_for_tool_kind: false,
+    mcp_result_wrapper: None,
+    own_turn_quiet: Duration::ZERO,
+};
+
+fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
+    let title = update["title"].as_str()?;
+    let (server, tool) = servers
+        .iter()
+        .filter_map(|server| {
+            let tool = title.strip_prefix(server.as_str())?.strip_prefix('-')?;
+            crate::acp::mcp_name_segment(tool).then_some((server, tool))
+        })
+        .max_by_key(|(server, _)| server.len())?;
+    Some(McpTool {
+        name: format!("mcp__{server}__{tool}"),
+        input: update.get("rawInput").map(Cow::Borrowed),
+    })
+}
 
 impl Harness for Copilot {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
-        Vec::new()
+        vec!["--acp".into()]
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        Box::new(Driver::new(start, Profile::generic(self.label().to_owned())))
+        let mut driver = Driver::new(start, PROFILE);
+        if let Some(model) = start.model {
+            driver.require_launch_model(model);
+        }
+        Box::new(driver)
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: None,
             live_rename: false,
             reads_account: false,
             skill_probe: None,
-            uses_desktop_launch_setup: false,
+            uses_desktop_launch_setup: true,
             offers_workspace_choice: false,
             uses_simple_approvals: false,
-            effort_selection: false,
+            effort_selection: true,
             persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
-            steers_mid_turn: false,
+            steers_mid_turn: true,
         }
     }
 
@@ -92,7 +222,7 @@ impl Harness for Copilot {
     }
 
     fn reads_model_catalog(&self) -> bool {
-        false
+        true
     }
 
     fn uses_gateway_model_policy(&self) -> bool {
@@ -111,24 +241,29 @@ impl Harness for Copilot {
         false
     }
 
-    fn mode_settings(&self, _mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        ModeSettings(Vec::new())
+    fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
+        ModeSettings(
+            [("modeId", native(mode)), ("allow_all", allow_all(mode))]
+                .into_iter()
+                .filter_map(|(key, value)| value.map(|value| (key, value.into())))
+                .collect(),
+        )
     }
 
     fn no_auto_reason(&self) -> Option<&'static str> {
-        Some("GitHub Copilot has no Auto mode in this build.")
+        None
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
-        &[PermissionMode::Default]
+        MODES
     }
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Default
     }
 
-    fn mode_change_requires_restart(&self, _started: PermissionMode, _next: PermissionMode) -> bool {
-        false
+    fn mode_change_requires_restart(&self, started: PermissionMode, next: PermissionMode) -> bool {
+        restart(started, next)
     }
 
     fn reads_plan_usage(&self) -> bool {
@@ -175,8 +310,8 @@ impl Harness for Copilot {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        McpDelivery::Session(session_servers(servers, values))
     }
 
     fn mcp_launcher(&self, _program: &str, _servers: &[McpServer], _values: &Values) -> Option<LauncherDelivery> {
@@ -184,7 +319,7 @@ impl Harness for Copilot {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::AcpHttp(&APP_HTTP)
     }
 
     fn mcp_status(&self) -> McpStatus {
@@ -196,7 +331,7 @@ impl Harness for Copilot {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::OwnPrompt
+        Instructions::SessionFile(super::ToolNames::ServerQualified)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {
@@ -218,7 +353,7 @@ impl Harness for Copilot {
     fn launch_refusal(&self, via: Via, _home: Option<&str>) -> Result<(), String> {
         match via {
             Via::Nexus => Err(self.entry().route_unsupported()),
-            Via::Subscription => Err(format!("{} sessions are not available in this build.", self.label())),
+            Via::Subscription => Ok(()),
         }
     }
 }

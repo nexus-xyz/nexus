@@ -20,7 +20,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 #[cfg(feature = "copilot")]
-mod copilot;
+pub(crate) mod copilot;
 pub(crate) mod grok;
 pub(crate) mod local_acp;
 #[cfg(feature = "muse")]
