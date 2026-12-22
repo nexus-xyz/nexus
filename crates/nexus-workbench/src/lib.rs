@@ -540,6 +540,12 @@ pub trait Host: Send + Sync + 'static {
     /// Publishes a workbench update. A delta can arrive while the session's live state is locked.
     /// Defer any work that needs that state until this callback returns.
     fn emit(&self, emit: Emit);
+    /// Whether a client asked for streamed text before the "Show replies" filter ([`reply_stream::RAW_FEATURE`]).
+    fn wants_raw_deltas(&self) -> bool {
+        false
+    }
+    /// Publishes streamed text before the filter, for those clients only. The same rules as [`Host::emit`] hold.
+    fn emit_raw_delta(&self, _delta: Delta) {}
 }
 
 /// The app's call to its own background service when Settings saves the worktree and review folders
@@ -1255,6 +1261,8 @@ struct LiveState {
     usage_written: Option<Instant>,
     /// The text of each streamed message the screen has, by message id and parent (`delta_suffix`).
     streamed: HashMap<StreamKey, Sent>,
+    /// The same for the clients that take the text before the filter ([`Host::wants_raw_deltas`]).
+    raw_streamed: HashMap<StreamKey, Sent>,
     /// What of each streamed message the screen may see yet ("Show replies", [`reply_stream`]).
     replies: reply_stream::ReplyFilter,
     /// A task waits to show held text when it is due ([`Workbench::arm_reply_flush`]).
@@ -6789,6 +6797,7 @@ impl Workbench {
                 unwritten: None,
                 usage_written: None,
                 streamed: HashMap::new(),
+                raw_streamed: HashMap::new(),
                 replies: reply_stream::ReplyFilter::default(),
                 reply_timer: false,
                 stderr: String::new(),
