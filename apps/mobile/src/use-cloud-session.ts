@@ -305,7 +305,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
       retry = setTimeout(() => void follow(), wait);
     };
 
-    let session: { key: string; core: CoreSession } | undefined;
+    let session: { key: string; live: CoreSession } | undefined;
     // This Gateway does not serve the session over the core protocol: not asked again while the screen stays in front.
     let coreRefused = false;
     const setLive = (live: CoreSession | undefined) => {
@@ -313,7 +313,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
       setCommands(live);
     };
     const leaveCore = () => {
-      session?.core.close();
+      session?.live.close();
       session = undefined;
       setLive(undefined);
       setStreaming(NONE);
@@ -348,7 +348,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
           if (wasLive) void poll();
         },
       });
-      if (opened) session = { key, core: opened };
+      if (opened) session = { key, live: opened };
       else coreRefused = true;
     };
 

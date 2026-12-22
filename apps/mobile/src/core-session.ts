@@ -38,7 +38,7 @@ export interface SessionCommands {
  * by itself. No React Native, so vitest runs it.
  */
 export class CoreSession implements SessionCommands {
-  private readonly client: Client;
+  private readonly protocol: Client;
   private readonly watch: Watch;
   private readonly stopStatus: () => void;
   private store: SessionStore;
@@ -61,16 +61,16 @@ export class CoreSession implements SessionCommands {
     private readonly on: CoreSessionEvents,
   ) {
     this.store = new SessionStore(session, after);
-    this.client = new Client(
+    this.protocol = new Client(
       { client: { name: "nexus-mobile", version: connection.version }, tokens: connection.token }, connection.transport, connection.runtime,
     );
-    this.watch = this.client.watchSession(session, after, (item) => {
+    this.watch = this.protocol.watchSession(session, after, (item) => {
       if (this.closed) return;
       if (item.kind === "ended") return this.refuse();
       if (item.kind === "restarted") { this.given = 0; this.fresh = true; }
       if (this.store.take(item)) this.changed();
     });
-    this.stopStatus = this.client.statusChanges((status) => {
+    this.stopStatus = this.protocol.statusChanges((status) => {
       if (this.closed) return;
       this.up = status.kind === "up";
       this.wasUp ||= this.up;
@@ -80,18 +80,18 @@ export class CoreSession implements SessionCommands {
   }
 
   send(text: string, idempotencyKey: string): Promise<boolean> {
-    return this.did(this.client.call("sendSessionMessage", { session: this.session, text, idempotencyKey }));
+    return this.did(this.protocol.call("sendSessionMessage", { session: this.session, text, idempotencyKey }));
   }
 
   async answer(requestId: string, decision: Decision, message: string | null): Promise<boolean> {
     // The agent has no rule for this answer over this connection.
     const prompt = this.store.prompts.find((one) => one.requestId === requestId);
     if (prompt && !prompt.options.some((option) => option.decision === decision)) return false;
-    return this.did(this.client.call("answerSessionPrompt", { session: this.session, requestId, decision, message, idempotencyKey: newIdempotencyKey() }));
+    return this.did(this.protocol.call("answerSessionPrompt", { session: this.session, requestId, decision, message, idempotencyKey: newIdempotencyKey() }));
   }
 
   interrupt(): Promise<boolean> {
-    return this.did(this.client.call("interruptSession", { session: this.session, idempotencyKey: newIdempotencyKey() }));
+    return this.did(this.protocol.call("interruptSession", { session: this.session, idempotencyKey: newIdempotencyKey() }));
   }
 
   close(): void {
@@ -100,7 +100,7 @@ export class CoreSession implements SessionCommands {
     clearTimeout(this.wake);
     this.stopStatus();
     this.watch.end();
-    this.client.close();
+    this.protocol.close();
   }
 
   private async did(call: Promise<unknown>): Promise<boolean> {
