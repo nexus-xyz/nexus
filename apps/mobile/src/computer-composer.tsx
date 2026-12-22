@@ -25,7 +25,7 @@ import { isComputerAgent } from "@nexus/kit/computer-sessions";
 import { Icon } from "./icon";
 import { agentName } from "./code-sessions";
 import { failureTitle } from "./connection-errors";
-import { issueText, linkStateText, linkStateWords } from "./computer-status";
+import { issueText, linkStateText, linkStateWords, offText, offWords } from "./computer-status";
 import { useComputerLinkState } from "./use-computer-links";
 import { greeting } from "./greeting";
 import { haptic } from "./haptics";
@@ -76,7 +76,8 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const reach = computer ? session.reach(computer) : "offline";
   const awake = reach === "awake";
   const linkWords = reach !== "off" && link ? linkStateWords(link) : undefined;
-  const reachText = linkWords ?? (awake ? "Awake" : reach === "off" ? "Remote control off" : "Offline");
+  const off = reach === "off" && computer ? session.offReason(computer) : undefined;
+  const reachText = linkWords ?? (awake ? "Awake" : reach === "off" ? offWords(off) : "Offline");
   const linkProblem = reach !== "off" && link && (link.kind === "asleep" || link.kind === "error") ? linkStateText(link, computer?.name ?? "this computer") : undefined;
   useEffect(() => {
     if (!state.loaded || initialized.current === session) return;
@@ -125,7 +126,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const shownBranches = branches?.filter(nameContains);
   const choiceValid = !selection || !!project && validSelection(project, state.agents, selection);
   const disabled = prefilling || state.unreadable || !state.loaded || !awake || !project || !state.draft.trim() || busy || !choiceValid || blocked || branchBlocked;
-  const unreachable = !computer && state.problem ? issueText(state.problem) : linkProblem ? linkProblem : reach === "off" ?`Turn on Remote control on ${computer?.name ?? "this computer"}.` : "Waiting for this computer. Reconnects automatically when Nexus is available.";
+  const unreachable = !computer && state.problem ? issueText(state.problem) : linkProblem ? linkProblem : reach === "off" ? offText(computer?.name ?? "this computer", off) : "Waiting for this computer. Reconnects automatically when Nexus is available.";
   const notice = state.unreadable ? "This phone couldn't open its saved draft for this computer. Discard it to start again. A request it held may already have run." : state.error ?? state.notice ?? (!awake ? unreachable : branchBlocked ? "Review your starting branch before sending." : !choiceValid ? "Choices changed. Review Who pays and Model before starting." : blocked ? "This project’s reasoning effort is set on the computer. Choose a reasoning effort before starting." : null);
   const projectNotice = prefilling && !busy && state.projects.length
     ? state.projects.some((project) => project.name.trim() === startProject)

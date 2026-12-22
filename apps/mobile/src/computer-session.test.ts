@@ -5,6 +5,7 @@ import { fixtureDevice, fixtureDeviceKey, FIXTURE } from "@nexus/kit/synced-fixt
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LinkError } from "@nexus/kit/link/device-link";
 import type { ComputerLinks } from "./computer-links";
+import { clearOff } from "./computer-off";
 import { computerSession, ComputerSession, requestedSettings, type ComputerSaved } from "./computer-session";
 
 const scope = { gateway: "https://gateway.test", tenantId: "tenant", personId: "person" };
@@ -235,7 +236,7 @@ it("names Remote control off apart from an offline computer, and sends nothing",
   const { session, sent, sleep } = await setup({ controlOff: true });
   await session.describe();
   expect(sent).toHaveLength(0);
-  expect(session.snapshot().error).toBe("Turn on Remote control on Laptop.");
+  expect(session.snapshot().error).toBe("Turn on Remote control on Laptop. In the Nexus desktop app, open Settings › Devices.");
   const computer = session.snapshot().computers[0]!;
   expect(session.reach(computer)).toBe("off");
   expect(session.reach({ ...computer, enabled: true })).toBe("awake");
@@ -243,6 +244,51 @@ it("names Remote control off apart from an offline computer, and sends nothing",
   expect(session.reach({ ...computer, enabled: true, expiresAt: 0 })).toBe("awake");
   sleep();
   expect(session.reach({ ...computer, enabled: true })).toBe("offline");
+});
+
+describe("a computer whose Remote control is off", () => {
+  afterEach(() => clearOff(computerId));
+
+  it("shows the computer off at once when it refuses for that, until it publishes a new presence", async () => {
+    const { session, sent, control } = await setup({ replies: [{ kind: "refused", code: "remote_control_off", message: "Remote control is off on this computer." }, { kind: "projects", projects: [project] }] });
+    await session.describe();
+    expect(sent).toHaveLength(1);
+    expect(session.snapshot().error).toBe("Turn on Remote control on Laptop. In the Nexus desktop app, open Settings › Devices.");
+    const held = session.snapshot().computers[0]!;
+    // Its presence still says on: the refusal wins until the switch changes there.
+    expect(held.enabled).toBe(true);
+    expect(session.reach(held)).toBe("off");
+    // Nothing more goes out while it is off.
+    await session.describe();
+    expect(sent).toHaveLength(1);
+    // The person turns it on: a new presence, and the phone uses the computer again.
+    control(true);
+    vi.advanceTimersByTime(3000);
+    await session.describe();
+    expect(sent).toHaveLength(2);
+    expect(session.reach(session.snapshot().computers[0]!)).toBe("awake");
+  });
+
+  it("says the organization's policy when the computer refuses for it", async () => {
+    const { session } = await setup({ replies: [{ kind: "refused", code: "policy", message: "Not allowed." }] });
+    await session.describe();
+    expect(session.snapshot().error).toBe("Your organization doesn't allow controlling this computer from a phone. An org admin can change it.");
+    expect(session.offReason(session.snapshot().computers[0]!)).toBe("policy");
+  });
+
+  it("reads the presence again after a request gets no answer, so a stale Online does not stay", async () => {
+    const { session, sent, reads, control } = await setup();
+    await session.describe();
+    expect(session.snapshot().error).toBe("Couldn't reach the computer. Try again.");
+    const presenceReads = reads.filter((path) => path === "/v1/computers").length;
+    // Meanwhile the computer turned Remote control off.
+    control(false);
+    await session.describe();
+    expect(reads.filter((path) => path === "/v1/computers").length).toBe(presenceReads + 1);
+    expect(sent).toHaveLength(1);
+    expect(session.reach(session.snapshot().computers[0]!)).toBe("off");
+    expect(session.snapshot().error).toBe("Turn on Remote control on Laptop. In the Nexus desktop app, open Settings › Devices.");
+  });
 });
 
 it("reacquires the production navigation owner and isolates another account and session settings", async () => {

@@ -4,6 +4,7 @@ import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "
 import { useCore, useStored } from "./auth";
 import type { CloudAttachment } from "./cloud-attachments";
 import type { ComputerPresence } from "@nexus/kit/computer-types";
+import { shownPresence } from "./computer-off";
 import { computerState, issueText, linkStateWords, shortComputerName, STATE_WORDS, trustContext } from "./computer-status";
 import { RemoteChoice, RemoteSection, SettingsNote } from "./remote-settings-ui";
 import { useComputerLinkState } from "./use-computer-links";
@@ -94,7 +95,7 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
 function ComputerChoice({ computer, awake, selected, onPress }: { computer: ComputerPresence; awake: boolean; selected: boolean; onPress: () => void }) {
   const theme = useTheme();
   const link = useComputerLinkState(computer.computerId);
-  const state = computerState(computer, awake);
+  const state = computerState(shownPresence(computer), awake);
   const usable = state !== "off" && (link ? link.kind === "direct" || link.kind === "relay" : state === "online");
   const words = state !== "off" && link ? linkStateWords(link) : STATE_WORDS[state];
   return <RemoteChoice icon="computer" dot={usable ? theme.success : undefined} label={computer.name}

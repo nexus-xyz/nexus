@@ -7,7 +7,8 @@ import { LinkReplyError } from "@nexus/kit/link/device-link";
 import { thisDevice } from "@nexus/kit/pairing";
 import type { ComputerLinks } from "./computer-links";
 import { GATEWAY_TOO_OLD, gatewayLacksRoute } from "./computer-reasons";
-import { computerIssue, issueText } from "./computer-status";
+import { clearOff, heldOff, noteOff } from "./computer-off";
+import { computerIssue, issueText, offReason, offText, type OffReason } from "./computer-status";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
 import { keepComputers, readDevices } from "./remote-cache";
 import { shownError } from "./shown-error";
@@ -117,7 +118,8 @@ export class ComputerSession {
    */
   private servedOff() {
     const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
-    return !!held && this.served() && this.reach(held) === "off";
+    // A computer that refused a request for Remote control off sends no hello when it turns it on again either.
+    return !!held && ((this.served() && this.reach(held) === "off") || !!heldOff(held));
   }
   /** Whether the presence must be read before going on: no link, nothing held yet, or held presence out of date. */
   private needsPresence() {
@@ -198,7 +200,20 @@ export class ComputerSession {
    */
   reach(computer: ComputerPresence): ComputerReach {
     const online = !!this.options.links?.online(computer.computerId);
-    return !online ? "offline" : computer.enabled ? "awake" : "off";
+    if (!online) return "offline";
+    return computer.enabled && !this.offReason(computer) ? "awake" : "off";
+  }
+  /**
+   * Why a computer whose presence says Remote control is on takes no request: it refused one for that reason at this
+   * presence's generation, or its link ended for it. A new presence (the switch changed) clears a refusal.
+   */
+  offReason(computer: ComputerPresence): OffReason | undefined {
+    const link = this.options.links?.state?.(computer.computerId);
+    if (link?.kind === "error") {
+      const reason = offReason(link.reason);
+      if (reason) return reason;
+    }
+    return heldOff(computer);
   }
   setActive(active: boolean) {
     this.active = active;
@@ -431,7 +446,7 @@ export class ComputerSession {
       if (generation !== this.generation) return;
     }
     const reach = computer ? this.reach(computer) : "offline";
-    if (reach === "off") throw new Error(`Turn on Remote control on ${computer?.name ?? "this computer"}.`);
+    if (reach === "off") throw new Error(offText(computer?.name ?? "this computer", computer && this.offReason(computer)));
     if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));
     if (!computer || reach !== "awake") throw new Error("Waiting for the computer. Reconnects automatically when Nexus is available.");
     if (!this.linked()) throw new Error(`${computer.name} is online, but this phone couldn't connect to it. Make sure both are on a network that reaches Nexus, then try again.`);
@@ -471,6 +486,10 @@ export class ComputerSession {
         this.cutOff = { key, id };
         this.update({ notice: "The connection to the computer dropped before it answered. The action may already have run. Check your history before trying again.", error: undefined });
       }
+      // No answer: what the phone holds of the computer may be out of date (it may have turned Remote control off and
+      // closed its link). Read its presence again, so the composer never keeps saying Online for it.
+      this.presenceStale = true;
+      if (this.active) setTimeout(() => void this.check(), 0);
       return;
     }
     if (generation !== this.generation) return;
@@ -478,8 +497,13 @@ export class ComputerSession {
     const result = readLinkComputerReply({ id, computerId: this.options.computerId, runnerDeviceId, senderDeviceId: this.options.sender.deviceId }, reply);
     // A refusal may mean the computer changed since its presence was read (a new generation): read it once more.
     if (result.kind === "refused") this.presenceStale = true;
+    else clearOff(computer.computerId);
+    // Refused because Remote control is off or not allowed there: the phone shows the computer off at once, whatever
+    // the presence it holds says, until the computer publishes a new one.
+    const off = result.kind === "refused" ? offReason(result.code) : undefined;
+    if (off) noteOff(computer, off);
     this.update({ notice: undefined });
-    await this.applyResult(operation.kind, result);
+    await this.applyResult(operation.kind, off ? { ...result, message: offText(computer.name, off) } as ComputerResult : result);
     if (this.presenceStale && this.active) setTimeout(() => void this.check(), 0);
   }
   /** A change whose answer never came on the link: the same change again reuses its id. */
