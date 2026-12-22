@@ -163,14 +163,16 @@ pub fn mcp_mark(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
     ))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn connector(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
     let (path, color) = nexus_desktop_core::agent_cards::connector_presentation(name)?.icon?;
-    Some((
-        format!("connector-path/{path}.svg").into(),
-        Some(gpui_kit::rgb(color).into()),
-    ))
+    let channels = [(color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff];
+    let monochrome = channels.iter().all(|&channel| channel < 64) || channels.iter().all(|&channel| channel > 224);
+    let tint = (!monochrome).then(|| gpui_kit::rgb(color).into());
+    Some((format!("connector-path/{path}.svg").into(), tint))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub use connector as connector_named;
 
 pub fn mark_color(maker: &str) -> Option<gpui_kit::Hsla> {
@@ -286,6 +288,7 @@ impl AssetSource for Assets {
                 .find(|(key, _, _)| *key == id)
                 .map(|(_, bytes, _)| Cow::Borrowed(*bytes)));
         }
+        #[cfg(not(target_family = "wasm"))]
         if let Some(data) = path
             .strip_prefix("connector-path/")
             .and_then(|s| s.strip_suffix(".svg"))
@@ -366,11 +369,14 @@ mod tests {
             let (path, _) = mcp_mark(id).unwrap();
             assert_eq!(Assets.load(&path).unwrap().unwrap().as_ref(), bytes);
         }
-        nexus_desktop_core::agent_cards::remember_connector(&serde_json::json!({
-            "name": "linear", "displayName": "Linear", "icon": null
-        }));
-        assert!(connector("linear").is_none());
-        assert!(mcp_mark("linear").is_some());
+        #[cfg(not(target_family = "wasm"))]
+        for name in ["Linear", "Slack"] {
+            nexus_desktop_core::agent_cards::remember_connector(&serde_json::json!({
+                "name": name.to_ascii_lowercase(), "displayName": name, "icon": null
+            }));
+            assert!(connector(name).is_none());
+            assert!(mcp_mark(name).is_some());
+        }
     }
 
     #[test]

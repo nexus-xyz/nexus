@@ -101,7 +101,7 @@ pub fn answer_connects(message: &Message) -> Vec<Connect> {
 }
 
 /// The Connect card's one line, as the kit's `connectLine`: what the Assistant can do with the account, in
-/// plain words. The agent sends it as `summary`, or the catalog supplies the purpose.
+/// plain words. Use the summary first, then the catalog or built-in purpose.
 /// `assistant`: the Assistant's name.
 pub fn connect_line(connect: &Connect, assistant: &str) -> String {
     match connect
@@ -123,42 +123,58 @@ pub struct ConnectorPresentation {
     pub icon: Option<(String, u32)>,
 }
 
-// Chat events identify services by id. Only the UI thread draws their marks.
+// Chat events identify services by id. Update this cache from GPUI entity callbacks.
 thread_local! {
  static PRESENTATIONS: std::cell::RefCell<std::collections::BTreeMap<String,ConnectorPresentation>> =
  const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
+/// Replace the catalog on the UI thread.
 pub fn remember_catalog(value: &Value) {
     if let Some(items) = value["connectors"].as_array() {
-        PRESENTATIONS.with_borrow_mut(|entries| entries.clear());
+        clear_connector_catalog();
         for item in items {
             remember_connector(item);
         }
     }
 }
 
+/// Forget the current organization's catalog on the UI thread.
+pub fn clear_connector_catalog() {
+    PRESENTATIONS.with_borrow_mut(|entries| entries.clear());
+}
+
+/// Update the supplied fields of a catalog entry on the UI thread.
 pub fn remember_connector(entry: &Value) -> Option<ConnectorPresentation> {
-    let id = entry.get("name")?.as_str()?;
-    let field = |key: &str| entry[key].as_str().unwrap_or_default().trim().to_owned();
-    let icon = entry.get("icon").and_then(|icon| {
-        let path = icon["path"].as_str()?;
-        let hex = icon["hex"].as_str()?;
-        if hex.len() != 6 || !valid_icon_path(path) {
-            return None;
-        }
-        Some((path.to_owned(), u32::from_str_radix(hex, 16).ok()?))
-    });
-    let presentation = ConnectorPresentation {
-        display_name: field("displayName"),
-        purpose: field("purpose"),
-        category: field("category"),
-        icon,
-    };
-    if entry.get("displayName").is_some() {
-        PRESENTATIONS.with_borrow_mut(|entries| entries.insert(id.to_owned(), presentation.clone()));
+    let id = entry.get("name")?.as_str()?.trim();
+    if id.is_empty() {
+        return None;
     }
-    Some(presentation)
+    PRESENTATIONS.with_borrow_mut(|entries| {
+        let presentation = entries.entry(id.to_owned()).or_default();
+        for (key, label) in [
+            ("displayName", &mut presentation.display_name),
+            ("purpose", &mut presentation.purpose),
+            ("category", &mut presentation.category),
+        ] {
+            if let Some(value) = entry.get(key) {
+                *label = value.as_str().unwrap_or_default().trim().to_owned();
+            }
+        }
+        if let Some(icon) = entry.get("icon") {
+            presentation.icon = catalog_icon(icon);
+        }
+        Some(presentation.clone())
+    })
+}
+
+fn catalog_icon(icon: &Value) -> Option<(String, u32)> {
+    let path = icon["path"].as_str()?;
+    let hex = icon["hex"].as_str()?;
+    if hex.len() != 6 || !valid_icon_path(path) {
+        return None;
+    }
+    Some((path.to_owned(), u32::from_str_radix(hex, 16).ok()?))
 }
 
 pub fn valid_icon_path(path: &str) -> bool {
@@ -186,6 +202,7 @@ pub fn connector_purpose(id: &str, assistant: &str) -> String {
     connector_presentation(id)
         .map(|e| e.purpose)
         .filter(|s| !s.is_empty())
+        .or_else(|| built_in_connector(id).map(|(_, purpose)| purpose.to_owned()))
         .unwrap_or_else(|| format!("{assistant} can read it, and each write asks you first."))
 }
 
@@ -195,6 +212,9 @@ pub fn connector_name(id: &str) -> String {
         .filter(|s| !s.is_empty())
     {
         return name;
+    }
+    if let Some((name, _)) = built_in_connector(id) {
+        return name.to_owned();
     }
     id.split(['-', '_'])
         .filter(|word| !word.is_empty())
@@ -207,6 +227,74 @@ pub fn connector_name(id: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+// Preserve labels and purposes for connectors supported before the catalog supplied them.
+fn built_in_connector(id: &str) -> Option<(&'static str, &'static str)> {
+    Some(match id {
+        "asana" => ("Asana", "It reads your tasks and projects; each change asks first."),
+        "bitbucket" => (
+            "Bitbucket",
+            "It reads your repositories and pull requests; each change asks first.",
+        ),
+        "cloudflare" => (
+            "Cloudflare",
+            "It reads your zones and settings; each change asks first.",
+        ),
+        "confluence" => ("Confluence", "It reads your pages and spaces; each edit asks first."),
+        "datadog" => (
+            "Datadog",
+            "It reads your monitors, logs and metrics; each change asks first.",
+        ),
+        "dropbox" => ("Dropbox", "It finds and reads your files; each change asks first."),
+        "figma" => ("Figma", "It reads your files and comments; each change asks first."),
+        "github" => (
+            "GitHub",
+            "It reads your repositories, issues and pull requests; each change asks first.",
+        ),
+        "gitlab" => (
+            "GitLab",
+            "It reads your projects, issues and merge requests; each change asks first.",
+        ),
+        "gmail" => ("Gmail", "It reads your mail; sending asks first."),
+        "google-calendar" => (
+            "Google Calendar",
+            "It reads your calendar and finds time; booking asks first.",
+        ),
+        "google-drive" => ("Google Drive", "It finds and reads your files; each change asks first."),
+        "hubspot" => ("HubSpot", "It reads your contacts and deals; each change asks first."),
+        "intercom" => ("Intercom", "It reads your conversations; each reply asks first."),
+        "jira" => ("Jira", "It reads your issues and projects; each change asks first."),
+        "linear" => ("Linear", "It reads your issues and projects; each change asks first."),
+        "microsoft-todo" => ("Microsoft To Do", "It reads your tasks; each change asks first."),
+        "notion" => ("Notion", "It reads your pages and databases; each edit asks first."),
+        "okta" => ("Okta", "It reads your users and groups; each change asks first."),
+        "pagerduty" => (
+            "PagerDuty",
+            "It reads your incidents and who is on call; each change asks first.",
+        ),
+        "postgres" => ("Postgres", "It reads your database; each change asks first."),
+        "quickbooks" => (
+            "QuickBooks",
+            "It reads your invoices and accounts; each change asks first.",
+        ),
+        "salesforce" => (
+            "Salesforce",
+            "It reads your accounts and opportunities; each change asks first.",
+        ),
+        "sentry" => ("Sentry", "It reads your issues and errors; each change asks first."),
+        "shopify" => ("Shopify", "It reads your orders and products; each change asks first."),
+        "slack" => ("Slack", "It reads your messages; each reply asks first."),
+        "snowflake" => ("Snowflake", "It reads your data; each change asks first."),
+        "stripe" => (
+            "Stripe",
+            "It reads your payments and customers; each change asks first.",
+        ),
+        "teams" => ("Microsoft Teams", "It reads your messages; each reply asks first."),
+        "zendesk" => ("Zendesk", "It reads your tickets; each reply asks first."),
+        "zoom" => ("Zoom", "It reads your meetings; each booking asks first."),
+        _ => return None,
+    })
 }
 
 /* ------------------------------------------------------------ the approval card */
@@ -946,13 +1034,13 @@ mod tests {
         }));
         let found = answer_connects(&answer);
         let labels: Vec<&str> = found.iter().map(|connect| connect.label.as_str()).collect();
-        assert_eq!(labels, ["Linear", "Github", "Google Drive", "My Tool"]);
+        assert_eq!(labels, ["Linear", "GitHub", "Google Drive", "My Tool"]);
         assert_eq!(found[0].summary.as_deref(), Some("List your issues."));
         // The agent's plain words, else the kit's line for the connector.
         assert_eq!(connect_line(&found[0], "Nexus"), "List your issues.");
         assert_eq!(
             connect_line(&found[1], "Nexus"),
-            "Nexus can read it, and each write asks you first."
+            "It reads your repositories, issues and pull requests; each change asks first."
         );
         assert_eq!(
             connect_line(&found[3], "Ada"),

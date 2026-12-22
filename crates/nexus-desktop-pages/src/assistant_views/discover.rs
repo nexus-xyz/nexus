@@ -132,7 +132,7 @@ fn fresh_news() -> HashSet<&'static str> {
 
 /// The connectors a person may connect as themselves (Nexus UI's `connectRows` filter): offered, not kept off, and
 /// taking a `user` connection; each with its catalog line.
-pub fn offers_of(catalog: &Value) -> Vec<Offer> {
+fn offers_of(catalog: &Value) -> Vec<Offer> {
     catalog
         .get("connectors")
         .and_then(Value::as_array)
@@ -147,14 +147,15 @@ pub fn offers_of(catalog: &Value) -> Vec<Offer> {
         })
         .filter_map(|item| {
             let connector = item.get("name")?.as_str()?.trim().to_string();
-            nexus_desktop_core::agent_cards::remember_connector(item);
             let description = item.get("description").and_then(Value::as_str).unwrap_or_default();
             (!connector.is_empty()).then(|| Offer {
                 connector,
-                line: item["purpose"]
+                purpose: item["purpose"]
                     .as_str()
-                    .map(String::from)
-                    .unwrap_or_else(|| super::super::connectors::cards::short_line(description)),
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                description: super::super::connectors::cards::short_line(description),
             })
         })
         .collect()
@@ -218,7 +219,10 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
             ctx.gateway.query(nexus_client::connectors::CATALOG.into()),
             |page: &mut DiscoverPage, answer, _| {
                 page.catalog = match answer {
-                    Ok(answer) => Part::Ready(offers_of(&answer)),
+                    Ok(answer) => {
+                        nexus_desktop_core::agent_cards::remember_catalog(&answer);
+                        Part::Ready(offers_of(&answer))
+                    }
                     Err(_) => Part::Failed,
                 };
                 page.connect_rows();

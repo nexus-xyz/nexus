@@ -324,6 +324,26 @@ fn unknown_connector_uses_catalog_metadata() {
 }
 
 #[test]
+fn catalog_fields_can_arrive_independently() {
+    use nexus_desktop_core::agent_cards::{connector_presentation, remember_connector};
+
+    let rows = parse_connectors(&json!({ "connectors": [{
+        "name": "github", "purpose": "Check pull request status", "category": "Code",
+        "icon": { "path": "M0 0L1 1Z", "hex": "181818" }
+    }] }));
+    assert_eq!(rows[0].presentation.purpose, "Check pull request status");
+    assert!(matches!(crate::assets::connector("github"), Some((_, None))));
+
+    remember_connector(&json!({ "name": "github", "displayName": "GitHub", "icon": null }));
+    let detail = connector_presentation("github").expect("catalog entry");
+    assert_eq!(detail.display_name, "GitHub");
+    assert_eq!(detail.purpose, "Check pull request status");
+    assert_eq!(detail.category, "Code");
+    assert!(detail.icon.is_none());
+    nexus_desktop_core::agent_cards::clear_connector_catalog();
+}
+
+#[test]
 fn short_lines_names_and_refusals() {
     assert_eq!(
         short_line("Read-only access to Jira: issues, comments and projects; search with JQL."),

@@ -1,3 +1,4 @@
+import { useConnectorCatalog } from "@/connector-catalog";
 import type { WriteConsent } from "@nexus/kit";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -15,6 +16,7 @@ import { consentPage, WRITE_CONSENT_FAILED, writeConsentLine, writeConsentScopes
  */
 export function WriteConsentPrompt({ consent, theme }: { consent: WriteConsent; theme: Theme }) {
   const core = useCore();
+  useConnectorCatalog();
   const { ui } = useAuth();
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);

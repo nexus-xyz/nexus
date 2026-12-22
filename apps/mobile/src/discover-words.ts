@@ -1,4 +1,4 @@
-import { DISCOVER_NEWS, connectorName, type Connection, type ConnectorSummary, type DiscoverNews, type DiscoverNewsAction } from "@nexus/kit";
+import { DISCOVER_NEWS, connectorName, unlocksOf, type Connection, type ConnectorSummary, type DiscoverNews, type DiscoverNewsAction } from "@nexus/kit";
 import { askNexusHref } from "./assistant-handoff";
 
 /**
@@ -42,7 +42,7 @@ export function connectRows(catalog: ConnectorSummary[], mine: Pick<Connection, 
   const rows = catalog
     .filter((connector) => connector.offered !== false && connector.usable !== false && (connector.connects ?? []).includes("user"))
     .map((connector): ConnectRow => {
-      const unlocks = connector.purpose || firstSentence(connector.description);
+      const unlocks = connector.purpose?.trim() || unlocksOf(connector.name, firstSentence(connector.description));
       const connected = mine.some((held) => held.connector === connector.name && held.scope === "user");
       return {
         connector: connector.name,

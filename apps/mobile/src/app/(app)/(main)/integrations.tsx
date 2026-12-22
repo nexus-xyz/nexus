@@ -27,7 +27,7 @@ const A6 = integrationsOn(process.env.EXPO_PUBLIC_NEXUS_INTEGRATIONS);
 export default function Integrations() {
   const customize = useCustomize();
   const core = useCore();
-  const { orgName, uiLink } = useAuth();
+  const { orgName, uiLink, readConnectorCatalog } = useAuth();
   const cache = useStored<ConnectorSummary[]>("cache", "connectors");
   const [connectors, setConnectors] = useState<ConnectorSummary[] | null>(() => cache.load() ?? null);
   const [availability, setAvailability] = useState<ConnectorAvailability[]>([]);
@@ -39,7 +39,7 @@ export default function Integrations() {
   const [requests, setRequests] = useState<ConnectorRequestList | undefined>();
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
-    core.connectors().then(
+    readConnectorCatalog().then(
       (r) => {
         setConnectors(r.connectors);
         cache.save(r.connectors);
@@ -57,7 +57,7 @@ export default function Integrations() {
       core.chatWrites().then(setChat, () => setChat(undefined));
       core.agentWrites().then(setMine, () => setMine(undefined));
     }
-  }, [core, cache]);
+  }, [core, cache, readConnectorCatalog]);
   useFocusEffect(load);
   const openPage = async (path: string) => {
     if (!uiLink) return;

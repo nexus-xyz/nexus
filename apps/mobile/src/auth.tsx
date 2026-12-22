@@ -1,4 +1,3 @@
-import { replaceConnectorCatalog } from "@nexus/kit";
 import { CoreError, createAgentClient, createArtifactsClient, createCoreClient, type AgentClient } from "@nexus/kit";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
@@ -22,6 +21,7 @@ import {
 } from "./app-sign-in";
 import { forgetAssistantNames } from "./assistant-name";
 import { BUILD_HOSTS } from "./build-hosts";
+import { updateConnectorCatalog } from "./connector-catalog";
 import { forgetImages } from "./chat-images";
 import { forgetAccountTheme } from "./colour-theme-store";
 import { forgetDeviceKey } from "./device-key";
@@ -106,6 +106,7 @@ interface Auth {
   connectDevelopment: (deviceCode: string) => Promise<void>;
   /** `undefined` while the Keychain is read, `null` when signed out. */
   core: Core | null | undefined;
+  readConnectorCatalog: Core["connectors"];
   /** Sharing, artifacts and exports (the kit's artifacts client), on the same sign-in. */
   artifacts: Artifacts | null | undefined;
   /**
@@ -280,15 +281,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => watch.unauthorized(signedToken)) : null),
     [loaded, signedGateway, signedToken, watch],
   );
-  useEffect(() => {
-    // Chat and consent events can arrive before Settings opens.
-    let active = true;
-    replaceConnectorCatalog([]);
-    void core?.connectors().then((result) => {
-      if (active && Array.isArray(result.connectors)) replaceConnectorCatalog(result.connectors);
-    }).catch(() => undefined);
-    return () => { active = false; };
-  }, [core]);
 
   const artifacts = useMemo(
     () =>
@@ -403,6 +395,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
   const latest = useRef({ saved, core, artifacts });
   latest.current = { saved, core, artifacts };
+
+  const readConnectorCatalog = useCallback<Core["connectors"]>(async (...args) => {
+    if (!core) throw new Error("Sign in to read connectors.");
+    const catalog = await core.connectors(...args);
+    if (latest.current.core === core && Array.isArray(catalog.connectors)) {
+      updateConnectorCatalog(catalog.connectors);
+    }
+    return catalog;
+  }, [core]);
+  useEffect(() => {
+    updateConnectorCatalog([]);
+    if (core) void readConnectorCatalog().catch(() => undefined);
+  }, [core, readConnectorCatalog]);
   // Every web link, Markdown's too, counts this sign-in's Nexus UI as Nexus's own: its purchase pages never open.
   setSignedInUi(saved ? uiOf(saved) : undefined);
 
@@ -410,6 +415,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       connectDevelopment,
       core,
+      readConnectorCatalog,
       artifacts,
       agent,
       gateway: saved?.gateway,
@@ -475,7 +481,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),
-    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, renew, keep, forget, connectDevelopment, watch],
+    [core, readConnectorCatalog, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, renew, keep, forget, connectDevelopment, watch],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

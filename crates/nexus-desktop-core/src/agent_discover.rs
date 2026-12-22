@@ -55,6 +55,27 @@ pub const IDEAS: [Idea; 7] = [
     },
 ];
 
+fn unlocks_of(connector: &str, fallback: &str) -> String {
+    let known = match connector {
+        "asana" => "List and track your open tasks",
+        "confluence" => "Find pages and answer from them",
+        "github" => "Your pull requests, issues and reviews",
+        "gitlab" => "Your merge requests and issues",
+        "gmail" => "Summarize your mail and draft replies",
+        "google-calendar" => "Read your day and prep your meetings",
+        "google-drive" => "Find docs and answer from them",
+        "hubspot" => "Read your deals and contacts",
+        "jira" => "List and track your open issues",
+        "linear" => "List and track your open issues",
+        "notion" => "Find pages and answer from them",
+        "salesforce" => "Read your accounts and opportunities",
+        "slack" => "Read your channels and threads",
+        "zendesk" => "List your open tickets",
+        _ => fallback,
+    };
+    known.to_string()
+}
+
 /// A view of the Assistant a line of What's new opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -119,11 +140,12 @@ pub const TEACH: [(&str, &str); 4] = [
 /// The most connectors Connect more lists.
 pub const CONNECT_MORE_MAX: usize = 6;
 
-/// A connector the person may connect as themselves: its id and its catalog line.
+/// A connector the person may connect as themselves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
     pub connector: String,
-    pub line: String,
+    pub purpose: Option<String>,
+    pub description: String,
 }
 
 /// One row of Connect more.
@@ -158,7 +180,10 @@ pub fn connect_rows(offers: &[Offer], mine: &[String]) -> Vec<ConnectRow> {
         .map(|offer| ConnectRow {
             connector: offer.connector.clone(),
             name: connector_name(&offer.connector),
-            unlocks: offer.line.clone(),
+            unlocks: offer
+                .purpose
+                .clone()
+                .unwrap_or_else(|| unlocks_of(&offer.connector, &offer.description)),
             connected: mine.contains(&offer.connector),
         })
         .collect();
@@ -226,15 +251,18 @@ mod tests {
         let offers = [
             Offer {
                 connector: "github".into(),
-                line: "Repos".into(),
+                purpose: None,
+                description: "Repos".into(),
             },
             Offer {
                 connector: "acme-crm".into(),
-                line: "Your accounts".into(),
+                purpose: None,
+                description: "Your accounts".into(),
             },
             Offer {
                 connector: "linear".into(),
-                line: "Issues".into(),
+                purpose: None,
+                description: "Issues".into(),
             },
         ];
         let rows = connect_rows(&offers, &["github".into()]);
@@ -243,9 +271,17 @@ mod tests {
             ["acme-crm", "linear", "github"]
         );
         assert_eq!(rows[0].line(), "Unlocks: Your accounts");
-        assert_eq!(rows[1].line(), "Unlocks: Issues");
-        assert_eq!(rows[2].line(), "Already connected: repos");
-        assert_eq!(rows[2].name, "Github");
+        assert_eq!(rows[1].line(), "Unlocks: List and track your open issues");
+        assert_eq!(
+            rows[2].line(),
+            "Already connected: your pull requests, issues and reviews"
+        );
+        assert_eq!(rows[2].name, "GitHub");
+
+        let mut offers = offers;
+        offers[0].purpose = Some("Check pull request status".into());
+        let rows = connect_rows(&offers[..1], &[]);
+        assert_eq!(rows[0].line(), "Unlocks: Check pull request status");
     }
 
     #[test]

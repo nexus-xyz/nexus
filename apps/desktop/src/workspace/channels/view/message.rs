@@ -469,7 +469,7 @@ impl Channels {
                 })
             })
             .when(m.by.actor.starts_with("slack:user:"), |h| {
-                h.children(crate::assets::connector("Slack").map(|(path, color)| {
+                h.children(crate::assets::mcp_mark("Slack").map(|(path, color)| {
                     svg()
                         .path(path)
                         .size(px(14.))

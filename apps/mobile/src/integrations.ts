@@ -1,8 +1,9 @@
+import { connectorName } from "@nexus/kit";
 import type { AgentWriteSetting, ChatWriteSetting, Connection, ConnectorAvailability, ConnectorRequest, ConnectorSummary } from "@nexus/kit";
 
 export function connectorRow(entry: Pick<ConnectorSummary, "displayName" | "purpose" | "category" | "description" | "icon" | "name">, access?: string) {
   return {
-    label: entry.displayName || entry.name,
+    label: entry.displayName?.trim() || connectorName(entry.name),
     mark: entry.icon ?? null,
     detail: [access, entry.category, entry.purpose || (!access && entry.description)].filter(Boolean).join(" · ") || undefined,
   };

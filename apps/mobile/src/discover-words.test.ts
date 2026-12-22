@@ -11,7 +11,7 @@ const connector = (name: string, more: Partial<ConnectorSummary> = {}): Connecto
 describe("Connect more", () => {
   it("lists what each account unlocks, the unconnected first, and leaves out what is off for the person", () => {
     const rows = connectRows(
-      [connector("linear", { purpose: "List and track your open issues" }), connector("gmail", { purpose: "Summarize your mail and draft replies" }), connector("acme-crm"), connector("slack", { usable: false }), connector("jira", { connects: ["org"] })],
+      [connector("linear"), connector("gmail"), connector("acme-crm"), connector("slack", { usable: false }), connector("jira", { connects: ["org"] })],
       [{ connector: "linear", scope: "user" }],
     );
     expect(rows.map((row) => [row.connector, row.connected])).toEqual([
@@ -22,6 +22,11 @@ describe("Connect more", () => {
     expect(rows[0]!.line).toBe("Unlocks: Summarize your mail and draft replies");
     expect(rows[1]!.line).toBe("Unlocks: Read your acme-crm");
     expect(rows[2]!.line).toBe("Already connected: list and track your open issues");
+  });
+
+  it("prefers a catalog purpose to the built-in line", () => {
+    const [row] = connectRows([connector("github", { purpose: "Check pull request status" })], []);
+    expect(row?.line).toBe("Unlocks: Check pull request status");
   });
 
   it("lists six at most", () => {

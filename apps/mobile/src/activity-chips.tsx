@@ -1,3 +1,4 @@
+import { useConnectorCatalog } from "@/connector-catalog";
 import { router } from "expo-router";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
@@ -22,6 +23,7 @@ type Message = Parameters<typeof activityChips>[0];
  * page chip opens the page. Nothing shows for an answer that made no call.
  */
 export function ActivityChips({ message, theme }: { message: Message; theme: Theme }) {
+  useConnectorCatalog();
   const chips = activityChips(message);
   const [shown, setShown] = useState<Chip | null>(null);
   const opening = useRef<ReturnType<typeof setTimeout> | null>(null);

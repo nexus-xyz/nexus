@@ -1,5 +1,3 @@
-import { rememberConnector } from "@nexus/kit";
-rememberConnector({ name: "github", displayName: "GitHub" });
 import { describe, expect, it } from "vitest";
 import { activityChips, connectorLabel } from "./activity";
 
