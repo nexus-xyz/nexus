@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use super::history::{self, CloudTurn};
-use super::{CloudChild, CloudSession, CloudSessions, CloudState, NO_CLOUD, refusal_error};
+use super::{CloudArchive, CloudChild, CloudSession, CloudSessions, CloudState, NO_CLOUD, refusal_error};
 use crate::Workbench;
 use crate::event::ThreadStatus;
 use crate::linked::results::{
@@ -180,6 +180,32 @@ impl Workbench {
         self.check_plan_mutation(&parent, "stop subsessions")?;
         sessions.stop(child.id).await.map_err(refusal_error)?;
         Ok(!before.state.ended())
+    }
+
+    /// Archives cloud child `child_id` (`archive_session`) as the person's Archive does: its machine is deleted and its
+    /// session stops. True when its session was still open. A machine holding commits that are on no remote stays, and
+    /// the refusal names the worktrees, so nothing unpushed is lost.
+    ///
+    /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
+    pub async fn archive_cloud_child(&self, parent_id: &str, child_id: &str) -> Result<bool, OrchError> {
+        let parent = self.orchestrating_parent(parent_id)?;
+        self.check_plan_mutation(&parent, "archive sessions")?;
+        let child = self
+            .cloud_child(parent_id, child_id)?
+            .ok_or_else(|| not_yours(child_id))?;
+        let sessions = self.sessions()?;
+        let before = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
+        match sessions.archive(child.id.clone()).await.map_err(refusal_error)? {
+            CloudArchive::Archived => Ok(!before.state.ended()),
+            CloudArchive::Unpushed(worktrees) => refuse(
+                OrchCode::Failed,
+                format!(
+                    "{child_id} was not archived: its machine holds commits that are on no remote, in {}. Ask it to \
+                     push them, or ask the person to archive it from the sidebar.",
+                    worktrees.join(", ")
+                ),
+            ),
+        }
     }
 
     /// [`Workbench::list_children`], with the parent's cloud children after its local ones. Each cloud child is read

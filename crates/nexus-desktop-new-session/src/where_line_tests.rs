@@ -126,11 +126,14 @@ fn the_project_chip_shows_the_cloud_check(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn no_project_reads_no_branch_and_names_why_this_computer_waits(cx: &mut TestAppContext) {
+fn no_project_shows_no_branch_chip_and_names_why_this_computer_waits(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (_, cx) = cx.add_window_view(|_, _| FakeHost::showing(plain_line));
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.debug_bounds("launch-branch").is_some());
+    assert!(
+        cx.debug_bounds("launch-branch").is_none(),
+        "no project, nothing to branch"
+    );
     assert!(cx.debug_bounds("launch-local-machine").is_some());
     assert!(cx.debug_bounds("launch-workspace").is_none());
 }

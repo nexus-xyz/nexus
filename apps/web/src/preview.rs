@@ -5,7 +5,7 @@ use crate::gateway::{ChatSummary, Message};
 
 /// The preview's written answer, streamed a word at a time.
 pub const ANSWER: &str = "This is a preview without a Nexus sign-in, so this answer is written by the page itself. \
-Open nexus.inc/app/gpui while signed in to chat with Nexus for real. Everything you see here is drawn by GPUI, the \
+Open nexus.inc while signed in to chat with Nexus for real. Everything you see here is drawn by GPUI, the \
 same UI framework the desktop app uses, running as WebAssembly and painting with WebGPU (or WebGL2 when the browser \
 has no WebGPU).";
 
