@@ -61,7 +61,8 @@ impl ProjectPage {
                 return div();
             };
             if let Some(setting_up) = &here.setting_up {
-                return self.render_setting_up(setting_up, palette, cx);
+                let head = super::computer_choices::choice_words(super::computer_choices::Place::Here, 0).setting_up;
+                return self.render_setting_up(setting_up, head, palette, cx);
             }
             return self.render_folder_choices(here, id, palette, cx);
         };
