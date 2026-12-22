@@ -15,13 +15,22 @@ use crate::store::ThreadRecord;
 /// The person's sessions and projects, as [`Targets`].
 pub struct Owned<'a> {
     workbench: &'a Workbench,
+    undo: Option<super::UndoGrant>,
 }
 
 const NOT_OWNED: &str = "That session is not one of the person's in the organization Nexus is signed in to.";
 
 impl<'a> Owned<'a> {
     pub fn new(workbench: &'a Workbench) -> Owned<'a> {
-        Owned { workbench }
+        Owned { workbench, undo: None }
+    }
+
+    /// The same targets, for the steps of an undo the executor kept ([`Targets::undo_grant`]).
+    pub(super) fn for_undo(workbench: &'a Workbench, grant: super::UndoGrant) -> Owned<'a> {
+        Owned {
+            workbench,
+            undo: Some(grant),
+        }
     }
 
     fn owns(&self, record: &ThreadRecord) -> bool {
@@ -58,6 +67,10 @@ impl Targets for Owned<'_> {
 
     fn projects(&self) -> Result<Vec<Project>, OrchError> {
         Ok(self.workbench.projects()?)
+    }
+
+    fn undo_grant(&self) -> Option<&super::UndoGrant> {
+        self.undo.as_ref()
     }
 }
 
