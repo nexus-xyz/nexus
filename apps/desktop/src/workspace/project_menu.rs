@@ -518,6 +518,11 @@ impl Workspace {
             return;
         };
         let cloud = row.opens == Opens::Cloud;
+        // With a server picked in Runs on, a project with nowhere to open is set up on that server.
+        let server = match super::run_place::place(self, cx) {
+            nexus_desktop_new_session::place::RunPlace::Server { id, .. } if row.opens == Opens::SetUp => Some(id),
+            _ => None,
+        };
         match row.opens {
             Opens::Copy { project, .. } => {
                 self.leave_plain();
@@ -526,7 +531,7 @@ impl Workspace {
             Opens::Cloud | Opens::SetUp => {
                 let project = self.gateway_view(cx).and_then(|view| view.in_project(None, Some(id)));
                 if let Some(project) = project {
-                    self.open_in_gateway_project(project, cloud, window, cx);
+                    self.open_in_gateway_project_on(project, cloud, server.as_deref(), window, cx);
                 }
             }
         }
