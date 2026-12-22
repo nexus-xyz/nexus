@@ -41,6 +41,8 @@ fn scenarios_send_real_frames_and_cover_the_subjects() {
         "sizes",
         "fileChanged",
         "access",
+        "chatSettings",
+        "messageId",
     ] {
         assert!(covered.contains(subject), "no scenario covers {subject}");
     }

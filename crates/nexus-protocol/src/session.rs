@@ -16,7 +16,10 @@ use crate::turns::{OpenPrompt, Turn};
 use crate::wire::{Seq, Time};
 
 /// One stored event and its place in the session.
+///
+/// It never changes. A `tool` can come again as a new event, with the same `id` and its whole input: the later one counts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredEvent {
     pub seq: Seq,
     /// When the engine stored it.
@@ -24,6 +27,10 @@ pub struct StoredEvent {
     /// The turn it belongs to, when it is inside one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
+    /// The stored message that the event is part of, on a server that keeps a chat as messages. None: the message is not
+    /// stored yet, such as for a tool that only started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     pub event: EventBody,
 }
 
