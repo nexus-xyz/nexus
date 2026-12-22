@@ -49,6 +49,7 @@ mod git_identity;
 mod language_server;
 pub mod pdf;
 pub mod pdf_engine;
+mod pdf_labels;
 pub mod pdf_layout;
 pub mod reader;
 pub use crate::code_media::server;

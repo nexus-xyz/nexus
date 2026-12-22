@@ -19,6 +19,10 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   Drag a channel onto a group or right-click it to move it.
   Drag the divider to resize a thread. In workspaces with thread sessions enabled, send a request with
   `@nexus` to start a session or continue one you started. The **Nexus** pane lets you draft a message privately.
+- Opens PDFs in Files. Click the page indicator and enter a printed label, such as `iv` or `56`.
+  When the label differs, the position in the file appears in parentheses.
+  Use `#70` to go to the 70th page of the file, even if the book repeats a label.
+  PDFs without labels use file positions.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.

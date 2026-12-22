@@ -101,11 +101,15 @@ impl Layout {
     }
 
     /// The page most of the band from `top` to `bottom` shows: the indicator's page.
-    pub fn most_visible(&self, top: f32, bottom: f32) -> usize {
+    /// When both pages of a spread are equally visible, keep the one the reader asked for.
+    pub fn most_visible(&self, top: f32, bottom: f32, current: usize) -> usize {
         self.visible(top, bottom)
             .max_by(|a, b| {
                 let shown = |n: usize| (self.pages[n][3].min(bottom) - self.pages[n][1].max(top)).max(0.);
-                shown(*a).total_cmp(&shown(*b)).then(b.cmp(a))
+                shown(*a)
+                    .total_cmp(&shown(*b))
+                    .then_with(|| (*a == current).cmp(&(*b == current)))
+                    .then(b.cmp(a))
             })
             .unwrap_or(0)
     }
@@ -183,6 +187,13 @@ mod tests {
     const LETTER: (f32, f32) = (612., 792.);
 
     #[test]
+    fn a_jump_to_the_right_page_of_a_spread_keeps_its_indicator_until_the_next_spread() {
+        let book = Layout::new(&[LETTER; 5], 1., true, 1300.);
+        assert_eq!(book.most_visible(810., 1500., 2), 2);
+        assert_eq!(book.most_visible(1610., 2300., 2), 3);
+    }
+
+    #[test]
     fn a_column_stacks_pages_centred_with_gaps_and_finds_the_pages_in_view() {
         let layout = Layout::new(&[LETTER; 5], 0.5, false, 400.);
         assert_eq!(layout.width, 400.);
@@ -192,7 +203,7 @@ mod tests {
         assert_eq!(layout.visible(0., 300.), 0..1);
         assert_eq!(layout.visible(390., 420.), 0..2);
         assert_eq!(layout.visible(5000., 6000.), 0..0);
-        assert_eq!(layout.most_visible(300., 700.), 1);
+        assert_eq!(layout.most_visible(300., 700., 0), 1);
     }
 
     #[test]

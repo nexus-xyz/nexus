@@ -143,6 +143,7 @@ impl FileView {
                         let pages = opened.sizes.len();
                         let page = restore.unwrap_or(pdf.page).clamp(1, pages);
                         pdf.pages = Some(pages);
+                        pdf.labels = opened.labels;
                         pdf.page = page;
                         pdf.canvas = Some(Canvas {
                             engine,
@@ -259,7 +260,7 @@ impl FileView {
         let (_, top) = canvas.scrolled();
         let bottom = top + view.1;
         let near = placed.visible(top - view.1 * 0.5, bottom + view.1);
-        canvas.current = placed.most_visible(top, bottom);
+        canvas.current = placed.most_visible(top, bottom, pdf.page - 1);
         pdf.page = canvas.current + 1;
         // Most wanted first: the pages in view, nearest the middle, then the ones around.
         let middle = (top + bottom) / 2.;
@@ -599,7 +600,7 @@ pub(super) fn element(
         .id("file-pdf-document")
         .debug_selector(|| "file-pdf-text".into())
         .role(accesskit::Role::Image)
-        .aria_label(format!("PDF page {current}"))
+        .aria_label(format!("PDF page {}", pdf.page_name(current)))
         .a11y_synthetic_children(move |builder| {
             if let Some(node) = page_text(&text) {
                 builder.push_child(builder.synthetic_node_id("text"), node);

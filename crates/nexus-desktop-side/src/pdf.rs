@@ -397,7 +397,7 @@ pub(crate) mod tests {
 
     /// As `pdf_of`, with `catalog` added to the catalog and `first` to the first page's dictionary. Page `n` (from 1)
     /// is object `1 + 2n`.
-    fn pdf_built(pages: usize, stream: &str, catalog: &str, first: &str) -> Vec<u8> {
+    pub(crate) fn pdf_built(pages: usize, stream: &str, catalog: &str, first: &str) -> Vec<u8> {
         let mut objects = vec![
             format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
             format!(
