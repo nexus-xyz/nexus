@@ -6,6 +6,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::args::*;
+use crate::terminals::*;
+use crate::workspace::*;
 
 /// One operation, as a type: `ops::SendSessionMessage` and its argument and answer types.
 pub trait Operation {
@@ -125,6 +127,8 @@ macro_rules! operations {
 const SESSIONS: Option<&str> = Some("sessions");
 const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
+const WORKSPACE: Option<&str> = Some("workspace");
+const TERMINALS: Option<&str> = Some("terminals");
 
 operations! {
     /// Answers `{now}`.
@@ -246,6 +250,86 @@ operations! {
     AnswerUiRequest = "answerUiRequest" (AnswerUiRequestArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: None, changes_state: false, pushes: []
     }
+    /// A page of the entries in a folder.
+    ListSessionFiles = "listSessionFiles" (ListSessionFilesArgs => ListSessionFilesAnswer) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
+        pushes: []
+    }
+    /// Finds files by name, or lines by text.
+    SearchSessionFiles = "searchSessionFiles" (SearchSessionFilesArgs => SearchSessionFilesAnswer) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
+        pushes: []
+    }
+    /// Reads a file or a range, with its `sha256`.
+    ReadSessionFile = "readSessionFile" (ReadSessionFileArgs => ReadSessionFileAnswer) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
+        pushes: []
+    }
+    /// Writes a file, if it still has the `sha256` the app read.
+    WriteSessionFile = "writeSessionFile" (WriteSessionFileArgs => WriteSessionFileAnswer) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE, changes_state: true,
+        pushes: []
+    }
+    /// The changed files against a turn, the base or `HEAD`.
+    GetSessionChanges = "getSessionChanges" (GetSessionChangesArgs => GetSessionChangesAnswer) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
+        pushes: []
+    }
+    /// One file's changes, as hunks.
+    GetSessionDiff = "getSessionDiff" (GetSessionDiffArgs => GetSessionDiffAnswer) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
+        pushes: []
+    }
+    /// The changed files, then the list again on each change.
+    WatchSessionChanges = "watchSessionChanges" (WatchSessionChangesArgs => WatchAnswer) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
+        pushes: ["sessionChanges", "lagged", "subscriptionEnded"]
+    }
+    /// Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests.
+    GetSessionGit = "getSessionGit" (SessionArgs => SessionGit) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
+        pushes: []
+    }
+    /// Commits, fetches, pulls, creates a branch or switches branch.
+    RunSessionGit = "runSessionGit" (RunSessionGitArgs => SessionGit) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE, changes_state: true,
+        pushes: []
+    }
+    /// The session's terminals: the person's shells and the shared commands.
+    ListTerminals = "listTerminals" (SessionArgs => ListTerminalsAnswer) {
+        scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: false,
+        pushes: []
+    }
+    /// Opens a shell in the session's folder, at a size.
+    OpenTerminal = "openTerminal" (OpenTerminalArgs => TerminalAnswer) {
+        scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
+        pushes: []
+    }
+    /// Output after a byte cursor, then live output.
+    WatchTerminal = "watchTerminal" (WatchTerminalArgs => WatchTerminalAnswer) {
+        scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: false,
+        pushes: ["terminalOutput", "terminalExit", "lagged", "subscriptionEnded"]
+    }
+    /// Sends input.
+    WriteTerminal = "writeTerminal" (WriteTerminalArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
+        pushes: []
+    }
+    /// Changes the size.
+    ResizeTerminal = "resizeTerminal" (ResizeTerminalArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
+        pushes: []
+    }
+    /// Hangs up a shell and ends its processes.
+    CloseTerminal = "closeTerminal" (CloseTerminalArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
+        pushes: []
+    }
+    /// Runs, stops, takes, returns, shares, hides, declines or renames a shared command.
+    ChangeTerminal = "changeTerminal" (ChangeTerminalArgs => TerminalAnswer) {
+        scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
+        pushes: []
+    }
 }
 
 /// Operations whose level is lower for now than the spec's, with the spec's level. Each has a shape that is not the
@@ -265,9 +349,6 @@ pub struct PlannedOp {
     pub servers: Servers,
     pub feature: Option<&'static str>,
 }
-
-const WORKSPACE: Option<&str> = Some("workspace");
-const TERMINALS: Option<&str> = Some("terminals");
 
 /// The operations the spec names that have no types yet.
 pub const PLANNED: &[PlannedOp] = &[
@@ -298,150 +379,6 @@ pub const PLANNED: &[PlannedOp] = &[
         servers: Servers::Engine,
         feature: None,
     },
-    PlannedOp {
-        name: "listSessionFiles",
-        after: "signInEngine",
-        summary: "A page of the entries in a folder.",
-        scope: Some("workspace.read"),
-        level: Level::Beta,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "searchSessionFiles",
-        after: "listSessionFiles",
-        summary: "Finds files by name, or lines by text.",
-        scope: Some("workspace.read"),
-        level: Level::Beta,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "readSessionFile",
-        after: "searchSessionFiles",
-        summary: "Reads a file or a range, with its `sha256`.",
-        scope: Some("workspace.read"),
-        level: Level::Beta,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "writeSessionFile",
-        after: "readSessionFile",
-        summary: "Writes a file, if it still has the `sha256` the app read.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "getSessionChanges",
-        after: "writeSessionFile",
-        summary: "The changed files against a turn, the base or `HEAD`.",
-        scope: Some("workspace.read"),
-        level: Level::Beta,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "getSessionDiff",
-        after: "getSessionChanges",
-        summary: "One file's changes, as hunks.",
-        scope: Some("workspace.read"),
-        level: Level::Beta,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "watchSessionChanges",
-        after: "getSessionDiff",
-        summary: "The changed files, then the list again on each change.",
-        scope: Some("workspace.read"),
-        level: Level::Beta,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "getSessionGit",
-        after: "watchSessionChanges",
-        summary: "Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests.",
-        scope: Some("workspace.read"),
-        level: Level::Beta,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "runSessionGit",
-        after: "getSessionGit",
-        summary: "Commits, fetches, pulls, creates a branch or switches branch.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: WORKSPACE,
-    },
-    PlannedOp {
-        name: "listTerminals",
-        after: "runSessionGit",
-        summary: "The session's terminals: the person's shells and the shared commands.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: TERMINALS,
-    },
-    PlannedOp {
-        name: "openTerminal",
-        after: "listTerminals",
-        summary: "Opens a shell in the session's folder, at a size.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: TERMINALS,
-    },
-    PlannedOp {
-        name: "watchTerminal",
-        after: "openTerminal",
-        summary: "Output after a byte cursor, then live output.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: TERMINALS,
-    },
-    PlannedOp {
-        name: "writeTerminal",
-        after: "watchTerminal",
-        summary: "Sends input.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: TERMINALS,
-    },
-    PlannedOp {
-        name: "resizeTerminal",
-        after: "writeTerminal",
-        summary: "Changes the size.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: TERMINALS,
-    },
-    PlannedOp {
-        name: "closeTerminal",
-        after: "resizeTerminal",
-        summary: "Hangs up a shell and ends its processes.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: TERMINALS,
-    },
-    PlannedOp {
-        name: "changeTerminal",
-        after: "closeTerminal",
-        summary: "Runs, stops, takes, returns, shares, hides, declines or renames a shared command.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Both,
-        feature: TERMINALS,
-    },
 ];
 
 /// The pushes, with their payload schemas.
@@ -459,6 +396,9 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("accountChanged", |g| {
         g.subschema_for::<crate::session::AccountChanged>()
     }),
+    ("sessionChanges", |g| g.subschema_for::<SessionChanges>()),
+    ("terminalOutput", |g| g.subschema_for::<TerminalOutput>()),
+    ("terminalExit", |g| g.subschema_for::<TerminalExit>()),
     ("uiRequest", |g| g.subschema_for::<crate::session::UiRequest>()),
 ];
 

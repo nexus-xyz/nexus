@@ -354,13 +354,21 @@ A sleeping machine cannot answer, so Gateway answers `host_offline`. The session
 
 - A path is relative to the session's folder. The engine resolves links first.
   A path outside the folder gets `path_outside_session`. A write under `.git` gets `path_protected`.
+- Folders, searches and changed files come in pages, like the session rows: call again with `cursor` set to `next`.
+- `readSessionFile` answers a range: `content`, `encoding`, the file's `size` and `sha256`, and `nextOffset`.
+  Call again with `offset` until `nextOffset` is `null`. If the `sha256` differs between two ranges, start again.
 - `writeSessionFile` takes `baseSha256`: the hash the app read, or `null` for a new file.
   If the file changed since, the answer is `file_changed`.
+- `against` picks what changes are compared with: `turn` with a turn id, `base` or `head`.
+- `watchSessionChanges` sends `sessionChanges` pushes: the whole list in pages, `reset: true` on the first and
+  `more: true` until the last. After a change, the whole list comes again.
 - `runSessionGit` takes an `action` with a `kind`: `commit`, `fetch`, `pull`, `createBranch` or `switchBranch`.
   Git's own failures answer `git_failed`.
 - A terminal's `kind` is `shell` or `command`.
 - `watchTerminal` takes `after`, a byte cursor, and sends `terminalOutput` pushes: `{terminal, at, data, truncated}`.
   `data` is base64. `at` is the cursor of its first byte. After a drop, watch again from your cursor.
+  `truncated` is true when the server no longer keeps some bytes after your cursor.
+  A cursor past the last byte gets `invalid_request`.
 - `terminalExit` carries the exit code, then the subscription ends.
 
 Access:
@@ -368,6 +376,8 @@ Access:
 - A file write, a git action or a terminal can run code.
   A write can change a build script, an `.envrc`, a hooks file or `.gitmodules`, which the next command runs.
 - So `writeSessionFile`, `runSessionGit` and every terminal operation are internal, and owner-only, in this version.
+  Anyone else gets `owner_only`, before any other check.
+  Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - A person the owner shares the session with may read files, changes and git state.
 - For that person, the workspace operations skip git-ignored files.
   Lists and searches leave them out. A read gets `path_private`. The owner sees every file.
@@ -426,10 +436,14 @@ An error is the object that Gateway's REST API returns under `error`:
 | `path_protected` | The path is inside `.git`. |
 | `path_private` | The file is git-ignored, and only the owner reads such files. |
 | `file_changed` | The file changed after the app read it. |
+| `file_not_found` | No such file or folder in the session. |
 | `file_too_large` | The write is over the limit. |
-| `diff_too_large` | The diff is over the limit. The answer still carries its line counts. |
+| `diff_too_large` | The diff is over the limit. The answer still carries its line counts, in `nexus`. |
 | `git_failed` | Git refused the action. `nexus.output` holds its message. |
 | `terminal_not_found` | No such terminal in the session. |
+| `terminal_limit` | The session has too many open terminals. |
+| `terminal_wrong_state` | The terminal's state does not allow this, such as keys after it ended. |
+| `owner_only` | Only the session's owner may do this. |
 | `unknown_call` | This server has no such operation. |
 | `invalid_request` | The arguments do not match the schema. `param` names the field. |
 | `session_not_found` | This server holds no such session. |
