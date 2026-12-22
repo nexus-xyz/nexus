@@ -6,17 +6,47 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
 
-export type Need = "clock" | "engine" | "backpressure";
+export type Need = "clock" | "engine" | "backpressure" | "limits" | "workspace" | "terminals" | "guest";
 
 export interface SetupSession {
   row: JsonObject;
   events?: JsonObject[];
+  /** The session's folder. Absent: an empty folder with a git repository. */
+  workspace?: SetupWorkspace;
+  terminals?: SetupTerminal[];
+}
+
+/** A session's folder. With a repository, it is on branch `main`, with one commit and no upstream. */
+export interface SetupWorkspace {
+  /** The folder has a git repository. Absent: true. */
+  repository?: boolean;
+  files?: Record<string, SetupFile>;
+  /** Symbolic links: each path and its target, as the link holds it. */
+  links?: Record<string, string>;
+}
+
+/** What a file holds now (`text` or `base64`; neither: it was deleted) and what the last commit holds (`was`). */
+export interface SetupFile {
+  text?: string;
+  base64?: string;
+  was?: string;
+  git?: "tracked" | "untracked" | "ignored";
+}
+
+/** A terminal the session has at the start. It runs, at 80 by 24. */
+export interface SetupTerminal {
+  id: string;
+  kind: string;
+  state?: string;
+  output?: string;
 }
 
 export interface Setup {
   token?: string;
   tokenExpiresMs?: number;
   queue?: number;
+  /** Limits in place of the server's own, by their name in the hello. */
+  limits?: Record<string, number>;
   sessions?: SetupSession[];
 }
 

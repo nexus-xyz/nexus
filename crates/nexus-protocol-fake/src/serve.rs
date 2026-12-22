@@ -6,15 +6,13 @@
 //! A test drives the fake with `{"test": …}` frames, on the client's own connection or on `/<name>/test`, which takes
 //! nothing else: `setup`, `advance`, `emit`, `emitDelta`, `pause` and `resume` as in a scenario's steps, and
 //! `{"close": 1012}` to end the client's connection with a code. `{"sync": n}` answers `{"synced": n}` after every frame
-//! the fake has for the client by then, so a test knows that nothing more comes. `/scenarios` sends every conformance scenario in one
-//! frame, for a test that cannot read files.
+//! the fake has for the client by then, so a test knows that nothing more comes.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::{SinkExt, StreamExt};
-use nexus_protocol::conformance::{Received, Setup, Target, load_dir};
+use nexus_protocol::conformance::{Received, Setup, Target};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -55,10 +53,6 @@ pub async fn serve(listener: TcpListener) {
         let Ok(socket) = accept_hdr_async(stream, read_path).await else {
             continue;
         };
-        if path == "scenarios" {
-            nexus_task::spawn(send_scenarios(socket));
-            continue;
-        }
         let (name, test) = path
             .strip_suffix("/test")
             .map_or((path.as_str(), false), |name| (name, true));
@@ -70,13 +64,6 @@ pub async fn serve(listener: TcpListener) {
             nexus_task::spawn(async move { host.connection(socket).await });
         }
     }
-}
-
-async fn send_scenarios(mut socket: Socket) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nexus-protocol/conformance");
-    let text = load_dir(&dir).and_then(|all| serde_json::to_string(&all).map_err(|error| error.to_string()));
-    let _ = socket.send(Message::text(text.unwrap_or_else(|error| error))).await;
-    let _ = socket.close(None).await;
 }
 
 impl Host {
